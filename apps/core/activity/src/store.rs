@@ -743,11 +743,86 @@ impl Store<'_> {
         scope: &Scope,
         input: crate::SystemTaskInput,
     ) -> WriteResult<Activity> {
+        self.system_ready(tx, scope, input.company, input.originating_user)
+            .await?;
+        self.write_system(
+            tx,
+            scope,
+            input.company,
+            input.originating_user,
+            Draft::event(&input.task),
+        )
+        .await
+    }
+
+    pub(crate) async fn create_system_event(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        input: crate::SystemEventInput,
+    ) -> WriteResult<Activity> {
+        self.system_ready(tx, scope, input.company, input.originating_user)
+            .await?;
+        self.write_system(
+            tx,
+            scope,
+            input.company,
+            input.originating_user,
+            Draft::event(&input.event),
+        )
+        .await
+    }
+
+    pub(crate) async fn create_system_call(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        input: crate::SystemCallInput,
+    ) -> WriteResult<Activity> {
+        self.system_ready(tx, scope, input.company, input.originating_user)
+            .await?;
+        // Exactly the call shape: the system source decides what it is, not a
+        // tag it happened to pass.
+        let mut common = input.common;
+        common.tags.retain(|tag| Shape::parse(tag).is_none());
+        common.tags.insert(0, Shape::Call.tag());
+        let event = crate::EventInput {
+            common,
+            status: Some(if input.held {
+                Status::Held
+            } else {
+                Status::Scheduled
+            }),
+            starts_at: Some(input.starts_at),
+            ends_at: Some(input.ends_at),
+            outcome: input.outcome,
+            direction: Some(input.direction),
+            ..crate::EventInput::default()
+        };
+        self.write_system(
+            tx,
+            scope,
+            input.company,
+            input.originating_user,
+            Draft::event(&event),
+        )
+        .await
+    }
+
+    /// The company and originating account a system write names, checked
+    /// under the named principal's own `core.activity.system.create`.
+    async fn system_ready(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: bilibi_party_ids::OrganisationId,
+        originating_user: i64,
+    ) -> WriteResult<()> {
         authorize_proof(tx.sql(), scope, crate::SYSTEM_CREATE).await?;
         if scope.actor().principal().is_none() || tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden.into());
         }
-        let company = input.company.get();
+        let company = company.get();
         if tx
             .sql()
             .query_opt(
@@ -764,7 +839,7 @@ impl Store<'_> {
             )]));
         }
         if !self
-            .active_account(tx.sql(), scope, input.originating_user)
+            .active_account(tx.sql(), scope, originating_user)
             .await?
         {
             return Err(WriteError::Invalid(vec![FieldError::new(
@@ -772,9 +847,21 @@ impl Store<'_> {
                 "is not an active account",
             )]));
         }
-        let mut draft = Draft::event(&input.task);
+        Ok(())
+    }
+
+    /// Validates and stores a system-created draft, filed under `company` and
+    /// attributed to `user`.
+    async fn write_system(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: bilibi_party_ids::OrganisationId,
+        user: i64,
+        mut draft: Draft,
+    ) -> WriteResult<Activity> {
         draft.title = draft.title.trim().to_owned();
-        draft.assignee = Some(draft.assignee.unwrap_or(input.originating_user));
+        draft.assignee = Some(draft.assignee.unwrap_or(user));
         let draft = self
             .validate(
                 tx.sql(),
@@ -789,15 +876,8 @@ impl Store<'_> {
             .await?;
         self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
             .await?;
-        self.insert(
-            tx,
-            draft,
-            scope.tenant(),
-            company,
-            input.originating_user,
-            None,
-        )
-        .await
+        self.insert(tx, draft, scope.tenant(), company.get(), user, None)
+            .await
     }
 
     async fn insert(
