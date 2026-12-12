@@ -578,6 +578,15 @@ const COMPANY: NamedKind<'static> = NamedKind {
     page: Some("/companies"),
 };
 
+/// The rule's messages ("can't be blank") as sentences that name their
+/// field ("Label can't be blank."), as every form shows them.
+fn sentences(label: &str, errors: &[String]) -> Vec<String> {
+    errors
+        .iter()
+        .map(|message| bilibi_ui::error_sentence(label, message))
+        .collect()
+}
+
 /// The owner company picker: the chosen company, or the typed text and the
 /// companies it finds, never a list of every company.
 fn render_create(
@@ -593,7 +602,7 @@ fn render_create(
         Field::in_form("role", key)
             .label(label)
             .value(value)
-            .errors(errors.to_vec())
+            .errors(sentences(label, errors))
     };
     let company_value = picker
         .chosen
@@ -612,7 +621,7 @@ fn render_create(
             .as_ref()
             .map(|(id, name)| (*id, name.as_str())),
         ("", ""),
-        errors.company_id.clone(),
+        sentences("Company", &errors.company_id),
     )
     .form_choice(Field::in_form("role", "company_id").value(&company_value))
     .hint("Select the company that this role is for.");
