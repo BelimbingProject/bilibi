@@ -190,6 +190,12 @@ impl Ownership {
                 body: Html::text("The new owner will control releases, release trust and every owner-only setting. Your account and roles stay unchanged."),
                 ..Default::default()
             })?);
+        } else {
+            body.push(&render(&Alert {
+                kind: StatusKind::Info,
+                body: Html::text("Only the installation owner can offer ownership. If they name you, the offer appears here for you to accept."),
+                ..Default::default()
+            })?);
         }
         Ok(body)
     }
