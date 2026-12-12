@@ -63,6 +63,9 @@ percent-encoding.workspace = true
 qrcode.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
 bilibi-database-pool.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-base = { path = "../../base" }
