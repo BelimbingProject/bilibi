@@ -24,6 +24,7 @@ use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{NamedOrganisation, OrganisationSearch, Scope};
 use bilibi_ui::{
+    error_sentence,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
@@ -593,7 +594,7 @@ fn render_create(
         Field::in_form("role", key)
             .label(label)
             .value(value)
-            .errors(errors.to_vec())
+            .errors(errors.iter().map(|m| error_sentence(label, m)).collect())
     };
     let company_value = picker
         .chosen
@@ -612,7 +613,11 @@ fn render_create(
             .as_ref()
             .map(|(id, name)| (*id, name.as_str())),
         ("", ""),
-        errors.company_id.clone(),
+        errors
+            .company_id
+            .iter()
+            .map(|m| error_sentence("Company", m))
+            .collect(),
     )
     .form_choice(Field::in_form("role", "company_id").value(&company_value))
     .hint("Select the company that this role is for.");
