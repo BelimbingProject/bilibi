@@ -228,6 +228,9 @@ pub struct InlineField {
     pub status: CommitStatus,
     pub class: String,
     pub input_class: String,
+    /// The trigger's name is the label, then the text it shows, read from the
+    /// page as it is now (`aria-labelledby`), not the label alone.
+    pub name_with_text: bool,
 }
 impl InlineField {
     pub fn new(
@@ -259,6 +262,7 @@ impl InlineField {
             status: CommitStatus::None,
             class: String::new(),
             input_class: String::new(),
+            name_with_text: false,
         }
     }
     pub fn version(mut self, version: impl ToString) -> Self {
@@ -290,6 +294,17 @@ impl InlineField {
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+    /// Name the trigger "label: shown text", so a row of like editors in a
+    /// list each say which item they edit and hold their visible text (WCAG
+    /// 2.5.3 Label in Name), and the name follows the text after a save.
+    pub fn name_with_text(mut self) -> Self {
+        self.name_with_text = true;
+        self
+    }
+    /// Whether the trigger takes its name from the label and its shown text.
+    pub fn named_with_text(&self) -> bool {
+        self.name_with_text && self.display_html.is_none()
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();

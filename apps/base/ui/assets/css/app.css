@@ -1239,6 +1239,12 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     color: var(--color-ink);
   }
 
+  /* An in-place editor takes the field's width: left to shrink, its text
+   * wrapped word by word and its pencil squeezed to a sliver. */
+  .flex-table [data-viewport] td[data-phone-role="field"] > [data-hook="InlineEdit"] {
+    flex: 1 1 0%;
+  }
+
   .flex-table [data-viewport] td[data-phone-role="field"]::before {
     content: attr(data-phone-label);
     flex: none;
