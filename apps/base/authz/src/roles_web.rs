@@ -24,6 +24,7 @@ use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{NamedOrganisation, OrganisationSearch, Scope};
 use bilibi_ui::{
+    error_sentence,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
@@ -578,15 +579,6 @@ const COMPANY: NamedKind<'static> = NamedKind {
     page: Some("/companies"),
 };
 
-/// The rule's messages ("can't be blank") as sentences that name their
-/// field ("Label can't be blank."), as every form shows them.
-fn sentences(label: &str, errors: &[String]) -> Vec<String> {
-    errors
-        .iter()
-        .map(|message| bilibi_ui::error_sentence(label, message))
-        .collect()
-}
-
 /// The owner company picker: the chosen company, or the typed text and the
 /// companies it finds, never a list of every company.
 fn render_create(
@@ -602,7 +594,7 @@ fn render_create(
         Field::in_form("role", key)
             .label(label)
             .value(value)
-            .errors(sentences(label, errors))
+            .errors(errors.iter().map(|m| error_sentence(label, m)).collect())
     };
     let company_value = picker
         .chosen
@@ -621,7 +613,11 @@ fn render_create(
             .as_ref()
             .map(|(id, name)| (*id, name.as_str())),
         ("", ""),
-        sentences("Company", &errors.company_id),
+        errors
+            .company_id
+            .iter()
+            .map(|m| error_sentence("Company", m))
+            .collect(),
     )
     .form_choice(Field::in_form("role", "company_id").value(&company_value))
     .hint("Select the company that this role is for.");
