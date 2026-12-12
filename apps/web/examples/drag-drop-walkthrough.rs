@@ -273,19 +273,28 @@ fn processes_of(profile: &std::path::Path) -> Vec<String> {
 
 impl Browser {
     /// The centre of `selector` in frame `frame` of the workspace, in page
-    /// coordinates.
+    /// coordinates, once it is laid out and has stopped moving. An element
+    /// still in a loading tile is drawn as an empty box at the tile's corner,
+    /// and a drag aimed there landed outside the tile (issue 1397).
     async fn centre(&mut self, frame: usize, selector: &str) -> Result<(f64, f64)> {
         let expression = format!(
             "(() => {{ const f = document.querySelectorAll('#app-content iframe')[{frame}]; \
              const el = f?.contentDocument?.querySelector({selector:?}); if (!el) return null; \
              const a = f.getBoundingClientRect(); const b = el.getBoundingClientRect(); \
+             if (b.width === 0 || b.height === 0) return null; \
              return [a.left + b.left + b.width / 2, a.top + b.top + Math.min(b.height / 2, 20)]; }})()"
         );
         let deadline = Instant::now() + WAIT;
+        let mut last = None;
         while Instant::now() < deadline {
             let found = self.read(&expression).await;
             if let (Some(x), Some(y)) = (found[0].as_f64(), found[1].as_f64()) {
-                return Ok((x, y));
+                if last == Some((x, y)) {
+                    return Ok((x, y));
+                }
+                last = Some((x, y));
+            } else {
+                last = None;
             }
             sleep(Duration::from_millis(100)).await;
         }
@@ -436,9 +445,12 @@ async fn drive(
     println!("== the operator signs in");
     browser.go(&format!("{host}/login")).await?;
     browser
+        // The whole form, not only its opening tag: the fields and the button
+        // are set and clicked at once, and a missing button left the page at
+        // /login with nothing sent (issue 1397).
         .until(
             "the sign-in form",
-            "!!document.querySelector('#login-form')",
+            "document.readyState === 'complete' && !!document.querySelector('#login-submit')",
         )
         .await?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
