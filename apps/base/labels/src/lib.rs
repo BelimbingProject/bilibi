@@ -6,7 +6,6 @@ mod customisations;
 mod customisations_web;
 mod discovery;
 mod operations;
-mod receipt_display;
 mod store;
 mod web;
 

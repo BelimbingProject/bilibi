@@ -1,6 +1,5 @@
 //! The Company customisations page and My settings › Customisations: the rows
 //! their owners contribute, each with its owner's undo action.
-use crate::receipt_display::preview_text;
 use crate::{CustomisationRow, CustomisationSection, PreviewLink, UndoAction, CUSTOMISATIONS};
 use askama::Template;
 use bilibi_agent_api::{
@@ -198,9 +197,12 @@ impl Index {
                     };
                     match self.pages.contracts.preview(db, &call, item.row.input.clone()).await {
                         Ok(reply) if reply["valid"] == true && reply["results"][0]["valid"] == true => {
+                            // Only the owner's plain-language summary: the preview's
+                            // other facts are for agents, not for people.
                             let preview = &reply["results"][0]["preview"];
                             let facts = preview.get("result").unwrap_or(preview);
-                            self.confirm = Some((item, preview_text(facts)));
+                            let summary = facts["summary"].as_str().unwrap_or_default();
+                            self.confirm = Some((item, summary.trim().to_owned()));
                         }
                         Ok(reply) => {
                             let detail = reply["results"][0]["error"]["fields"].as_object().into_iter().flat_map(|fields| fields.values()).filter_map(Value::as_array).flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
@@ -527,7 +529,11 @@ impl Index {
                 ),
                 action,
                 key: item.action_key(),
-                detail: format!("{} {}", action.detail, preview),
+                detail: if preview.is_empty() {
+                    action.detail.to_owned()
+                } else {
+                    format!("{} {preview}", action.detail)
+                },
             })?
         } else {
             Html::EMPTY
