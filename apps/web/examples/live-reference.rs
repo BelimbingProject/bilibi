@@ -110,7 +110,7 @@ impl Page<Scope, Error> for Reference {
 impl LiveState<Scope, Error> for ReferenceState {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let mut notice = String::new();
+            let mut notice = None;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) if values.is_empty() => {}
@@ -128,7 +128,10 @@ impl LiveState<Scope, Error> for ReferenceState {
                         tenant: request.scope.tenant(),
                         user: Some(request.scope.user()),
                     });
-                    notice = "Recipient-scoped announcement".into();
+                    notice = Some((
+                        bilibi_ui::StatusKind::Info,
+                        "Recipient-scoped announcement".into(),
+                    ));
                 }
                 LiveInput::Event(value)
                     if value.get("type") == Some(&serde_json::json!("note"))
@@ -142,7 +145,7 @@ impl LiveState<Scope, Error> for ReferenceState {
                         return Err(Error::Invalid);
                     }
                     self.note = note.to_owned();
-                    notice = "Note kept".into();
+                    notice = Some((bilibi_ui::StatusKind::Success, "Note kept".into()));
                 }
                 _ => return Err(Error::Invalid),
             }

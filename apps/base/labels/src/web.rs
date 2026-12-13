@@ -129,7 +129,7 @@ struct Index {
     shown: usize,
     framed: bool,
     statuses: CommitStates,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -143,7 +143,7 @@ impl Index {
             shown: 0,
             framed,
             statuses: CommitStates::default(),
-            notice: String::new(),
+            notice: None,
             flash: None,
         })
     }
@@ -171,7 +171,7 @@ impl Index {
         value: &Value,
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
-        self.notice.clear();
+        self.notice = None;
         // `kind:subject` is the row's one identity in every event.
         let subject = |text: &str| {
             let (kind, subject) = text.split_once(':')?;
@@ -225,7 +225,7 @@ impl Index {
                 let status = match outcome(result)? {
                     Ok(()) => CommitStatus::Saved,
                     Err(message) if message == DENIED => {
-                        self.notice = DENIED.into();
+                        self.notice = Some((StatusKind::Error, DENIED.into()));
                         self.statuses.clear_saved();
                         CommitStatus::Error(DENIED.into())
                     }
@@ -460,7 +460,7 @@ impl LiveState<Scope, Error> for Index {
                 html,
                 query: self.state.to_params(),
                 rows: self.shown,
-                notice: self.notice.clone(),
+                notice: self.notice.take(),
                 ..LiveBody::default()
             })
         })

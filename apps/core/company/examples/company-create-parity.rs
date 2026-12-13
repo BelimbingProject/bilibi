@@ -675,7 +675,7 @@ async fn main() -> Result<(), Error> {
             &[&tenant, &format!("browser_new_{stamp}")],
         )
         .await?
-        .ok_or_else(|| format!("browser create missing: {}", browser_result.notice))?
+        .ok_or_else(|| format!("browser create missing: {:?}", browser_result.notice))?
         .get(0);
     checks.check(
         "browser duplicate confirmation creates through the Company operation",

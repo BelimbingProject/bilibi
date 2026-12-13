@@ -221,7 +221,7 @@ struct Panel {
     namesakes: Vec<bilibi_person::Person>,
     pending_end: Option<PendingEnd>,
     pending_unlink: Option<PendingUnlink>,
-    notice: String,
+    notice: Option<(bilibi_ui::StatusKind, String)>,
     forwarding: Option<tokio::task::JoinHandle<()>>,
 }
 impl Drop for Panel {
@@ -337,7 +337,7 @@ impl Panel {
             namesakes: Vec::new(),
             pending_end: None,
             pending_unlink: None,
-            notice: String::new(),
+            notice: None,
             forwarding: None,
         })
     }
@@ -981,7 +981,7 @@ impl Panel {
             })?
             .to_string(),
             query: self.list.to_params(),
-            notice: std::mem::take(&mut self.notice),
+            notice: self.notice.take(),
             rows: counts.total_entries as usize,
             ..LiveBody::default()
         })
@@ -1229,11 +1229,14 @@ impl Panel {
                         Ok(_) => {
                             self.adding = false;
                             self.form.clear();
-                            self.notice = if company {
-                                "Contact added.".into()
-                            } else {
-                                "Affiliation added.".into()
-                            };
+                            self.notice = Some((
+                                bilibi_ui::StatusKind::Success,
+                                if company {
+                                    "Contact added.".into()
+                                } else {
+                                    "Affiliation added.".into()
+                                },
+                            ));
                         }
                         Err(ContractError::Backend(
                             error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -1356,9 +1359,10 @@ impl Panel {
                             Err(
                                 ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
                             ) => {
-                                self.notice = "You do not have permission to edit this affiliation, or the field is hidden from you.".into();
+                                let message = "You do not have permission to edit this affiliation, or the field is hidden from you.";
+                                self.notice = Some((bilibi_ui::StatusKind::Error, message.into()));
                                 self.statuses.clear_saved();
-                                CommitStatus::Error(self.notice.clone())
+                                CommitStatus::Error(message.into())
                             }
                             Err(error)
                                 if !changed(&error)
@@ -1400,7 +1404,10 @@ impl Panel {
                         });
                     }
                 } else {
-                    self.notice = "You do not have permission to end this affiliation.".into();
+                    self.notice = Some((
+                        bilibi_ui::StatusKind::Error,
+                        "You do not have permission to end this affiliation.".into(),
+                    ));
                 }
             }
             "cancel_end" => self.pending_end = None,
@@ -1424,7 +1431,10 @@ impl Panel {
                 {
                     Ok(_) => {
                         self.pending_end = None;
-                        self.notice = "Affiliation ended. The dated record is kept.".into();
+                        self.notice = Some((
+                            bilibi_ui::StatusKind::Success,
+                            "Affiliation ended. The dated record is kept.".into(),
+                        ));
                     }
                     Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
                     Err(error) if changed(&error) => {
@@ -1457,7 +1467,10 @@ impl Panel {
                         });
                     }
                 } else {
-                    self.notice = "You do not have permission to unlink this affiliation.".into();
+                    self.notice = Some((
+                        bilibi_ui::StatusKind::Error,
+                        "You do not have permission to unlink this affiliation.".into(),
+                    ));
                 }
             }
             "cancel_unlink" => self.pending_unlink = None,
@@ -1465,17 +1478,26 @@ impl Panel {
                 if let Some(pending) = self.pending_unlink.take() {
                     let input =
                         json!({"affiliation_id": pending.id.get(), "version": pending.version});
-                    self.notice = match self
+                    self.notice = Some(match self
                         .pages
                         .contracts
                         .submit(db, &call("unlink", "core.affiliation.unlink"), input)
                         .await
                     {
-                        Ok(_) => "Affiliation unlinked. The dated record is kept.".into(),
+                        Ok(_) => (
+                            bilibi_ui::StatusKind::Success,
+                            "Affiliation unlinked. The dated record is kept.".into(),
+                        ),
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                        Err(error) if changed(&error) => "The affiliation changed while confirmation was open. Review it before trying again.".into(),
-                        Err(_) => "The affiliation was not unlinked. Review your permission and reload before trying again.".into(),
-                    };
+                        Err(error) if changed(&error) => (
+                            bilibi_ui::StatusKind::Error,
+                            "The affiliation changed while confirmation was open. Review it before trying again.".into(),
+                        ),
+                        Err(_) => (
+                            bilibi_ui::StatusKind::Error,
+                            "The affiliation was not unlinked. Review your permission and reload before trying again.".into(),
+                        ),
+                    });
                 }
             }
             _ => return Err(Error::Invalid),

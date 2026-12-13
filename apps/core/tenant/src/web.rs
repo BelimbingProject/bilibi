@@ -387,7 +387,7 @@ struct TenantsPage {
     moving: Option<MoveDraft>,
     owning: Option<OwnerDialogDraft>,
     statuses: CommitStates,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
     flash: Option<(StatusKind, String)>,
     /// A full reload after the person became an owner, so the top bar's
     /// tenant switcher (rendered once per page) lists the new tenant.
@@ -404,7 +404,7 @@ impl TenantsPage {
             moving: None,
             owning: None,
             statuses: CommitStates::default(),
-            notice: String::new(),
+            notice: None,
             flash: None,
             reload: false,
         })
@@ -908,7 +908,7 @@ impl TenantsPage {
         credential: &str,
         value: &serde_json::Value,
     ) -> Result<bool> {
-        self.notice.clear();
+        self.notice = None;
         let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "save_field" => {
@@ -984,9 +984,10 @@ impl TenantsPage {
                         &["has changed since this edit began; cancel and try again"],
                     ),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.notice = "You do not have permission to rename this tenant.".into();
+                        let message = "You do not have permission to rename this tenant.";
+                        self.notice = Some((StatusKind::Error, message.into()));
                         self.statuses.clear_saved();
-                        CommitStatus::Error(self.notice.clone())
+                        CommitStatus::Error(message.into())
                     }
                     Err(ContractError::Backend(
                         error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -1407,7 +1408,7 @@ impl LiveState<Scope, Error> for TenantsPage {
             Ok(LiveBody {
                 html,
                 query: self.query(),
-                notice: self.notice.clone(),
+                notice: self.notice.take(),
                 ..LiveBody::default()
             })
         })

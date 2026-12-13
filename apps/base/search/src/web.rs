@@ -706,7 +706,7 @@ struct Preferences {
 impl LiveState<Scope, Error> for Preferences {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let mut notice = String::new();
+            let mut notice = None;
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => {}
                 LiveInput::Event(value) => match value.get("type").and_then(Value::as_str) {
@@ -726,7 +726,7 @@ impl LiveState<Scope, Error> for Preferences {
                         {
                             Ok(()) => {
                                 self.saved = true;
-                                notice = SAVED.into();
+                                notice = Some((bilibi_ui::StatusKind::Success, SAVED.into()));
                             }
                             // Revoked meanwhile: the page says so below.
                             Err(Error::Forbidden) => self.saved = false,

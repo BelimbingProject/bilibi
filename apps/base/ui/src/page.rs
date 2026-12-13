@@ -118,7 +118,12 @@ pub struct LiveBody {
     /// layout at `/workspace/shared/{shared}`). The host resolves and guards it and
     /// refuses any other page's route; `None` keeps the mounted path.
     pub path: Option<String>,
-    pub notice: String,
+    /// One-shot outcome notice for this reply (`Some((StatusKind::Error, ...))`
+    /// for refusals and failures, `Some((StatusKind::Success, ...))` for
+    /// completed writes, `Some((StatusKind::Info, ...))` for information).
+    /// Take or clear it once sent so refreshes and unrelated actions never
+    /// revive a stale notice.
+    pub notice: Option<(crate::StatusKind, String)>,
     pub rows: usize,
     /// A full browser navigation instead of installing `html`, for a page that
     /// hands the person to an external callback (an OAuth client's redirect).

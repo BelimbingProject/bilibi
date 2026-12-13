@@ -472,7 +472,7 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         let db = req.db;
         Box::pin(async move {
-            let mut notice = String::new();
+            let mut notice = None;
             match req.input {
                 LiveInput::Refresh => (),
                 LiveInput::Event(v) if !self.panel => match v.get("type").and_then(Value::as_str) {
@@ -491,7 +491,7 @@ impl LiveState<Scope, Error> for State {
                             Err(Error::Forbidden) => {
                                 self.confirm_clear = false;
                                 self.flash = Some((StatusKind::Error, CLEAR_DENIED.into()));
-                                notice = CLEAR_DENIED.into();
+                                notice = Some((StatusKind::Error, CLEAR_DENIED.into()));
                             }
                             Err(error) => return Err(error),
                         }
@@ -519,7 +519,7 @@ impl LiveState<Scope, Error> for State {
                             Err(_) => (StatusKind::Error, "Could not clear server diagnostics."),
                         };
                         self.flash = Some((kind, message.into()));
-                        notice = message.into();
+                        notice = Some((kind, message.into()));
                     }
                     _ => return Err(Error::Invalid),
                 },

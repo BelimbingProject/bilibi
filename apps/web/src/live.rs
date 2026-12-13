@@ -1216,7 +1216,7 @@ impl<S: Side> Session<S> {
                 let quiet = self.background
                     && message["redirect"].is_null()
                     && message.get("url").is_none_or(Value::is_null)
-                    && message["notice"].as_str().is_none_or(str::is_empty)
+                    && message["notice"].is_null()
                     && message["events"].as_array().is_none_or(Vec::is_empty);
                 if quiet && self.sent.get(target) == Some(&digest) {
                     return false;
@@ -1653,7 +1653,7 @@ impl<S: Side> Session<S> {
             let unchanged = self.background
                 && !moved
                 && body.redirect.is_none()
-                && body.notice.is_empty()
+                && !has_notice(&body.notice)
                 && body.events.is_empty()
                 && self.sent.get("page") == Some(&digest);
             let mut messages = Vec::new();
@@ -1662,7 +1662,7 @@ impl<S: Side> Session<S> {
                 match reply {
                     PageReply::InitialMount(Some(ref client_digest))
                         if can_skip_chrome
-                            && body.notice.is_empty()
+                            && !has_notice(&body.notice)
                             && body.events.is_empty()
                             && client_digest == &bilibi_ui::body_digest(&body.html) =>
                     {
@@ -1673,7 +1673,7 @@ impl<S: Side> Session<S> {
                             "unchanged": true,
                             "url": url,
                             "panel_params": panel_params,
-                            "notice": "",
+                            "notice": Value::Null,
                             "rows": body.rows,
                             "redirect": Value::Null,
                             "events": []
@@ -1692,7 +1692,7 @@ impl<S: Side> Session<S> {
                             "html": body.html,
                             "url": url,
                             "panel_params": panel_params,
-                            "notice": body.notice,
+                            "notice": notice_value(&body.notice),
                             "rows": body.rows,
                             "redirect": Value::Null,
                             "events": events(&body.events)
@@ -1852,12 +1852,12 @@ impl<S: Side> Session<S> {
         let html = S::chrome(db, app, scope, path, self.framed, &page_html).await?;
         if self.step_up.is_some() {
             return Ok(
-                json!({"type":"page", "target":"app", "html":html, "url":Value::Null, "panel_params":false, "notice":body.notice, "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
+                json!({"type":"page", "target":"app", "html":html, "url":Value::Null, "panel_params":false, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
             );
         }
         let (url, panel_params) = self.finalize_page_url(&mut body)?;
         Ok(
-            json!({"type":"page", "target":"app", "html":html, "url":url, "panel_params":panel_params, "notice":body.notice, "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
+            json!({"type":"page", "target":"app", "html":html, "url":url, "panel_params":panel_params, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
         )
     }
     /// Replace exactly one panel's namespace; never let a child overwrite its
@@ -2620,8 +2620,19 @@ fn hold_flash(app: &App, token: &str, body: &mut LiveBody) {
         app.landing.hold(token, to, kind, message);
     }
 }
+fn has_notice(notice: &Option<(bilibi_ui::StatusKind, String)>) -> bool {
+    matches!(notice, Some((_, message)) if !message.is_empty())
+}
+fn notice_value(notice: &Option<(bilibi_ui::StatusKind, String)>) -> Value {
+    match notice {
+        Some((kind, message)) if !message.is_empty() => {
+            json!({"kind": kind.name(), "message": message})
+        }
+        _ => Value::Null,
+    }
+}
 fn fragment(id: &str, body: LiveBody) -> Value {
-    json!({"type":"fragment", "target":id, "html":body.html, "notice":body.notice, "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)})
+    json!({"type":"fragment", "target":id, "html":body.html, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)})
 }
 /// Owner pushes for browser hooks, dispatched by live.js after the patch.
 fn events(pushes: &[(&'static str, Value)]) -> Value {
@@ -2646,7 +2657,7 @@ fn fatal(error: &Error) -> bool {
 /// then decides, under the session's current identity (or none).
 async fn reload(socket: &mut WebSocket, path: &str) {
     let path = if path.is_empty() { "/" } else { path };
-    let message = json!({"type":"page", "target":"app", "html":"", "url":Value::Null, "notice":"", "rows":0, "redirect":path, "request_id":Value::Null, "history":"replace"});
+    let message = json!({"type":"page", "target":"app", "html":"", "url":Value::Null, "notice":Value::Null, "rows":0, "redirect":path, "request_id":Value::Null, "history":"replace"});
     let _ = socket.send(Message::Text(message.to_string().into())).await;
 }
 

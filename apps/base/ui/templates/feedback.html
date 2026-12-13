@@ -90,7 +90,7 @@
 {% macro local_flash_group(id) %}
 <div id="{{ id }}" data-live-ignore aria-live="polite" class="ui-toast-rail">
 <div data-local-flash-outlet></div>
-{% for kind in [bilibi_ui::StatusKind::Info, bilibi_ui::StatusKind::Success, bilibi_ui::StatusKind::Error] %}
+{% for kind in [bilibi_ui::StatusKind::Info, bilibi_ui::StatusKind::Success, bilibi_ui::StatusKind::Warning, bilibi_ui::StatusKind::Error] %}
 <template data-local-flash-template="{{ kind.name() }}">{% call flash(kind=kind, id="{}-message"|format(id), message=" ", auto_dismiss=kind.auto_dismisses(), local=true) %}{% endcall %}</template>
 {% endfor %}
 </div>

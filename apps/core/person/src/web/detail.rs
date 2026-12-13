@@ -40,7 +40,7 @@ pub(super) struct Detail {
     statuses: CommitStates,
     /// The person's name and reviewed input.
     pending_retire: Option<(String, Value)>,
-    pub(super) notice: String,
+    pub(super) notice: Option<(bilibi_ui::StatusKind, String)>,
     reveal: Option<Reveal>,
     /// Contacts revealed in this view (ADR 05), with the record version they
     /// were read at. Never stored; a new view masks again, and a value is
@@ -61,7 +61,7 @@ impl Detail {
             active_panels: Vec::new(),
             statuses: CommitStates::default(),
             pending_retire: None,
-            notice: String::new(),
+            notice: None,
             reveal: None,
             revealed: BTreeMap::new(),
         }
@@ -438,7 +438,7 @@ impl Detail {
                 ..bilibi_ui::Page::default()
             })?
             .to_string(),
-            notice: self.notice.clone(),
+            notice: self.notice.take(),
             rows: 1,
             ..LiveBody::default()
         })
@@ -479,10 +479,10 @@ impl Detail {
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
             )) => return Err(error),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.notice =
-                    "You do not have permission to edit this contact, or it is retired.".into();
+                let message = "You do not have permission to edit this contact, or it is retired.";
+                self.notice = Some((bilibi_ui::StatusKind::Error, message.into()));
                 self.statuses.clear_saved();
-                CommitStatus::Error(self.notice.clone())
+                CommitStatus::Error(message.into())
             }
             Err(ContractError::InvalidInput(errors)) => {
                 let messages: Vec<&str> = errors
@@ -535,7 +535,7 @@ impl Detail {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        self.notice.clear();
+        self.notice = None;
         match event(value)? {
             "save_field" => {
                 let field = value["field"].as_str().ok_or(Error::Invalid)?;
@@ -598,9 +598,10 @@ impl Detail {
                         } else if person.system_key.is_some() {
                             CommitStatus::Error("The platform system identity is protected.".into())
                         } else {
-                            self.notice = "You do not have permission to edit this contact.".into();
+                            let message = "You do not have permission to edit this contact.";
+                            self.notice = Some((bilibi_ui::StatusKind::Error, message.into()));
                             self.statuses.clear_saved();
-                            CommitStatus::Error(self.notice.clone())
+                            CommitStatus::Error(message.into())
                         }
                     }
                     Err(ContractError::InvalidInput(errors)) => {
@@ -739,13 +740,28 @@ impl Detail {
                             Ok(review) if review["valid"] == true => {
                                 self.pending_retire = Some((person.name, input))
                             }
-                            Ok(_) => self.notice = "The contact cannot be retired. Reload and review it before trying again.".into(),
-                            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
-                            Err(_) => self.notice = "The contact was not retired. Review your permission and reload before trying again.".into(),
+                            Ok(_) => {
+                                self.notice = Some((
+                                    bilibi_ui::StatusKind::Error,
+                                    "The contact cannot be retired. Reload and review it before trying again.".into(),
+                                ));
+                            }
+                            Err(ContractError::Backend(Error::Unauthorized)) => {
+                                return Err(Error::Unauthorized)
+                            }
+                            Err(_) => {
+                                self.notice = Some((
+                                    bilibi_ui::StatusKind::Error,
+                                    "The contact was not retired. Review your permission and reload before trying again.".into(),
+                                ));
+                            }
                         }
                     }
                 } else {
-                    self.notice = "You do not have permission to retire this contact.".into();
+                    self.notice = Some((
+                        bilibi_ui::StatusKind::Error,
+                        "You do not have permission to retire this contact.".into(),
+                    ));
                 }
             }
             "cancel_retire" => self.pending_retire = None,
@@ -762,12 +778,21 @@ impl Detail {
                             input,
                         )
                         .await;
-                    self.notice = match result {
-                    Ok(_) => "Contact retired; history preserved.".into(),
-                    Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                    Err(ContractError::Backend(Error::Conflict) | ContractError::PlanRejected(_)) => "The contact changed while confirmation was open. Review it before trying again.".into(),
-                    Err(_) => "The contact was not retired. Review your permission and reload before trying again.".into(),
-                };
+                    self.notice = Some(match result {
+                        Ok(_) => (
+                            bilibi_ui::StatusKind::Success,
+                            "Contact retired; history preserved.".into(),
+                        ),
+                        Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
+                        Err(ContractError::Backend(Error::Conflict) | ContractError::PlanRejected(_)) => (
+                            bilibi_ui::StatusKind::Error,
+                            "The contact changed while confirmation was open. Review it before trying again.".into(),
+                        ),
+                        Err(_) => (
+                            bilibi_ui::StatusKind::Error,
+                            "The contact was not retired. Review your permission and reload before trying again.".into(),
+                        ),
+                    });
                 }
             }
             "open_reveal" => {
@@ -809,9 +834,11 @@ impl Detail {
                     Ok(result) => {
                         let full = result["result"]["value"].as_str().unwrap_or_default().to_owned();
                         self.revealed.insert(open.field, (full, version));
-                        self.notice =
+                        self.notice = Some((
+                            bilibi_ui::StatusKind::Info,
                             "Revealed for this view. The reveal is recorded with your reason."
-                                .into();
+                                .into(),
+                        ));
                     }
                     Err(ContractError::Backend(
                         error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -824,7 +851,10 @@ impl Detail {
                         });
                     }
                     Err(_) => {
-                        self.notice = "The contact could not be revealed. Your access may have changed; reload and try again.".into();
+                        self.notice = Some((
+                            bilibi_ui::StatusKind::Error,
+                            "The contact could not be revealed. Your access may have changed; reload and try again.".into(),
+                        ));
                     }
                 }
             }

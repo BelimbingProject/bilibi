@@ -478,7 +478,7 @@ impl LiveState<Scope, Error> for Sets {
             }
             self.load(request.db, request.scope).await?;
             let html = self.view(request.db, request.scope).await?;
-            Ok(body(html, self.list.to_params(), self.entries.len(), ""))
+            Ok(body(html, self.list.to_params(), self.entries.len(), None))
         })
     }
 }

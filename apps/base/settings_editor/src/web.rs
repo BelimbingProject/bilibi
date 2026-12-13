@@ -1525,10 +1525,7 @@ impl LiveState<Scope, Error> for Editor {
                 }
             }
             let html = self.render(request.db, request.scope).await?;
-            let notice = match &self.flash {
-                Some((_, message)) if self.flash != before => message.clone(),
-                _ => String::new(),
-            };
+            let notice = self.flash.clone().filter(|_| self.flash != before);
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),

@@ -418,7 +418,7 @@ struct Values {
     values: Vec<PickValue>,
     shown: usize,
     statuses: CommitStates,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
     draft: Option<Draft>,
     confirm: Option<(Confirm, PickValue)>,
     flash: Option<(StatusKind, String)>,
@@ -482,7 +482,7 @@ impl Values {
             values: Vec::new(),
             shown: 0,
             statuses: CommitStates::default(),
-            notice: String::new(),
+            notice: None,
             draft: None,
             confirm: None,
             flash: None,
@@ -546,7 +546,7 @@ impl Values {
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let key = self.list.key;
-        self.notice.clear();
+        self.notice = None;
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
                 &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
@@ -638,7 +638,10 @@ impl Values {
                     .parse()
                     .map_err(|_| Error::Invalid)?;
                 let Some(current) = self.value(code).cloned() else {
-                    self.notice = "This value no longer exists; reload the page.".into();
+                    self.notice = Some((
+                        StatusKind::Error,
+                        "This value no longer exists; reload the page.".into(),
+                    ));
                     return Ok(());
                 };
                 let mut labels = current.labels.clone();
@@ -692,7 +695,7 @@ impl Values {
                     other => match outcome(other)? {
                         Ok(()) => CommitStatus::Saved,
                         Err(message) if message == DENIED => {
-                            self.notice = DENIED.into();
+                            self.notice = Some((StatusKind::Error, DENIED.into()));
                             self.statuses.clear_saved();
                             CommitStatus::Error(DENIED.into())
                         }
@@ -1274,7 +1277,7 @@ impl LiveState<Scope, Error> for Values {
                 html,
                 query: self.state.to_params(),
                 rows: self.shown,
-                notice: self.notice.clone(),
+                notice: self.notice.take(),
                 ..LiveBody::default()
             })
         })
