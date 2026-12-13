@@ -76,7 +76,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | --- | --- |
 | [01 Agent-first operations: one contract, four doors](./01-agent-first-operations.md) | Accepted |
 | [33 Pages for business actions and customisations](./33-pages-for-business-actions-and-customisations.md) | Accepted |
-| [21 AI Connect needs a live browser-session switch](./21-ai-connections-need-live-session-switch.md) | Accepted; implemented |
+| [21 AI Connect needs a live browser-session switch](./21-ai-connections-need-live-session-switch.md) | Superseded by ADR 43 |
 | [37 Per-connection AI Connect permissions and browser 2FA links](./37-save-without-asking-on-ai-connections.md) | Accepted; implemented |
 | [34 One-shot model calls through configured providers](./34-one-shot-model-calls-through-configured-providers.md) | Accepted; implemented |
 | [10 Queued jobs call operation contracts for CSV import, export and bulk updates](./10-queued-jobs-call-contracts.md) | Proposed |
@@ -84,6 +84,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | [40 AI chat is transport, not an operation contract](./40-ai-chat-is-transport-not-operation-contract.md) | Accepted; implemented |
 | [41 In-app AI chat is a thin interface; Bilibi runs no AI harness](./41-in-app-ai-chat-is-a-thin-interface.md) | Accepted |
 | [42 The AI bot chat is a page in the workspace](./42-ai-bot-chat-window.md) | Accepted; implemented |
+| [43 AI connections stay independent of browser sessions](./43-ai-connections-stay-independent-of-browser-sessions.md) | Accepted; implemented |
 
 ### Scheduled work
 

@@ -147,7 +147,7 @@ impl AgentAccess {
                         session,
                     )
                     .await?
-                    .is_some_and(|(_, authority)| authority.admits_tenant(tenant)),
+                    .is_some_and(|authority| authority.admits_tenant(tenant)),
                     None => false,
                 };
                 if !admitted {
@@ -274,7 +274,7 @@ impl AgentAccess {
             .enabled_session
             .as_deref()
             .ok_or(Error::Unauthorized)?;
-        let (_, authority) = crate::portable::holder_authority(
+        let authority = crate::portable::holder_authority(
             &self.sessions,
             &self.users,
             sql,

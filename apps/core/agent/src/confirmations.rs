@@ -117,41 +117,6 @@ pub(crate) async fn cancel_pending_kind_in(
     Ok(rows.into_iter().map(|row| row.get(0)).collect())
 }
 
-/// Cancels all pending confirmations and clears any unused single-use
-/// confirmation proofs tied to a terminated browser session, waking waiting
-/// AI polls.
-pub(crate) async fn cancel_pending_for_session(
-    db: &Db,
-    sender: &tokio::sync::broadcast::Sender<String>,
-    session: &str,
-) {
-    let Ok(client) = db.get().await else {
-        return;
-    };
-    let Ok(rows) = client
-        .query(
-            "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE browser_session_hash=sha256(convert_to($1,'UTF8')) AND status='pending' RETURNING id",
-            &[&session],
-        )
-        .await
-    else {
-        return;
-    };
-    if let Ok(connections) = client
-        .query(
-            "SELECT id FROM core_agent_connections WHERE enabled_session_id=$1 AND revoked_at IS NULL",
-            &[&session],
-        )
-        .await
-    {
-        let ids: Vec<i64> = connections.into_iter().map(|row| row.get(0)).collect();
-        let _ = bilibi_step_up::clear_agent_fresh(&**client, &ids).await;
-    }
-    for row in rows {
-        let _ = sender.send(row.get(0));
-    }
-}
-
 impl AgentAccess {
     pub(crate) fn notify_confirmations(&self, ids: impl IntoIterator<Item = String>) {
         for id in ids {
@@ -878,7 +843,7 @@ impl AgentAccess {
             }
             _ => None,
         };
-        let Some((_, holder_auth)) = holder else {
+        let Some(holder_auth) = holder else {
             tx.rollback().await?;
             return self.load_confirmation(db, scope, id).await;
         };

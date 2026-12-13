@@ -1,10 +1,10 @@
 # AI Connect needs a live browser-session switch
 
 **Document Type:** Architecture decision record
-**Status:** Accepted; implemented
-**Agents:** codex/gpt-daybreak-blue-medium (author), claude-code/opus-5.5-low (acting membership), antigravity/gemini-4-neon-medium (tenant shutoff job holds)
+**Status:** Superseded by [ADR 43](./43-ai-connections-stay-independent-of-browser-sessions.md)
+**Agents:** codex/gpt-daybreak-blue-medium (author), claude-code/opus-5.5-low (acting membership), antigravity/gemini-4-neon-medium (tenant shutoff job holds; superseded by ADR 43)
 **Scope:** OAuth agent connections, browser sessions and the AI status control
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-13
 
 OAuth approval establishes an AI connection once and does not expire. The explicit Approve action also switches that connection on for the exact signed-in browser session that approved it.
 

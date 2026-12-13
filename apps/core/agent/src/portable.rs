@@ -76,9 +76,11 @@ impl ConnectionOwner {
     }
 }
 
-/// Verifies that `session` is live and authorized to hold the switch of a
-/// connection owned by `(conn_tenant, conn_user, conn_identity)`, without
-/// renewing browser idle activity.
+/// Resolves the authority of an enabled connection independently of whether
+/// the approving browser session is still alive (ADR 43). When the approving
+/// browser session is still live, its authority is respected (preserving
+/// tenant-SSO bounds); once the browser session expires or ends, the
+/// connection remains enabled as long as its owner still holds access.
 pub(crate) async fn holder_authority(
     sessions: &bilibi_session::Sessions,
     users: &bilibi_user::UserService,
@@ -87,26 +89,34 @@ pub(crate) async fn holder_authority(
     conn_user: i64,
     conn_identity: Option<i64>,
     session: &str,
-) -> Result<Option<(Scope, AuthenticationAuthority)>> {
-    let Some((holder, authority)) = sessions.live_session(client, session).await? else {
-        return Ok(None);
-    };
-    if (holder.tenant(), holder.user()) == (conn_tenant, conn_user) {
-        return Ok(Some((holder, authority)));
-    }
-    let Some(identity) = conn_identity else {
-        return Ok(None);
-    };
-    if !authority.is_portable() {
+) -> Result<Option<AuthenticationAuthority>> {
+    if session.is_empty() {
         return Ok(None);
     }
-    if users
-        .holds_portable_identity(client, holder.tenant(), holder.user(), identity)
-        .await?
-    {
-        return Ok(Some((holder, authority)));
+    if let Some((holder, authority)) = sessions.live_session(client, session).await? {
+        if (holder.tenant(), holder.user()) == (conn_tenant, conn_user) {
+            return Ok(Some(authority));
+        }
+        if let Some(identity) = conn_identity {
+            if authority.is_portable()
+                && users
+                    .holds_portable_identity(client, holder.tenant(), holder.user(), identity)
+                    .await?
+            {
+                return Ok(Some(authority));
+            }
+        }
     }
-    Ok(None)
+    if let Some(identity) = conn_identity {
+        if users
+            .holds_portable_identity(client, conn_tenant, conn_user, identity)
+            .await?
+        {
+            return Ok(Some(AuthenticationAuthority::Portable));
+        }
+        return Ok(None);
+    }
+    Ok(Some(AuthenticationAuthority::Portable))
 }
 
 impl AgentAccess {
@@ -141,7 +151,7 @@ impl AgentAccess {
                     session,
                 )
                 .await?
-                .is_some_and(|(_, authority)| authority.is_portable())
+                .is_some_and(|authority| authority.is_portable())
                 {
                     return Ok(ConnectionOwner::Portable {
                         tenant: scope.tenant(),
@@ -699,8 +709,8 @@ impl TenantSessionSwitch for AgentAccess {
             let held = tx
                 .sql()
                 .query(
-                    "SELECT id FROM core_agent_connections WHERE ((identity_id IS NULL AND tenant_id=$1 AND user_id=$2) OR identity_id=$3) AND enabled_session_id=$4 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
-                    &[&from_tenant, &from_user, &identity, &old_session],
+                    "SELECT id FROM core_agent_connections WHERE identity_id=$1 AND enabled_session_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
+                    &[&identity, &old_session],
                 )
                 .await?;
             if held.is_empty() {
@@ -709,27 +719,9 @@ impl TenantSessionSwitch for AgentAccess {
             let cancelled = tx
                 .mutate(move |sql| {
                     Box::pin(async move {
-                        let detached = sql
-                            .query(
-                                "UPDATE core_agent_connections SET enabled_session_id=NULL,updated_at=now() WHERE identity_id IS NULL AND tenant_id=$1 AND user_id=$2 AND enabled_session_id=$3 AND revoked_at IS NULL RETURNING id,permission_level",
-                                &[&from_tenant, &from_user, &old_session],
-                            )
-                            .await?;
-                        let mut affected_ids: Vec<i64> =
-                            detached.iter().map(|row| row.get(0)).collect();
-                        let mut changes: Vec<Change> = detached
-                            .iter()
-                            .map(|row| {
-                                let perm: String = row.get(1);
-                                change(
-                                    "agent_connection",
-                                    row.get(0),
-                                    json!({"enabled": true, "permission": perm}),
-                                    json!({"enabled": false, "session_bound": false, "permission": perm}),
-                                )
-                            })
-                            .collect();
-                        let detached_ids = affected_ids.clone();
+                        let mut affected_ids: Vec<i64> = Vec::new();
+                        let mut changes: Vec<Change> = Vec::new();
+                        let detached_ids: Vec<i64> = Vec::new();
                         let mut moved_ids = Vec::new();
                         let portable_rows = sql
                             .query(
