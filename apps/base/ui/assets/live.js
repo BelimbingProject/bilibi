@@ -77,6 +77,13 @@
   const dropGrace = 2000;
   let dropTimer = null;
   let dropShown = false;
+  let dropSince = 0;
+  let dropLongTimer = null;
+  // A planned stop: the server announced it is updating before closing the
+  // socket, so the page says so at once instead of calling it a fault, and on
+  // return reports the version it came back on.
+  let plannedStop = false;
+  let returnFromUpdate = null; // the version shown when the planned stop began
   let lastHTML = null;
   let panelPath = null; // Query-owning panels restore only within this record.
   // A page shown in a workspace tile shares the tab's history with the
@@ -106,13 +113,15 @@
     params: Object.fromEntries(prompt.searchParams),
     step_up_return: returnTo,
   });
-  const mountIntent = (initial = false) => {
+  const mountIntent = (initial = false, full = false) => {
     const gate = document.querySelector(gateSelector);
     if (!gate?.dataset.stepUpPrompt || shown !== address()) {
       const intent = addressIntent();
       if (initial) {
         resumeSeq = 1;
-        const digest = document.getElementById('app')?.dataset.bodyDigest;
+        // A return from a planned stop asks for the shell again, so the
+        // version it shows is the new one even when the page body is unchanged.
+        const digest = full ? null : document.getElementById('app')?.dataset.bodyDigest;
         if (digest) intent.body_digest = digest;
       } else {
         resumeSeq += 1;
@@ -149,14 +158,20 @@
     retryDelay = 500;
     clearTimeout(dropTimer);
     dropTimer = null;
+    clearTimeout(dropLongTimer);
+    dropLongTimer = null;
     dropShown = false;
+    setConnectionMessage('Reconnecting…');
+    // Captured before the connected event hides the planned-stop banner.
+    const returning = plannedStop;
+    plannedStop = false;
     window.dispatchEvent(new CustomEvent('bilibi:connected'));
     const resumed = reconnecting;
     reconnecting = false;
     // The mount at the current URL goes first; intents raised before the socket
     // was open (or while it was down) follow it in the order they were raised.
     const held = queued.splice(0);
-    enqueue(mountIntent(!resumed), {loading: false, navigation: !resumed});
+    enqueue(mountIntent(!resumed, returning), {loading: false, navigation: !resumed});
     if (document.hidden) reportVisibility();
     // Hooks that carry work across the drop (resumable uploads) send it now,
     // right behind the remount, which the server answers first.
@@ -172,9 +187,16 @@
     flush();
   }
 
-  function closed() {
+  function closed(event) {
     socket = null;
     if (stopped || !document.getElementById('app')) return;
+    // The server announced a planned stop before closing (code 1012): this is
+    // an update or restart, not a fault.
+    const planned = event?.code === 1012;
+    if (planned && !reconnecting) {
+      plannedStop = true;
+      returnFromUpdate = versionShown();
+    }
     // Drafts survive the drop: a form's values stay on screen and are kept
     // until a retry or a later full snapshot releases them.
     const pending = new Set([...inflight.values(), ...queued].map((entry) => entry.ownerForm));
@@ -199,17 +221,62 @@
     if (!reconnecting) window.dispatchEvent(new CustomEvent('bilibi:dropped'));
     reconnecting = true;
     // The shared connection banner reveals itself from `bilibi:disconnected`,
-    // once the drop has outlasted the grace.
+    // once the drop has outlasted the grace; a planned stop says so at once
+    // in the neutral banner instead.
     // A failed attempt closes again; the clock of the drop is not restarted.
-    if (!dropTimer && !dropShown) {
+    if (planned) {
+      dropShown = true;
+      announceUpdating(hasDraft);
+    } else if (!dropTimer && !dropShown) {
       dropTimer = setTimeout(() => {
         dropTimer = null;
         dropShown = true;
+        dropSince = Date.now();
         window.dispatchEvent(new CustomEvent('bilibi:disconnected'));
         feedback.textContent = `Live connection lost. Reconnecting…${hasDraft ? ' Your draft is kept.' : ''}`;
+        scheduleLongDrop();
       }, dropGrace);
     }
     retry();
+  }
+
+  // The version the shell shows in its footer, if this page has one.
+  function versionShown() {
+    return document.getElementById('app-version')?.textContent.trim() || '';
+  }
+
+  // A planned stop: reveal the neutral banner, saying a draft is kept only
+  // when this page really has one.
+  function announceUpdating(hasDraft) {
+    const message = `This page reconnects by itself when Bilibi is back.${hasDraft ? ' Your draft is kept.' : ''}`;
+    document.querySelectorAll('[data-updating] [data-flash-message]').forEach((el) => { el.textContent = message; });
+    window.dispatchEvent(new CustomEvent('bilibi:updating'));
+  }
+
+  // After a planned stop, say the page is back and, when the version changed,
+  // which one it now runs.
+  function reportReturn() {
+    if (returnFromUpdate === null) return;
+    const before = returnFromUpdate;
+    returnFromUpdate = null;
+    const after = versionShown();
+    showFlash('info', before && after && after !== before ? `Bilibi is back. Updated to ${after}.` : 'Bilibi is back.');
+  }
+
+  // The browser is the only one that knows how long an outage has lasted:
+  // after a minute, say it, and what the person can do.
+  function scheduleLongDrop() {
+    clearTimeout(dropLongTimer);
+    dropLongTimer = setTimeout(function describe() {
+      if (!reconnecting || !dropShown) return;
+      const minutes = Math.max(1, Math.floor((Date.now() - dropSince) / 60000));
+      setConnectionMessage(`Still reconnecting after ${minutes} minute${minutes === 1 ? '' : 's'}. Check your network connection, then reload the page if it does not come back.`);
+      dropLongTimer = setTimeout(describe, 60000);
+    }, 60000);
+  }
+
+  function setConnectionMessage(message) {
+    document.querySelectorAll('[data-connection] [data-flash-message]').forEach((el) => { el.textContent = message; });
   }
 
   function retry() {
@@ -555,6 +622,7 @@
       window.dispatchEvent(new CustomEvent(`bilibi:${push.name}`, {detail: push.detail}));
     }
     entry?.onReply?.(message);
+    if (message.type === 'page' && entry?.intent.type === 'mount') reportReturn();
     if (entry?.prepareOriginal) flush();
     loading();
   }

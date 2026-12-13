@@ -1024,7 +1024,9 @@ async fn dispatch(
     let html = match (waiting, &landed) {
         (Some(message), _) => flash_group(&shell.html, StatusKind::Error, message)?,
         (None, Some((kind, message))) => flash_group(&shell.html, *kind, message)?,
-        (None, None) => shell.html,
+        // The outlet is permanent: the connection banners live in it, so a
+        // dropped socket is announced on every page, not only after a redirect.
+        (None, None) => flash_group(&shell.html, StatusKind::Info, "")?,
     };
     let mut response =
         crate::document_themed(title, &html, shell.theme, &shell.brand)?.into_response();

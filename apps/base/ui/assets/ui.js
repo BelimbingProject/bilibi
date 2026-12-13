@@ -23,6 +23,7 @@
   const hooks = {};
   const instances = new Map();
   let disconnected = false;
+  let updating = false;
 
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -56,9 +57,15 @@
   }
 
   // A connection banner that appears while the drop is on (a dialog opened
-  // during an outage) shows at once.
+  // during an outage) shows at once. A planned stop says so in the neutral
+  // banner instead of the error one.
   function applyConnection(el) {
-    if (disconnected) reveal(el);
+    if (disconnected && !updating) reveal(el);
+    else conceal(el);
+  }
+
+  function applyUpdating(el) {
+    if (updating) reveal(el);
     else conceal(el);
   }
 
@@ -66,16 +73,22 @@
     disconnected = true;
     document.querySelectorAll('[data-connection]').forEach(applyConnection);
   });
+  window.addEventListener('bilibi:updating', () => {
+    updating = true;
+    document.querySelectorAll('[data-updating]').forEach(applyUpdating);
+  });
   window.addEventListener('bilibi:connected', () => {
     disconnected = false;
+    updating = false;
     document.querySelectorAll('[data-connection]').forEach(applyConnection);
+    document.querySelectorAll('[data-updating]').forEach(applyUpdating);
   });
 
   // Dismissing a flash hides it and tells the server to forget it. A connection
   // banner or browser-owned preference flash only hides; neither is server state.
   function dismissFlash(el) {
     if (el.hidden) return;
-    if (!el.hasAttribute('data-connection') && !el.hasAttribute('data-local-flash')) emit(el, el.dataset.event || 'clear-flash', {key: el.dataset.valueKey});
+    if (!el.hasAttribute('data-connection') && !el.hasAttribute('data-updating') && !el.hasAttribute('data-local-flash')) emit(el, el.dataset.event || 'clear-flash', {key: el.dataset.valueKey});
     conceal(el);
   }
 
@@ -412,6 +425,7 @@
     };
     matching('[data-hook]', (el) => mount(el, fresh));
     matching('[data-connection]', applyConnection);
+    matching('[data-updating]', applyUpdating);
   }
 
   function sweep() {

@@ -110,6 +110,11 @@ impl App {
         let client = db.get().await?;
         bilibi_base::system::Instance::resolve(&self.settings, &**client).await
     }
+    /// Tells every open live page this server is stopping on purpose, so the
+    /// page says "Bilibi is updating" instead of a lost connection.
+    pub fn announce_stop(&self) {
+        self.live.announce_stop();
+    }
     /// Public OAuth origin policy. Rechecked at issuance so a live role change
     /// cannot keep issuing tokens on a development HTTP origin.
     /// `Ok(false)` is a policy refusal; instance settings that cannot be read
