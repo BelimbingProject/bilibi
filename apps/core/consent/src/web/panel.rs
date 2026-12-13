@@ -603,11 +603,10 @@ impl Panel {
             })?);
         }
         let empty = if self.companies.is_empty() {
-            // TODO(copy): consent when no operating company is reachable.
             render(
                 EmptyState::missing(
-                    "No current workplace.",
-                    "Consent is kept per desk, and you have none. Ask a tenant owner for one.",
+                    "No company access",
+                    "Consent is kept per company. Ask a tenant owner for access to a company.",
                 )
                 .id(format!("{}-no-desk", self.anchor)),
             )?

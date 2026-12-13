@@ -415,11 +415,10 @@ impl Index {
         table.framed = false;
         if row_count == 0 {
             if named.is_empty() {
-                // TODO(copy): an empty suppressions list when no company is reachable.
                 table.empty = Some(TableEmpty::State(
                     EmptyState::missing(
-                        "No current workplace.",
-                        "Suppressions are kept per desk, and you have none. Ask a tenant owner for one.",
+                        "No company access",
+                        "Suppressions are kept per company. Ask a tenant owner for access to a company.",
                     )
                     .id("consent-suppressions-no-desk"),
                 ));
