@@ -80,6 +80,16 @@ bilibi_menu::contribute!(
         .order(30)
 );
 
+// The tenant owner's own page, beside the platform operator's Tenancy group.
+bilibi_menu::contribute!(
+    "core/user",
+    bilibi_menu::MenuItem::page(crate::tenant_desks::MENU_ID, "Tenant", "/tenant")
+        .under("admin.tenancy")
+        .icon("building-office-2")
+        .requires(bilibi_menu::Requirement::Capability(bilibi_tenancy::VIEW))
+        .order(5)
+);
+
 // What Core User puts in the Grid catalog:
 // the `users` table, its link to the Person it names and the inbound
 // many-link back to the accounts.
@@ -132,6 +142,11 @@ inventory::submit! {
         validator: Some(Validator { accepts: invitation_days_accepts, message: "must be from 1 to 60 days" }),
         editor: None,
     }))
+}
+inventory::submit! {
+    Contribution::new(ROUTES, "core/user.tenant_desks", Provenance { module: "core/user", source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: Method::Get, path: "/tenant", service: "core/user.pages", operation: "tenant_desks", access: Access::Capability(bilibi_tenancy::VIEW), framed: true,
+    })
 }
 inventory::submit! {
     Contribution::new(ROUTES, "core/user.detail", Provenance { module: "core/user", source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,

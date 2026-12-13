@@ -267,6 +267,7 @@ WALKTHROUGHS=(
   # tokens made in a browser (scripts/scim-conformance.py).
   'core|user-scim|apps/core/user|scim-walkthrough|migrate|BILIBI_SCIM_WALKTHROUGH=disposable|-'
   'core|user-sso-agent-review|apps/core/user|sso-agent-review-walkthrough|migrate|BILIBI_SSO_AGENT_REVIEW_WALKTHROUGH=disposable|-'
+  'core|user-staff-desks-migration|apps/core/user|staff-desks-migration-walkthrough|none|BILIBI_STAFF_DESKS_MIGRATION=disposable|-'
   'core|user-staff-choices|apps/core/user|staff-choices-walkthrough|migrate|BILIBI_STAFF_CHOICES_DEMO=disposable|-'
   'core|work-calendar|apps/core/work_calendar|work-calendar-walkthrough|none|BILIBI_WORK_CALENDAR_DEMO=disposable|-'
   'core|work-calendar-arithmetic|apps/core/work_calendar|calendar-arithmetic-walkthrough|none|BILIBI_WORK_CALENDAR_DEMO=disposable|-'

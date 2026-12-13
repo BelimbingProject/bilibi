@@ -107,6 +107,17 @@ pub(crate) async fn check(
     }
     let suffix = if lock { " FOR UPDATE OF p" } else { "" };
     client.query_opt(&format!("SELECT p.id FROM persons p WHERE p.tenant_id=$1 AND p.id=$2 AND p.retired_at IS NULL AND EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=p.tenant_id AND u.person_id=p.id AND u.kind='staff' AND u.deleted_at IS NULL){suffix}"), &[&scope.tenant(), &person]).await?.ok_or(Error::NotFound)?;
+    if !assigned {
+        let last: bool = client.query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3) AND NOT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND d.person_id=$2 AND d.company_id<>$3 AND c.deleted_at IS NULL)",
+            &[&scope.tenant(), &person, &company],
+        ).await?.get(0);
+        if last {
+            return Err(Error::Refused(
+                "Assign another desk before removing this one.".into(),
+            ));
+        }
+    }
     Ok(())
 }
 pub(crate) async fn write_in(
@@ -213,6 +224,28 @@ async fn remove_desk_in(
 }
 
 impl crate::UserService {
+    /// Desk counts per tenant for the platform operator's tenant directory.
+    /// Counts only: no name or record leaves a tenant. Operator standing and
+    /// the tenant-list capability are proved here, so the cross-tenant read is
+    /// explicit.
+    pub async fn tenant_desk_counts(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        tenants: &[i64],
+    ) -> Result<std::collections::HashMap<i64, i64>> {
+        bilibi_authz::authorize_operator(client, scope, bilibi_tenancy::LIST).await?;
+        let rows = client
+            .query(
+                "SELECT tenant_id, count(*) FROM user_desks WHERE tenant_id = ANY($1) GROUP BY tenant_id",
+                &[&tenants],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect())
+    }
     /// Shared desk write used by the reviewed operation on its audited transaction.
     pub async fn set_desk_in(
         &self,

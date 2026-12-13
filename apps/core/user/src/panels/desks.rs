@@ -78,7 +78,7 @@ pub(crate) struct Desks {
     selected: Vec<PickedItem>,
 }
 
-pub(super) fn escape_like(text: &str) -> String {
+pub(crate) fn escape_like(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")

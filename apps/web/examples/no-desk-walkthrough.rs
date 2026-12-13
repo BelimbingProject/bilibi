@@ -1,4 +1,5 @@
-//! A grant-all account with no Person and no desk, as an invitation leaves it.
+//! A grant-all legacy account with no Person and no desk, as an account can
+//! still be in a multi-company tenant from before staff always got a desk.
 //!
 //! A missing desk does not stop a page, and the host draws no choose-a-desk
 //! page. The menu still lists company-scoped routes. A signed-in staff error,

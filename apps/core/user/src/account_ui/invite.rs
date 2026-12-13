@@ -236,6 +236,11 @@ impl Invite {
             .collect();
         let mut company = Combobox::new("invitation-company", "invitation[company]")
             .label(company_label)
+            .attrs(Attrs {
+                required: true,
+                disabled: !can_invite,
+                ..Attrs::default()
+            })
             .options(
                 companies
                     .iter()
@@ -247,12 +252,6 @@ impl Invite {
             .errors(company_errors);
         if let Some(id) = chosen {
             company = company.value(id.to_string());
-        }
-        if !can_invite {
-            company = company.attrs(Attrs {
-                disabled: true,
-                ..Attrs::default()
-            });
         }
         let company = render(&company)?;
         let mut roles_field = MultiSelect::in_form("invitation", "roles")
