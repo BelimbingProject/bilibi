@@ -27,6 +27,27 @@ pub(crate) async fn staff_identity(
         .map(|row| row.get(0)))
 }
 
+/// Whether `user` has a live membership in another tenant: the person works
+/// in more than one tenant. A caller that coordinates one person across
+/// tenants asks this before it applies its cross-tenant rules, so an account
+/// with a single membership is never limited by them.
+pub async fn works_elsewhere(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    user: i64,
+) -> Result<bool> {
+    let Some(identity) = staff_identity(sql, tenant, user).await? else {
+        return Ok(false);
+    };
+    Ok(sql
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM users u WHERE u.identity_id=$1 AND u.tenant_id<>$2 AND u.deleted_at IS NULL)",
+            &[&identity, &tenant],
+        )
+        .await?
+        .get(0))
+}
+
 /// The share the person's live memberships in other tenants hold.
 async fn held_elsewhere(
     sql: &(impl GenericClient + Sync),

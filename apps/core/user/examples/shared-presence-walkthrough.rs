@@ -54,6 +54,7 @@ async fn main() -> Result<()> {
 
     // The same sign-in works in tenant 2 as a second membership.
     let a: i64 = tenant_one.user();
+    assert!(!works_elsewhere(&**client, tenant_one.tenant(), a).await?);
     let b: i64 = client
         .query_one(
             "INSERT INTO users(tenant_id,name,identity_id) SELECT $1,'Shared agent',identity_id FROM users WHERE tenant_id=$2 AND id=$3 RETURNING id",
@@ -62,6 +63,8 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     let (ta, tb) = (tenant_one.tenant(), tenant_two.tenant());
+    assert!(works_elsewhere(&**client, ta, a).await?);
+    assert!(works_elsewhere(&**client, tb, b).await?);
     println!("one sign-in: tenant {ta} account {a}, tenant {tb} account {b}");
 
     let set = |scope: &bilibi_security::Scope, user: i64, occupied: bool| {
@@ -177,7 +180,8 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert!(!occupied_elsewhere(&**client, tb, b).await?);
-    println!("a removed membership counts nothing");
+    assert!(!works_elsewhere(&**client, tb, b).await?);
+    println!("a removed membership counts nothing, and leaves no other tenant");
     println!("shared-presence walkthrough passed");
     Ok(())
 }

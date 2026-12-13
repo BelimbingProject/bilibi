@@ -50,7 +50,7 @@ mod retention;
 mod scim;
 mod shared_load;
 pub use shared_load::{
-    claim_shared_load, has_shared_room, keep_shared_load, try_claim_shared_load,
+    claim_shared_load, has_shared_room, keep_shared_load, try_claim_shared_load, works_elsewhere,
 };
 mod shared_presence;
 pub use shared_presence::{occupied_among, occupied_elsewhere, set_shared_presence};
