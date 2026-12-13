@@ -450,9 +450,20 @@ async fn context<'a>(
         pin_icons,
         version: crate::application_version::application_version(
             instance.role,
-            composition.version,
+            &composition,
             &display,
         ),
+        role_badge: match instance.role {
+            bilibi_base::system::Role::Dev => Some(bilibi_ui::status_badge(
+                bilibi_ui::BadgeKind::Warning,
+                "Dev",
+            )),
+            bilibi_base::system::Role::Staging => Some(bilibi_ui::status_badge(
+                bilibi_ui::BadgeKind::Neutral,
+                "Staging",
+            )),
+            bilibi_base::system::Role::Production => None,
+        },
         can_view_software: platform_operator && capabilities.contains(bilibi_base::software::VIEW),
         topbar_actions,
         page_search: bilibi_ui::page_search(&pages, records).map_err(|_| Error::Internal)?,

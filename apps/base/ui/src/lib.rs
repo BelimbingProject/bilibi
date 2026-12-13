@@ -11,7 +11,7 @@ pub mod page;
 extern crate self as bilibi_ui;
 
 mod assets;
-pub use assets::{Assets, PublicAsset, StaticAsset, PUBLIC_ASSETS};
+pub use assets::{dev_asset, Assets, DevAsset, PublicAsset, StaticAsset, PUBLIC_ASSETS};
 
 mod auth;
 pub mod board;
@@ -101,7 +101,7 @@ pub use components::{
 };
 pub use components::{
     ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome, Cluster,
-    CopyTextButton, CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon,
+    CopyButton, CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon,
     IconButton, IconContext, IconKind, IdentityImage, IdentityImageKind, IdentityImageSize,
     LivePanelAnchor, LivePanelStack, Page, PageVariant, ProgressBar, RecordFacts, SectionHeading,
     StatItem, StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,

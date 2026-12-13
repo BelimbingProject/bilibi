@@ -141,7 +141,7 @@ pub(super) struct DetailState<'a> {
     pub facts: &'a [bilibi_ports::RecordFactValue],
     pub statuses: &'a CommitStates,
     pub pending: Option<&'a Pending>,
-    pub notice: &'a str,
+    pub notice: Option<&'a (StatusKind, String)>,
     pub pending_activity: Option<&'a (String, i64)>,
     pub departments_columns: &'a mut ListColumns,
     pub children_columns: &'a ListColumns,
@@ -271,12 +271,13 @@ pub(super) async fn detail(
     })?;
 
     let mut sections = Vec::new();
-    if !notice.is_empty() {
+    if let Some((kind, text)) = notice {
         let mut flash = NO_FLASH;
-        if notice == "Company status changed." {
-            flash.success = notice;
-        } else {
-            flash.error = notice;
+        match kind {
+            StatusKind::Success => flash.success = text,
+            StatusKind::Warning => flash.warning = text,
+            StatusKind::Info => flash.info = text,
+            StatusKind::Error => flash.error = text,
         }
         sections.push(render(&FlashGroup {
             id: "company-detail-flash",

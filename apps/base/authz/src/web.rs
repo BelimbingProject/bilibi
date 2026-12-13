@@ -343,6 +343,7 @@ fn render_page(
             ),
         ],
     ))?);
+    let counts = PageCounts::new(state.page, state.page_size, total);
     let mut table = FlexTable::new(
         "decision-logs",
         columns.flex_columns(),
@@ -351,7 +352,8 @@ fn render_page(
             .map(|log| row(display, log))
             .collect::<Result<Vec<_>>>()?,
     )
-    .sorted(state.sort_by.as_deref(), state.sort_dir);
+    .sorted(state.sort_by.as_deref(), state.sort_dir)
+    .counts(counts);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.add_query = &columns.add_query;
@@ -369,7 +371,7 @@ fn render_page(
     let mut card = render(table)?;
     card.push(&render(Pagination::new(
         "logs-pagination",
-        PageCounts::new(state.page, state.page_size, total),
+        counts,
         &PAGE_SIZES,
     ))?);
     html.push(&render(Card {

@@ -9,6 +9,10 @@ if [[ ${BILIBI_FRONT_DOOR:-} != 1 ]]; then
     exec "$root/bilibi" start
 fi
 cd "$root"
+# The development app serves the stylesheet and scripts from this directory,
+# kept current by scripts/dev-assets.sh, so a style edit needs no Rust rebuild.
+# Exported before the owner starts, since the owner starts the app.
+export BILIBI_DEV_ASSETS="$root/.local/dev/assets"
 # shellcheck source=scripts/lib/prerequisites.sh
 source "$root/scripts/lib/prerequisites.sh"
 clear_stale_jobserver
@@ -178,7 +182,8 @@ export BIND_ADDR="127.0.0.1:${instance[1]}"
 export BILIBI_DEV_PUBLIC_HOST="$public_host"
 export PUBLIC_BIND_ADDR="127.0.0.1:${public_instance[1]}"
 if [[ -n $(ss -H -ltn "sport = :${instance[1]}") || -n $(ss -H -ltn "sport = :${public_instance[1]}") ]]; then
-    echo "This checkout already has a listener at $APP_ORIGIN. Stop its dev command before starting another." >&2
+    echo "$APP_ORIGIN is already in use on this computer by another program." >&2
+    echo 'Stop that program, or set BILIBI_DEV_PORT to another port, then run ./bilibi start again.' >&2
     exit 1
 fi
 # exec below keeps this process ID, so the reservation lasts as long as the launcher.

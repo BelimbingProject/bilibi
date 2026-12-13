@@ -515,12 +515,17 @@ impl Flash {
 }
 
 /// The body a live update answers with.
-fn body(html: String, query: HashMap<String, String>, rows: usize, notice: &str) -> LiveBody {
+fn body(
+    html: String,
+    query: HashMap<String, String>,
+    rows: usize,
+    notice: Option<(bilibi_ui::StatusKind, String)>,
+) -> LiveBody {
     LiveBody {
         html,
         query,
         rows,
-        notice: notice.to_owned(),
+        notice,
         ..LiveBody::default()
     }
 }
@@ -532,7 +537,7 @@ fn commit_status(
     label: &str,
     submitted: &str,
     noun: &str,
-    notice: &mut String,
+    notice: &mut Option<(bilibi_ui::StatusKind, String)>,
     statuses: &mut bilibi_ui::CommitStates,
 ) -> bilibi_ui::CommitStatus {
     use bilibi_ui::CommitStatus;
@@ -543,7 +548,7 @@ fn commit_status(
             CommitStatus::refusal(label, submitted, &reasons)
         }
         Err(Refusal::Denied) => {
-            *notice = DENIED.into();
+            *notice = Some((bilibi_ui::StatusKind::Error, DENIED.into()));
             statuses.clear_saved();
             CommitStatus::Error(DENIED.into())
         }

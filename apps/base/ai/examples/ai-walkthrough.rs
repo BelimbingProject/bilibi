@@ -530,7 +530,10 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         "a forged reveal of the provider keys is refused, recorded and shows nothing",
         body.events.is_empty()
             && !body.html.contains(KEY)
-            && body.notice.contains("cannot be shown")
+            && matches!(
+                body.notice.as_ref(),
+                Some((bilibi_ui::StatusKind::Error, message)) if message.contains("cannot be shown")
+            )
             && refused_after == refused_before + 1,
         format!(
             "{} events, notice {:?}, {} refused reveal rows",

@@ -365,7 +365,9 @@ impl Calendars {
             row.dom_id = Some(format!("work-calendars-row-{}", calendar.code));
             rows.push(row);
         }
-        let mut table = FlexTable::new("work-calendars", self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
+        let mut table =
+            FlexTable::new("work-calendars", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -385,7 +387,7 @@ impl Calendars {
         let mut list = render(table)?;
         list.push(&render(Pagination::new(
             "work-calendar-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, self.total),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {
@@ -437,7 +439,7 @@ impl LiveState<Scope, Error> for Calendars {
             }
             self.load(request.db, request.scope).await?;
             let html = self.view(request.db, request.scope).await?;
-            Ok(body(html, self.list.to_params(), self.entries.len(), ""))
+            Ok(body(html, self.list.to_params(), self.entries.len(), None))
         })
     }
 }

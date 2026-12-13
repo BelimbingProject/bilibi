@@ -1,6 +1,6 @@
 {%- import "components.html" as ui -%}
 <div id="specimen-buttons" class="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface p-4 shadow-xs">
-{% call ui::copy_text_button(id="specimen-copy-text", text="Example text", label="Copy text") %}{% endcall %}
+<span data-hook="ClipboardCopy" class="inline-flex">{% call ui::copy_button(id="specimen-copy-text", text="Example text", label="Copy text") %}{% endcall %}</span>
 {% call ui::button() %}Secondary{% endcall %}{% call ui::button(variant=ButtonVariant::Primary) %}Primary{% endcall %}{% call ui::button(variant=ButtonVariant::Danger) %}Danger{% endcall %}{% call ui::button(disabled=true) %}Disabled{% endcall %}{% call ui::button(href="/system/design-library") %}Navigation{% endcall %}{% call ui::button(href="data:text/plain;charset=utf-8,Specimen%0A", download="specimen.txt") %}Download{% endcall %}{% call ui::button(variant=ButtonVariant::Primary, busy=true) %}Saving…{% endcall %}
 </div>
 <div id="specimen-button-icons" class="flex flex-wrap gap-2 rounded-xl border border-line bg-surface p-4 shadow-xs">
@@ -11,7 +11,7 @@
 {% call ui::card(id="specimen-icon-button", title="Compact icon actions", inner_class="p-4") %}
 <div class="flex flex-wrap items-center gap-4">
 <div class="flex items-center gap-2 text-sm text-ink-muted">Inline {% call ui::icon_button(icon="pin", label="Pin Design Library", context=IconContext::Inline) %}{% endcall %}</div>
-<div class="flex items-center gap-2 text-sm text-ink-muted">Table {% call ui::icon_button(icon="edit", label="Edit company") %}{% endcall %} {% call ui::icon_button(icon="delete", label="Delete company", kind=IconKind::Danger) %}{% endcall %}</div>
+<div class="flex items-center gap-2 text-sm text-ink-muted">Table {% call ui::icon_button(icon="edit", label="Edit company") %}{% endcall %} {% call ui::icon_button(icon="duplicate", label="Copy company") %}{% endcall %} {% call ui::icon_button(icon="delete", label="Delete company", kind=IconKind::Danger) %}{% endcall %}</div>
 <div class="flex items-center gap-2 text-sm text-ink-muted">Disabled {% call ui::icon_button(id="specimen-icon-button-disabled", icon="impersonate", label="Impersonate user", disabled=true) %}{% endcall %}</div>
 <div class="flex items-center gap-2 text-sm text-ink-muted">Busy {% call ui::icon_button(id="specimen-icon-button-busy", icon="export", label="Export companies", busy=true) %}{% endcall %}</div>
 <div class="flex items-center gap-2 text-sm text-ink-muted">Nav chrome {% call ui::icon_button(icon="pin", label="Pin a page", chrome=Chrome::Nav) %}{% endcall %}</div>

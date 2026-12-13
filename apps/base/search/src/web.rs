@@ -547,7 +547,8 @@ impl Results {
         if let Some(updated) = views.iter_mut().find(|column| column.id == "updated") {
             updated.kind = ColumnKind::Field;
         }
-        let mut table = FlexTable::new("search-results", views, rows);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let mut table = FlexTable::new("search-results", views, rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -559,7 +560,7 @@ impl Results {
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
             "search-results-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
+            counts,
             &SIZES,
         ))?);
         body.push(&render(Card {
@@ -706,7 +707,7 @@ struct Preferences {
 impl LiveState<Scope, Error> for Preferences {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let mut notice = String::new();
+            let mut notice = None;
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => {}
                 LiveInput::Event(value) => match value.get("type").and_then(Value::as_str) {
@@ -726,7 +727,7 @@ impl LiveState<Scope, Error> for Preferences {
                         {
                             Ok(()) => {
                                 self.saved = true;
-                                notice = SAVED.into();
+                                notice = Some((bilibi_ui::StatusKind::Success, SAVED.into()));
                             }
                             // Revoked meanwhile: the page says so below.
                             Err(Error::Forbidden) => self.saved = false,

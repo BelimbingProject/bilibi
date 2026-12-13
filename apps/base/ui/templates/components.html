@@ -142,11 +142,6 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 <span data-copy-text="{{ text }}" class="group inline-flex"><button type="button" id="{{ id }}" data-copy-button data-copy-label="{{ label }}" aria-label="{{ label }}" title="{{ label }}" class="{% call icon_button_class(context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Neutral, chrome=bilibi_ui::Chrome::Utilities, busy=false, class="") %}{% endcall %}"><span class="group-data-[copied]:hidden">{% call icon(name="document-duplicate", class="size-3.5") %}{% endcall %}</span><span class="hidden text-success group-data-[copied]:inline">{% call icon(name="check", class="size-3.5") %}{% endcall %}</span></button></span>
 {% endmacro %}
 
-{#- Labelled clipboard action, using the same hook and feedback as copy_button. -#}
-{% macro copy_text_button(id, text, label="Copy") %}
-<span data-hook="ClipboardCopy" data-copy-text="{{ text }}" class="group inline-flex shrink-0"><button type="button" id="{{ id }}" data-copy-button data-copy-label="{{ label }}" aria-label="{{ label }}" title="{{ label }}" class="ui-button inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-50 {{ bilibi_ui::ButtonVariant::Secondary.class() }}"><span class="group-data-[copied]:hidden">{{ label }}</span><span class="hidden group-data-[copied]:inline">Copied</span></button></span>
-{% endmacro %}
-
 {#- A read-only text the person copies whole, in the field look at body size
     (the floating-field label is 11 px, the text 12 px), with the copy icon
     after the label. Same contract as copy_button. -#}
@@ -254,7 +249,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     and the Fold hook opens the details when it appears; the patcher never
     rewrites a details' own open. -#}
 {% macro fold(id, title, summary="", open=false) %}
-<details id="{{ id }}" data-hook="Fold"{% if open %} open data-open{% endif %} class="group"><summary class="flex cursor-pointer list-none flex-wrap items-baseline gap-x-2.5 gap-y-0.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/30 [&::-webkit-details-marker]:hidden"><span id="{{ id }}-title" class="inline-flex items-center gap-1 text-sm font-semibold text-ink">{% call icon(name="expand", class="size-3.5 text-ink-subtle transition-transform group-open:rotate-90 motion-reduce:transition-none") %}{% endcall %}{{ title }}</span>{% if !summary.is_empty() %}<span id="{{ id }}-summary" class="text-xs text-ink-subtle">{{ summary }}</span>{% endif %}</summary><div class="pt-3">{{ caller() }}</div></details>
+<details id="{{ id }}" data-hook="Fold"{% if open %} open data-open{% endif %} class="group"><summary class="flex cursor-pointer list-none flex-wrap items-baseline gap-x-2.5 gap-y-0.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/30 [&::-webkit-details-marker]:hidden"><span id="{{ id }}-title" class="inline-flex items-center gap-1 text-sm font-semibold text-ink">{% call icon(name="expand", class="size-3.5 text-ink-subtle transition-transform group-open:rotate-90 motion-reduce:transition-none") %}{% endcall %}{{ title }}</span>{% if !summary.is_empty() %}<span id="{{ id }}-summary" class="text-xs text-ink-subtle">{{ summary }}</span>{% endif %}</summary><div class="ui-stack pt-3">{{ caller() }}</div></details>
 {% endmacro %}
 
 {#- The facts of one record, read like the filled-in form

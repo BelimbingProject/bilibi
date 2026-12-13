@@ -137,7 +137,7 @@ fn commit_status(
     label: &str,
     submitted: &str,
     denied: &str,
-    notice: &mut String,
+    notice: &mut Option<(StatusKind, String)>,
     statuses: &mut CommitStates,
 ) -> Result<CommitStatus> {
     Ok(match result {
@@ -149,7 +149,7 @@ fn commit_status(
         other => match outcome(other, denied)? {
             Ok(()) => CommitStatus::Saved,
             Err(message) if message == denied => {
-                *notice = denied.into();
+                *notice = Some((StatusKind::Error, denied.into()));
                 statuses.clear_saved();
                 CommitStatus::Error(denied.into())
             }
@@ -209,7 +209,7 @@ impl Pages {
 struct BaseTab {
     pages: Pages,
     statuses: CommitStates,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
     flash: Option<(StatusKind, String)>,
 }
 impl BaseTab {
@@ -217,7 +217,7 @@ impl BaseTab {
         Self {
             pages,
             statuses: CommitStates::default(),
-            notice: String::new(),
+            notice: None,
             flash: None,
         }
     }
@@ -230,7 +230,7 @@ impl BaseTab {
         value: &Value,
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
-        self.notice.clear();
+        self.notice = None;
         match get("type").ok_or(Error::Invalid)? {
             "clear-flash" => clear_flash(&mut self.flash, get("key")),
             "save_base" => {
@@ -671,8 +671,8 @@ impl LiveState<Scope, Error> for CurrencyPage {
             }
             let html = self.render(request.db, request.scope).await?;
             let (rows, notice) = match self.showing {
-                Showing::Base => (0, self.base.notice.clone()),
-                Showing::Rates => (self.rates.shown(), self.rates.notice()),
+                Showing::Base => (0, self.base.notice.take()),
+                Showing::Rates => (self.rates.shown(), self.rates.take_notice()),
             };
             Ok(LiveBody {
                 html,

@@ -76,7 +76,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 fn columns() -> Result<ListColumns> {
-    ListColumns::mount(
+    Ok(ListColumns::mount(
         "activities",
         vec![
             BuiltinColumn::new("title", "Subject")
@@ -91,7 +91,11 @@ fn columns() -> Result<ListColumns> {
             BuiltinColumn::new("assignee", "Assigned to").grid_field("activities.assignee_user_id"),
         ],
     )
-    .map_err(|_| Error::Internal)
+    .map_err(|_| Error::Internal)?
+    .with_record_fields([bilibi_ui::RecordField {
+        vocabulary: "activities.tags",
+        ..bilibi_ui::RecordField::new("tags", "Tags", bilibi_ui::RecordFieldType::String)
+    }]))
 }
 
 /// `series=<id>` narrows the list to one repeating series.
@@ -165,6 +169,7 @@ pub(crate) struct Index {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
+    row_keys: Vec<i64>,
     related: Option<Reference>,
     series: Option<i64>,
     display: Display,
@@ -200,6 +205,7 @@ impl Index {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: columns()?,
+            row_keys: Vec::new(),
             related: related(query),
             series: series(query),
             display: Display::parse(query),
@@ -1078,7 +1084,12 @@ impl Index {
                 count
             }
             Display::Table => {
-                let (card, count) = self.table_view(db, scope, &clock).await?;
+                let mut tag_labels: HashMap<String, String> = tag_options
+                    .iter()
+                    .filter(|(_, code)| !code.is_empty())
+                    .map(|(label, code)| (code.clone(), label.clone()))
+                    .collect();
+                let (card, count) = self.table_view(db, scope, &clock, &mut tag_labels).await?;
                 body.push(&card);
                 count
             }
@@ -1153,6 +1164,7 @@ impl Index {
         db: &mut Db,
         scope: &Scope,
         clock: &Clock,
+        tag_labels: &mut HashMap<String, String>,
     ) -> Result<(Html, usize)> {
         let mut page = self
             .pages
@@ -1176,19 +1188,72 @@ impl Index {
         let mut named = named.iter();
         let users: Vec<i64> = page.entries.iter().map(|a| a.assignee_user_id).collect();
         let names = self.pages.names(db, scope, &users).await?;
-        let _ = self.columns.load(&page.entries, |a| a.id.to_string());
+        let keys: Vec<i64> = page.entries.iter().map(|a| a.id).collect();
+        if keys != self.row_keys {
+            // The rows changed: ListColumns forgets an unfinished add box.
+            let _ = self.columns.load(&page.entries, |a| a.id.to_string());
+            self.row_keys = keys;
+        }
+        if self.columns.visible_ids().contains(&"tags") {
+            let missing: Vec<String> = page
+                .entries
+                .iter()
+                .flat_map(|a| &a.tags)
+                .filter(|code| !tag_labels.contains_key(code.as_str()))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                let client = db.get().await?;
+                for code in missing {
+                    if tag_labels.contains_key(&code) {
+                        continue;
+                    }
+                    let text = self
+                        .pages
+                        .picklists
+                        .label(&**client, scope, crate::TAGS, &code)
+                        .await?
+                        .map_or_else(
+                            || code.clone(),
+                            |label| {
+                                if label.retired {
+                                    format!("{} (retired)", label.text)
+                                } else {
+                                    label.text
+                                }
+                            },
+                        );
+                    tag_labels.insert(code, text);
+                }
+                db.release();
+            }
+        }
         let soon = self.pages.activities.imminent_window(db, scope).await?;
         let mut rows = Vec::with_capacity(page.entries.len());
         for activity in &page.entries {
             let related = activity.related.as_ref().and_then(|_| named.next());
-            rows.push(
-                self.row(db, scope, clock, activity, related, &names, soon)
-                    .await?,
-            );
+            let mut row = self
+                .row(db, scope, clock, activity, related, &names, soon)
+                .await?;
+            let tags: String = activity
+                .tags
+                .iter()
+                .map(|code| tag_labels.get(code).map_or(code.as_str(), String::as_str))
+                .collect::<Vec<_>>()
+                .join(", ");
+            row.cells
+                .insert("tags".into(), bilibi_ui::flex_table::Cell::text(tags));
+            rows.push(row);
         }
 
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            page.total.max(0) as u64,
+        );
         let mut table = FlexTable::new("activities", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.event = "grid";
         table.sort_event = "sort";
         table.zoom = self.columns.zoom;
@@ -1216,11 +1281,7 @@ impl Index {
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
             "activities-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                page.total.max(0) as u64,
-            ),
+            counts,
             &SIZES,
         ))?);
         let card = render(Card {

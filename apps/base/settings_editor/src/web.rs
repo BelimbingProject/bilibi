@@ -1358,7 +1358,8 @@ impl Editor {
             );
         }
         let mut table = FlexTable::new("settings-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -1525,10 +1526,7 @@ impl LiveState<Scope, Error> for Editor {
                 }
             }
             let html = self.render(request.db, request.scope).await?;
-            let notice = match &self.flash {
-                Some((_, message)) if self.flash != before => message.clone(),
-                _ => String::new(),
-            };
+            let notice = self.flash.clone().filter(|_| self.flash != before);
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),

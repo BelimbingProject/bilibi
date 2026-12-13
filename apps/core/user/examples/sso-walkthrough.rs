@@ -506,9 +506,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await?;
             users.link_person(db, &other, 5, person.id).await?;
-            users
-                .set_desk(db, &other, 100, person.id.get(), true)
-                .await?;
             let other_login = users
                 .login(
                     db,

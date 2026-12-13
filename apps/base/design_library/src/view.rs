@@ -396,6 +396,7 @@ impl View<'_> {
         }
         let rows = state::companies(list);
         let counts = PageCounts::new(list.page, list.page_size, rows.len() as u64);
+        table = table.counts(counts);
         table.rows = rows
             .into_iter()
             .skip(((counts.page - 1) * counts.page_size) as usize)

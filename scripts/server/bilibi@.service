@@ -14,7 +14,8 @@ EnvironmentFile=/opt/bilibi/%i/env
 WorkingDirectory=/opt/bilibi/%i/data
 # "current" points at the release in service; a switch re-points it and restarts.
 ExecStart=/opt/bilibi/%i/current/bilibi-web run
-# bilibi-web shuts down cleanly on Ctrl-C (SIGINT); SIGTERM would cut jobs short.
+# SIGINT keeps Ctrl-C's behavior as the stop signal; the program also shuts
+# down cleanly on SIGTERM (the local launcher's stop and rebuild).
 KillSignal=SIGINT
 TimeoutStopSec=30
 Restart=on-failure

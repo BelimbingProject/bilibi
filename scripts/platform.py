@@ -43,8 +43,8 @@ def status():
         print(f'  {branch} at {git(folder, "rev-parse", "--short=12", "HEAD")}', flush=True)
         changes = git(folder, 'status', '--short')
         print(changes or '  No local changes.', flush=True)
-    print('\nNo saved application recipe exists in this Platform clone.\n'
-          'Next: ./bilibi new <name> keeps your source composition in its own application repository.', flush=True)
+    print('\nNo application recipe is saved in this Platform clone. Nothing is missing: this is Bilibi\'s own source.', flush=True)
+    print('To make an application of your own later: ./bilibi new <name>.', flush=True)
 
 
 OFFICIAL = re.compile(r'https://github\.com/BelimbingProject/[A-Za-z0-9][A-Za-z0-9_.-]*(?:\.git)?')

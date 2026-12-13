@@ -64,7 +64,7 @@ pub(crate) struct Invite {
     pages: Pages,
     input: InvitationInput,
     errors: Vec<FieldError>,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
     /// The line under the 2FA boxes after a refused send. Empty when there is none.
     step_up_error: String,
     invited: bool,
@@ -91,7 +91,7 @@ impl Invite {
             pages,
             input: InvitationInput::default(),
             errors: Vec::new(),
-            notice: String::new(),
+            notice: None,
             step_up_error: String::new(),
             invited: false,
             untouched: true,
@@ -127,10 +127,15 @@ impl Invite {
                 self.replacing = Some((user, input.name.clone(), input.email.clone()));
                 self.input = input;
                 self.untouched = false;
+                if !self.withheld.is_empty() {
+                    self.notice = Some((StatusKind::Error, self.withheld_notice()));
+                }
             }
             Ok(None) => {
-                self.notice =
-                    "That invitation is no longer open: it was accepted or revoked.".into()
+                self.notice = Some((
+                    StatusKind::Error,
+                    "That invitation is no longer open: it was accepted or revoked.".into(),
+                ));
             }
             Err(Error::Forbidden) => {}
             Err(error) => return Err(error),
@@ -236,6 +241,11 @@ impl Invite {
             .collect();
         let mut company = Combobox::new("invitation-company", "invitation[company]")
             .label(company_label)
+            .attrs(Attrs {
+                required: true,
+                disabled: !can_invite,
+                ..Attrs::default()
+            })
             .options(
                 companies
                     .iter()
@@ -247,12 +257,6 @@ impl Invite {
             .errors(company_errors);
         if let Some(id) = chosen {
             company = company.value(id.to_string());
-        }
-        if !can_invite {
-            company = company.attrs(Attrs {
-                disabled: true,
-                ..Attrs::default()
-            });
         }
         let company = render(&company)?;
         let mut roles_field = MultiSelect::in_form("invitation", "roles")
@@ -334,11 +338,7 @@ impl Invite {
                 ..bilibi_ui::Page::default()
             })?
             .to_string(),
-            notice: if self.notice.is_empty() && !self.withheld.is_empty() {
-                self.withheld_notice()
-            } else {
-                self.notice.clone()
-            },
+            notice: self.notice.take(),
             // The address keeps `?user=` while the form sends that invitation again.
             query: self
                 .replacing
@@ -407,9 +407,10 @@ impl LiveState<Scope, Error> for Invite {
                         }
                     }),
                 };
-                self.notice.clear();
+                self.notice = None;
                 if action == "invite" {
                     if !self.withheld.is_empty() {
+                        self.notice = Some((StatusKind::Error, self.withheld_notice()));
                         return self.view(request.db, request.scope).await;
                     }
                     let offered = self
@@ -419,7 +420,10 @@ impl LiveState<Scope, Error> for Invite {
                         .map(|role| role.id)
                         .collect::<Vec<_>>();
                     if self.input.roles.iter().any(|role| !offered.contains(role)) {
-                        self.notice = "One of those roles can no longer be assigned.".into();
+                        self.notice = Some((
+                            StatusKind::Error,
+                            "One of those roles can no longer be assigned.".into(),
+                        ));
                         return self.view(request.db, request.scope).await;
                     }
                     self.errors = crate::memberships::validate_invitation_input(&self.input);
@@ -471,11 +475,20 @@ impl LiveState<Scope, Error> for Invite {
                         Err(
                             ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
                         ) => {
-                            self.notice =
-                                "You do not have permission to send this invitation.".into()
+                            self.notice = Some((
+                                StatusKind::Error,
+                                "You do not have permission to send this invitation.".into(),
+                            ));
                         }
-                        Err(ContractError::Backend(Error::Refused(reason))) => self.notice = reason,
-                        Err(_) => self.notice = "The invitation was not sent. Try again.".into(),
+                        Err(ContractError::Backend(Error::Refused(reason))) => {
+                            self.notice = Some((StatusKind::Error, reason));
+                        }
+                        Err(_) => {
+                            self.notice = Some((
+                                StatusKind::Error,
+                                "The invitation was not sent. Try again.".into(),
+                            ));
+                        }
                     }
                 } else {
                     // A company change posts the whole form. Do not mark an

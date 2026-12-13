@@ -397,8 +397,10 @@ impl Index {
             }
             rows.push(row);
         }
+        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
         let mut table = FlexTable::new("addresses-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -438,7 +440,7 @@ impl Index {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "addresses-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, self.total),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {

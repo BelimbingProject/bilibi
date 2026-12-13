@@ -5,7 +5,7 @@
 //! and a tenant's customer portal on `/portal/live`; a [`Side`] supplies what
 //! differs (the session, routes, access and chrome).
 use crate::{routes, App};
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
 use bilibi_base::agent_api::page::PageContracts;
 use bilibi_base::media::{Media, StagedUpload, Staging, StagingRequest};
 use bilibi_base::perf::{Finish, Kind, Outcome};
@@ -58,6 +58,11 @@ pub struct Limits {
     uploads: bilibi_ui::UploadBudget,
     /// The page state a dropped socket left for a reconnect to pick up.
     resumes: Resumes,
+    /// Set when this server stops on purpose (Ctrl-C, a systemd stop, an
+    /// update): every open socket says so and closes with a restart code, so
+    /// the page shows "Bilibi is updating" instead of a fault. Made on first
+    /// use so all sockets of this server share one sender.
+    stopping: std::sync::OnceLock<tokio::sync::watch::Sender<bool>>,
 }
 
 /// State a dropped socket leaves behind for its page to pick up again.
@@ -339,6 +344,20 @@ const SILENCE: Duration = Duration::from_secs(75);
 /// The longest one ping may wait to be written to a peer that stopped reading.
 const PING_WAIT: Duration = Duration::from_secs(10);
 impl Limits {
+    /// The planned-stop sender, made once per server.
+    fn stop_sender(&self) -> &tokio::sync::watch::Sender<bool> {
+        self.stopping
+            .get_or_init(|| tokio::sync::watch::channel(false).0)
+    }
+    /// One socket's view of the planned stop: it resolves once the server
+    /// stops on purpose, and never on an ordinary dropped connection.
+    pub fn stopping(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.stop_sender().subscribe()
+    }
+    /// Tells every open socket this server is stopping on purpose.
+    pub fn announce_stop(&self) {
+        let _ = self.stop_sender().send(true);
+    }
     /// A place for one more socket of the session `token`, or `None` when the
     /// session, customer account or side already holds its limit. Portal
     /// customers never consume the staff side's reserved capacity.
@@ -1197,7 +1216,7 @@ impl<S: Side> Session<S> {
                 let quiet = self.background
                     && message["redirect"].is_null()
                     && message.get("url").is_none_or(Value::is_null)
-                    && message["notice"].as_str().is_none_or(str::is_empty)
+                    && message["notice"].is_null()
                     && message["events"].as_array().is_none_or(Vec::is_empty);
                 if quiet && self.sent.get(target) == Some(&digest) {
                     return false;
@@ -1634,7 +1653,7 @@ impl<S: Side> Session<S> {
             let unchanged = self.background
                 && !moved
                 && body.redirect.is_none()
-                && body.notice.is_empty()
+                && !has_notice(&body.notice)
                 && body.events.is_empty()
                 && self.sent.get("page") == Some(&digest);
             let mut messages = Vec::new();
@@ -1643,7 +1662,7 @@ impl<S: Side> Session<S> {
                 match reply {
                     PageReply::InitialMount(Some(ref client_digest))
                         if can_skip_chrome
-                            && body.notice.is_empty()
+                            && !has_notice(&body.notice)
                             && body.events.is_empty()
                             && client_digest == &bilibi_ui::body_digest(&body.html) =>
                     {
@@ -1654,7 +1673,7 @@ impl<S: Side> Session<S> {
                             "unchanged": true,
                             "url": url,
                             "panel_params": panel_params,
-                            "notice": "",
+                            "notice": Value::Null,
                             "rows": body.rows,
                             "redirect": Value::Null,
                             "events": []
@@ -1673,7 +1692,7 @@ impl<S: Side> Session<S> {
                             "html": body.html,
                             "url": url,
                             "panel_params": panel_params,
-                            "notice": body.notice,
+                            "notice": notice_value(&body.notice),
                             "rows": body.rows,
                             "redirect": Value::Null,
                             "events": events(&body.events)
@@ -1833,12 +1852,12 @@ impl<S: Side> Session<S> {
         let html = S::chrome(db, app, scope, path, self.framed, &page_html).await?;
         if self.step_up.is_some() {
             return Ok(
-                json!({"type":"page", "target":"app", "html":html, "url":Value::Null, "panel_params":false, "notice":body.notice, "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
+                json!({"type":"page", "target":"app", "html":html, "url":Value::Null, "panel_params":false, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
             );
         }
         let (url, panel_params) = self.finalize_page_url(&mut body)?;
         Ok(
-            json!({"type":"page", "target":"app", "html":html, "url":url, "panel_params":panel_params, "notice":body.notice, "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
+            json!({"type":"page", "target":"app", "html":html, "url":url, "panel_params":panel_params, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
         )
     }
     /// Replace exactly one panel's namespace; never let a child overwrite its
@@ -2601,8 +2620,19 @@ fn hold_flash(app: &App, token: &str, body: &mut LiveBody) {
         app.landing.hold(token, to, kind, message);
     }
 }
+fn has_notice(notice: &Option<(bilibi_ui::StatusKind, String)>) -> bool {
+    matches!(notice, Some((_, message)) if !message.is_empty())
+}
+fn notice_value(notice: &Option<(bilibi_ui::StatusKind, String)>) -> Value {
+    match notice {
+        Some((kind, message)) if !message.is_empty() => {
+            json!({"kind": kind.name(), "message": message})
+        }
+        _ => Value::Null,
+    }
+}
 fn fragment(id: &str, body: LiveBody) -> Value {
-    json!({"type":"fragment", "target":id, "html":body.html, "notice":body.notice, "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)})
+    json!({"type":"fragment", "target":id, "html":body.html, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)})
 }
 /// Owner pushes for browser hooks, dispatched by live.js after the patch.
 fn events(pushes: &[(&'static str, Value)]) -> Value {
@@ -2627,7 +2657,7 @@ fn fatal(error: &Error) -> bool {
 /// then decides, under the session's current identity (or none).
 async fn reload(socket: &mut WebSocket, path: &str) {
     let path = if path.is_empty() { "/" } else { path };
-    let message = json!({"type":"page", "target":"app", "html":"", "url":Value::Null, "notice":"", "rows":0, "redirect":path, "request_id":Value::Null, "history":"replace"});
+    let message = json!({"type":"page", "target":"app", "html":"", "url":Value::Null, "notice":Value::Null, "rows":0, "redirect":path, "request_id":Value::Null, "history":"replace"});
     let _ = socket.send(Message::Text(message.to_string().into())).await;
 }
 
@@ -2705,6 +2735,8 @@ pub async fn run<S: Side>(
     // next. A lagged receiver is covered by the next guarded action or
     // refresh, which refuses an ended session anyway.
     let mut terminations = app.security.sessions.subscribe_terminations();
+    // A planned stop of this server: the page is told before its socket goes.
+    let mut stopping = app.live.stopping();
     let mut refresh = tokio::time::interval(Duration::from_secs(15));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
@@ -2858,6 +2890,14 @@ pub async fn run<S: Side>(
                 if session.page.is_none() || hidden {continue;}
                 session.background = true;
                 session.refresh(db, &app, &token).await
+            },
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => {
+                // The server is stopping on purpose (an update, a release
+                // switch, Ctrl-C): close with the restart code, which the page
+                // reads as "Bilibi is updating", not as a lost connection.
+                let close = CloseFrame { code: close_code::RESTART, reason: "Bilibi is updating".into() };
+                let _ = socket.send(Message::Close(Some(close))).await;
+                break;
             },
             terminated = terminations.recv() => {
                 match terminated {

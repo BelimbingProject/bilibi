@@ -1,7 +1,7 @@
 use std::{
     path::Path,
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -9,25 +9,16 @@ use bilibi_base::{
     datetime::{DisplayContext, Format, Precision},
     system::Role,
 };
+use bilibi_module_registry::Composition;
 use bilibi_ui::{BuildTime, VersionBadge};
 
 pub(super) fn application_version(
     role: Role,
-    platform_version: &str,
+    composition: &Composition,
     display: &DisplayContext,
 ) -> Option<VersionBadge> {
     if role == Role::Dev {
-        let mut text = format!("v{platform_version}");
-        let mut title = "Development build".to_owned();
-        if working_tree_dirty() {
-            text.push_str(" *");
-            title.push_str(" · uncommitted changes");
-        }
-        return Some(VersionBadge {
-            text,
-            title,
-            built: None,
-        });
+        return Some(development_badge(composition, display));
     }
 
     let exe = std::env::current_exe().ok()?;
@@ -54,6 +45,102 @@ pub(super) fn application_version(
         title: format!("Application release {tag} · {}", display.render_date(date)),
         built: None,
     })
+}
+
+/// A development build says which commit and when the running program was
+/// built, so `./bilibi update` is visible: `v0.2.1 · abc1234 · built 14:07`,
+/// with the commit and build time in the tooltip. The commit is the one
+/// `build.rs` recorded for this binary, never the checkout's current HEAD.
+fn development_badge(composition: &Composition, display: &DisplayContext) -> VersionBadge {
+    let mut text = format!("v{}", composition.version);
+    let mut title = "Development build".to_owned();
+    if working_tree_dirty() {
+        text.push_str(" *");
+        title.push_str(" · uncommitted changes");
+    }
+    if let Some(commit) = composition.commit {
+        text.push_str(" · ");
+        text.push_str(short(commit));
+        title.push_str(" · ");
+        title.push_str(commit);
+        if let Some(subject) = commit_subject(commit) {
+            title.push(' ');
+            title.push_str(&subject);
+        }
+    }
+    for container in &composition.containers {
+        let Some(commit) = container.commit else {
+            continue;
+        };
+        title.push_str(" · ");
+        title.push_str(&container.display_name());
+        title.push(' ');
+        title.push_str(short(commit));
+        if let Some(version) = container.version {
+            title.push_str(" v");
+            title.push_str(version);
+        }
+    }
+
+    let built = build_time().map(|at| {
+        let rendered = display.render(at, Format::DateTime, Precision::Minute);
+        let zone = jiff::tz::TimeZone::get(&display.timezone).unwrap_or(jiff::tz::TimeZone::UTC);
+        text.push_str(" · built ");
+        BuildTime {
+            format: "time",
+            short_company: at.to_zoned(zone).strftime("%H:%M").to_string(),
+            short_utc: at
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .strftime("%H:%M")
+                .to_string(),
+            instant: bilibi_ui::Instant::new(
+                &rendered.iso,
+                &rendered.text,
+                &rendered.company,
+                &rendered.utc,
+                rendered.mode.as_str(),
+            ),
+        }
+    });
+    if built.is_some() {
+        title.push_str(" · ");
+    }
+    VersionBadge { text, title, built }
+}
+
+/// The running executable's modification time, which is when the build linked
+/// it. A build script timestamp would go stale on an incremental rebuild.
+fn build_time() -> Option<jiff::Timestamp> {
+    let exe = std::env::current_exe().ok()?;
+    jiff::Timestamp::try_from(exe.metadata().ok()?.modified().ok()?).ok()
+}
+
+/// The subject of the commit the binary was built from, read from the
+/// checkout's Git history and cached for the process. A commit that is no
+/// longer in the checkout contributes nothing.
+fn commit_subject(commit: &str) -> Option<String> {
+    static SUBJECT: OnceLock<Option<String>> = OnceLock::new();
+    SUBJECT
+        .get_or_init(|| {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let output = Command::new("git")
+                .arg("--no-optional-locks")
+                .arg("-C")
+                .arg(root)
+                .args(["show", "-s", "--format=%s", commit])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let subject = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            (!subject.is_empty()).then_some(subject)
+        })
+        .clone()
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
 }
 
 /// A nightly (`nightly-YYYY-MM-DD`, or `nightly-YYYY-MM-DD-HHMM` when one day
@@ -94,6 +181,7 @@ fn nightly_badge(
         text: "build ".to_owned(),
         title: "Nightly build, ".to_owned(),
         built: Some(BuildTime {
+            format: "build",
             short_company,
             short_utc,
             instant: bilibi_ui::Instant::new(

@@ -125,7 +125,8 @@ pub(crate) fn view(state: &mut ListState, columns: &ListColumns) -> Result<Strin
         columns.flex_columns(),
         page.entries.iter().map(row).collect::<Result<Vec<_>>>()?,
     )
-    .sorted(state.sort_by.as_deref(), state.sort_dir);
+    .sorted(state.sort_by.as_deref(), state.sort_dir)
+    .counts(page.counts);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.add_query = &columns.add_query;

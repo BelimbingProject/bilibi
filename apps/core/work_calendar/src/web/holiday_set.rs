@@ -57,7 +57,7 @@ pub(super) struct Record {
     year: Option<i16>,
     set: Option<HolidaySet>,
     statuses: CommitStates,
-    notice: String,
+    notice: Option<(bilibi_ui::StatusKind, String)>,
     flash: Flash,
     /// The add form's values and refusals, kept after a refused add.
     draft: HashMap<String, String>,
@@ -81,7 +81,7 @@ impl Record {
             year: year(request.query),
             set: None,
             statuses: CommitStates::default(),
-            notice: String::new(),
+            notice: None,
             flash: Flash::default(),
             draft: HashMap::new(),
             errors: BTreeMap::new(),
@@ -155,7 +155,7 @@ impl Record {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        self.notice.clear();
+        self.notice = None;
         let name = event(value)?;
         match name {
             "holidays_grid" => {
@@ -185,7 +185,7 @@ impl Record {
         if !self.pages.allowed(db, scope, MANAGE).await? {
             self.confirm = None;
             self.statuses.clear_saved();
-            self.notice = DENIED.into();
+            self.notice = Some((bilibi_ui::StatusKind::Error, DENIED.into()));
             self.flash.put(StatusKind::Error, DENIED);
             return Ok(());
         }
@@ -234,7 +234,7 @@ impl Record {
         }
         if !self.writable(db, scope).await? {
             self.confirm = None;
-            self.notice = SHARED_READONLY.into();
+            self.notice = Some((bilibi_ui::StatusKind::Error, SHARED_READONLY.into()));
             self.flash.put(StatusKind::Error, SHARED_READONLY);
             return Ok(());
         }
@@ -694,11 +694,10 @@ impl Record {
             ..BackLink::default()
         })?;
         if self.pages.allowed(db, scope, MANAGE).await? {
-            actions.push(&render(Button {
+            actions.push(&render(IconButton {
                 id: "holiday-set-copy",
                 event: "open_copy",
-                body: Html::text("Copy"),
-                ..Button::default()
+                ..IconButton::new("duplicate", "Copy holiday set")
             })?);
         }
         let header = render(Header {
@@ -805,7 +804,7 @@ impl LiveState<Scope, Error> for Record {
                 .map(|year| HashMap::from([("year".to_owned(), year.to_string())]))
                 .unwrap_or_default();
             let rows = self.set()?.holidays.rows.len();
-            Ok(body(html, query, rows, &self.notice))
+            Ok(body(html, query, rows, self.notice.take()))
         })
     }
 }

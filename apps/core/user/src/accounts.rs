@@ -691,6 +691,21 @@ impl UserService {
         let scope = self.sessions.activity(&**client, token).await?;
         let choice = self.landing_choice(&**client, &scope).await?;
         if choice.is_empty() {
+            // A staff member with no desk lands on the page that gives them
+            // one, when they may open it, instead of a workspace with no
+            // company. Everyone else keeps the host's default.
+            if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+                && scope.current_company().is_none()
+            {
+                if let Some(page) = self
+                    .landing_pages(&**client, &scope)
+                    .await?
+                    .into_iter()
+                    .find(|page| page.id == crate::tenant_desks::MENU_ID)
+                {
+                    return Ok(Some(page.route.to_owned()));
+                }
+            }
             return Ok(None);
         }
         Ok(self

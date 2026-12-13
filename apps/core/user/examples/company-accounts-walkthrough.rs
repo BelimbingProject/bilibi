@@ -38,6 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|a| a.id)
             .collect::<Vec<_>>()
     );
+    users.set_desk(db, &manager, 1, 2, true).await?;
     users.set_desk(db, &manager, 2, 2, false).await?;
     println!(
         "Desk removed: {:?}",
@@ -86,6 +87,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Other tenant refused: {}",
         users.company_account(db, &manager, 100, 7).await.is_err()
     );
+    // Tenant 2 has one company, so linking a Person gives the desk there.
+    let other_login = users
+        .login(
+            db,
+            "manager@other.example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let other = app.security.guard(db, &other_login.token).await?;
+    let persons = app
+        .services
+        .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
+    let linked = persons
+        .create(
+            db,
+            &other,
+            &bilibi_person::PersonInput {
+                name: "Other workspace manager".into(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await?;
+    users.link_person(db, &other, 5, linked.id).await?;
+    let sql = bilibi_walkthrough_fixture::checking().await?;
+    let seated: bool = sql
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=2 AND person_id=$1 AND company_id=100)",
+            &[&linked.id.get()],
+        )
+        .await?
+        .get(0);
+    assert!(seated, "linking in a one-company tenant gave no desk");
+    println!("Linking in a one-company tenant gave the desk: {seated}");
+    let contractor = bilibi_party_ids::PersonId::new(2)?;
+    let version = persons.read(db, &manager, contractor).await?.version;
+    persons.retire(db, &manager, contractor, version).await?;
+    println!("A seated staff member's Person can still be retired: true");
     app.services
         .get::<CompanyService>(COMPANIES)?
         .archive_company(db, &manager, 2, Some("Disposable picker walkthrough"))

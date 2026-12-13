@@ -753,7 +753,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     ensure(
-        saved_plain.notice == "1 setting updated."
+        saved_plain.notice == Some((bilibi_ui::StatusKind::Success, "1 setting updated.".into()))
             && saved_plain
                 .html
                 .contains("https://live-einvoice.example.invalid"),
@@ -786,7 +786,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     ensure(
-        saved_secret.notice == "1 setting updated."
+        saved_secret.notice == Some((bilibi_ui::StatusKind::Success, "1 setting updated.".into()))
             && saved_secret.html.contains(SECRET_MASK)
             && !saved_secret.html.contains(SUBMITTED_SECRET)
             && !saved_secret.html.contains("Show stored value")
@@ -807,7 +807,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     ensure(
-        forged_reveal.notice == "Stored value cannot be shown."
+        forged_reveal.notice
+            == Some((
+                bilibi_ui::StatusKind::Error,
+                "Stored value cannot be shown.".into(),
+            ))
             && forged_reveal.events.is_empty()
             && !forged_reveal.html.contains(SUBMITTED_SECRET),
         "forged secret reveal must be refused with no reveal event",
@@ -846,7 +850,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         ensure(
-            attempt.notice.is_empty() || attempt.notice == "No changes to save.",
+            attempt.notice.is_none()
+                || attempt.notice
+                    == Some((bilibi_ui::StatusKind::Info, "No changes to save.".into())),
             "forged save of unauthorized setting key must not write",
         )?;
     }
@@ -1637,7 +1643,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         ensure(
-            completed.notice == "2 overrides cleared. Values now come from what they inherit.",
+            completed.notice
+                == Some((
+                    bilibi_ui::StatusKind::Success,
+                    "2 overrides cleared. Values now come from what they inherit.".into(),
+                )),
             &format!(
                 "completed delegated bulk restore must report 2 overrides cleared, got notice={:?}",
                 completed.notice

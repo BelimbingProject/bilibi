@@ -218,7 +218,7 @@ impl LiveState<Scope, Error> for Month {
                 .month
                 .map(|month| HashMap::from([("month".to_owned(), address(month))]))
                 .unwrap_or_default();
-            Ok(body(html, query, 1, ""))
+            Ok(body(html, query, 1, None))
         })
     }
 }

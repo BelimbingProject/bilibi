@@ -66,6 +66,8 @@ browser dispatches after patching as `window` events `bilibi:<name>` with the
 pushed detail; the stored-secret reveal uses
 `secret:reveal`. Never push a value the owner has not just reauthorized.
 
+A non-empty `LiveBody.notice` (`Option<(StatusKind, String)>`, carried on the wire as `null` or `{"kind", "message"}`) appears in the shared flash with that kind (`Error` for refusals and failures, `Success` for completed writes, `Info` for informational notices), unless the reply already rendered the same visible feedback. The fallback `#feedback` region is screen-reader-only, so a notice never changes the shell's height. A page that already renders a typed flash or panel notice keeps its own message and kind. Mounted states take or clear `notice` after emitting it so refreshes and unrelated actions never revive a stale notice; the browser also deduplicates repeated non-event notices for the same page or panel, while the reply to a person's own event shows the notice again after dismissal if no flash with that text is showing, and a reply for another page path clears the live flashes.
+
 A reply that sets `LiveBody.redirect` to a local path may also set `LiveBody.flash`
 (kind plus the source's copy, e.g.
 `Success`, "Company created."). The host holds it for that session
@@ -152,7 +154,14 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   a hook that carries work across it (the file input) resets on that signal.
   A drop repaired within two seconds is otherwise quiet: `bilibi:disconnected`,
   the connection banner and the status text appear only when the outage lasts
-  longer. The remount after a drop never shows the loading bar, however long
+  longer. A planned stop is not a fault: before the server stops on purpose
+  (Ctrl-C, a systemd stop, an update or a rebuild) it closes every socket with
+  the WebSocket restart code (1012), and the page shows the neutral "Bilibi is
+  updating" banner at once instead of the error one. It reconnects the same
+  way, and on return a flash says Bilibi is back, naming the new version when
+  the shell's version changed. An outage that lasts a minute says how long it
+  has lasted and what the person can do. The remount after a drop never shows
+  the loading bar, however long
   the outage was. Intents that were in flight when the socket dropped
   cannot be confirmed; when one of them was an event, the shared flash asks the
   person to check that their last change was saved. A reconnect does

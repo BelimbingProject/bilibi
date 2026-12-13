@@ -28,9 +28,9 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
     ColumnsOutcome, CreateButton, Fact, Facts, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, InputKind, ListColumns, ListSpec, ListState, NamedKind, PageCounts,
-    PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading, SortDir,
-    StatusKind, TableEmpty, ToolbarControl,
+    FlexTable, Header, Html, IconButton, InputKind, ListColumns, ListSpec, ListState, NamedKind,
+    PageCounts, PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading,
+    SortDir, StatusKind, TableEmpty, ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -307,8 +307,10 @@ impl Pages {
                 .and_then(Option::as_ref);
             rows.push(role_row(role, columns.mode(), owner)?);
         }
+        let counts = PageCounts::new(state.page, state.page_size, page.total_entries);
         let mut table = FlexTable::new("roles", columns.flex_columns(), rows)
-            .sorted(state.sort_by.as_deref(), state.sort_dir);
+            .sorted(state.sort_by.as_deref(), state.sort_dir)
+            .counts(counts);
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.add_query = &columns.add_query;
@@ -324,11 +326,7 @@ impl Pages {
             )));
         }
         let mut card = render(table)?;
-        let mut pagination = Pagination::new(
-            "roles-pagination",
-            PageCounts::new(state.page, state.page_size, page.total_entries),
-            &PAGE_SIZES,
-        );
+        let mut pagination = Pagination::new("roles-pagination", counts, &PAGE_SIZES);
         pagination.filters_event = "search";
         card.push(&render(pagination)?);
         html.push(&render(Card {
@@ -438,12 +436,11 @@ fn render_role(
     let mut back = Html::EMPTY;
     if can_copy {
         let href = format!("/authz/roles/create?copy={}", role.id);
-        back.push(&render(Button {
-            variant: ButtonVariant::Secondary,
-            href: &href,
+        back.push(&render(IconButton {
             id: "role-copy",
-            body: Html::text("Copy"),
-            ..Button::default()
+            href: &href,
+            title: "Copy this role into a new one",
+            ..IconButton::new("duplicate", "Copy role")
         })?);
     }
     back.push(&render(BackLink {

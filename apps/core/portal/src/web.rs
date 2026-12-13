@@ -378,7 +378,8 @@ impl PortalPage {
         if let Some(expires) = columns.iter_mut().find(|column| column.id == "expires") {
             expires.kind = bilibi_ui::flex_table::ColumnKind::Field;
         }
-        let mut table = FlexTable::new("customer-invitations", columns, flex_rows);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let mut table = FlexTable::new("customer-invitations", columns, flex_rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -395,7 +396,7 @@ impl PortalPage {
         let mut html = render(table)?;
         html.push(&render(Pagination::new(
             "customer-invitations-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
+            counts,
             &PAGE_SIZES,
         ))?);
         Ok(html)
@@ -571,11 +572,13 @@ impl PortalPage {
             }
             flex_rows.push(flex);
         }
+        let counts = PageCounts::new(self.accounts.page, self.accounts.page_size, total as u64);
         let mut table = FlexTable::new(
             "customer-accounts",
             self.account_columns.flex_columns(),
             flex_rows,
-        );
+        )
+        .counts(counts);
         table.zoom = self.account_columns.zoom;
         table.suggestions = self.account_columns.flex_suggestions();
         table.add_query = &self.account_columns.add_query;
@@ -588,11 +591,7 @@ impl PortalPage {
             )));
         }
         let mut html = render(table)?;
-        let mut pagination = Pagination::new(
-            "customer-accounts-pagination",
-            PageCounts::new(self.accounts.page, self.accounts.page_size, total as u64),
-            &PAGE_SIZES,
-        );
+        let mut pagination = Pagination::new("customer-accounts-pagination", counts, &PAGE_SIZES);
         pagination.page_event = "accounts_page";
         pagination.filters_event = "accounts_filters";
         html.push(&render(pagination)?);
@@ -660,11 +659,13 @@ impl PortalPage {
             }
             flex_rows.push(flex);
         }
+        let counts = PageCounts::new(self.requests.page, self.requests.page_size, total as u64);
         let mut table = FlexTable::new(
             "customer-requests",
             self.request_columns.flex_columns(),
             flex_rows,
-        );
+        )
+        .counts(counts);
         table.zoom = self.request_columns.zoom;
         table.suggestions = self.request_columns.flex_suggestions();
         table.add_query = &self.request_columns.add_query;
@@ -677,11 +678,7 @@ impl PortalPage {
             )));
         }
         let mut html = render(table)?;
-        let mut pagination = Pagination::new(
-            "customer-requests-pagination",
-            PageCounts::new(self.requests.page, self.requests.page_size, total as u64),
-            &PAGE_SIZES,
-        );
+        let mut pagination = Pagination::new("customer-requests-pagination", counts, &PAGE_SIZES);
         pagination.page_event = "requests_page";
         pagination.filters_event = "requests_filters";
         html.push(&render(pagination)?);

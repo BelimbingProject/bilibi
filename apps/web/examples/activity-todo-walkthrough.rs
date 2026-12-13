@@ -96,7 +96,7 @@ impl Proof {
                 }),
             )
             .await
-            .map_err(|error| format!("create {title}: {error}"))?;
+            .map_err(|error| format!("create {title}: {error:?}"))?;
         tx.commit().await?;
         db.release();
         Ok(activity)
@@ -199,7 +199,13 @@ async fn main() -> Result<(), Failure> {
     bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    // The manager files activities under their selected desk.
+    db.get().await?.execute(
+        "UPDATE users SET last_desk_id=(SELECT id FROM user_desks WHERE tenant_id=1 AND person_id=1 AND company_id=1) WHERE tenant_id=1 AND id=1",
+        &[],
+    ).await?;
     let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43237")?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.services
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
@@ -542,6 +548,17 @@ async fn main() -> Result<(), Failure> {
             && shown(&round_trip, start) == 1
             && shown(&round_trip, due) == 0,
     )?;
+    // A Save can leave before the change reply patches the dialog.
+    const PLANNED_FAST: &str = "Fast planned call";
+    proof.fast_planned_call(db, &manager, PLANNED_FAST).await?;
+    let planned: bool = db.get().await?.query_one(
+        "SELECT status = 'scheduled' AND starts_at > now() FROM core_activities WHERE tenant_id=$1 AND subject=$2",
+        &[&manager.tenant(), &PLANNED_FAST],
+    ).await?.get(0);
+    prove(
+        "a fast Save keeps the recomputed planned call times",
+        planned,
+    )?;
     const DIALOG_TASK: &str = "Call back the supplier";
     proof
         .events(
@@ -577,6 +594,69 @@ async fn main() -> Result<(), Failure> {
 }
 
 impl Proof {
+    /// A status change and Save post the same old rendering before a patch.
+    async fn fast_planned_call(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        title: &str,
+    ) -> Result<(), Failure> {
+        let (path, query) = (HashMap::new(), HashMap::new());
+        let mut page = self
+            .pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "list",
+                scope: Some(scope),
+                path: &path,
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("the Activities list is not live")?;
+        let new = serde_json::json!({"type": "new", "kind": "call"});
+        let html = page
+            .update(LiveRequest {
+                db,
+                scope,
+                credential: &self.credential,
+                input: LiveInput::Event(&new),
+            })
+            .await?
+            .html;
+        let filled = |name: &str| -> Result<String, Failure> {
+            let prefix = format!(r#"name="activity[{name}]" value=""#);
+            let value = html
+                .split_once(&prefix)
+                .ok_or("missing filled time")?
+                .1
+                .split_once('"')
+                .ok_or("missing filled value")?
+                .0;
+            Ok(value.to_owned())
+        };
+        let starts = filled("starts_filled")?;
+        let ends = filled("ends_filled")?;
+        for event in ["activity_change", "save_event"] {
+            let snapshot = serde_json::json!({
+                "type": event, "activity[title]": title, "activity[kind]": "call",
+                "activity[status]": "planned", "activity[starts_at]": starts,
+                "activity[ends_at]": ends, "activity[starts_filled]": starts,
+                "activity[ends_filled]": ends,
+            });
+            page.update(LiveRequest {
+                db,
+                scope,
+                credential: &self.credential,
+                input: LiveInput::Event(&snapshot),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Mounts the Activities list, chooses a free slot and sends `events`.
     async fn slot(
         &self,

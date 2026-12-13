@@ -829,8 +829,10 @@ impl LiveState<Scope, Error> for Screen {
             }
             let html = self.body(db, request.scope).await?;
             let notice = match &self.flash {
-                Some((StatusKind::Success, message)) if self.flash != before => message.clone(),
-                _ => String::new(),
+                Some((StatusKind::Success, message)) if self.flash != before => {
+                    Some((StatusKind::Success, message.clone()))
+                }
+                _ => None,
             };
             Ok(LiveBody {
                 html,

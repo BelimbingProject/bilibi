@@ -488,10 +488,11 @@ impl LiveState<Scope, Error> for Mounted {
                         .await?;
                 }
             }
-            let notice = match &self.page.flash {
-                Some((_, message)) if self.page.flash != before => message.clone(),
-                _ => String::new(),
-            };
+            let notice = self
+                .page
+                .flash
+                .clone()
+                .filter(|_| self.page.flash != before);
             let mut query = HashMap::new();
             if !self.page.tree.is_empty() {
                 query.insert("t".to_owned(), self.page.tree.clone());

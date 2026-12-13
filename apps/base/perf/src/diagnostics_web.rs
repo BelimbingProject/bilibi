@@ -13,8 +13,8 @@ use bilibi_ui::{
         PageFuture, PageRequest, Subscription,
     },
     params, ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, ConfirmDialog,
-    CopyTextButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, InstantView,
-    ListColumns, StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
+    CopyButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, InstantView, ListColumns,
+    StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -156,14 +156,15 @@ fn panel(
         quiet: false,
     })
     .map_err(|_| Error::Internal)?;
-    let actions = if rows.is_empty() {
+    let actions = Html::EMPTY;
+    let tools = if rows.is_empty() {
         Html::EMPTY
     } else {
         let payload = copy_payload(&rows, errors, warnings, unavailable)?;
-        Html::render(&CopyTextButton {
+        Html::render(&CopyButton {
             id: "app-diagnostics-copy",
             text: &payload,
-            label: "Copy",
+            label: "Copy diagnostics",
         })
         .map_err(|_| Error::Internal)?
     };
@@ -218,6 +219,7 @@ fn panel(
         align_left: true,
         tag,
         actions,
+        tools,
         body,
     })
     .map_err(|_| Error::Internal)?
@@ -470,7 +472,7 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         let db = req.db;
         Box::pin(async move {
-            let mut notice = String::new();
+            let mut notice = None;
             match req.input {
                 LiveInput::Refresh => (),
                 LiveInput::Event(v) if !self.panel => match v.get("type").and_then(Value::as_str) {
@@ -489,7 +491,7 @@ impl LiveState<Scope, Error> for State {
                             Err(Error::Forbidden) => {
                                 self.confirm_clear = false;
                                 self.flash = Some((StatusKind::Error, CLEAR_DENIED.into()));
-                                notice = CLEAR_DENIED.into();
+                                notice = Some((StatusKind::Error, CLEAR_DENIED.into()));
                             }
                             Err(error) => return Err(error),
                         }
@@ -517,7 +519,7 @@ impl LiveState<Scope, Error> for State {
                             Err(_) => (StatusKind::Error, "Could not clear server diagnostics."),
                         };
                         self.flash = Some((kind, message.into()));
-                        notice = message.into();
+                        notice = Some((kind, message.into()));
                     }
                     _ => return Err(Error::Invalid),
                 },

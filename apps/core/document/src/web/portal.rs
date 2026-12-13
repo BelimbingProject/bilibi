@@ -269,8 +269,14 @@ impl List {
                 "Search by name...",
             )],
         ))?);
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            u64::try_from(page.total).unwrap_or(0),
+        );
         let mut table = FlexTable::new("portal-documents-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.framed = false;
         table.caption = "Documents shared with you";
@@ -284,11 +290,7 @@ impl List {
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
             "portal-documents-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                u64::try_from(page.total).unwrap_or(0),
-            ),
+            counts,
             &PAGE_SIZES,
         ))?);
         body.push(&render(Card {

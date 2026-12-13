@@ -124,6 +124,7 @@ impl Software {
                             &policy,
                         )
                         .await
+                        .listing
                     }
                     None => json!({
                         "available": false,
@@ -185,10 +186,11 @@ impl Software {
         }
         let mut update = update;
         if update["current"].is_null() {
-            update["current"] = json!(format!(
-                "Bilibi v{} (release tag not recorded)",
-                self.composition.version
-            ));
+            update["current"] = json!(if update["state"] == "source_checkout" {
+                format!("Bilibi v{} (source build)", self.composition.version)
+            } else {
+                format!("Bilibi v{}", self.composition.version)
+            });
         }
         if let Some(fields) = github.as_object_mut() {
             fields.remove("latest");

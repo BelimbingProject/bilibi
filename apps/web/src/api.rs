@@ -495,6 +495,7 @@ pub(crate) struct Refusal {
     status: StatusCode,
     body: Value,
     challenge: bool,
+    busy: bool,
 }
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
@@ -504,6 +505,9 @@ impl IntoResponse for Refusal {
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
+        if self.busy {
+            crate::retry_shortly(response.headers_mut());
+        }
         response
     }
 }
@@ -512,6 +516,7 @@ fn refusal(status: StatusCode, body: Value) -> Refusal {
         status,
         body,
         challenge: false,
+        busy: false,
     }
 }
 pub(crate) fn error(status: StatusCode, code: &str) -> Refusal {
@@ -525,7 +530,10 @@ async fn method_not_allowed() -> Refusal {
 }
 pub(crate) fn unavailable(error: &Error) -> Refusal {
     bilibi_module_registry::server_log!(Warning, "warning: agent edge storage failure: {error}");
-    self::error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+    Refusal {
+        busy: matches!(error, Error::Busy),
+        ..self::error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+    }
 }
 
 pub(crate) fn origin(app: &App) -> &str {

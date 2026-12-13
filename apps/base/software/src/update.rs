@@ -71,7 +71,8 @@ impl Software {
         }
         let listing = self
             .github_listing_prepared(Some(scope), refresh_minutes, true, false, &policy)
-            .await;
+            .await
+            .listing;
         let listing_for_select = listing.clone();
         let select_paths = paths.clone();
         let wanted_owned = wanted.map(str::to_owned);

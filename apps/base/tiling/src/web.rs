@@ -1433,10 +1433,11 @@ impl LiveState<Scope, Error> for Mounted {
                     ));
                 }
             }
-            let notice = match &self.workspace.flash {
-                Some((_, message)) if self.workspace.flash != before => message.clone(),
-                _ => String::new(),
-            };
+            let notice = self
+                .workspace
+                .flash
+                .clone()
+                .filter(|_| self.workspace.flash != before);
             Ok(LiveBody {
                 html: self.workspace.render(&self.core, &standing)?,
                 query: self.workspace.query(),

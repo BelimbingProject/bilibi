@@ -50,6 +50,7 @@
   const encoder = new TextEncoder();
   const feedback = document.createElement('div');
   feedback.id = 'feedback';
+  feedback.className = 'sr-only';
   feedback.setAttribute('role', 'status');
   document.body.append(feedback);
 
@@ -76,6 +77,13 @@
   const dropGrace = 2000;
   let dropTimer = null;
   let dropShown = false;
+  let dropSince = 0;
+  let dropLongTimer = null;
+  // A planned stop: the server announced it is updating before closing the
+  // socket, so the page says so at once instead of calling it a fault, and on
+  // return reports the version it came back on.
+  let plannedStop = false;
+  let returnFromUpdate = null; // the version shown when the planned stop began
   let lastHTML = null;
   let panelPath = null; // Query-owning panels restore only within this record.
   // A page shown in a workspace tile shares the tab's history with the
@@ -105,13 +113,15 @@
     params: Object.fromEntries(prompt.searchParams),
     step_up_return: returnTo,
   });
-  const mountIntent = (initial = false) => {
+  const mountIntent = (initial = false, full = false) => {
     const gate = document.querySelector(gateSelector);
     if (!gate?.dataset.stepUpPrompt || shown !== address()) {
       const intent = addressIntent();
       if (initial) {
         resumeSeq = 1;
-        const digest = document.getElementById('app')?.dataset.bodyDigest;
+        // A return from a planned stop asks for the shell again, so the
+        // version it shows is the new one even when the page body is unchanged.
+        const digest = full ? null : document.getElementById('app')?.dataset.bodyDigest;
         if (digest) intent.body_digest = digest;
       } else {
         resumeSeq += 1;
@@ -148,14 +158,20 @@
     retryDelay = 500;
     clearTimeout(dropTimer);
     dropTimer = null;
+    clearTimeout(dropLongTimer);
+    dropLongTimer = null;
     dropShown = false;
+    setConnectionMessage('Reconnecting…');
+    // Captured before the connected event hides the planned-stop banner.
+    const returning = plannedStop;
+    plannedStop = false;
     window.dispatchEvent(new CustomEvent('bilibi:connected'));
     const resumed = reconnecting;
     reconnecting = false;
     // The mount at the current URL goes first; intents raised before the socket
     // was open (or while it was down) follow it in the order they were raised.
     const held = queued.splice(0);
-    enqueue(mountIntent(!resumed), {loading: false, navigation: !resumed});
+    enqueue(mountIntent(!resumed, returning), {loading: false, navigation: !resumed});
     if (document.hidden) reportVisibility();
     // Hooks that carry work across the drop (resumable uploads) send it now,
     // right behind the remount, which the server answers first.
@@ -171,9 +187,16 @@
     flush();
   }
 
-  function closed() {
+  function closed(event) {
     socket = null;
     if (stopped || !document.getElementById('app')) return;
+    // The server announced a planned stop before closing (code 1012): this is
+    // an update or restart, not a fault.
+    const planned = event?.code === 1012;
+    if (planned && !reconnecting) {
+      plannedStop = true;
+      returnFromUpdate = versionShown();
+    }
     // Drafts survive the drop: a form's values stay on screen and are kept
     // until a retry or a later full snapshot releases them.
     const pending = new Set([...inflight.values(), ...queued].map((entry) => entry.ownerForm));
@@ -198,17 +221,62 @@
     if (!reconnecting) window.dispatchEvent(new CustomEvent('bilibi:dropped'));
     reconnecting = true;
     // The shared connection banner reveals itself from `bilibi:disconnected`,
-    // once the drop has outlasted the grace.
+    // once the drop has outlasted the grace; a planned stop says so at once
+    // in the neutral banner instead.
     // A failed attempt closes again; the clock of the drop is not restarted.
-    if (!dropTimer && !dropShown) {
+    if (planned) {
+      dropShown = true;
+      announceUpdating(hasDraft);
+    } else if (!dropTimer && !dropShown) {
       dropTimer = setTimeout(() => {
         dropTimer = null;
         dropShown = true;
+        dropSince = Date.now();
         window.dispatchEvent(new CustomEvent('bilibi:disconnected'));
         feedback.textContent = `Live connection lost. Reconnecting…${hasDraft ? ' Your draft is kept.' : ''}`;
+        scheduleLongDrop();
       }, dropGrace);
     }
     retry();
+  }
+
+  // The version the shell shows in its footer, if this page has one.
+  function versionShown() {
+    return document.getElementById('app-version')?.textContent.trim() || '';
+  }
+
+  // A planned stop: reveal the neutral banner, saying a draft is kept only
+  // when this page really has one.
+  function announceUpdating(hasDraft) {
+    const message = `This page reconnects by itself when Bilibi is back.${hasDraft ? ' Your draft is kept.' : ''}`;
+    document.querySelectorAll('[data-updating] [data-flash-message]').forEach((el) => { el.textContent = message; });
+    window.dispatchEvent(new CustomEvent('bilibi:updating'));
+  }
+
+  // After a planned stop, say the page is back and, when the version changed,
+  // which one it now runs.
+  function reportReturn() {
+    if (returnFromUpdate === null) return;
+    const before = returnFromUpdate;
+    returnFromUpdate = null;
+    const after = versionShown();
+    showFlash('info', before && after && after !== before ? `Bilibi is back. Updated to ${after}.` : 'Bilibi is back.');
+  }
+
+  // The browser is the only one that knows how long an outage has lasted:
+  // after a minute, say it, and what the person can do.
+  function scheduleLongDrop() {
+    clearTimeout(dropLongTimer);
+    dropLongTimer = setTimeout(function describe() {
+      if (!reconnecting || !dropShown) return;
+      const minutes = Math.max(1, Math.floor((Date.now() - dropSince) / 60000));
+      setConnectionMessage(`Still reconnecting after ${minutes} minute${minutes === 1 ? '' : 's'}. Check your network connection, then reload the page if it does not come back.`);
+      dropLongTimer = setTimeout(describe, 60000);
+    }, 60000);
+  }
+
+  function setConnectionMessage(message) {
+    document.querySelectorAll('[data-connection] [data-flash-message]').forEach((el) => { el.textContent = message; });
   }
 
   function retry() {
@@ -255,7 +323,7 @@
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
       loading: !!meta.loading, navigation: !!meta.navigation, onReply: meta.onReply,
-      prepareOriginal: meta.prepareOriginal,
+      prepareOriginal: meta.prepareOriginal, asked: !!meta.asked,
       history: meta.history === 'replace' ? 'replace' : null};
     entry.ownerForm = entry.form || (entry.source?.tagName === 'FORM' ? entry.source : entry.source?.closest('form'));
     entry.id = ++sequence;
@@ -370,6 +438,34 @@
     return true;
   }
 
+  // Some pages already render the same outcome in a flash or panel notice.
+  // Keep that page-owned message and avoid showing a second one.
+  const notices = new Map();
+  let noticePath = location.pathname;
+  function showNotice(source, notice = null, asked = false) {
+    const kind = ['info', 'success', 'warning', 'error'].includes(notice?.kind) ? notice.kind : 'info';
+    const message = typeof notice?.message === 'string' ? notice.message : '';
+    const key = message ? `${kind}\0${message}` : '';
+    if (!asked && notices.get(source) === key) return;
+    notices.set(source, key);
+    if (!message) return;
+    const alreadyVisible = [...document.querySelectorAll('[data-flash-message], [role="alert"], [role="status"]')]
+      .some((node) => node !== feedback && node.getClientRects().length && node.textContent.trim() === message);
+    if (alreadyVisible) return;
+    if (!showFlash(kind, message)) {
+      feedback.setAttribute('role', kind === 'error' || kind === 'warning' ? 'alert' : 'status');
+      feedback.textContent = message;
+    }
+  }
+
+  function leaveNotices(url) {
+    const path = new URL(url || location.href, location.href).pathname;
+    if (path === noticePath) return;
+    noticePath = path;
+    notices.clear();
+    document.querySelector('#live-feedback [data-local-flash-outlet]')?.replaceChildren();
+  }
+
   function receive(message) {
     const entry = message.request_id == null ? null : inflight.get(message.request_id);
     // Acknowledge before patching: the busy mirror lifts and the control shows
@@ -440,6 +536,7 @@
     if (message.type === 'page') {
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
+      leaveNotices(message.url);
       if (entry?.intent.type === 'mount') holdDialogs();
       const saved = document.getElementById('app-shell')?.bilibiSavedPreferences;
       let released = false;
@@ -472,14 +569,14 @@
       }
       if (entry?.intent.type === 'mount') replayDialogs('page');
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
-      if (message.notice) feedback.textContent = message.notice;
+      showNotice('page', message.notice, entry?.asked);
     } else if (message.type === 'fragment') {
       // A panel's action can open a local page (a notification's link).
       if (message.redirect) { location.assign(message.redirect); return; }
       const target = document.getElementById(message.target);
       if (target) patch(target, message.html, options);
       replayDialogs(message.target);
-      if (message.notice) feedback.textContent = message.notice;
+      showNotice(message.target, message.notice, entry?.asked);
     } else if (message.type === 'chunk') {
       // The upload hook that streams this entry reads its progress or error.
       window.dispatchEvent(new CustomEvent('bilibi:upload', {detail: message}));
@@ -532,6 +629,7 @@
       window.dispatchEvent(new CustomEvent(`bilibi:${push.name}`, {detail: push.detail}));
     }
     entry?.onReply?.(message);
+    if (message.type === 'page' && entry?.intent.type === 'mount') reportReturn();
     if (entry?.prepareOriginal) flush();
     loading();
   }
@@ -666,6 +764,7 @@
     // A date box's posted value is not context: it follows the server whenever
     // the box before it does, so a form never posts other than it shows.
     if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) {
+      if (el.hasAttribute('data-filled-value')) return false;
       return !el.hasAttribute('data-date-value') || dirty(el.previousElementSibling);
     }
     return false;
@@ -876,9 +975,9 @@
     if (type === 'params') {
       enqueue({type: 'params', params: values}, {source, form, loading: true});
     } else if (type === 'save') {
-      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form});
+      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, asked: true});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form});
+      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, asked: true});
     }
   });
 
@@ -956,7 +1055,7 @@
       && !protectDraft(form)) return;
     changeSent.set(form, {key, at: performance.now()});
     if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true});
-    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form});
+    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, asked: true});
   }
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing) return;
@@ -1018,7 +1117,7 @@
       }
       if (button.name) payload[button.name] = button.value;
     }
-    enqueue({type: 'event', target, payload}, {source: button});
+    enqueue({type: 'event', target, payload}, {source: button, asked: true});
   });
 
   // Back and Forward remount the historical URL, except within a page that
@@ -1117,6 +1216,7 @@
     const owner = origin && origin.closest('[data-target]');
     enqueue({type: 'event', target: detail.target || (owner && owner.dataset.target) || 'page', payload},
       {onReply: typeof detail.onReply === 'function' ? detail.onReply : null, history: detail.history,
+        asked: true,
         prepareOriginal: typeof detail.prepareOriginal === 'function' ? detail.prepareOriginal : null});
   });
 

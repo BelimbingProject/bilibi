@@ -970,6 +970,13 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(4);
 }
 
+/* A titleless card wrapping an unframed table puts the table flush with the
+ * card's top border so the notch sits above the card instead of inside an
+ * empty bordered strip above the table header. */
+[data-card] > [data-card-body]:first-child > [data-table-frame][data-unframed]:first-child {
+  margin-top: 0;
+}
+
 [data-live-panel-slot]:has(> :empty) {
   display: none;
 }
@@ -1006,7 +1013,8 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(3) !important;
 }
 
-[data-page] > [data-table-frame][data-unframed] {
+[data-page] > [data-table-frame][data-unframed],
+[data-page] > [data-page-header] + [data-card]:has(> [data-card-body]:first-child > [data-table-frame][data-unframed]:first-child) {
   margin-top: --spacing(4) !important;
 }
 

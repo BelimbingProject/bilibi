@@ -110,6 +110,11 @@ impl App {
         let client = db.get().await?;
         bilibi_base::system::Instance::resolve(&self.settings, &**client).await
     }
+    /// Tells every open live page this server is stopping on purpose, so the
+    /// page says "Bilibi is updating" instead of a lost connection.
+    pub fn announce_stop(&self) {
+        self.live.announce_stop();
+    }
     /// Public OAuth origin policy. Rechecked at issuance so a live role change
     /// cannot keep issuing tokens on a development HTTP origin.
     /// `Ok(false)` is a policy refusal; instance settings that cannot be read
@@ -626,6 +631,16 @@ async fn embedded_asset(
     uri: axum::http::Uri,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    // A development build reads these from disk, so they must never be cached:
+    // an edit has to reach the browser on the next request.
+    if let Some(asset) = bilibi_ui::dev_asset(uri.path()) {
+        let mut response =
+            ([(header::CONTENT_TYPE, asset.content_type)], asset.bytes).into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     let Some(asset) = bilibi_ui::Assets::get(uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -760,8 +775,15 @@ pub(crate) fn server_fault(error: &Error) -> bool {
             | Error::Invalid
             | Error::Refused(_)
             | Error::Conflict
+            | Error::Busy
             | Error::StepUpRequired { .. }
     )
+}
+fn retry_shortly(headers: &mut axum::http::HeaderMap) {
+    headers.insert(
+        axum::http::header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("1"),
+    );
 }
 impl From<Error> for HttpError {
     fn from(error: Error) -> Self {
@@ -772,6 +794,10 @@ impl From<Error> for HttpError {
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let mut response = (errors::status_of(&self.0), self.0.to_string()).into_response();
+        if matches!(self.0, Error::Busy) {
+            retry_shortly(response.headers_mut());
+            response.extensions_mut().insert(errors::Busy);
+        }
         if server_fault(&self.0) {
             use bilibi_module_registry::server_log;
             let error = &self.0;

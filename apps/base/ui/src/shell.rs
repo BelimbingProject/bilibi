@@ -296,6 +296,10 @@ pub struct ShellContext<'a> {
     pub pin_icons: Vec<String>,
     /// The application or working-build identity supplied by the host.
     pub version: Option<VersionBadge>,
+    /// The saved instance role when it is not production (`Dev` or
+    /// `Staging`), drawn as a status-bar badge beside the version. Production
+    /// is the normal case and shows none.
+    pub role_badge: Option<Html>,
     pub can_view_software: bool,
     /// The open page's controls in the top bar, left of the bell
     /// (`topbar_actions` slot), from `Page::topbar_actions`.
@@ -324,11 +328,15 @@ pub struct VersionBadge {
     pub built: Option<BuildTime>,
 }
 
-/// When a build was made. The badge shows it as `mmdd-hhmm` and the tooltip
-/// as the one date and time format with its zone; both follow the top-bar time
-/// zone, and the browser formats the `local` mode (`assets/datetime.js`).
+/// When a build was made. The badge shows it as `mmdd-hhmm` (`build`) or
+/// `hh:mm` (`time`) and the tooltip as the one date and time format with its
+/// zone; both follow the top-bar time zone, and the browser formats the
+/// `local` mode (`assets/datetime.js`).
 pub struct BuildTime {
-    /// `mmdd-hhmm` in the company zone and in UTC.
+    /// The `assets/datetime.js` format of the badge's own time: `build` for a
+    /// nightly's `mmdd-hhmm`, `time` for a development build's `hh:mm`.
+    pub format: &'static str,
+    /// The badge's short time in the company zone and in UTC.
     pub short_company: String,
     pub short_utc: String,
     pub instant: crate::flex_table::Instant,

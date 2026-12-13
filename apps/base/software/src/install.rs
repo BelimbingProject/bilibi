@@ -115,7 +115,8 @@ impl Software {
                 // saved list; the download checks the file again.
                 let mut listing = self
                     .github_listing_prepared(Some(scope), refresh_minutes, true, true, policy)
-                    .await;
+                    .await
+                    .listing;
                 if input.get("staging").is_some() {
                     if let Ok(pin) = github::pin_from_listing(&listing, input) {
                         let commit = github::setup_commit(self, scope, &pin).await;

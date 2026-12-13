@@ -99,6 +99,17 @@ struct Saved {
     app: Option<String>,
 }
 
+pub(crate) struct ListingLookup {
+    pub listing: Value,
+    pub fresh_attempt: bool,
+    pub diagnostic: Option<String>,
+}
+
+struct LookupError {
+    message: String,
+    diagnostic: String,
+}
+
 impl Software {
     /// Read only the GitHub refresh-interval setting from PostgreSQL so
     /// callers can release the unit's connection before disk and network work.
@@ -126,7 +137,7 @@ impl Software {
         force: bool,
         prerelease: bool,
         policy: &release_proof::Policy,
-    ) -> Value {
+    ) -> ListingLookup {
         let app = if scope.is_some() {
             app::load_async(self.paths.clone())
                 .await
@@ -146,13 +157,17 @@ impl Software {
         let nightly = policy.minimum_tag.starts_with("nightly-");
         let notes_channel = if nightly { "nightly" } else { "stable" };
         let Some(target) = this_target() else {
-            return json!({
-                "available": false,
-                "repository": repository,
-                "app": saved.app,
-                "refresh_minutes": saved.refresh_minutes,
-                "message": "This server is not a Linux x86-64 or ARM 64-bit computer, so it cannot choose a GitHub setup file.",
-            });
+            return ListingLookup {
+                listing: json!({
+                    "available": false,
+                    "repository": repository,
+                    "app": saved.app,
+                    "refresh_minutes": saved.refresh_minutes,
+                    "message": "This server is not a Linux x86-64 or ARM 64-bit computer, so it cannot choose a GitHub setup file.",
+                }),
+                fresh_attempt: false,
+                diagnostic: None,
+            };
         };
         let cache_path = self
             .paths
@@ -165,12 +180,20 @@ impl Software {
                         || cached["attempt_at"].is_string())
                         && fresh(&cached, saved.refresh_minutes))
                 {
-                    return present(&cached, &saved, target, prerelease, policy);
+                    return ListingLookup {
+                        listing: present(&cached, &saved, target, prerelease, policy),
+                        fresh_attempt: false,
+                        diagnostic: None,
+                    };
                 }
             }
         } else if let Some(cached) = read_cache_async(cache_path.clone(), repository).await {
             if limited(&cached) {
-                return present(&cached, &saved, target, prerelease, policy);
+                return ListingLookup {
+                    listing: present(&cached, &saved, target, prerelease, policy),
+                    fresh_attempt: false,
+                    diagnostic: None,
+                };
             }
         }
         let token = match scope {
@@ -190,11 +213,14 @@ impl Software {
                 )
                 .await
             }
-            Err(why) => Err(why),
+            Err(message) => Err(LookupError {
+                message,
+                diagnostic: "GitHub App token minting failed".into(),
+            }),
         };
-        let cached = match fetched {
-            Ok(value) => value,
-            Err(message) => {
+        let (cached, diagnostic) = match fetched {
+            Ok(outcome) => outcome,
+            Err(error) => {
                 // Remember the failed attempt so every page render does not
                 // ask a GitHub that just refused or did not answer. Refresh
                 // still asks again.
@@ -204,12 +230,20 @@ impl Software {
                         || json!({"available": false, "repository": repository, "releases": []}),
                     );
                 kept["attempt_at"] = json!(jiff::Timestamp::now().to_string());
-                kept["message"] = json!(message);
+                kept["message"] = json!(error.message);
                 write_cache_async(cache_path, kept.clone()).await;
-                return present(&kept, &saved, target, prerelease, policy);
+                return ListingLookup {
+                    listing: present(&kept, &saved, target, prerelease, policy),
+                    fresh_attempt: true,
+                    diagnostic: Some(error.diagnostic),
+                };
             }
         };
-        present(&cached, &saved, target, prerelease, policy)
+        ListingLookup {
+            listing: present(&cached, &saved, target, prerelease, policy),
+            fresh_attempt: true,
+            diagnostic,
+        }
     }
 
     /// A fresh read token for one use of `repository`, minted by this server's
@@ -332,7 +366,7 @@ pub(crate) async fn recheck(
         token,
     )
     .await
-    .map_err(|message| format!("Could not check the GitHub repository: {message}"))?;
+    .map_err(|error| format!("Could not check the GitHub repository: {}", error.message))?;
     if repo.0 != pin.repository_id {
         return Err(format!(
             "GitHub repository {} is number {} now, not {}. Nothing was downloaded. Accept the repository again, then review the release.",
@@ -597,7 +631,7 @@ async fn fetch_listing(
     target: &str,
     cache_path: Option<PathBuf>,
     notes_channel: &str,
-) -> std::result::Result<Value, String> {
+) -> std::result::Result<(Value, Option<String>), LookupError> {
     let (id, private) = fetch_repo(integration, origin, repository, token).await?;
     let previous = read_cache_async(cache_path.clone(), repository).await;
     let etag = previous
@@ -630,25 +664,28 @@ async fn fetch_listing(
         }
         apply_rate(&mut cache, &first);
         write_cache_async(cache_path, cache.clone()).await;
-        return Ok(cache);
+        return Ok((cache, None));
     }
     if !(200..300).contains(&first.status) {
-        return Err(github_status(
-            repository,
-            first.status,
-            token.is_some(),
-            &first,
-        ));
+        return Err(LookupError {
+            message: github_status(repository, first.status, token.is_some(), &first),
+            diagnostic: status_diagnostic("release list", first.status, &first),
+        });
     }
-    let mut body = json_body(&first.body)?;
-    let releases = body
-        .as_array_mut()
-        .ok_or_else(|| "GitHub returned an unreadable release list.".to_owned())?;
+    let mut body = json_body(&first.body).map_err(|message| LookupError {
+        message,
+        diagnostic: "release list invalid JSON".into(),
+    })?;
+    let releases = body.as_array_mut().ok_or_else(|| LookupError {
+        message: "GitHub returned an unreadable release list.".to_owned(),
+        diagnostic: "release list invalid JSON".into(),
+    })?;
     let mut next = next_link(&header_text(&first, "link").unwrap_or_default());
     let single_page = next.is_none();
     let mut last = None;
     let mut pages = 1;
     let mut page_error = None;
+    let mut incomplete_cause = None;
     // Keep the same rate-limit reserve. A partial listing is useful in Details,
     // but cannot establish which version to announce.
     let named_pages = format!("{API}/repos/{repository}/releases?");
@@ -659,19 +696,30 @@ async fn fetch_listing(
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&named_pages))
             && !url.starts_with(&numbered_pages)
         {
+            incomplete_cause = Some("incomplete listing: unexpected next page".to_owned());
             break;
         }
-        if pages >= 10 || rate_headers_remaining(last.as_ref().unwrap_or(&first)) <= 10 {
+        if pages >= 10 {
+            incomplete_cause = Some("incomplete listing: page limit reached".to_owned());
+            break;
+        }
+        if rate_headers_remaining(last.as_ref().unwrap_or(&first)) <= 10 {
+            incomplete_cause = Some("incomplete listing: rate limit reserve".to_owned());
             break;
         }
         let page = match get_raw(integration, origin, url, token, None, "releases.list").await {
             Ok(page) => page,
             Err(error) => {
-                page_error = Some(error);
+                incomplete_cause = Some(format!("incomplete listing: {}", error.diagnostic));
+                page_error = Some(error.message);
                 break;
             }
         };
         if page.status != 200 {
+            incomplete_cause = Some(format!(
+                "incomplete listing: {}",
+                status_diagnostic("release list", page.status, &page)
+            ));
             page_error = Some(github_status(
                 repository,
                 page.status,
@@ -682,6 +730,7 @@ async fn fetch_listing(
             break;
         }
         let Ok(Value::Array(mut more)) = json_body(&page.body) else {
+            incomplete_cause = Some("incomplete listing: release list invalid JSON".to_owned());
             page_error = Some("GitHub returned an unreadable release list.".to_owned());
             last = Some(page);
             break;
@@ -689,6 +738,7 @@ async fn fetch_listing(
         releases.append(&mut more);
         let following = next_link(&header_text(&page, "link").unwrap_or_default());
         if following == next {
+            incomplete_cause = Some("incomplete listing: repeated next page".to_owned());
             break;
         }
         next = following;
@@ -727,7 +777,7 @@ async fn fetch_listing(
     });
     apply_rate(&mut cache, rated);
     write_cache_async(cache_path, cache.clone()).await;
-    Ok(cache)
+    Ok((cache, incomplete_cause))
 }
 
 fn release_rows(release: &Value, target: &str) -> Option<Vec<Value>> {
@@ -807,7 +857,7 @@ async fn fetch_repo(
     origin: Origin<'_>,
     repository: &str,
     token: Option<&str>,
-) -> std::result::Result<(i64, bool), String> {
+) -> std::result::Result<(i64, bool), LookupError> {
     let reply = get_raw(
         integration,
         origin,
@@ -818,16 +868,18 @@ async fn fetch_repo(
     )
     .await?;
     if reply.status != 200 {
-        return Err(github_status(
-            repository,
-            reply.status,
-            token.is_some(),
-            &reply,
-        ));
+        return Err(LookupError {
+            message: github_status(repository, reply.status, token.is_some(), &reply),
+            diagnostic: status_diagnostic("repository lookup", reply.status, &reply),
+        });
     }
-    let body = json_body(&reply.body)?;
-    let id = body["id"].as_i64().ok_or_else(|| {
-        format!("GitHub answered for {repository}, but not with a repository number.")
+    let body = json_body(&reply.body).map_err(|message| LookupError {
+        message,
+        diagnostic: "repository lookup invalid JSON".into(),
+    })?;
+    let id = body["id"].as_i64().ok_or_else(|| LookupError {
+        message: format!("GitHub answered for {repository}, but not with a repository number."),
+        diagnostic: "repository lookup missing repository id".into(),
     })?;
     Ok((id, body["private"].as_bool().unwrap_or(false)))
 }
@@ -839,7 +891,9 @@ async fn get_json(
     token: Option<&str>,
     operation: &str,
 ) -> std::result::Result<Value, String> {
-    let reply = get_raw(integration, origin, url, token, None, operation).await?;
+    let reply = get_raw(integration, origin, url, token, None, operation)
+        .await
+        .map_err(|error| error.message)?;
     if reply.status != 200 {
         return Err(github_status(
             "GitHub",
@@ -858,7 +912,7 @@ async fn get_raw(
     token: Option<&str>,
     etag: Option<&str>,
     operation: &str,
-) -> std::result::Result<Reply, String> {
+) -> std::result::Result<Reply, LookupError> {
     let mut outgoing = Outgoing::get(url)
         .header("accept", ACCEPT)
         .header("user-agent", USER_AGENT)
@@ -883,7 +937,39 @@ async fn get_raw(
             outgoing,
         )
         .await
-        .map_err(failure_sentence)
+        .map_err(|failure| LookupError {
+            diagnostic: failure_diagnostic(operation_label(operation), &failure),
+            message: failure_sentence(failure),
+        })
+}
+
+fn operation_label(operation: &str) -> &str {
+    match operation {
+        "repos.get" => "repository lookup",
+        "releases.list" => "release list",
+        "releases.get" => "release lookup",
+        "commits.get" => "commit lookup",
+        other => other,
+    }
+}
+fn status_diagnostic(operation: &str, status: u16, reply: &Reply) -> String {
+    if (status == 403 || status == 429)
+        && (header_text(reply, "retry-after").is_some() || rate_headers_remaining(reply) == 0)
+    {
+        format!("{operation} HTTP {status}: rate limited")
+    } else {
+        format!("{operation} HTTP {status}")
+    }
+}
+fn failure_diagnostic(operation: &str, failure: &Failure) -> String {
+    match failure {
+        Failure::Transport { class, status, .. } => match status {
+            Some(code) => format!("{operation} {class}: HTTP {code}"),
+            None => format!("{operation} {class}"),
+        },
+        Failure::Invalid => format!("{operation} invalid request"),
+        Failure::Unrecorded => format!("{operation} unrecorded exchange"),
+    }
 }
 
 fn json_body(bytes: &[u8]) -> std::result::Result<Value, String> {

@@ -696,6 +696,9 @@ impl UserService {
         }
         let links =
             save_links(self, tx, account.id, account.links, AccountLinks { person }).await?;
+        if let Some(person) = person {
+            crate::desks::seat_sole_in(tx, scope.tenant(), person.get()).await?;
+        }
         Ok((links, account.version + 1))
     }
 }

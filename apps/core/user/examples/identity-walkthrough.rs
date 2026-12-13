@@ -423,14 +423,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await
     .map_err(|_| "Opposite-company desk writes did not finish")?;
-    remove_b??;
-    remove_a??;
-    println!("Opposite-company desk writes completed without deadlock: true");
-    users.set_desk(&mut *db, &manager, 1, person, true).await?;
+    let removed = match (remove_b?, remove_a?) {
+        (Ok(_), Err(bilibi_database::Error::Refused(_))) => 2,
+        (Err(bilibi_database::Error::Refused(_)), Ok(_)) => 1,
+        _ => return Err("Opposite-company removals did not keep exactly one desk".into()),
+    };
+    println!("Opposite-company desk writes completed without deadlock, keeping one desk: true");
     users
-        .set_desk(&mut *db, &manager, 2, person, true)
+        .set_desk(&mut *db, &manager, removed, person, true)
         .await
-        .map_err(|error| format!("Could not restore company 2 desk for archive proof: {error}"))?;
+        .map_err(|error| format!("Could not restore the desk for archive proof: {error}"))?;
     let mut proof_client = bilibi_walkthrough_fixture::checking().await?;
     let proof = proof_client.transaction().await?;
     if !bilibi_company::reachable(&proof, &chosen, OrganisationId::new(2)?).await? {
@@ -757,7 +759,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .is_ok()
     );
-    users.set_desk(&mut *db, &manager, 1, person, false).await?;
+    if !matches!(
+        users.set_desk(&mut *db, &manager, 1, person, false).await,
+        Err(bilibi_database::Error::Refused(_))
+    ) {
+        return Err("The last desk was removed".into());
+    }
+    println!("The last desk cannot be removed: true");
+    users.unlink(db, &manager, contractor.user()).await?;
     let no_desk = authentication
         .authenticate(
             &**sql,
@@ -770,6 +779,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "No desks: {:?}; tenant account remains active",
         no_desk.current_company().map(|id| id.get())
     );
+    users
+        .link_person(
+            db,
+            &manager,
+            contractor.user(),
+            bilibi_party_ids::PersonId::new(person)?,
+        )
+        .await?;
     account_bounds(&app, db, &users).await
 }
 
