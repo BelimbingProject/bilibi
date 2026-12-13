@@ -468,6 +468,24 @@ Each account follows its company's settings, and a notification its recipient's;
 
 Run `examples/shared-load-walkthrough.rs` against a disposable database (`BILIBI_SHARED_LOAD_DEMO=disposable`).
 
+## Shared presence across tenants (`src/shared_presence.rs`)
+
+**A person who works in several tenants is offered no work in any of them while away or busy in one.** This is the presence side of the same one-person rule as [shared load](#shared-load-across-tenants-srcshared_loadrs): each tenant says whether its own membership is occupied, and another tenant learns only yes or no.
+
+| Call | Use |
+| --- | --- |
+| `set_shared_presence(tx, user, occupied)` | In the caller's transaction, marks `user` (an account of the transaction's tenant) occupied or free there. A row while occupied, none while free. Writes nothing for an account that works in no other tenant |
+| `occupied_among(client, tenant, users)` | Which of `users` are occupied in a live membership of another tenant, in one read. The call to batch for a page of agents |
+| `occupied_elsewhere(client, tenant, user)` | The same question for one account |
+
+- **A state, not a record.** `user_shared_presence` keeps one row per identity and tenant while that membership is occupied: the account and when. It holds nothing about the work or what the person is doing; the tenant keeps that.
+- **Not a budget.** Unlike shared load, presence is not claimed against a total, so setting it is never refused and there is no person lock: the last report of a tenant wins, and a read may briefly see an older answer. The caller rechecks at the moment it matters.
+- **Live memberships only.** A removed membership (a deleted account) counts nothing, and a customer account or one of no portable staff identity never writes a row.
+- **Audit.** A change is audited in the caller's tenant as `user_shared_presence` (account id; old and new yes or no). A write touches only the caller's tenant's row.
+- **Not here:** which statuses count as occupied, what is offered, and what the person is doing. The caller (for the contact centre, `cx/routing`) decides and authorizes the account first; this grants no access.
+
+Run `examples/shared-presence-walkthrough.rs` against a disposable database (`BILIBI_SHARED_PRESENCE_DEMO=disposable`).
+
 ## Known gaps
 
 Authorization of the link commands is tenant-scoped (K15).

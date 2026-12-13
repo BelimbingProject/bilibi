@@ -13,7 +13,7 @@ const WHOLE: i64 = 100;
 
 /// The identity of a live staff membership of `tenant`; `None` for an account
 /// that cannot work in other tenants (a customer, or one that is gone).
-async fn staff_identity(
+pub(crate) async fn staff_identity(
     sql: &(impl GenericClient + Sync),
     tenant: i64,
     user: i64,
