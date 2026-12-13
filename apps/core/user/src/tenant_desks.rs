@@ -423,7 +423,6 @@ impl TenantDesks {
                     )],
                 );
                 toolbar.event = "tenant_filters";
-                toolbar.target = ANCHOR;
                 toolbar
             })?);
             let mut rows = Vec::with_capacity(desks.len());
@@ -473,7 +472,6 @@ impl TenantDesks {
             table.actions = can_manage;
             table.framed = false;
             table.caption = "Desks";
-            table.target = ANCHOR;
             table.event = "tenant_grid";
             table.zoom = self.columns.zoom;
             table.suggestions = self.columns.flex_suggestions();
@@ -506,7 +504,6 @@ impl TenantDesks {
                 let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
                 pagination.page_event = "tenant_page";
                 pagination.filters_event = "tenant_filters";
-                pagination.target = ANCHOR;
                 desks_body.push(&render(&pagination)?);
             }
         } else {

@@ -1057,12 +1057,13 @@ impl Plans {
         {
             return Err(bilibi_database::Error::Conflict.into());
         }
-        if binding
-            != self::binding(&PlanIdentity {
+        if !same_identity(
+            &binding,
+            &PlanIdentity {
                 scope: final_scope,
                 credential_binding: final_identity.credential_binding,
-            })?
-        {
+            },
+        )? {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
         if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
@@ -1176,7 +1177,7 @@ impl Plans {
                 authority.verify(tx.sql()).await.map_err(Error::from)
             })
             .await?;
-        if binding != self::binding(&final_identity)? {
+        if !same_identity(&binding, &final_identity)? {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
         tx.commit().await?;
@@ -1217,6 +1218,19 @@ fn scope_binding(scope: &Scope) -> Value {
         scope.actor().organisation(),
         scope.actor().affiliation()
     ])
+}
+/// Whether the identity proved after a write is the one that started it. A
+/// caller who had no workplace may gain one, as their first desk does; a
+/// workplace they already had must not change.
+fn same_identity(before: &str, after: &PlanIdentity) -> Result<bool> {
+    let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|_| Error::from(bilibi_database::Error::Internal));
+    let before = parse(before)?;
+    let mut after = parse(&binding(after)?)?;
+    // `[version, scope_binding, credential]`; the company is its fifth facet.
+    if before[1][4].is_null() {
+        after[1][4] = Value::Null;
+    }
+    Ok(before == after)
 }
 fn binding(identity: &PlanIdentity) -> Result<String> {
     if identity.credential_binding.is_empty() || identity.credential_binding.len() > 1024 {
