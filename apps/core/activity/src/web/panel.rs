@@ -1,12 +1,13 @@
 //! The Activities panel on a record page: the Core company and person
 //! pages, and any record page that renders the generic `record.activities`
-//! embed for its own kind. Planned and History tabs, New call, New task and
-//! New note with the record filled in, and Mark done with a confirmation.
+//! embed for its own kind. Tasks and Everything else tabs, Log call, New
+//! meeting, New task and New note with the record filled in, and Mark done
+//! with a confirmation.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
     Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
 };
-use crate::{Activity, Reference, Shape, State};
+use crate::{Activity, Filter, Reference, Shape, State};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -21,12 +22,22 @@ use std::collections::HashMap;
 /// Rows per tab; View all opens the list filtered to the record.
 const ROWS: i64 = 10;
 
+/// Which slice of a record's activities the panel shows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum PanelTab {
+    /// Events carrying the locked `task` tag.
+    #[default]
+    Tasks,
+    /// Every other event on the record (calls, meetings, notes, ...).
+    Other,
+}
+
 pub(crate) struct Panel {
     pages: Pages,
     record: Reference,
     anchor: String,
     framed: bool,
-    history: bool,
+    tab: PanelTab,
     columns: ListColumns,
     zone: BrowserZone,
     dialog: Option<Dialog>,
@@ -73,7 +84,7 @@ impl Panel {
             record: record(request.operation, request.path)?,
             anchor: anchor.clone(),
             framed: request.framed,
-            history: false,
+            tab: PanelTab::Tasks,
             columns: ListColumns::mount(
                 &format!("{anchor}-activities"),
                 vec![
@@ -111,7 +122,12 @@ impl Panel {
         }
         match name {
             "browser_timezone" => self.zone.accept(value),
-            "tab" => self.history = value["tab"].as_str() == Some("history"),
+            "tab" => {
+                self.tab = match value["tab"].as_str() {
+                    Some("other") => PanelTab::Other,
+                    _ => PanelTab::Tasks,
+                };
+            }
             "grid" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -156,9 +172,13 @@ impl Panel {
                     .is_some()
                 {
                     self.notice = Some((NoticeKind::Success, dialog.created_message()));
-                    // Show the tab the new activity is on: a held call
-                    // and a note are History, the rest Planned.
-                    self.history = dialog.saves_closed();
+                    // Show the tab the new activity belongs on: tasks carry
+                    // the `task` tag, every other shape sits in Everything else.
+                    self.tab = if dialog.shape() == Shape::Task {
+                        PanelTab::Tasks
+                    } else {
+                        PanelTab::Other
+                    };
                     self.dialog = None;
                 }
             }
@@ -268,15 +288,26 @@ impl Panel {
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
 
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-        let state = if self.history {
-            State::Closed
-        } else {
-            State::Open
+        let filter = match self.tab {
+            PanelTab::Tasks => Filter {
+                state: State::All,
+                tag: Some(Shape::Task.tag()),
+                descending: true,
+                page_size: ROWS,
+                ..Filter::default()
+            },
+            PanelTab::Other => Filter {
+                state: State::All,
+                exclude_tag: Some(Shape::Task.tag()),
+                descending: true,
+                page_size: ROWS,
+                ..Filter::default()
+            },
         };
         let page = self
             .pages
             .activities
-            .for_record(db, scope, &self.record, state, ROWS)
+            .for_record_filtered(db, scope, &self.record, filter)
             .await?;
         let users: Vec<i64> = page.entries.iter().map(|a| a.assignee_user_id).collect();
         let names = self.pages.names(db, scope, &users).await?;
@@ -326,21 +357,23 @@ impl Panel {
                 body: Html::text(message),
             })?);
         }
-        let (planned, history) = (
-            format!("{anchor}-tab-planned"),
-            format!("{anchor}-tab-history"),
-        );
+        let (tasks_tab, other_tab) = (format!("{anchor}-tab-tasks"), format!("{anchor}-tab-other"));
         content.push(&render(Tabs {
             id: &format!("{anchor}-tabs"),
             label: "Activities",
             tabs: vec![
                 Tab {
-                    id: &planned,
-                    ..Tab::button("tab", "planned", "Planned", !self.history)
+                    id: &tasks_tab,
+                    ..Tab::button("tab", "tasks", "Tasks", self.tab == PanelTab::Tasks)
                 },
                 Tab {
-                    id: &history,
-                    ..Tab::button("tab", "history", "History", self.history)
+                    id: &other_tab,
+                    ..Tab::button(
+                        "tab",
+                        "other",
+                        "Everything else",
+                        self.tab == PanelTab::Other,
+                    )
                 },
             ],
             ..Tabs::default()
@@ -348,25 +381,28 @@ impl Panel {
         let mut table = FlexTable::new(&anchor, self.columns.flex_columns(), rows);
         table.event = "grid";
         table.zoom = self.columns.zoom;
-        table.caption = if self.history {
-            "Closed activities"
-        } else {
-            "Open activities"
+        table.caption = match self.tab {
+            PanelTab::Tasks => "Tasks",
+            PanelTab::Other => "Other activities",
         };
         table.framed = false;
         table.actions = true;
-        table.empty = Some(TableEmpty::Content(Html::text(if self.history {
-            "Nothing closed yet."
-        } else {
-            "Nothing planned."
+        table.empty = Some(TableEmpty::Content(Html::text(match self.tab {
+            PanelTab::Tasks => "No tasks yet.",
+            PanelTab::Other => "No other activities yet.",
         })));
         content.push(&render(table)?);
         if page.total > ROWS {
-            let state = if self.history { "closed" } else { "open" };
-            let href = format!(
-                "/activities?display=list&related={}:{}&state={state}",
-                self.record.kind, self.record.id
-            );
+            let href = match self.tab {
+                PanelTab::Tasks => format!(
+                    "/activities?display=list&related={}:{}&state=all&kind=task",
+                    self.record.kind, self.record.id
+                ),
+                PanelTab::Other => format!(
+                    "/activities?display=list&related={}:{}&state=all&exclude_tag=task",
+                    self.record.kind, self.record.id
+                ),
+            };
             content.push(&render(ActionLink {
                 id: &format!("{anchor}-all"),
                 href: &href,
