@@ -191,12 +191,30 @@ async fn main() -> Result<(), Error> {
     println!("PASS: the reviewed write still refuses to change the caller's identity");
 
     // Company 100 belongs to another tenant.
-    let html = page(db, &pages, &contracts, &deskless, &login.token, "tenant_desks", &assign(100)).await?;
+    let html = page(
+        db,
+        &pages,
+        &contracts,
+        &deskless,
+        &login.token,
+        "tenant_desks",
+        &assign(100),
+    )
+    .await?;
     assert!(!html.contains("Desk given."));
     assert_eq!(desks(1).await?, Vec::<i64>::new());
     println!("PASS: no first desk at another tenant's company");
 
-    let html = page(db, &pages, &contracts, &deskless, &login.token, "tenant_desks", &assign(1)).await?;
+    let html = page(
+        db,
+        &pages,
+        &contracts,
+        &deskless,
+        &login.token,
+        "tenant_desks",
+        &assign(1),
+    )
+    .await?;
     assert!(html.contains("Desk given."), "the first desk was not given");
     assert_eq!(desks(1).await?, [1]);
     assert_eq!(desks(2).await?, [2], "another account's desks changed");
@@ -274,7 +292,11 @@ async fn main() -> Result<(), Error> {
         &[],
     )
     .await?;
-    for capability in ["tenancy.tenant.view", "admin.user.view", "admin.user.desk.manage"] {
+    for capability in [
+        "tenancy.tenant.view",
+        "admin.user.view",
+        "admin.user.desk.manage",
+    ] {
         sql.execute(
             "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,$1,true)",
             &[&capability],
@@ -289,7 +311,16 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let limited = app.security.guard(db, &login.token).await?;
-    let html = page(db, &pages, &contracts, &limited, &login.token, "tenant_desks", &assign(1)).await;
+    let html = page(
+        db,
+        &pages,
+        &contracts,
+        &limited,
+        &login.token,
+        "tenant_desks",
+        &assign(1),
+    )
+    .await;
     assert!(!html.is_ok_and(|html| html.contains("Desk given.")));
     assert_eq!(desks(1).await?, Vec::<i64>::new());
     println!("PASS: no first desk at a company the caller may not manage");

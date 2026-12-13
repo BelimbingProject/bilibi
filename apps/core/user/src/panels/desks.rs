@@ -1,9 +1,9 @@
 //! Company access panels (`user.company-desks` on Company records,
 //! `user.person-desks` on Person/User records): every write calls
 //! `core.user.desk.set`.
-use crate::account_agent::ADD_OWN;
 use super::desks_dialog::{add_dialog, resolve_pick, AddDialog, PickedItem, PICKER_LIMIT};
 use super::{event, render};
+use crate::account_agent::ADD_OWN;
 use crate::web::Pages;
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -140,11 +140,13 @@ impl Desks {
             [_] => self.id,
             _ => return Ok("desk_assign_many"),
         };
-        Ok(if crate::desks::is_own_first(client, scope, person).await? {
-            ADD_OWN
-        } else {
-            "desk_assign_many"
-        })
+        Ok(
+            if crate::desks::is_own_first(client, scope, person).await? {
+                ADD_OWN
+            } else {
+                "desk_assign_many"
+            },
+        )
     }
 
     /// Staff dropped on a company's Access panel: the same Add staff review
@@ -818,7 +820,11 @@ impl LiveState<Scope, Error> for Desks {
                                     // answers only one's own, chosen alone.
                                     match pairs.as_slice() {
                                         &[(company, person)]
-                                            if request.scope.actor().person().map(|own| own.get())
+                                            if request
+                                                .scope
+                                                .actor()
+                                                .person()
+                                                .map(|own| own.get())
                                                 == Some(person) =>
                                         {
                                             self.pages

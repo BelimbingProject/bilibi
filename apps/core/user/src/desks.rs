@@ -324,7 +324,12 @@ impl crate::UserService {
     /// linking one's own Person is: it names no account or Person, only works
     /// while the caller has no desk, and takes the same company and
     /// `admin.user.desk.manage` checks as any other desk.
-    pub(crate) async fn set_own_desk(&self, db: &mut Db, scope: &Scope, company: i64) -> Result<()> {
+    pub(crate) async fn set_own_desk(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<()> {
         let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
         let client = db.get_mut().await?;
         let mut tx = self
