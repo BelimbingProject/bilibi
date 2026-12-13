@@ -15,7 +15,7 @@ use axum::{
     response::Response,
 };
 use bilibi_database::Error;
-use bilibi_ui::{DebugFrame, DebugReport};
+use bilibi_ui::{DebugFrame, DebugReport, ErrorCopy};
 use std::{backtrace::Backtrace, error::Error as _, sync::Arc};
 
 /// Request headers worth showing a developer; credentials never are.
@@ -29,6 +29,15 @@ const SHOWN_HEADERS: [&str; 5] = [
 
 #[derive(Clone, Copy)]
 pub(crate) struct Busy;
+
+pub(crate) fn busy_copy(copy: ErrorCopy) -> ErrorCopy {
+    ErrorCopy {
+        slug: "busy",
+        heading: "Busy",
+        message: "Try again shortly.",
+        ..copy
+    }
+}
 
 pub fn status_of(error: &Error) -> StatusCode {
     match error {
@@ -326,9 +335,7 @@ pub async fn pages(
         let signed_in = site.is_some() && crate::portal::token(&seen.headers).is_ok();
         let mut copy = bilibi_ui::portal_copy_for(status.as_u16(), signed_in);
         if busy {
-            copy.slug = "busy";
-            copy.heading = "Busy";
-            copy.message = "Try again shortly.";
+            copy = busy_copy(copy);
         }
         bilibi_ui::portal_error_document(
             copy,
@@ -346,9 +353,7 @@ pub async fn pages(
             bilibi_ui::copy_for(status.as_u16())
         };
         if busy {
-            copy.slug = "busy";
-            copy.heading = "Busy";
-            copy.message = "Try again shortly.";
+            copy = busy_copy(copy);
         }
         // The handler's unit has ended: the branding read is a unit of its own.
         bilibi_ui::error_document(copy, &app.branding.current(&app.pool.open()).await)

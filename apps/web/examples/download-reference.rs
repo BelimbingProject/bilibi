@@ -10,7 +10,8 @@
 //! proves the capability on every request and the owner's facade asks again,
 //! so a direct deny or an unassigned role refuses the next click with 403; the
 //! owner prints one line per file it served, so a refused request shows none.
-//! `/reference/exports/busy/csv` demonstrates a temporary capacity refusal.
+//! `/reference/exports/busy/csv` is for demonstration only: it shows a
+//! temporary capacity refusal.
 use bilibi_authz::{
     authorize_key, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };

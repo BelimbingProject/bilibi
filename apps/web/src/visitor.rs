@@ -320,11 +320,13 @@ async fn client() -> Response {
 struct Refusal {
     status: StatusCode,
     code: &'static str,
+    busy: bool,
 }
 impl Refusal {
     const LIMITED: Self = Self {
         status: StatusCode::TOO_MANY_REQUESTS,
         code: "rate_limited",
+        busy: false,
     };
 }
 impl From<Error> for Refusal {
@@ -336,10 +338,12 @@ impl From<Error> for Refusal {
             | Error::StepUpRequired { .. } => Self {
                 status: StatusCode::FORBIDDEN,
                 code: "refused",
+                busy: false,
             },
             Error::Invalid | Error::Refused(_) | Error::Conflict => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "invalid",
+                busy: false,
             },
             error => {
                 if crate::server_fault(&error) {
@@ -351,6 +355,7 @@ impl From<Error> for Refusal {
                 Self {
                     status: StatusCode::SERVICE_UNAVAILABLE,
                     code: "unavailable",
+                    busy: matches!(error, Error::Busy),
                 }
             }
         }
@@ -376,7 +381,11 @@ fn reply(status: StatusCode, origin: Option<&str>, body: Value) -> Response {
     response
 }
 fn refused(refusal: Refusal) -> Response {
-    reply(refusal.status, None, json!({"error": refusal.code}))
+    let mut response = reply(refusal.status, None, json!({"error": refusal.code}));
+    if refusal.busy {
+        crate::retry_shortly(response.headers_mut());
+    }
+    response
 }
 fn origin_of(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())

@@ -36,15 +36,23 @@ pub(crate) async fn recover(
         return Err(error);
     };
     let status = errors::status_of(&error);
-    if matches!(error, Error::Busy)
-        || !errors::accepts_html(headers)
-        || (cfg!(debug_assertions) && status.is_server_error())
+    let busy = matches!(error, Error::Busy);
+    if !errors::accepts_html(headers)
+        || (cfg!(debug_assertions) && status.is_server_error() && !busy)
     {
         return Err(error);
     }
-    let copy = bilibi_ui::copy_for(status.as_u16());
+    let mut copy = bilibi_ui::copy_for(status.as_u16());
+    if busy {
+        copy = errors::busy_copy(copy);
+    }
     match card(db, app, scope, credential, path, framed, copy, status).await {
-        Ok(response) => Ok(response),
+        Ok(mut response) => {
+            if busy {
+                crate::retry_shortly(response.headers_mut());
+            }
+            Ok(response)
+        }
         Err(_) => Err(error),
     }
 }
