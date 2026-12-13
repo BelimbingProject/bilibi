@@ -1,6 +1,7 @@
 //! Company access panels (`user.company-desks` on Company records,
 //! `user.person-desks` on Person/User records): every write calls
 //! `core.user.desk.set`.
+use crate::account_agent::ADD_OWN;
 use super::desks_dialog::{add_dialog, resolve_pick, AddDialog, PickedItem, PICKER_LIMIT};
 use super::{event, render};
 use crate::web::Pages;
@@ -124,6 +125,25 @@ impl Desks {
             adding: false,
             picker_query: String::new(),
             selected: Vec::new(),
+        })
+    }
+
+    /// The Add dialog's submit: one's own first desk, chosen alone, has its
+    /// own event; everything else is the reviewed write.
+    async fn add_event(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<&'static str> {
+        let person = match self.selected.as_slice() {
+            [picked] if self.company => picked.id,
+            [_] => self.id,
+            _ => return Ok("desk_assign_many"),
+        };
+        Ok(if crate::desks::is_own_first(client, scope, person).await? {
+            ADD_OWN
+        } else {
+            "desk_assign_many"
         })
     }
 
@@ -604,6 +624,7 @@ impl Desks {
                     picker_query: &self.picker_query,
                     selected: &self.selected,
                     modal_error: self.modal_error.as_deref(),
+                    event: self.add_event(&**client, scope).await?,
                 },
             )
             .await?
@@ -742,7 +763,7 @@ impl LiveState<Scope, Error> for Desks {
                             .ok_or(Error::Invalid)?;
                             self.selected.retain(|item| item.id != target_id);
                         }
-                        "desk_assign_many" => {
+                        "desk_assign_many" | ADD_OWN => {
                             let mut ids: Vec<i64> =
                                 self.selected.iter().map(|item| item.id).collect();
                             if let Some(posted) = value["selected_ids[]"].as_array() {
@@ -780,49 +801,53 @@ impl LiveState<Scope, Error> for Desks {
                                         }
                                     })
                                     .collect();
-                                let mut own_first = None;
+                                let mut own_first = false;
                                 {
                                     let client = request.db.get().await?;
-                                    for &(company, person) in &pairs {
-                                        if crate::desks::is_own_first(
+                                    for &(_, person) in &pairs {
+                                        own_first |= crate::desks::is_own_first(
                                             &**client,
                                             request.scope,
                                             person,
                                         )
-                                        .await?
-                                        {
-                                            own_first = Some(company);
-                                        }
+                                        .await?;
                                     }
                                 }
-                                let written = match own_first {
-                                    Some(company) if pairs.len() == 1 => self
-                                        .pages
-                                        .users
-                                        .set_own_desk(request.db, request.scope, company)
-                                        .await
-                                        .map_err(bilibi_agent_api::Error::Backend),
+                                let written = if key == ADD_OWN {
+                                    // The self path takes no Person, so it
+                                    // answers only one's own, chosen alone.
+                                    match pairs.as_slice() {
+                                        &[(company, person)]
+                                            if request.scope.actor().person().map(|own| own.get())
+                                                == Some(person) =>
+                                        {
+                                            self.pages
+                                                .users
+                                                .set_own_desk(request.db, request.scope, company)
+                                                .await
+                                                .map_err(bilibi_agent_api::Error::Backend)
+                                        }
+                                        _ => return Err(Error::Invalid),
+                                    }
+                                } else if own_first {
                                     // The reviewed write cannot include it, and
                                     // the others would follow under a stale identity.
-                                    Some(_) => Err(bilibi_agent_api::Error::Backend(
-                                        Error::Refused(
-                                            "Add your own first desk by itself, then add the rest."
-                                                .into(),
-                                        ),
-                                    )),
-                                    None => {
-                                        let inputs = pairs
-                                            .iter()
-                                            .map(|(company, person)| {
-                                                json!({"company_id": company, "person_id": person, "assigned": true})
-                                            })
-                                            .collect();
-                                        self.pages
-                                            .contracts
-                                            .submit_many(request.db, &call, inputs)
-                                            .await
-                                            .map(|_| ())
-                                    }
+                                    Err(bilibi_agent_api::Error::Backend(Error::Refused(
+                                        "Add your own first desk by itself, then add the rest."
+                                            .into(),
+                                    )))
+                                } else {
+                                    let inputs = pairs
+                                        .iter()
+                                        .map(|(company, person)| {
+                                            json!({"company_id": company, "person_id": person, "assigned": true})
+                                        })
+                                        .collect();
+                                    self.pages
+                                        .contracts
+                                        .submit_many(request.db, &call, inputs)
+                                        .await
+                                        .map(|_| ())
                                 };
                                 match written {
                                     Ok(_) => {

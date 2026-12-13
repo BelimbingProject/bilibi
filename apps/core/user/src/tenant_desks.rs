@@ -6,7 +6,7 @@
 //! `admin.user.desk.manage` (and `admin.user.update` for a Person link), proved
 //! again by each operation. Counts are per company and per tenant.
 use crate::{
-    account_agent::{LINK_SELF, UPDATE_ACCOUNT},
+    account_agent::{ASSIGN_OWN, LINK_SELF, UPDATE_ACCOUNT},
     contributions::{DESK_MANAGE, UPDATE, VIEW},
     desks::LIVE_DESKS,
     panels::{escape_like, event, render},
@@ -794,6 +794,12 @@ impl TenantDesks {
             None => company,
         };
         let company = render(&company)?;
+        let event = match assign.person.as_ref() {
+            Some((person, _, _)) if crate::desks::is_own_first(client, scope, *person).await? => {
+                ASSIGN_OWN
+            }
+            _ => "tenant_assign",
+        };
         let mut actions = render(&Button {
             id: &format!("{ANCHOR}-assign-cancel"),
             event: "tenant_close_dialog",
@@ -811,7 +817,7 @@ impl TenantDesks {
         })?);
         body.push(&render(&Form {
             id: &format!("{ANCHOR}-assign-form"),
-            event: "tenant_assign",
+            event,
             body: company,
             actions,
             ..Form::default()
@@ -908,11 +914,11 @@ impl TenantDesks {
             event,
             contract: "core.user.desk.set",
         };
-        let own_first = assigned && {
-            let client = db.get().await?;
-            crate::desks::is_own_first(&**client, scope, person).await?
-        };
-        let written = if own_first {
+        let written = if event == ASSIGN_OWN {
+            // The self path takes no Person, so never answer another's with it.
+            if scope.actor().person().map(|own| own.get()) != Some(person) {
+                return Err(Error::Invalid);
+            }
             self.pages
                 .users
                 .set_own_desk(db, scope, company)
@@ -1119,7 +1125,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 assign.person = None;
                             }
                         }
-                        "tenant_assign" => {
+                        "tenant_assign" | ASSIGN_OWN => {
                             let assign = match &mut self.dialog {
                                 Some(Dialog::Assign(assign)) => assign,
                                 _ => return Err(Error::Invalid),

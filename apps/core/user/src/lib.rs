@@ -480,6 +480,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
             reason: "Changing the Person on your own account ends the session and AI connections used to authorize the change.",
         },
         bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &[crate::account_agent::ASSIGN_OWN, crate::account_agent::ADD_OWN],
+            reason: "A first desk gives the signed-in identity its workplace, which a reviewed write refuses to change.",
+        },
+        bilibi_module_registry::contributions::Pending::HumanOnly {
             events: &["change-password", "start", "confirm", "move", "verify"],
             reason: "Password changes and authenticator setup and verification require the account holder.",
         },

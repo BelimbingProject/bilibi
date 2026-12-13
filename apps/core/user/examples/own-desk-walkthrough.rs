@@ -4,6 +4,7 @@
 //!
 //! BILIBI_OWN_DESK_DEMO=disposable and a migrated disposable DATABASE_URL.
 use bilibi_agent_api::page::{Call, PageContracts};
+use bilibi_database::page_write;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use bilibi_user::UserService;
@@ -23,6 +24,7 @@ const OWN_REMOVAL: &str = "You cannot remove your own desk; ask another desk man
 async fn page(
     db: &mut bilibi_database::Db,
     pages: &Pages,
+    contracts: &PageContracts,
     scope: &Scope,
     token: &str,
     operation: &'static str,
@@ -46,16 +48,26 @@ async fn page(
         .ok_or("the Tenant page did not mount")?;
     let mut html = String::new();
     for event in events {
-        html = state
-            .update(LiveRequest {
+        // The permit the host dispatches this event under, so a write the
+        // page's declaration does not cover is refused here too.
+        let name = event["type"].as_str().ok_or("an event has no type")?;
+        let permit = contracts.permit("core/user.pages", name);
+        html = page_write::during(
+            page_write::Event {
+                service: "core/user.pages",
+                name: name.into(),
+                permit,
+            },
+            state.update(LiveRequest {
                 db,
                 scope,
                 credential: token,
                 input: LiveInput::Event(event),
-            })
-            .await?
-            .html
-            .to_string();
+            }),
+        )
+        .await?
+        .html
+        .to_string();
     }
     Ok(html)
 }
@@ -64,7 +76,7 @@ fn assign(company: i64) -> Vec<Value> {
     vec![
         json!({"type":"tenant_open_assign_for","id":"1"}),
         // A posted Person or account is not an input of the write.
-        json!({"type":"tenant_assign","company_id":company.to_string(),"person_id":"2","user_id":"7"}),
+        json!({"type":"tenant_assign_own","company_id":company.to_string(),"person_id":"2","user_id":"7"}),
     ]
 }
 
@@ -126,6 +138,7 @@ async fn main() -> Result<(), Error> {
     let html = page(
         db,
         &pages,
+        &contracts,
         &manager,
         &login.token,
         "tenant_desks",
@@ -178,12 +191,12 @@ async fn main() -> Result<(), Error> {
     println!("PASS: the reviewed write still refuses to change the caller's identity");
 
     // Company 100 belongs to another tenant.
-    let html = page(db, &pages, &deskless, &login.token, "tenant_desks", &assign(100)).await?;
+    let html = page(db, &pages, &contracts, &deskless, &login.token, "tenant_desks", &assign(100)).await?;
     assert!(!html.contains("Desk given."));
     assert_eq!(desks(1).await?, Vec::<i64>::new());
     println!("PASS: no first desk at another tenant's company");
 
-    let html = page(db, &pages, &deskless, &login.token, "tenant_desks", &assign(1)).await?;
+    let html = page(db, &pages, &contracts, &deskless, &login.token, "tenant_desks", &assign(1)).await?;
     assert!(html.contains("Desk given."), "the first desk was not given");
     assert_eq!(desks(1).await?, [1]);
     assert_eq!(desks(2).await?, [2], "another account's desks changed");
@@ -200,19 +213,20 @@ async fn main() -> Result<(), Error> {
     // The company Access panel's Add staff takes the same path, on its own.
     sql.execute("DELETE FROM user_desks WHERE person_id=1", &[])
         .await?;
-    let add = |ids: Value| {
+    let add = |event: &str, ids: Value| {
         [
             json!({"type":"desk_open_add"}),
-            json!({"type":"desk_assign_many","selected_ids[]":ids}),
+            json!({"type":event,"selected_ids[]":ids}),
         ]
     };
     let html = page(
         db,
         &pages,
+        &contracts,
         &deskless,
         &login.token,
         "company_desks",
-        &add(json!(["1", "3"])),
+        &add("desk_assign_many", json!(["1", "3"])),
     )
     .await?;
     assert!(html.contains("Add your own first desk by itself, then add the rest."));
@@ -220,10 +234,32 @@ async fn main() -> Result<(), Error> {
     page(
         db,
         &pages,
+        &contracts,
         &deskless,
         &login.token,
         "company_desks",
-        &add(json!(["1"])),
+        &[
+            json!({"type":"desk_open_add"}),
+            json!({"type":"desk_picker_pick","value":"1"}),
+        ],
+    )
+    .await
+    .and_then(|html| {
+        // Picking oneself alone turns the dialog's submit into the self path.
+        if html.contains("desk_add_own") {
+            Ok(())
+        } else {
+            Err("Add staff did not offer one's own first desk".into())
+        }
+    })?;
+    page(
+        db,
+        &pages,
+        &contracts,
+        &deskless,
+        &login.token,
+        "company_desks",
+        &add("desk_add_own", json!(["1"])),
     )
     .await?;
     assert_eq!(desks(1).await?, [1]);
@@ -253,7 +289,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let limited = app.security.guard(db, &login.token).await?;
-    let html = page(db, &pages, &limited, &login.token, "tenant_desks", &assign(1)).await;
+    let html = page(db, &pages, &contracts, &limited, &login.token, "tenant_desks", &assign(1)).await;
     assert!(!html.is_ok_and(|html| html.contains("Desk given.")));
     assert_eq!(desks(1).await?, Vec::<i64>::new());
     println!("PASS: no first desk at a company the caller may not manage");
