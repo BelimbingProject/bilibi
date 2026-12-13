@@ -85,16 +85,15 @@ impl Activities {
         let (entries, total) = store::my_work(&**client, &scope, until).await?;
         Ok(MyWork { entries, total })
     }
-    /// The activities on one record the reader may see: related to it, and
-    /// for a person also those they are a guest of. The record itself must
-    /// be one the reader may view (`base/records.check`).
-    pub async fn for_record(
+    /// The activities on one record matching `filter` that the reader may see:
+    /// related to it, and for a person also those they are a guest of. The
+    /// record itself must be one the reader may view (`base/records.check`).
+    pub(crate) async fn for_record_filtered(
         &self,
         db: &Db,
         scope: &Scope,
         record: &Reference,
-        state: State,
-        page_size: i64,
+        filter: Filter,
     ) -> Result<Page> {
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
@@ -108,12 +107,33 @@ impl Activities {
             Err(_) => return Err(Error::NotFound),
         };
         let filter = Filter {
-            state,
             related: Some(record),
-            descending: state == State::Closed,
-            page_size,
-            ..Filter::default()
+            ..filter
         };
         store::list(&**client, &scope, &filter, true).await
+    }
+    /// The activities on one record the reader may see: related to it, and
+    /// for a person also those they are a guest of. The record itself must
+    /// be one the reader may view (`base/records.check`).
+    pub async fn for_record(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        record: &Reference,
+        state: State,
+        page_size: i64,
+    ) -> Result<Page> {
+        self.for_record_filtered(
+            db,
+            scope,
+            record,
+            Filter {
+                state,
+                descending: state == State::Closed,
+                page_size,
+                ..Filter::default()
+            },
+        )
+        .await
     }
 }

@@ -303,14 +303,9 @@ impl Dialog {
             format!("{noun} created.")
         }
     }
-    /// Whether the save made something already over (a held call, a
-    /// note), which a list shows under History and not under Planned.
-    pub fn saves_closed(&self) -> bool {
-        match self.kind {
-            Shape::Call => self.value("status") == "held",
-            Shape::Note => true,
-            Shape::Meeting | Shape::Task => false,
-        }
+    /// The shape of the event this dialog creates.
+    pub fn shape(&self) -> Shape {
+        self.kind
     }
     fn repeats(&self) -> bool {
         self.kind != Shape::Note

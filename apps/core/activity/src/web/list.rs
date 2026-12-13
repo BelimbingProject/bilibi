@@ -242,6 +242,7 @@ impl Index {
                 _ => Mine::Any,
             },
             tag: Some(self.list.filters["tag"].clone()).filter(|tag| !tag.is_empty()),
+            exclude_tag: None,
             related: self.related.clone(),
             between: None,
             series: self.series,

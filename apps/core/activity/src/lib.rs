@@ -256,6 +256,8 @@ pub struct Filter {
     pub series: Option<i64>,
     /// Only activities carrying this tag code.
     pub tag: Option<String>,
+    /// Exclude activities carrying this tag code.
+    pub exclude_tag: Option<String>,
     pub sort: Sort,
     pub descending: bool,
     pub page: i64,
@@ -272,6 +274,7 @@ impl Default for Filter {
             between: None,
             series: None,
             tag: None,
+            exclude_tag: None,
             sort: Sort::When,
             descending: false,
             page: 1,
