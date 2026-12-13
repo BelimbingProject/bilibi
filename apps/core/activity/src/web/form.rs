@@ -1127,6 +1127,7 @@ impl Dialog {
                     Field::in_form(FORM, &format!("{key}_filled"))
                         .id(format!("{prefix}-{key}-filled"))
                         .kind(InputKind::Hidden)
+                        .attr("data-filled-value", "")
                         .value(self.value(&format!("{key}_at"))),
                 );
             }

@@ -373,11 +373,23 @@
 
   // Some pages already render the same outcome in a flash or panel notice.
   // Keep that richer, typed message and avoid showing a second one.
-  function showNotice(message) {
+  const notices = new Map();
+  let noticePath = location.pathname;
+  function showNotice(source, message = '') {
+    if (notices.get(source) === message) return;
+    notices.set(source, message);
     if (!message) return;
     const alreadyVisible = [...document.querySelectorAll('[data-flash-message], [role="alert"], [role="status"]')]
       .some((node) => node !== feedback && node.getClientRects().length && node.textContent.trim() === message);
     if (!alreadyVisible && !showFlash('info', message)) feedback.textContent = message;
+  }
+
+  function leaveNotices(url) {
+    const path = new URL(url || location.href, location.href).pathname;
+    if (path === noticePath) return;
+    noticePath = path;
+    notices.clear();
+    document.querySelector('#live-feedback [data-local-flash-outlet]')?.replaceChildren();
   }
 
   function receive(message) {
@@ -450,6 +462,7 @@
     if (message.type === 'page') {
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
+      leaveNotices(message.url);
       if (entry?.intent.type === 'mount') holdDialogs();
       const saved = document.getElementById('app-shell')?.bilibiSavedPreferences;
       let released = false;
@@ -482,14 +495,14 @@
       }
       if (entry?.intent.type === 'mount') replayDialogs('page');
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
-      showNotice(message.notice);
+      showNotice('page', message.notice);
     } else if (message.type === 'fragment') {
       // A panel's action can open a local page (a notification's link).
       if (message.redirect) { location.assign(message.redirect); return; }
       const target = document.getElementById(message.target);
       if (target) patch(target, message.html, options);
       replayDialogs(message.target);
-      showNotice(message.notice);
+      showNotice(message.target, message.notice);
     } else if (message.type === 'chunk') {
       // The upload hook that streams this entry reads its progress or error.
       window.dispatchEvent(new CustomEvent('bilibi:upload', {detail: message}));
@@ -676,6 +689,7 @@
     // A date box's posted value is not context: it follows the server whenever
     // the box before it does, so a form never posts other than it shows.
     if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) {
+      if (el.hasAttribute('data-filled-value')) return false;
       return !el.hasAttribute('data-date-value') || dirty(el.previousElementSibling);
     }
     return false;
