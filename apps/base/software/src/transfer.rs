@@ -124,6 +124,7 @@ impl Software {
                             &policy,
                         )
                         .await
+                        .listing
                     }
                     None => json!({
                         "available": false,
