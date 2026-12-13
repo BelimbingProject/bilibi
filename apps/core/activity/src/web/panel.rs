@@ -399,7 +399,7 @@ impl Panel {
                     self.record.kind, self.record.id
                 ),
                 PanelTab::Other => format!(
-                    "/activities?display=list&related={}:{}&state=all",
+                    "/activities?display=list&related={}:{}&state=all&exclude_tag=task",
                     self.record.kind, self.record.id
                 ),
             };

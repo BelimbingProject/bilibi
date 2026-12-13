@@ -67,6 +67,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                 ListFilter::one_of(&["any", "assignee", "guest", "todo"], "any"),
             ),
             ("tag".into(), ListFilter::string("")),
+            ("exclude_tag".into(), ListFilter::string("")),
         ]),
         omit_blank: vec!["search".into()],
         ..ListSpec::default()
@@ -242,7 +243,8 @@ impl Index {
                 _ => Mine::Any,
             },
             tag: Some(self.list.filters["tag"].clone()).filter(|tag| !tag.is_empty()),
-            exclude_tag: None,
+            exclude_tag: Some(self.list.filters["exclude_tag"].clone())
+                .filter(|tag| !tag.is_empty()),
             related: self.related.clone(),
             between: None,
             series: self.series,
