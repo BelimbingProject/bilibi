@@ -296,6 +296,10 @@ pub struct ShellContext<'a> {
     pub pin_icons: Vec<String>,
     /// The application or working-build identity supplied by the host.
     pub version: Option<VersionBadge>,
+    /// The saved instance role when it is not production (`Dev` or
+    /// `Staging`), drawn as a status-bar badge beside the version. Production
+    /// is the normal case and shows none.
+    pub role_badge: Option<Html>,
     pub can_view_software: bool,
     /// The open page's controls in the top bar, left of the bell
     /// (`topbar_actions` slot), from `Page::topbar_actions`.
