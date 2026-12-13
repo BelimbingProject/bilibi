@@ -26,13 +26,22 @@ use bilibi_ui::{
 };
 use std::{collections::HashMap, sync::Arc};
 
-const BLANK: &str = "can't be blank";
+/// Field errors are sentences that say what to do, in the words the
+/// password page and every step-up prompt already use.
+const BLANK_PASSWORD: &str = "Current password can't be blank.";
+const BLANK_CODE: &str = "Enter the current code from your authenticator app.";
+const INCORRECT_PASSWORD: &str = "Current password is incorrect.";
+const INVALID_CODE: &str =
+    "That code was not accepted. Enter the current code from your authenticator app.";
 
-/// A failure that is the page's to show; anything else ends the page as
-/// every other owner's infrastructure failure does.
+/// A failure that is the page's to show, as the sentence its field shows;
+/// anything else ends the page as every other owner's infrastructure
+/// failure does.
 fn field_error(error: TwoFactorError) -> Result<String, Error> {
     match error {
         TwoFactorError::Other(error) => Err(error),
+        TwoFactorError::IncorrectPassword => Ok(INCORRECT_PASSWORD.into()),
+        TwoFactorError::InvalidCode => Ok(INVALID_CODE.into()),
         refusal => Ok(refusal.to_string()),
     }
 }
@@ -145,7 +154,7 @@ impl Enrollment {
     async fn start(&mut self, db: &mut Db, scope: &Scope, password: &str) -> Result<bool, Error> {
         self.errors.clear();
         if password.is_empty() {
-            self.errors.push(BLANK.into());
+            self.errors.push(BLANK_PASSWORD.into());
             return Ok(false);
         }
         match self.users.begin_two_factor(db, scope, password).await {
@@ -176,7 +185,7 @@ impl Enrollment {
         }
         self.errors.clear();
         if code.trim().is_empty() {
-            self.errors.push(BLANK.into());
+            self.errors.push(BLANK_CODE.into());
             return Ok(ConfirmOutcome::Incomplete);
         }
         match self.users.confirm_two_factor(db, scope, code).await {
@@ -338,7 +347,7 @@ impl TwoFactorPage {
             }
             TwoFactorEvent::Confirm { code } if self.moving.is_some() => {
                 if code.trim().is_empty() {
-                    self.move_errors.push(BLANK.into());
+                    self.move_errors.push(BLANK_CODE.into());
                     return Ok(None);
                 }
                 let Some(to) = &self.moving else {
@@ -383,7 +392,7 @@ impl TwoFactorPage {
             }
             TwoFactorEvent::Cancel {} => self.reload(db, scope).await?,
             TwoFactorEvent::Move { code } if code.trim().is_empty() => {
-                self.move_errors.push(BLANK.into());
+                self.move_errors.push(BLANK_CODE.into());
             }
             TwoFactorEvent::Move { code } => {
                 if !self.status.enabled || self.moving.is_some() {
@@ -636,7 +645,7 @@ impl LiveState<Scope, Error> for ConfirmPage {
                     match event {
                         ConfirmEvent::Verify { code } => {
                             if code.trim().is_empty() {
-                                self.errors.push(BLANK.into());
+                                self.errors.push(BLANK_CODE.into());
                             } else {
                                 match self.users.step_up(request.db, request.scope, &code).await {
                                     Ok(()) => {
