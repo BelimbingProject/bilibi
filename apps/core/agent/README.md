@@ -35,7 +35,7 @@ compare a credential yourself.
 - For browser fallback access, connection checks and ended reviews, see [Agent API reviews](../../base/agent_api/README.md#editable-write-reviews).
 - Refresh tokens last until the connection ends and rotate on every use. A
   spent refresh token presented again with the same `client_id` and `resource`
-  within 10 seconds of its first rotation (`REFRESH_REUSE_GRACE_SECONDS`)
+  within 5 minutes of its first rotation (`REFRESH_REUSE_GRACE_SECONDS`)
   returns the same successor pair the first rotation issued, without extending
   the window and without starting another chain, so several concurrent client
   processes racing an hourly renewal end with one chain and do not revoke each

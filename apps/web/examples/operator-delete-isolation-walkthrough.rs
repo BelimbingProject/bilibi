@@ -906,15 +906,15 @@ async fn main() -> Result<()> {
     let op_person_id = PersonId::new(op_person_raw)?;
     let home_ai_id: i64 = client
         .query_one(
-            "INSERT INTO core_agent_connections(tenant_id,user_id,person_id,agent_id,enabled_session_id,permission_level) VALUES($1,$2,$3,'Operator Home AI',$4,'review') RETURNING id",
-            &[&operator_tenant, &op_user, &op_person_raw, &op_holder_id],
+            "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,person_id,agent_id,enabled_session_id,permission_level) VALUES($1,$2,$3,$4,'Operator Home AI',$5,'review') RETURNING id",
+            &[&operator_tenant, &op_user, &op_identity, &op_person_raw, &op_holder_id],
         )
         .await?
         .get(0);
     let switched_ai_id: i64 = client
         .query_one(
-            "INSERT INTO core_agent_connections(tenant_id,user_id,person_id,agent_id,enabled_session_id,acting_tenant_id,acting_user_id,permission_level) VALUES($1,$2,$3,'Operator Switched AI',$4,2,$5,'review') RETURNING id",
-            &[&operator_tenant, &op_user, &op_person_raw, &op_holder_id, &op_cas_ad_user],
+            "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,person_id,agent_id,enabled_session_id,acting_tenant_id,acting_user_id,permission_level) VALUES($1,$2,$3,$4,'Operator Switched AI',$5,2,$6,'review') RETURNING id",
+            &[&operator_tenant, &op_user, &op_identity, &op_person_raw, &op_holder_id, &op_cas_ad_user],
         )
         .await?
         .get(0);

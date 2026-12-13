@@ -550,8 +550,16 @@ async fn main() -> Result<()> {
         format!("status={} body={}", r.status, r.body),
     );
 
-    // 2b. Ask-before-saving shutoff: review_entries refuses x-plan-only, without_review is refused,
-    // and reviewed plan + commit from the default Ask-before-saving MCP connection succeeds.
+    // 2b. Ask-before-saving shutoff: lower the MCP connection to Ask before saving,
+    // verify review_entries refuses x-plan-only, without_review is refused,
+    // and reviewed plan + commit succeeds.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='review' WHERE id=$1",
+            &[&mcp_conn],
+        )
+        .await?;
     let review_entries_call = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
         "id": 2,

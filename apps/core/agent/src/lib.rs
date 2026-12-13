@@ -96,19 +96,19 @@ bilibi_step_up::declare!(
     "core/agent",
     bilibi_step_up::Operation::new(STEP_UP_APPROVE, "Approve an AI connection").off_by_default()
 );
-/// Base Step-up operation: raising an AI connection permission. Always
-/// requires a fresh 2FA code, including in development.
+/// Base Step-up operation: raising an AI connection permission. Tenants turn
+/// it on if they want 2FA when raising a connection's permission level.
 pub const STEP_UP_PERMISSION: &str = "core.agent.connection.permission";
 bilibi_step_up::declare!(
     "core/agent",
-    bilibi_step_up::Operation::new(STEP_UP_PERMISSION, "Raise an AI connection permission",)
-        .always()
+    bilibi_step_up::Operation::new(STEP_UP_PERMISSION, "Raise an AI connection permission")
+        .off_by_default()
 );
-pub const ACCESS_TOKEN_SECONDS: i64 = 3600;
+pub const ACCESS_TOKEN_SECONDS: i64 = 86_400;
 /// Seconds after a refresh token's first rotation during which the same client
-/// and resource may present it again (covering concurrent client processes
-/// racing an hourly renewal) without triggering replay revocation.
-pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 10;
+/// and resource may present it again (covering concurrent client processes and
+/// network retries) without triggering replay revocation.
+pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 300;
 /// Associated-data owner for the sealed successor pair of a rotation.
 const GRACE_SUCCESSOR: &str = "core/agent.refresh-successor";
 pub const SEEN_LIMIT: usize = 20;
@@ -735,6 +735,18 @@ fn secret_shaped(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Resource audience check for access and refresh tokens: an endpoint requiring
+/// a resource (`Some(r)`) matches only a grant bound to that exact resource; an
+/// endpoint without a resource (`None`, such as `/api/v1` or a refresh omitting
+/// `resource`) accepts grants whether or not they also carry a resource.
+fn resource_matches(stored: Option<&str>, required: Option<&str>) -> bool {
+    match (stored, required) {
+        (Some(s), Some(r)) => s == r,
+        (None, Some(_)) => false,
+        (_, None) => true,
+    }
+}
+
 impl AgentAccess {
     /// Validates a registered authorization-code request before
     /// displaying consent.
@@ -951,7 +963,7 @@ impl AgentAccess {
                         replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
                     let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                     let row = sql.query_one(
-                        "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10) RETURNING id",
+                        "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,'full') RETURNING id",
                         &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&approved_client,&enabled_session,&identity,&handle],
                     ).await?;
                     let connection_id: i64 = row.get(0);
@@ -1026,9 +1038,12 @@ impl AgentAccess {
         if !valid_label(agent_id) {
             return Err(OAuthError::InvalidRequest);
         }
-        if resource.is_some_and(|resource| resource != mcp_resource) {
-            return Err(OAuthError::InvalidTarget);
-        }
+        let resource = match resource {
+            Some(r) if r != mcp_resource => return Err(OAuthError::InvalidTarget),
+            Some(r) => Some(r),
+            None if !mcp_resource.is_empty() => Some(mcp_resource),
+            None => None,
+        };
         let device_code = secrets::secret()?;
         let user_code = secrets::user_code()?;
         let client = db.get().await?;
@@ -1181,7 +1196,7 @@ impl AgentAccess {
                     replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
                 let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                 let row = sql.query_one(
-                    "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10) RETURNING id,expires_at::text",
+                    "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id,permission_level) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10,'full') RETURNING id,expires_at::text",
                     &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&browser.name,&enabled_session,&identity,&handle],
                 ).await?;
                 let connection: i64 = row.get(0);
@@ -1318,8 +1333,8 @@ impl AgentAccess {
     /// Rotates a refresh token. A spent token presented again by the same
     /// client and resource within `REFRESH_REUSE_GRACE_SECONDS` of its first
     /// rotation returns the same successor pair the first rotation issued,
-    /// without extending the window or starting another chain, as often as
-    /// concurrent client processes race an hourly renewal; any reuse after the
+    /// without extending the window or starting another chain, covering
+    /// concurrent client processes and retries; any reuse after the grace
     /// window revokes the whole connection, committing before the refusal.
     pub async fn refresh(
         &self,
@@ -1362,7 +1377,9 @@ impl AgentAccess {
                 &[&token_id, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
             )
             .await?;
-        if connection.client_id != client_id || connection.resource.as_deref() != resource {
+        if connection.client_id != client_id
+            || !resource_matches(connection.resource.as_deref(), resource)
+        {
             tx.rollback().await?;
             return Err(OAuthError::InvalidGrant);
         }
@@ -1490,7 +1507,10 @@ impl AgentAccess {
             )
             .await?
         {
-            if row.get::<_, Option<String>>("resource").as_deref() != resource {
+            if !resource_matches(
+                row.get::<_, Option<String>>("resource").as_deref(),
+                resource,
+            ) {
                 return Err(OAuthError::InvalidToken);
             }
             if row.get::<_, bool>("revoked") {
@@ -1527,7 +1547,10 @@ impl AgentAccess {
             )
             .await?
         {
-            if ended.get::<_, Option<String>>("resource").as_deref() == resource {
+            if resource_matches(
+                ended.get::<_, Option<String>>("resource").as_deref(),
+                resource,
+            ) {
                 return Err(OAuthError::ConnectionEnded {
                     connection: ended.get("id"),
                     end_reason: ended.get("end_reason"),
@@ -2137,172 +2160,33 @@ impl AgentAccess {
     }
     pub(crate) fn ensure_session_bridge(&self) {
         self.session_bridge.call_once(|| {
-            let mut ended = self.sessions.subscribe_terminations();
-            let reviews = self.reviews.clone();
-            let connections = self.connections.clone();
-            let confirmations = self.confirmations.clone();
             let chat_changes = self.chat_changes.clone();
             let mutations = self.mutations.clone();
             let users = self.users.clone();
             let sessions = self.sessions.clone();
-            self.background.spawn("ending agent reviews of ended sessions", move |mut db| async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                loop {
-                    // No connection waits with the listener.
-                    db.release();
-                    let terminated = tokio::select! {
-                        _ = tick.tick() => {
-                            crate::chat_shutoff::sweep_orphaned_chat(&mut db, &sessions, &users, &mutations, &chat_changes).await;
-                            continue;
-                        }
-                        ended = ended.recv() => match ended {
-                            Ok(terminated) => terminated,
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                crate::chat_shutoff::sweep_orphaned_chat(&mut db, &sessions, &users, &mutations, &chat_changes).await;
-                                continue;
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        },
-                    };
-                    let id = terminated.id;
-                    let session_tenant = terminated.tenant;
-                    let _ = reviews.cancel_session(&db, &id).await;
-                    confirmations::cancel_pending_for_session(&db, &confirmations, &id).await;
-                    let (conn_ids, recipients, chat_tenants) = {
-                        let Ok(client) = db.get().await else { continue };
-                        let Ok(conn_rows) = client
-                            .query(
-                                "SELECT id, tenant_id, user_id, identity_id, acting_tenant_id \
-                                 FROM core_agent_connections \
-                                 WHERE enabled_session_id=$1 AND revoked_at IS NULL \
-                                   AND (tenant_id=$2 OR identity_id IS NOT NULL)",
-                                &[&id, &session_tenant],
-                            )
-                            .await
-                        else {
-                            continue;
-                        };
-                        let conn_ids: Vec<i64> = conn_rows.iter().map(|row| row.get(0)).collect();
-                        let mut recipients: Vec<(i64, i64)> = Vec::new();
-                        for row in &conn_rows {
-                            let pair = (row.get(1), row.get(2));
-                            if !recipients.contains(&pair) {
-                                recipients.push(pair);
-                            }
-                            if let Some(identity) = row.get::<_, Option<i64>>(3) {
-                                if let Ok(members) = users.identity_memberships(&**client, identity).await {
-                                    for member in members {
-                                        if !recipients.contains(&member) {
-                                            recipients.push(member);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let mut known_tenants = vec![session_tenant];
-                        for row in &conn_rows {
-                            known_tenants.push(row.get(1));
-                            if let Some(acting) = row.get::<_, Option<i64>>(4) {
-                                known_tenants.push(acting);
-                            }
-                        }
-                        known_tenants.sort_unstable();
-                        known_tenants.dedup();
-                        let chat_tenants: Vec<i64> = if conn_ids.is_empty() {
-                            Vec::new()
-                        } else {
-                            client
-                                .query(
-                                    "SELECT DISTINCT tenant_id FROM core_agent_chat_messages \
-                                     WHERE connection_id = ANY($1) AND direction='staff' \
-                                       AND status IN ('queued','delivered') AND tenant_id = ANY($2)",
-                                    &[&conn_ids, &known_tenants],
-                                )
-                                .await
-                                .map(|rows| rows.into_iter().map(|row| row.get(0)).collect())
-                                .unwrap_or_default()
-                        };
-                        (conn_ids, recipients, chat_tenants)
-                    };
-                    if !conn_ids.is_empty() && chat_tenants.is_empty() {
-                        if let Ok(client) = db.get().await {
-                            for conn_id in &conn_ids {
-                                let _ = client
-                                    .execute(
-                                        "SELECT pg_notify($1, $2)",
-                                        &[
-                                            &crate::chat::CHAT_NOTIFY_CHANNEL,
-                                            &format!("conn:{conn_id}"),
-                                        ],
-                                    )
-                                    .await;
-                            }
-                        }
+            // AI connections stay independent of browser sessions (ADR 43), so
+            // browser sign-outs and idle timeouts do not cancel connections,
+            // reviews, confirmations or chat messages. Keep the periodic sweep
+            // for explicitly revoked or switched-off connections.
+            self.background.spawn(
+                "sweeping orphaned agent chat messages",
+                move |mut db| async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        db.release();
+                        tick.tick().await;
+                        crate::chat_shutoff::sweep_orphaned_chat(
+                            &mut db,
+                            &sessions,
+                            &users,
+                            &mutations,
+                            &chat_changes,
+                        )
+                        .await;
                     }
-                    for tenant_id in chat_tenants {
-                        let Ok(client) = db.get_mut().await else { continue };
-                        let Ok(mut tx) = mutations
-                            .begin(
-                                client,
-                                Context::system(
-                                    tenant_id,
-                                    "core/agent.chat",
-                                    "agent_chat.message.session_ended",
-                                ),
-                            )
-                            .await
-                        else {
-                            continue;
-                        };
-                        let has_queued = tx
-                            .sql()
-                            .query(
-                                "SELECT seq FROM core_agent_chat_messages \
-                                 WHERE tenant_id=$1 AND connection_id=ANY($2) \
-                                   AND direction='staff' AND status IN ('queued','delivered') \
-                                 FOR UPDATE",
-                                &[&tenant_id, &conn_ids],
-                            )
-                            .await
-                            .map(|rows| !rows.is_empty())
-                            .unwrap_or(false);
-                        if !has_queued {
-                            let _ = tx.rollback().await;
-                            continue;
-                        }
-                        let ids_clone = conn_ids.clone();
-                        let res = tx
-                            .mutate(move |sql| {
-                                Box::pin(async move {
-                                    let (chat_recipients, changes) =
-                                        crate::chat_shutoff::fail_queued_for_connections_in(
-                                            sql,
-                                            &ids_clone,
-                                            Some(tenant_id),
-                                            crate::chat::REASON_SESSION_ENDED,
-                                        )
-                                        .await?;
-                                    Ok((chat_recipients, changes))
-                                })
-                            })
-                            .await;
-                        if let Ok(chat_recipients) = res {
-                            if tx.commit().await.is_ok() {
-                                for (tenant, user) in chat_recipients {
-                                    let _ = chat_changes.send(bilibi_ui::page::Change { tenant, user: Some(user) });
-                                }
-                            }
-                        }
-                    }
-                    for (tenant, user) in recipients {
-                        let _ = connections.send(bilibi_ui::page::Change {
-                            tenant,
-                            user: Some(user),
-                        });
-                    }
-                }
-            });
+                },
+            );
         });
     }
     /// Whether a capability link issued by AI connection `connection` may
@@ -2520,8 +2404,9 @@ impl AgentAccess {
             .await?;
         Ok(cancelled)
     }
-    /// One access token bounded by an hour and the grant, one refresh token
-    /// bounded by the grant. Digests are stored; the raw values are returned.
+    /// One access token bounded by `ACCESS_TOKEN_SECONDS` and the grant, one
+    /// refresh token bounded by the grant. Digests are stored; the raw values
+    /// are returned.
     async fn issue(
         &self,
         tx: &mut MutationTransaction<'_>,
