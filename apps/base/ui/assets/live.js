@@ -256,7 +256,7 @@
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
       loading: !!meta.loading, navigation: !!meta.navigation, onReply: meta.onReply,
-      prepareOriginal: meta.prepareOriginal,
+      prepareOriginal: meta.prepareOriginal, asked: !!meta.asked,
       history: meta.history === 'replace' ? 'replace' : null};
     entry.ownerForm = entry.form || (entry.source?.tagName === 'FORM' ? entry.source : entry.source?.closest('form'));
     entry.id = ++sequence;
@@ -375,8 +375,8 @@
   // Keep that richer, typed message and avoid showing a second one.
   const notices = new Map();
   let noticePath = location.pathname;
-  function showNotice(source, message = '') {
-    if (notices.get(source) === message) return;
+  function showNotice(source, message = '', asked = false) {
+    if (!asked && notices.get(source) === message) return;
     notices.set(source, message);
     if (!message) return;
     const alreadyVisible = [...document.querySelectorAll('[data-flash-message], [role="alert"], [role="status"]')]
@@ -495,14 +495,14 @@
       }
       if (entry?.intent.type === 'mount') replayDialogs('page');
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
-      showNotice('page', message.notice);
+      showNotice('page', message.notice, entry?.asked);
     } else if (message.type === 'fragment') {
       // A panel's action can open a local page (a notification's link).
       if (message.redirect) { location.assign(message.redirect); return; }
       const target = document.getElementById(message.target);
       if (target) patch(target, message.html, options);
       replayDialogs(message.target);
-      showNotice(message.target, message.notice);
+      showNotice(message.target, message.notice, entry?.asked);
     } else if (message.type === 'chunk') {
       // The upload hook that streams this entry reads its progress or error.
       window.dispatchEvent(new CustomEvent('bilibi:upload', {detail: message}));
@@ -900,9 +900,9 @@
     if (type === 'params') {
       enqueue({type: 'params', params: values}, {source, form, loading: true});
     } else if (type === 'save') {
-      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form});
+      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, asked: true});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form});
+      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, asked: true});
     }
   });
 
@@ -1042,7 +1042,7 @@
       }
       if (button.name) payload[button.name] = button.value;
     }
-    enqueue({type: 'event', target, payload}, {source: button});
+    enqueue({type: 'event', target, payload}, {source: button, asked: true});
   });
 
   // Back and Forward remount the historical URL, except within a page that

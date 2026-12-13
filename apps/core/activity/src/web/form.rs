@@ -653,8 +653,10 @@ impl Dialog {
                     }
                     "ends_at" => {
                         ends_untouched
-                            && self.follows.is_some()
-                            && ends_filled.is_some_and(|filled| filled != self.value(key))
+                            && self
+                                .defaulted
+                                .as_ref()
+                                .is_some_and(|(_, end)| end != v && end == self.value(key))
                     }
                     _ => false,
                 };
