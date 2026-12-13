@@ -176,6 +176,87 @@ impl Error {
                 )
         )
     }
+
+    /// Bounded, redacted classification for server diagnostics: never exposes
+    /// SQL, arguments, hostnames or raw error text, and appends an allowlisted
+    /// PostgreSQL SQLSTATE when available.
+    pub fn diagnostic_class(&self) -> &'static str {
+        match self {
+            Self::Pool(traced) => match &traced.error {
+                PoolError::Timeout(TimeoutType::Wait) => "pool_wait_timeout",
+                PoolError::Timeout(TimeoutType::Create) => "pool_create_timeout",
+                PoolError::Timeout(TimeoutType::Recycle) => "pool_recycle_timeout",
+                PoolError::Closed => "pool_closed",
+                PoolError::Backend(pg) => classify_pg_error(pg, true),
+                PoolError::PostCreateHook(_) => "pool_hook",
+                PoolError::NoRuntimeSpecified => "pool_error",
+            },
+            Self::Database(traced) => classify_pg_error(&traced.error, false),
+            Self::Busy => "busy",
+            Self::Conflict => "conflict",
+            Self::Unauthorized | Self::Forbidden => "auth_error",
+            _ => "internal_error",
+        }
+    }
+}
+
+/// Maps a `tokio_postgres::Error` to a fixed diagnostic label, including an
+/// allowlisted 5-character SQLSTATE when PostgreSQL reported one.
+fn classify_pg_error(error: &tokio_postgres::Error, pool: bool) -> &'static str {
+    use tokio_postgres::error::SqlState;
+    if let Some(code) = error.code() {
+        let pair: Option<(&'static str, &'static str)> = match *code {
+            SqlState::CONNECTION_EXCEPTION => Some(("database:08000", "pool_backend:08000")),
+            SqlState::SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION => {
+                Some(("database:08001", "pool_backend:08001"))
+            }
+            SqlState::CONNECTION_DOES_NOT_EXIST => Some(("database:08003", "pool_backend:08003")),
+            SqlState::SQLSERVER_REJECTED_ESTABLISHMENT_OF_SQLCONNECTION => {
+                Some(("database:08004", "pool_backend:08004"))
+            }
+            SqlState::CONNECTION_FAILURE => Some(("database:08006", "pool_backend:08006")),
+            SqlState::TRANSACTION_RESOLUTION_UNKNOWN => {
+                Some(("database:08007", "pool_backend:08007"))
+            }
+            SqlState::PROTOCOL_VIOLATION => Some(("database:08P01", "pool_backend:08P01")),
+            SqlState::READ_ONLY_SQL_TRANSACTION => Some(("database:25006", "pool_backend:25006")),
+            SqlState::T_R_SERIALIZATION_FAILURE => Some(("database:40001", "pool_backend:40001")),
+            SqlState::T_R_DEADLOCK_DETECTED => Some(("database:40P01", "pool_backend:40P01")),
+            SqlState::INSUFFICIENT_RESOURCES => Some(("database:53000", "pool_backend:53000")),
+            SqlState::DISK_FULL => Some(("database:53100", "pool_backend:53100")),
+            SqlState::OUT_OF_MEMORY => Some(("database:53200", "pool_backend:53200")),
+            SqlState::TOO_MANY_CONNECTIONS => Some(("database:53300", "pool_backend:53300")),
+            SqlState::CONFIGURATION_LIMIT_EXCEEDED => {
+                Some(("database:53400", "pool_backend:53400"))
+            }
+            SqlState::LOCK_NOT_AVAILABLE => Some(("database:55P03", "pool_backend:55P03")),
+            SqlState::OPERATOR_INTERVENTION => Some(("database:57000", "pool_backend:57000")),
+            SqlState::QUERY_CANCELED => Some(("database:57014", "pool_backend:57014")),
+            SqlState::ADMIN_SHUTDOWN => Some(("database:57P01", "pool_backend:57P01")),
+            SqlState::CRASH_SHUTDOWN => Some(("database:57P02", "pool_backend:57P02")),
+            SqlState::CANNOT_CONNECT_NOW => Some(("database:57P03", "pool_backend:57P03")),
+            SqlState::DATABASE_DROPPED => Some(("database:57P04", "pool_backend:57P04")),
+            SqlState::IDLE_SESSION_TIMEOUT => Some(("database:57P05", "pool_backend:57P05")),
+            SqlState::INTERNAL_ERROR => Some(("database:XX000", "pool_backend:XX000")),
+            SqlState::DATA_CORRUPTED => Some(("database:XX001", "pool_backend:XX001")),
+            SqlState::INDEX_CORRUPTED => Some(("database:XX002", "pool_backend:XX002")),
+            _ => None,
+        };
+        if let Some((db_class, pool_class)) = pair {
+            return if pool { pool_class } else { db_class };
+        }
+    }
+    if error.is_closed() {
+        if pool {
+            "pool_connection_closed"
+        } else {
+            "database_closed"
+        }
+    } else if pool {
+        "pool_backend"
+    } else {
+        "database_error"
+    }
 }
 
 /// What a migration run did: the versions it applied, and recorded versions no

@@ -22,6 +22,8 @@ use tokio::{sync::watch, task::JoinSet, time::Instant};
 /// Readings one poll claims: a process that starts beside others takes its
 /// share over a few polls instead of everything in the first.
 const CLAIM_BATCH: usize = 32;
+/// How long an ongoing claim outage stays quiet before emitting a reminder.
+const CLAIM_FAILURE_REMINDER: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -150,6 +152,104 @@ enum Loop {
     Claims,
     Heartbeats,
 }
+struct ClaimOutage {
+    started_at: Instant,
+    last_emitted_at: Instant,
+    last_class: &'static str,
+    total_suppressed: u64,
+    since_last_emit: u64,
+}
+
+#[derive(Default)]
+struct ClaimFailures {
+    state: Mutex<Option<ClaimOutage>>,
+}
+
+impl ClaimFailures {
+    fn record_failure(&self, class: &'static str) {
+        let now = Instant::now();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match state.as_mut() {
+            None => {
+                *state = Some(ClaimOutage {
+                    started_at: now,
+                    last_emitted_at: now,
+                    last_class: class,
+                    total_suppressed: 0,
+                    since_last_emit: 0,
+                });
+                drop(state);
+                bilibi_module_registry::server_log!(
+                    Error,
+                    "resident claim infrastructure unavailable" =>
+                    "resident claim infrastructure unavailable: {class}",
+                    detail: class,
+                    class = class
+                );
+            }
+            Some(outage) => {
+                outage.total_suppressed = outage.total_suppressed.saturating_add(1);
+                outage.since_last_emit = outage.since_last_emit.saturating_add(1);
+                outage.last_class = class;
+                if now.duration_since(outage.last_emitted_at) < CLAIM_FAILURE_REMINDER {
+                    return;
+                }
+                let interval = format_interval(now.duration_since(outage.started_at));
+                let suppressed = outage.since_last_emit;
+                outage.last_emitted_at = now;
+                outage.since_last_emit = 0;
+                drop(state);
+                bilibi_module_registry::server_log!(
+                    Error,
+                    "resident claim infrastructure unavailable" =>
+                    "resident claim infrastructure unavailable: {class} (ongoing for {interval}, {suppressed} suppressed since last report)",
+                    detail: class,
+                    class = class,
+                    interval = interval,
+                    suppressed = suppressed
+                );
+            }
+        }
+    }
+
+    fn record_recovery(&self) {
+        let outage = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let Some(outage) = outage else {
+            return;
+        };
+        let interval = format_interval(outage.started_at.elapsed());
+        let suppressed = outage.total_suppressed;
+        let class = outage.last_class;
+        bilibi_module_registry::server_log!(
+            Warning,
+            "resident claim infrastructure recovered" =>
+            "resident claim infrastructure recovered after {interval} ({suppressed} suppressed, last: {class})",
+            detail: class,
+            interval = interval,
+            suppressed = suppressed,
+            class = class
+        );
+    }
+}
+
+fn format_interval(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    if secs == 0 {
+        format!("{}ms", duration.as_millis())
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m{}s", secs / 60, secs % 60)
+    }
+}
+
 pub struct Supervisor {
     /// The host's pool: one unit per claim, heartbeat, ending and reading.
     pool: Pool,
@@ -161,6 +261,7 @@ pub struct Supervisor {
     owner: String,
     config: Config,
     held: Mutex<BTreeMap<i64, Held>>,
+    claim_failures: ClaimFailures,
 }
 impl Supervisor {
     /// Call after `Services::install`: owners bind their reader services
@@ -205,6 +306,7 @@ impl Supervisor {
             owner: config.owner.clone().unwrap_or_else(process_label),
             config,
             held: Mutex::new(BTreeMap::new()),
+            claim_failures: ClaimFailures::default(),
         }))
     }
     /// The label this process writes as the owner of the readings it holds.
@@ -312,14 +414,13 @@ impl Supervisor {
             drop(claim_db);
             match claims {
                 Ok(Ok(claims)) => {
+                    self.claim_failures.record_recovery();
                     for claim in claims {
                         readings.spawn(self.clone().hold(claim, claimed_at, stop.clone()));
                     }
                 }
-                _ => bilibi_module_registry::server_log!(
-                    Error,
-                    "resident claim infrastructure unavailable"
-                ),
+                Ok(Err(error)) => self.claim_failures.record_failure(error.diagnostic_class()),
+                Err(_) => self.claim_failures.record_failure("claim_deadline"),
             }
             tokio::select! {
                 _ = tokio::time::sleep(self.config.poll_interval) => {}
