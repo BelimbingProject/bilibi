@@ -293,7 +293,7 @@ impl Index {
             id: "address-delete-blocked",
             kind: NoticeKind::Error,
             dismiss_event: "clear_notice",
-            class: "mb-3",
+            class: "mb-2",
             body,
         })
     }
