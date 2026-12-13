@@ -101,7 +101,7 @@ pub use components::{
 };
 pub use components::{
     ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome, Cluster,
-    CopyTextButton, CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon,
+    CopyButton, CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon,
     IconButton, IconContext, IconKind, IdentityImage, IdentityImageKind, IdentityImageSize,
     LivePanelAnchor, LivePanelStack, Page, PageVariant, ProgressBar, RecordFacts, SectionHeading,
     StatItem, StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,

@@ -694,11 +694,10 @@ impl Record {
             ..BackLink::default()
         })?;
         if self.pages.allowed(db, scope, MANAGE).await? {
-            actions.push(&render(Button {
+            actions.push(&render(IconButton {
                 id: "holiday-set-copy",
                 event: "open_copy",
-                body: Html::text("Copy"),
-                ..Button::default()
+                ..IconButton::new("duplicate", "Copy holiday set")
             })?);
         }
         let header = render(Header {

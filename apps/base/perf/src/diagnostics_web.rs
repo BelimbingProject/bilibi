@@ -13,8 +13,8 @@ use bilibi_ui::{
         PageFuture, PageRequest, Subscription,
     },
     params, ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, ConfirmDialog,
-    CopyTextButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, InstantView,
-    ListColumns, StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
+    CopyButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, InstantView, ListColumns,
+    StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -156,14 +156,15 @@ fn panel(
         quiet: false,
     })
     .map_err(|_| Error::Internal)?;
-    let actions = if rows.is_empty() {
+    let actions = Html::EMPTY;
+    let tools = if rows.is_empty() {
         Html::EMPTY
     } else {
         let payload = copy_payload(&rows, errors, warnings, unavailable)?;
-        Html::render(&CopyTextButton {
+        Html::render(&CopyButton {
             id: "app-diagnostics-copy",
             text: &payload,
-            label: "Copy",
+            label: "Copy diagnostics",
         })
         .map_err(|_| Error::Internal)?
     };
@@ -218,6 +219,7 @@ fn panel(
         align_left: true,
         tag,
         actions,
+        tools,
         body,
     })
     .map_err(|_| Error::Internal)?

@@ -28,9 +28,9 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
     ColumnsOutcome, CreateButton, Fact, Facts, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, InputKind, ListColumns, ListSpec, ListState, NamedKind, PageCounts,
-    PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading, SortDir,
-    StatusKind, TableEmpty, ToolbarControl,
+    FlexTable, Header, Html, IconButton, InputKind, ListColumns, ListSpec, ListState, NamedKind,
+    PageCounts, PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading,
+    SortDir, StatusKind, TableEmpty, ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -438,12 +438,11 @@ fn render_role(
     let mut back = Html::EMPTY;
     if can_copy {
         let href = format!("/authz/roles/create?copy={}", role.id);
-        back.push(&render(Button {
-            variant: ButtonVariant::Secondary,
-            href: &href,
+        back.push(&render(IconButton {
             id: "role-copy",
-            body: Html::text("Copy"),
-            ..Button::default()
+            href: &href,
+            title: "Copy this role into a new one",
+            ..IconButton::new("duplicate", "Copy role")
         })?);
     }
     back.push(&render(BackLink {

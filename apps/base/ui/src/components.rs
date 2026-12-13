@@ -659,12 +659,16 @@ pub struct Button<'a> {
     pub body: Html,
 }
 
+/// A copy icon for a text the person pastes elsewhere, carrying the
+/// `ClipboardCopy` hook: it writes the clipboard and turns the glyph into a
+/// check named "Copied" for a moment. A refused copy changes nothing and
+/// nothing goes to the server. `label` is the accessible name and tooltip.
 #[derive(Template, Debug)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::copy_text_button(id=id, text=text, label=label) %}{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}<span data-hook="ClipboardCopy">{% call ui::copy_button(id=id, text=text, label=label) %}{% endcall %}</span>"#,
     ext = "html"
 )]
-pub struct CopyTextButton<'a> {
+pub struct CopyButton<'a> {
     pub id: &'a str,
     pub text: &'a str,
     pub label: &'a str,
