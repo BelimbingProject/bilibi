@@ -664,7 +664,7 @@ impl TenantDesks {
             notice.push(&render(&Alert {
                 id: "tenant-no-desk-notice",
                 kind: StatusKind::Info,
-                class: "mb-3",
+                class: "mb-2",
                 body: Html::text(guidance),
             })?);
         }

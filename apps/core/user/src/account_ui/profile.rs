@@ -279,7 +279,7 @@ impl Profile {
             render(&Alert {
                 id: "profile-no-desk-notice",
                 kind: StatusKind::Info,
-                class: "mb-4",
+                class: "",
                 body: Html::text(guidance),
             })?
         } else {
