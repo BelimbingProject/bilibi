@@ -66,8 +66,7 @@ break "the agent acts as its person" in the audit trail, so it is never agent
 reach and no agent operation may declare it. Sensitive writes ask the person
 for a code through Base Step-up instead. Search defaults
 to ten results, clamps limits to 1–50, supports a read/write filter and optional
-unavailable entries. Rankings follow token stemming, field weights and
-key tie breaker. Describe and guide reads also check fresh reach.
+unavailable entries. Rankings follow token stemming, exact and prefix field weights, multi-token coverage (preferring entries whose key or title matches every query word), and key tie breaker. Describe and guide reads also check fresh reach.
 
 Read dispatch validates the declared input, caps `page_size` at 100, asks normal
 logged Authz authorization, then calls the owner handler. Owners continue to
@@ -111,7 +110,7 @@ manual runtime specimen, with no unit tests or assertions.
 
 ## The connection check
 
-`hello(instance, scope, message)` in [src/lib.rs](src/lib.rs) is what every agent door answers to its connection check: the caller's message (at most `HELLO_MESSAGE_LIMIT` characters), the server name, and for an agent scope the connection's effective `permission`, `permission_label`, `permission_cap`, `permission_cap_label` and `settings_url`. The MCP adapter lists it first among the generic tools; the host serves the same body at `GET /api/v1/hello` (`apps/web/README.md`). It is not an operation contract: it reads nothing and decides nothing, so it proves the transport and session. The AI states the reported level honestly and never claims a higher one.
+`hello(instance, scope, message)` in [src/lib.rs](src/lib.rs) is what every agent door answers to its connection check: the caller's message (at most `HELLO_MESSAGE_LIMIT` characters), the server name, the active working context (`tenant_id`, and `work_company_id` when a working company is active on the scope), and for an agent scope the connection's effective `permission`, `permission_label`, `permission_cap`, `permission_cap_label` and `settings_url`. The MCP adapter lists it first among the generic tools; the host serves the same body at `GET /api/v1/hello` (`apps/web/README.md`). It is not an operation contract: it reads nothing and decides nothing, so it proves the transport and session. The AI states the reported level honestly and never claims a higher one.
 
 ## MCP agent and client labels
 
