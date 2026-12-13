@@ -268,6 +268,9 @@ impl ActorVerifier for AccountVerifier {
         scope: &'a Scope,
     ) -> ProofFuture<'a, Option<OrganisationId>> {
         Box::pin(async move {
+            let primary = bilibi_company::primary_company(client, scope.tenant())
+                .await?
+                .map(|company| company.id.get());
             let row = client
                 .query_opt(
                     "SELECT ARRAY(
@@ -275,14 +278,13 @@ impl ActorVerifier for AccountVerifier {
                          FROM user_desks d
                          JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.id=$2
                          JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id
-                         JOIN tenants t ON t.id=d.tenant_id
                          WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND c.deleted_at IS NULL
                          ORDER BY c.status='archived',
                                   (d.company_id=u.last_desk_id) DESC NULLS LAST,
-                                  (d.company_id=t.primary_company_id) DESC NULLS LAST,
+                                  (d.company_id=$3::bigint) DESC NULLS LAST,
                                   d.id
                      )",
-                    &[&scope.tenant(), &scope.user()],
+                    &[&scope.tenant(), &scope.user(), &primary],
                 )
                 .await?
                 .ok_or(Error::Internal)?;
