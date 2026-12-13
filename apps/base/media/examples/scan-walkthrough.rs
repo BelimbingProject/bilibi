@@ -629,8 +629,6 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         "a second scanner",
         media.bind_scanner(Arc::new(FixtureScanner::new(&setup.root))),
     );
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let running = tokio::spawn(executor(pool, &setup.services)?.run(stopped));
     let manager = actor(&setup, client, 1, 1).await?; // uploads; no quarantine capability
     let admin = actor(&setup, client, 1, 6).await?; // core_admin: quarantine manager
     let other = actor(&setup, client, 2, 5).await?;
@@ -700,6 +698,10 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         media.stream_url(&*client, &manager, logo.id).await,
     );
 
+    // Started only now, so no worker can decide a file the checks above read
+    // as pending.
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let running = tokio::spawn(executor(pool, &setup.services)?.run(stopped));
     println!("== the scanner answers");
     let (clean_id, infected_id) = (
         asset_of(client, &clean.public_id).await?,
