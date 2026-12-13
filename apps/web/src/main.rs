@@ -351,8 +351,12 @@ async fn serve() -> Result<()> {
             let readers = tokio::spawn(residents.run(stopped.clone()));
             let ticker = tokio::spawn(scheduler.run(stopped));
             let signal = stop.clone();
+            let notice = app.clone();
             tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
+                stop_requested().await;
+                // Open pages hear first, so their sockets say "Bilibi is
+                // updating" before the server goes.
+                notice.announce_stop();
                 let _ = signal.send(true);
             });
             let mut staff_stopped = stop.subscribe();
@@ -408,6 +412,30 @@ async fn serve() -> Result<()> {
         _ => return Err(Error::Invalid),
     }
     Ok(())
+}
+
+/// Resolves when this server is asked to stop on purpose: Ctrl-C (SIGINT, the
+/// unit's stop signal) or SIGTERM (the local launcher's stop and rebuild).
+async fn stop_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// Seconds since `./bilibi start` began. The launcher leaves its start time (Unix

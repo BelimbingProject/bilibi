@@ -154,7 +154,14 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   a hook that carries work across it (the file input) resets on that signal.
   A drop repaired within two seconds is otherwise quiet: `bilibi:disconnected`,
   the connection banner and the status text appear only when the outage lasts
-  longer. The remount after a drop never shows the loading bar, however long
+  longer. A planned stop is not a fault: before the server stops on purpose
+  (Ctrl-C, a systemd stop, an update or a rebuild) it closes every socket with
+  the WebSocket restart code (1012), and the page shows the neutral "Bilibi is
+  updating" banner at once instead of the error one. It reconnects the same
+  way, and on return a flash says Bilibi is back, naming the new version when
+  the shell's version changed. An outage that lasts a minute says how long it
+  has lasted and what the person can do. The remount after a drop never shows
+  the loading bar, however long
   the outage was. Intents that were in flight when the socket dropped
   cannot be confirmed; when one of them was an event, the shared flash asks the
   person to check that their last change was saved. A reconnect does

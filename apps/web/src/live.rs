@@ -5,7 +5,7 @@
 //! and a tenant's customer portal on `/portal/live`; a [`Side`] supplies what
 //! differs (the session, routes, access and chrome).
 use crate::{routes, App};
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
 use bilibi_base::agent_api::page::PageContracts;
 use bilibi_base::media::{Media, StagedUpload, Staging, StagingRequest};
 use bilibi_base::perf::{Finish, Kind, Outcome};
@@ -58,6 +58,11 @@ pub struct Limits {
     uploads: bilibi_ui::UploadBudget,
     /// The page state a dropped socket left for a reconnect to pick up.
     resumes: Resumes,
+    /// Set when this server stops on purpose (Ctrl-C, a systemd stop, an
+    /// update): every open socket says so and closes with a restart code, so
+    /// the page shows "Bilibi is updating" instead of a fault. Made on first
+    /// use so all sockets of this server share one sender.
+    stopping: std::sync::OnceLock<tokio::sync::watch::Sender<bool>>,
 }
 
 /// State a dropped socket leaves behind for its page to pick up again.
@@ -339,6 +344,20 @@ const SILENCE: Duration = Duration::from_secs(75);
 /// The longest one ping may wait to be written to a peer that stopped reading.
 const PING_WAIT: Duration = Duration::from_secs(10);
 impl Limits {
+    /// The planned-stop sender, made once per server.
+    fn stop_sender(&self) -> &tokio::sync::watch::Sender<bool> {
+        self.stopping
+            .get_or_init(|| tokio::sync::watch::channel(false).0)
+    }
+    /// One socket's view of the planned stop: it resolves once the server
+    /// stops on purpose, and never on an ordinary dropped connection.
+    pub fn stopping(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.stop_sender().subscribe()
+    }
+    /// Tells every open socket this server is stopping on purpose.
+    pub fn announce_stop(&self) {
+        let _ = self.stop_sender().send(true);
+    }
     /// A place for one more socket of the session `token`, or `None` when the
     /// session, customer account or side already holds its limit. Portal
     /// customers never consume the staff side's reserved capacity.
@@ -2705,6 +2724,8 @@ pub async fn run<S: Side>(
     // next. A lagged receiver is covered by the next guarded action or
     // refresh, which refuses an ended session anyway.
     let mut terminations = app.security.sessions.subscribe_terminations();
+    // A planned stop of this server: the page is told before its socket goes.
+    let mut stopping = app.live.stopping();
     let mut refresh = tokio::time::interval(Duration::from_secs(15));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
@@ -2858,6 +2879,14 @@ pub async fn run<S: Side>(
                 if session.page.is_none() || hidden {continue;}
                 session.background = true;
                 session.refresh(db, &app, &token).await
+            },
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => {
+                // The server is stopping on purpose (an update, a release
+                // switch, Ctrl-C): close with the restart code, which the page
+                // reads as "Bilibi is updating", not as a lost connection.
+                let close = CloseFrame { code: close_code::RESTART, reason: "Bilibi is updating".into() };
+                let _ = socket.send(Message::Close(Some(close))).await;
+                break;
             },
             terminated = terminations.recv() => {
                 match terminated {
