@@ -112,6 +112,11 @@ pub(crate) async fn check(
     let suffix = if lock { " FOR UPDATE OF p" } else { "" };
     client.query_opt(&format!("SELECT p.id FROM persons p WHERE p.tenant_id=$1 AND p.id=$2 AND p.retired_at IS NULL AND EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=p.tenant_id AND u.person_id=p.id AND u.kind='staff' AND u.deleted_at IS NULL){suffix}"), &[&scope.tenant(), &person]).await?.ok_or(Error::NotFound)?;
     if !assigned {
+        if scope.actor().person().map(|own| own.get()) == Some(person) {
+            return Err(Error::Refused(
+                "You cannot remove your own desk; ask another desk manager.".into(),
+            ));
+        }
         let last: bool = client.query_one(
             "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3) AND NOT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND d.person_id=$2 AND d.company_id<>$3 AND c.deleted_at IS NULL)",
             &[&scope.tenant(), &person, &company],
@@ -155,18 +160,30 @@ pub(crate) async fn seat_sole_in(
     let Some(company) = crate::invitation_company::sole_company(tx.sql(), tenant).await? else {
         return Ok(());
     };
-    let seated: bool = tx
-        .sql()
+    if !seated(tx.sql(), tenant, person).await? {
+        write_record(tx, tenant, company, person).await?;
+    }
+    Ok(())
+}
+/// Whether the Person has a desk at a company that still exists.
+async fn seated(client: &(impl GenericClient + Sync), tenant: i64, person: i64) -> Result<bool> {
+    Ok(client
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=$1 AND d.person_id=$2)",
             &[&tenant, &person],
         )
         .await?
-        .get(0);
-    if !seated {
-        write_record(tx, tenant, company, person).await?;
-    }
-    Ok(())
+        .get(0))
+}
+/// Whether giving `person` a desk is the signed-in person taking their own
+/// first one, which only [`crate::UserService::set_own_desk`] can write.
+pub(crate) async fn is_own_first(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    person: i64,
+) -> Result<bool> {
+    Ok(scope.actor().person().map(|own| own.get()) == Some(person)
+        && !seated(client, scope.tenant(), person).await?)
 }
 /// The one archived guard every new desk passes, whichever path creates it
 /// (assignment, a new account, provider provisioning): a desk is read access
@@ -301,6 +318,32 @@ impl crate::UserService {
 }
 
 impl crate::UserService {
+    /// The signed-in person's first desk, written from a page. The reviewed
+    /// write refuses to change the identity that authorized it, and a first
+    /// desk gives that identity its workplace. So this is a separate path, as
+    /// linking one's own Person is: it names no account or Person, only works
+    /// while the caller has no desk, and takes the same company and
+    /// `admin.user.desk.manage` checks as any other desk.
+    pub(crate) async fn set_own_desk(&self, db: &mut Db, scope: &Scope, company: i64) -> Result<()> {
+        let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        let client = db.get_mut().await?;
+        let mut tx = self
+            .mutations
+            .begin(&mut *client, scope.mutation_context("user.desk.set"))
+            .await?;
+        bilibi_company::lock_work_context_and_target(tx.sql(), scope, target).await?;
+        let live = self.authentication.reprove(tx.sql(), scope).await?;
+        crate::accounts::reject_impersonation(&live).map_err(|_| Error::Forbidden)?;
+        let person = live.actor().person().ok_or(Error::Forbidden)?.get();
+        // Locks the Person, so two requests cannot both find no desk.
+        check(tx.sql(), &live, company, person, true, true).await?;
+        if seated(tx.sql(), live.tenant(), person).await? {
+            return Err(Error::Refused("You already have a desk.".into()));
+        }
+        write_in(&mut tx, &live, company, person).await?;
+        tx.commit().await?;
+        Ok(())
+    }
     pub async fn set_desk(
         &self,
         db: &mut Db,

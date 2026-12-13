@@ -770,22 +770,61 @@ impl LiveState<Scope, Error> for Desks {
                                     event: key,
                                     contract: "core.user.desk.set",
                                 };
-                                let inputs = ids
+                                let pairs: Vec<(i64, i64)> = ids
                                     .iter()
                                     .map(|target| {
                                         if self.company {
-                                            json!({"company_id": self.id, "person_id": target, "assigned": true})
+                                            (self.id, *target)
                                         } else {
-                                            json!({"company_id": target, "person_id": self.id, "assigned": true})
+                                            (*target, self.id)
                                         }
                                     })
                                     .collect();
-                                match self
-                                    .pages
-                                    .contracts
-                                    .submit_many(request.db, &call, inputs)
-                                    .await
+                                let mut own_first = None;
                                 {
+                                    let client = request.db.get().await?;
+                                    for &(company, person) in &pairs {
+                                        if crate::desks::is_own_first(
+                                            &**client,
+                                            request.scope,
+                                            person,
+                                        )
+                                        .await?
+                                        {
+                                            own_first = Some(company);
+                                        }
+                                    }
+                                }
+                                let written = match own_first {
+                                    Some(company) if pairs.len() == 1 => self
+                                        .pages
+                                        .users
+                                        .set_own_desk(request.db, request.scope, company)
+                                        .await
+                                        .map_err(bilibi_agent_api::Error::Backend),
+                                    // The reviewed write cannot include it, and
+                                    // the others would follow under a stale identity.
+                                    Some(_) => Err(bilibi_agent_api::Error::Backend(
+                                        Error::Refused(
+                                            "Add your own first desk by itself, then add the rest."
+                                                .into(),
+                                        ),
+                                    )),
+                                    None => {
+                                        let inputs = pairs
+                                            .iter()
+                                            .map(|(company, person)| {
+                                                json!({"company_id": company, "person_id": person, "assigned": true})
+                                            })
+                                            .collect();
+                                        self.pages
+                                            .contracts
+                                            .submit_many(request.db, &call, inputs)
+                                            .await
+                                            .map(|_| ())
+                                    }
+                                };
+                                match written {
                                     Ok(_) => {
                                         let count = ids.len();
                                         self.adding = false;

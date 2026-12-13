@@ -908,16 +908,28 @@ impl TenantDesks {
             event,
             contract: "core.user.desk.set",
         };
-        match self
-            .pages
-            .contracts
-            .submit(
-                db,
-                &call,
-                json!({"company_id": company, "person_id": person, "assigned": assigned}),
-            )
-            .await
-        {
+        let own_first = assigned && {
+            let client = db.get().await?;
+            crate::desks::is_own_first(&**client, scope, person).await?
+        };
+        let written = if own_first {
+            self.pages
+                .users
+                .set_own_desk(db, scope, company)
+                .await
+                .map_err(ContractError::Backend)
+        } else {
+            self.pages
+                .contracts
+                .submit(
+                    db,
+                    &call,
+                    json!({"company_id": company, "person_id": person, "assigned": assigned}),
+                )
+                .await
+                .map(|_| ())
+        };
+        match written {
             Ok(_) => {
                 self.notice = Some((
                     NoticeKind::Success,
