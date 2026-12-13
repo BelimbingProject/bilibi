@@ -50,6 +50,7 @@
   const encoder = new TextEncoder();
   const feedback = document.createElement('div');
   feedback.id = 'feedback';
+  feedback.className = 'sr-only';
   feedback.setAttribute('role', 'status');
   document.body.append(feedback);
 
@@ -255,7 +256,7 @@
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
       loading: !!meta.loading, navigation: !!meta.navigation, onReply: meta.onReply,
-      prepareOriginal: meta.prepareOriginal,
+      prepareOriginal: meta.prepareOriginal, asked: !!meta.asked,
       history: meta.history === 'replace' ? 'replace' : null};
     entry.ownerForm = entry.form || (entry.source?.tagName === 'FORM' ? entry.source : entry.source?.closest('form'));
     entry.id = ++sequence;
@@ -370,6 +371,27 @@
     return true;
   }
 
+  // Some pages already render the same outcome in a flash or panel notice.
+  // Keep that richer, typed message and avoid showing a second one.
+  const notices = new Map();
+  let noticePath = location.pathname;
+  function showNotice(source, message = '', asked = false) {
+    if (!asked && notices.get(source) === message) return;
+    notices.set(source, message);
+    if (!message) return;
+    const alreadyVisible = [...document.querySelectorAll('[data-flash-message], [role="alert"], [role="status"]')]
+      .some((node) => node !== feedback && node.getClientRects().length && node.textContent.trim() === message);
+    if (!alreadyVisible && !showFlash('info', message)) feedback.textContent = message;
+  }
+
+  function leaveNotices(url) {
+    const path = new URL(url || location.href, location.href).pathname;
+    if (path === noticePath) return;
+    noticePath = path;
+    notices.clear();
+    document.querySelector('#live-feedback [data-local-flash-outlet]')?.replaceChildren();
+  }
+
   function receive(message) {
     const entry = message.request_id == null ? null : inflight.get(message.request_id);
     // Acknowledge before patching: the busy mirror lifts and the control shows
@@ -440,6 +462,7 @@
     if (message.type === 'page') {
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
+      leaveNotices(message.url);
       if (entry?.intent.type === 'mount') holdDialogs();
       const saved = document.getElementById('app-shell')?.bilibiSavedPreferences;
       let released = false;
@@ -472,14 +495,14 @@
       }
       if (entry?.intent.type === 'mount') replayDialogs('page');
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
-      if (message.notice) feedback.textContent = message.notice;
+      showNotice('page', message.notice, entry?.asked);
     } else if (message.type === 'fragment') {
       // A panel's action can open a local page (a notification's link).
       if (message.redirect) { location.assign(message.redirect); return; }
       const target = document.getElementById(message.target);
       if (target) patch(target, message.html, options);
       replayDialogs(message.target);
-      if (message.notice) feedback.textContent = message.notice;
+      showNotice(message.target, message.notice, entry?.asked);
     } else if (message.type === 'chunk') {
       // The upload hook that streams this entry reads its progress or error.
       window.dispatchEvent(new CustomEvent('bilibi:upload', {detail: message}));
@@ -666,6 +689,7 @@
     // A date box's posted value is not context: it follows the server whenever
     // the box before it does, so a form never posts other than it shows.
     if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) {
+      if (el.hasAttribute('data-filled-value')) return false;
       return !el.hasAttribute('data-date-value') || dirty(el.previousElementSibling);
     }
     return false;
@@ -876,9 +900,9 @@
     if (type === 'params') {
       enqueue({type: 'params', params: values}, {source, form, loading: true});
     } else if (type === 'save') {
-      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form});
+      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, asked: true});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form});
+      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, asked: true});
     }
   });
 
@@ -1018,7 +1042,7 @@
       }
       if (button.name) payload[button.name] = button.value;
     }
-    enqueue({type: 'event', target, payload}, {source: button});
+    enqueue({type: 'event', target, payload}, {source: button, asked: true});
   });
 
   // Back and Forward remount the historical URL, except within a page that

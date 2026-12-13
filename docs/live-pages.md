@@ -66,6 +66,8 @@ browser dispatches after patching as `window` events `bilibi:<name>` with the
 pushed detail; the stored-secret reveal uses
 `secret:reveal`. Never push a value the owner has not just reauthorized.
 
+A non-empty `LiveBody.notice` appears in the shared information flash, unless the reply already rendered the same visible feedback. The fallback `#feedback` region is screen-reader-only, so a notice never changes the shell's height. A page that already renders a typed flash or panel notice keeps its own message and kind. The browser shows a notice only when it differs from the previous reply's for the same page or panel, so a refresh does not bring back a closed one, while the reply to the person's own submit or button shows it again if no flash with that text is showing, and a reply for another page path clears the live flashes.
+
 A reply that sets `LiveBody.redirect` to a local path may also set `LiveBody.flash`
 (kind plus the source's copy, e.g.
 `Success`, "Company created."). The host holds it for that session

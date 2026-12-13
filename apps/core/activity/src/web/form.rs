@@ -600,6 +600,16 @@ impl Dialog {
                 }
             }
         }
+        // The browser may submit the old rendering while a preceding change
+        // has already recomputed its defaults. Compare with that rendering,
+        // not the newer server state.
+        let starts_filled = form.get("starts_filled");
+        let ends_filled = form.get("ends_filled");
+        let starts = form.get("starts_at");
+        let ends = form.get("ends_at");
+        let starts_untouched = starts.zip(starts_filled).is_some_and(|(a, b)| a == b);
+        let ends_untouched =
+            ends.zip(ends_filled).is_some_and(|(a, b)| a == b) && value.get("ends_typed").is_none();
         for key in [
             "title",
             "due_at",
@@ -625,12 +635,33 @@ impl Dialog {
             "reminder_email",
         ] {
             if let Some(v) = form.get(key) {
-                self.values.insert(key.into(), v.clone());
+                let stale_default = match key {
+                    "starts_at" => {
+                        starts_untouched
+                            && self
+                                .defaulted
+                                .as_ref()
+                                .is_some_and(|(start, _)| start != v && start == self.value(key))
+                    }
+                    "ends_at" => {
+                        ends_untouched
+                            && self
+                                .defaulted
+                                .as_ref()
+                                .is_some_and(|(_, end)| end != v && end == self.value(key))
+                    }
+                    _ => false,
+                };
+                if !stale_default {
+                    self.values.insert(key.into(), v.clone());
+                }
             }
         }
         // The browser marks an Ends the person edited.
         if value.get("ends_typed").is_some() {
-            self.defaulted = None;
+            if let Some((_, end)) = &mut self.defaulted {
+                end.clear();
+            }
             self.follows = None;
         }
         // After the posted values, which still carry the old times.
@@ -1082,6 +1113,17 @@ impl Dialog {
                 );
             }
             Shape::Note => {}
+        }
+        if matches!(self.kind, Shape::Call | Shape::Meeting) && self.follows.is_some() {
+            for key in ["starts", "ends"] {
+                fields.push(
+                    Field::in_form(FORM, &format!("{key}_filled"))
+                        .id(format!("{prefix}-{key}-filled"))
+                        .kind(InputKind::Hidden)
+                        .attr("data-filled-value", "")
+                        .value(self.value(&format!("{key}_at"))),
+                );
+            }
         }
         let mut details = Vec::new();
         if self.kind == Shape::Task {
