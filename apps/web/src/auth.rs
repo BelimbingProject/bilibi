@@ -799,26 +799,18 @@ async fn admitted(
         session.token
     );
     // The account's chosen landing page when it still may open it; else the
-    // workspace. A deskless staff member always lands on `home` (`/tenant` or
-    // `/settings/profile`) so they see why and how to fix it; otherwise a
-    // return page this session cannot open falls back to `home`.
+    // workspace. A return page this session cannot open falls back to it.
     let home = app
         .user
         .landing_route(db, &session.token)
         .await?
         .unwrap_or_else(|| WORKSPACE.to_owned());
-    let deskless_staff = new_scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
-        && new_scope.current_company().is_none();
-    let destination = if deskless_staff {
-        home
-    } else {
-        match return_destination(app, headers).filter(|_| resume) {
-            Some(path) if tenant_switched => {
-                crate::shell::tenant_destination(db, app, &new_scope, Some(&path)).await
-            }
-            Some(path) if crate::routes::may_resume(db, app, &new_scope, &path).await => path,
-            _ => home,
+    let destination = match return_destination(app, headers).filter(|_| resume) {
+        Some(path) if tenant_switched => {
+            crate::shell::tenant_destination(db, app, &new_scope, Some(&path)).await
         }
+        Some(path) if crate::routes::may_resume(db, app, &new_scope, &path).await => path,
+        _ => home,
     };
     let mut response = Redirect::to(&destination).into_response();
     response.headers_mut().insert(

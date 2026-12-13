@@ -269,7 +269,9 @@ impl ActorVerifier for AccountVerifier {
     ) -> ProofFuture<'a, Option<OrganisationId>> {
         Box::pin(async move {
             let primary = bilibi_company::primary_company(client, scope.tenant())
-                .await?
+                .await
+                .ok()
+                .flatten()
                 .map(|company| company.id.get());
             let row = client
                 .query_opt(
@@ -721,7 +723,7 @@ impl UserService {
         let links =
             save_links(self, tx, account.id, account.links, AccountLinks { person }).await?;
         if let Some(person) = person {
-            crate::desks::seat_default_in(tx, &scope, person.get()).await?;
+            crate::desks::seat_sole_in(tx, scope.tenant(), person.get()).await?;
         }
         Ok((links, account.version + 1))
     }
