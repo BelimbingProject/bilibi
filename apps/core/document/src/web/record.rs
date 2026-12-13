@@ -1812,13 +1812,10 @@ impl Detail {
             })?);
         }
         if self.pages.documents.may_manage(db, scope).await? {
-            actions.push(&render(Button {
+            actions.push(&render(IconButton {
                 id: "document-copy",
-                button_type: "button",
                 event: "copy_file",
-                working: "Copying…",
-                body: Html::text("Copy"),
-                ..Button::default()
+                ..IconButton::new("duplicate", "Copy document")
             })?);
         }
         if editable {

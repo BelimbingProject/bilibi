@@ -894,12 +894,12 @@ impl Show {
         let header = self.header(&report, can)?;
         let dialog = match self.confirm {
             Some(Confirm::Copy) => {
-                let consequence = format!("Copy {}?", report.name);
+                let consequence = format!("Duplicate {}?", report.name);
                 render(ConfirmDialog{ id: "report-copy-confirm",
                     consequence: &consequence,
                     detail: "You get your own copy to change. It is not shared with anyone until you share it.",
-                    confirm: "Copy",
-                    working: "Copying…",
+                    confirm: "Duplicate",
+                    working: "Duplicating…",
                     confirm_event: "copy",
                     cancel_event: "cancel_confirm",
                 })?
@@ -970,12 +970,10 @@ impl Show {
             })?);
         }
         if can.author {
-            actions.push(&render(Button {
+            actions.push(&render(IconButton {
                 id: "report-copy",
-                button_type: "button",
                 event: "request_copy",
-                body: Html::text("Make a copy"),
-                ..Button::default()
+                ..IconButton::new("duplicate", "Copy report")
             })?);
         }
         if can.author && report.owned {
