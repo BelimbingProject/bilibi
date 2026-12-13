@@ -13,8 +13,8 @@ use bilibi_agent_api::{page::Call, Error as OperationError};
 use bilibi_database::Db;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, Card, Choice, Field, FlashGroup, Form, Header, IdentityImage, InputKind,
-    UploadSpec, Uploads,
+    Alert, Button, ButtonVariant, Card, Choice, Field, FlashGroup, Form, Header, IdentityImage,
+    InputKind, StatusKind, UploadSpec, Uploads,
 };
 use serde_json::json;
 
@@ -51,6 +51,7 @@ struct View {
     current: bilibi_ui::SettingsTab,
     heading: &'static str,
     subheading: &'static str,
+    desk_notice: Html,
     image_card: Html,
     profile_card: Html,
 }
@@ -267,6 +268,23 @@ impl Profile {
         }
         .submit_event("save_profile")
         .map_err(|_| Error::Internal)?;
+        let desk_notice = if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+            && scope.current_company().is_none()
+        {
+            let guidance = if scope.actor().person().is_none() {
+                "Your account has no Person linked and no desk yet. Ask a tenant administrator to link your Person and give you a desk."
+            } else {
+                "Your account has no desk yet. Ask a tenant administrator to give you a desk in a company."
+            };
+            render(&Alert {
+                id: "profile-no-desk-notice",
+                kind: StatusKind::Info,
+                class: "mb-4",
+                body: Html::text(guidance),
+            })?
+        } else {
+            Html::EMPTY
+        };
         let view = View {
             flash: render(&FlashGroup {
                 id: "flash-group",
@@ -280,6 +298,7 @@ impl Profile {
             current: bilibi_ui::SettingsTab::Profile,
             heading: "Profile",
             subheading: "",
+            desk_notice,
             image_card: render(&Card {
                 id: crate::contributions::PROFILE_PICTURE.anchor,
                 title: crate::contributions::PROFILE_PICTURE.title,

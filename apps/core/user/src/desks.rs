@@ -150,18 +150,50 @@ pub(crate) async fn provision_in(
     write_record(tx, tx.context().tenant, company, person).await
 }
 /// A Person just linked to a staff account takes a desk in the tenant's sole
-/// company that can take one, unless they already have a desk. With several
-/// companies, someone has to choose.
-pub(crate) async fn seat_sole_in(
+/// company that can take one, unless they already have a desk. In a
+/// multi-company tenant, when the actor holds `admin.user.desk.manage` and
+/// reaches a sensible default company (the actor's current company, else the
+/// tenant's primary company), seat the Person there instead of leaving them
+/// without a desk.
+pub(crate) async fn seat_default_in(
     tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+    scope: &Scope,
     person: i64,
 ) -> Result<()> {
-    let Some(company) = crate::invitation_company::sole_company(tx.sql(), tenant).await? else {
+    let tenant = scope.tenant();
+    if seated(tx.sql(), tenant, person).await? {
         return Ok(());
-    };
-    if !seated(tx.sql(), tenant, person).await? {
+    }
+    if let Some(company) = crate::invitation_company::sole_company(tx.sql(), tenant).await? {
         write_record(tx, tenant, company, person).await?;
+        return Ok(());
+    }
+    let mut candidates = Vec::with_capacity(2);
+    if let Some(current) = scope.current_company().map(OrganisationId::get) {
+        candidates.push(current);
+    }
+    if let Some(primary) = bilibi_company::primary_company(tx.sql(), tenant)
+        .await?
+        .map(|company| company.id.get())
+    {
+        if !candidates.contains(&primary) {
+            candidates.push(primary);
+        }
+    }
+    for company in candidates {
+        match bilibi_company::authorize_target(tx.sql(), scope, company, crate::DESK_MANAGE).await {
+            Ok(_) => {}
+            Err(Error::Forbidden | Error::NotFound) => continue,
+            Err(error) => return Err(error),
+        }
+        match writable(tx.sql(), tenant, company, false).await {
+            Ok(()) => {
+                write_record(tx, tenant, company, person).await?;
+                return Ok(());
+            }
+            Err(Error::Forbidden | Error::NotFound) => continue,
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }

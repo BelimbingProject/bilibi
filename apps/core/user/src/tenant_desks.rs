@@ -20,10 +20,10 @@ use bilibi_security::Scope;
 use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
-    params, Attrs, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome, Combobox,
-    ConfirmDialog, EmptyState, FlexRow, FlexTable, Form, Html, IconButton, IconKind, ListColumns,
-    ListSpec, ListState, Modal, NoticeKind, Pagination, PanelNotice, RecordLink, SectionHeading,
-    SortDir, TableEmpty, ToolbarControl,
+    params, Alert, Attrs, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
+    Combobox, ConfirmDialog, EmptyState, FlexRow, FlexTable, Form, Html, IconButton, IconKind,
+    ListColumns, ListSpec, ListState, Modal, NoticeKind, Pagination, PanelNotice, RecordLink,
+    SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::{
@@ -269,14 +269,15 @@ impl TenantDesks {
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         self.pages.require(db, scope, bilibi_tenancy::VIEW).await?;
         let tenant = scope.tenant();
-        let (tenant_name, can_read, can_manage, can_view_person) = {
+        let (tenant_name, can_read, can_manage, can_view_person, may_link) = {
             let client = db.get().await?;
             let tenant_name = Self::tenant_name(&**client, tenant).await?;
             let can_read = bilibi_authz::holds_proof(&**client, scope, VIEW).await?;
             let can_manage = Self::manages(&**client, scope).await?;
             let can_view_person = can_read
                 && bilibi_authz::holds_proof(&**client, scope, bilibi_person::VIEW).await?;
-            (tenant_name, can_read, can_manage, can_view_person)
+            let may_link = can_read && Self::links(&**client, scope).await?;
+            (tenant_name, can_read, can_manage, can_view_person, may_link)
         };
 
         let (desks, total, desk_total, companies, deskless, deskless_total) = if can_read {
@@ -532,10 +533,6 @@ impl TenantDesks {
                 description: "A staff account with no company access cannot work in a company until it has one.",
                 ..SectionHeading::default()
             })?);
-            let may_link = {
-                let client = db.get().await?;
-                Self::links(&**client, scope).await?
-            };
             let mut rows = Vec::with_capacity(deskless.len());
             for account in &deskless {
                 let key = account.user.to_string();
@@ -654,20 +651,32 @@ impl TenantDesks {
             },
         };
 
-        let notice = self
-            .notice
-            .as_ref()
-            .map(|(kind, message)| {
-                render(&PanelNotice {
-                    id: &format!("{ANCHOR}-notice"),
-                    kind: *kind,
-                    dismiss_event: "tenant_clear_notice",
-                    class: "mb-2",
-                    body: Html::text(message),
-                })
-            })
-            .transpose()?
-            .unwrap_or(Html::EMPTY);
+        let mut notice = Html::EMPTY;
+        if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+            && scope.current_company().is_none()
+        {
+            let guidance = match (scope.actor().person().is_some(), can_manage, may_link) {
+                (false, true, true) => "Your account has no desk yet. Link a Person and give yourself a desk below to work in a company.",
+                (false, _, _) => "Your account has no Person linked and no desk yet. Ask a tenant administrator to link your Person and give you a desk.",
+                (true, true, _) => "Your account has no desk yet. Give yourself a desk below to work in a company.",
+                (true, false, _) => "Your account has no desk yet. Ask a tenant administrator to give you a desk in a company.",
+            };
+            notice.push(&render(&Alert {
+                id: "tenant-no-desk-notice",
+                kind: StatusKind::Info,
+                class: "mb-3",
+                body: Html::text(guidance),
+            })?);
+        }
+        if let Some((kind, message)) = self.notice.as_ref() {
+            notice.push(&render(&PanelNotice {
+                id: &format!("{ANCHOR}-notice"),
+                kind: *kind,
+                dismiss_event: "tenant_clear_notice",
+                class: "mb-2",
+                body: Html::text(message),
+            })?);
+        }
         Ok(LiveBody {
             html: render(&View {
                 id: ANCHOR,
@@ -786,10 +795,24 @@ impl TenantDesks {
                     .map(|company| Choice::new(&company.name, company.id.get().to_string()))
                     .collect(),
             );
-        let company = match assign
-            .company
-            .or_else(|| (companies.len() == 1).then(|| companies[0].id.get()))
-        {
+        let suggested = match assign.company {
+            Some(id) => Some(id),
+            None => {
+                let current = scope
+                    .current_company()
+                    .map(|id| id.get())
+                    .filter(|id| companies.iter().any(|c| c.id.get() == *id));
+                match current {
+                    Some(id) => Some(id),
+                    None => bilibi_company::primary_company(client, scope.tenant())
+                        .await?
+                        .map(|company| company.id.get())
+                        .filter(|id| companies.iter().any(|c| c.id.get() == *id))
+                        .or_else(|| (companies.len() == 1).then(|| companies[0].id.get())),
+                }
+            }
+        };
+        let company = match suggested {
             Some(id) => company.value(id.to_string()),
             None => company,
         };
