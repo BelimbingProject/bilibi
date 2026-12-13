@@ -204,14 +204,45 @@ def choose_port(servers, requested_port, own_route=None):
     return port
 
 
+def owner_running(owner, route):
+    """True while the route's owner has a launcher or app on its backend port."""
+    port = route_port(route)
+    if port is None:
+        return False
+    if port in reserved_ports():
+        return True
+    if port not in listeners():
+        return False
+    result = subprocess.run(["ss", "-H", "-ltnp", f"sport = :{port}"],
+                            check=True, capture_output=True, text=True)
+    for pid in re.findall(r"\bpid=(\d+)", result.stdout):
+        try:
+            if Path(f"/proc/{pid}/cwd").resolve(strict=True) == Path(owner).resolve():
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def check_host(route, servers):
-    conflicting = next((entry for server in servers.values() for entry in caddy_routes(server)
-                        if any(HOST in matcher.get("host", []) for matcher in entry.get("match", []))
-                        and entry != route), None)
+    entries = [entry for server in servers.values() for entry in caddy_routes(server)
+               if any(HOST in matcher.get("host", []) for matcher in entry.get("match", []))]
+    # Compare IDs, not objects: each Caddy response is parsed separately. This
+    # host's waiting page belongs to its own site, not to a second owner.
+    own_id = route.get("@id") if route else None
+    conflicting = next((entry for entry in entries
+                        if entry.get("@id") != own_id
+                        and not entry.get("@id", "").startswith(BASES["error_route"])), None)
     if owns_route(route) and conflicting is None:
         return
-    owner = next((value['bilibi_checkout'] for value in walk(route or conflicting or {})
+    claimed = conflicting if conflicting is not None else route
+    owner = next((value['bilibi_checkout'] for value in walk(claimed or {})
                   if value.get('handler') == 'vars' and value.get('bilibi_checkout')), 'unknown checkout folder')
+    if owner != 'unknown checkout folder' and Path(owner).resolve() == ROOT:
+        raise HostConflict(f'Bilibi is already running from this folder at https://{HOST}. '
+                           'To restart it: ./bilibi stop, then ./bilibi start.')
+    if not owner_running(owner, claimed):
+        return  # Nothing serves that entry; this launcher takes the address over.
     hosts = {host for server in servers.values() for entry in caddy_routes(server)
              for matcher in entry.get('match', []) for host in matcher.get('host', [])}
     number = 2
@@ -219,7 +250,7 @@ def check_host(route, servers):
         number += 1
     env_file = os.environ.get('BILIBI_DEV_ENV_FILE') or str((dev_env.application_root() or ROOT) / '.env')
     raise HostConflict(f'https://{HOST} is already owned by {owner}. '
-                       f'Put BILIBI_DEV_HOST=bilibi-{number}.localhost in {env_file}, then run ./bilibi start again.')
+                       f'Change BILIBI_DEV_HOST in {env_file} to bilibi-{number}.localhost, then run ./bilibi start again.')
 
 
 def check_available():
