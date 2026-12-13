@@ -600,6 +600,24 @@ impl Dialog {
                 }
             }
         }
+        // The browser may submit the old rendering while a preceding change
+        // has already recomputed its defaults. Compare with that rendering,
+        // not the newer server state.
+        let starts_filled = form.get("starts_filled");
+        let ends_filled = form.get("ends_filled");
+        let starts = form.get("starts_at");
+        let ends = form.get("ends_at");
+        let starts_untouched = starts.zip(starts_filled).is_some_and(|(a, b)| a == b);
+        let ends_untouched =
+            ends.zip(ends_filled).is_some_and(|(a, b)| a == b) && value.get("ends_typed").is_none();
+        let moved_end = if !starts_untouched && ends_untouched {
+            starts
+                .and_then(|start| self.clock.parse(start).ok().flatten())
+                .zip(self.follows)
+                .map(|(start, length)| self.clock.local(Some(start + length)))
+        } else {
+            None
+        };
         for key in [
             "title",
             "due_at",
@@ -625,8 +643,28 @@ impl Dialog {
             "reminder_email",
         ] {
             if let Some(v) = form.get(key) {
-                self.values.insert(key.into(), v.clone());
+                let stale_default = match key {
+                    "starts_at" => {
+                        starts_untouched
+                            && self
+                                .defaulted
+                                .as_ref()
+                                .is_some_and(|(start, _)| start != v && start == self.value(key))
+                    }
+                    "ends_at" => {
+                        ends_untouched
+                            && self.follows.is_some()
+                            && ends_filled.is_some_and(|filled| filled != self.value(key))
+                    }
+                    _ => false,
+                };
+                if !stale_default {
+                    self.values.insert(key.into(), v.clone());
+                }
             }
+        }
+        if let Some(end) = moved_end {
+            self.values.insert("ends_at".into(), end);
         }
         // The browser marks an Ends the person edited.
         if value.get("ends_typed").is_some() {
@@ -1082,6 +1120,16 @@ impl Dialog {
                 );
             }
             Shape::Note => {}
+        }
+        if matches!(self.kind, Shape::Call | Shape::Meeting) && self.follows.is_some() {
+            for key in ["starts", "ends"] {
+                fields.push(
+                    Field::in_form(FORM, &format!("{key}_filled"))
+                        .id(format!("{prefix}-{key}-filled"))
+                        .kind(InputKind::Hidden)
+                        .value(self.value(&format!("{key}_at"))),
+                );
+            }
         }
         let mut details = Vec::new();
         if self.kind == Shape::Task {

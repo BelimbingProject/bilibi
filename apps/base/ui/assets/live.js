@@ -50,6 +50,7 @@
   const encoder = new TextEncoder();
   const feedback = document.createElement('div');
   feedback.id = 'feedback';
+  feedback.className = 'sr-only';
   feedback.setAttribute('role', 'status');
   document.body.append(feedback);
 
@@ -370,6 +371,15 @@
     return true;
   }
 
+  // Some pages already render the same outcome in a flash or panel notice.
+  // Keep that richer, typed message and avoid showing a second one.
+  function showNotice(message) {
+    if (!message) return;
+    const alreadyVisible = [...document.querySelectorAll('[data-flash-message], [role="alert"], [role="status"]')]
+      .some((node) => node !== feedback && node.getClientRects().length && node.textContent.trim() === message);
+    if (!alreadyVisible && !showFlash('info', message)) feedback.textContent = message;
+  }
+
   function receive(message) {
     const entry = message.request_id == null ? null : inflight.get(message.request_id);
     // Acknowledge before patching: the busy mirror lifts and the control shows
@@ -472,14 +482,14 @@
       }
       if (entry?.intent.type === 'mount') replayDialogs('page');
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
-      if (message.notice) feedback.textContent = message.notice;
+      showNotice(message.notice);
     } else if (message.type === 'fragment') {
       // A panel's action can open a local page (a notification's link).
       if (message.redirect) { location.assign(message.redirect); return; }
       const target = document.getElementById(message.target);
       if (target) patch(target, message.html, options);
       replayDialogs(message.target);
-      if (message.notice) feedback.textContent = message.notice;
+      showNotice(message.notice);
     } else if (message.type === 'chunk') {
       // The upload hook that streams this entry reads its progress or error.
       window.dispatchEvent(new CustomEvent('bilibi:upload', {detail: message}));
