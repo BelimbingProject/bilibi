@@ -1944,6 +1944,7 @@ dependencies = [
  "bilibi-grid",
  "bilibi-locale",
  "bilibi-module-registry",
+ "bilibi-picklists",
  "bilibi-records",
  "bilibi-settings",
  "bilibi-tenancy",

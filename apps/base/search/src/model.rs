@@ -303,6 +303,14 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
         .iter()
         .map(Entry::get::<Route>)
         .collect::<Result<Vec<_>>>()?;
+    let picklists: BTreeSet<&'static str> = catalog
+        .entries::<bilibi_picklists::PickList>(bilibi_picklists::LISTS)?
+        .iter()
+        .map(Entry::get::<bilibi_picklists::PickList>)
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .map(|list| list.key)
+        .collect();
     let mut kinds = Vec::new();
     for entry in catalog.entries::<Searchable>(crate::SOURCES)? {
         let decl = entry.get::<Searchable>()?;
@@ -319,7 +327,7 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
                 format!("{} does not own grid table {}", at.module, decl.table),
             ));
         }
-        check_fields(table, decl).map_err(|why| invalid(at, why))?;
+        check_fields(table, decl, &picklists).map_err(|why| invalid(at, why))?;
         let access = routes
             .iter()
             .find(|route| route.method == Method::Get && route.path == decl.link)
@@ -344,7 +352,11 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
 /// The fields a declaration names, as its Grid table declares them: a title
 /// and a state no operator can restrict, a hidden vector (never a column),
 /// text prefix fields and a dated updated field.
-fn check_fields(table: &Table, decl: &Searchable) -> std::result::Result<(), String> {
+fn check_fields(
+    table: &Table,
+    decl: &Searchable,
+    picklists: &BTreeSet<&'static str>,
+) -> std::result::Result<(), String> {
     let field = |id: &str| {
         table
             .field(id)
@@ -374,8 +386,14 @@ fn check_fields(table: &Table, decl: &Searchable) -> std::result::Result<(), Str
         }
     }
     for id in decl.subtitle {
-        if field(id)?.hidden {
+        let subtitle = field(id)?;
+        if subtitle.hidden {
             return Err(format!("subtitle {id} is a hidden field"));
+        }
+        if let Some(list) = subtitle.picklist {
+            if !picklists.contains(list) {
+                return Err(format!("subtitle {id} names unknown pick-list {list}"));
+            }
         }
     }
     for id in decl.prefix {

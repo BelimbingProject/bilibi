@@ -164,9 +164,10 @@ fn phone_digits(text: &str) -> String {
 }
 
 fn words(part: &str) -> Vec<String> {
-    // `unaccent` turns the modifier apostrophes into `'`, so they split words.
+    // `unaccent` turns these into `'` (or `'n` for U+0149), so they split words.
     part.split(|c: char| {
-        !c.is_alphanumeric() || matches!(c, '\u{2b9}' | '\u{2bb}'..='\u{2bd}' | '\u{2c8}')
+        !c.is_alphanumeric()
+            || matches!(c, '\u{149}' | '\u{2b9}' | '\u{2bb}'..='\u{2bd}' | '\u{2c8}')
     })
     .filter(|word| !word.is_empty())
     .map(str::to_lowercase)
@@ -209,14 +210,23 @@ impl Planned<'_> {
     fn masked(&self, field: &str) -> bool {
         self.masked.iter().any(|(id, _)| *id == field)
     }
-    /// Whether subtitle `index` is a time, shown as the reader's date.
-    pub fn subtitle_dated(&self, index: usize) -> bool {
+    /// The field type of subtitle `index`, when present in the reader's catalog.
+    pub fn subtitle_type(&self, index: usize) -> Option<FieldType> {
         self.kind
             .decl
             .subtitle
             .get(index)
             .and_then(|id| self.table.field(id))
-            .is_some_and(|field| field.ty == FieldType::DateTime)
+            .map(|field| field.ty)
+    }
+    /// The pick-list key of subtitle `index`, when the Grid field names one.
+    pub fn subtitle_picklist(&self, index: usize) -> Option<&'static str> {
+        self.kind
+            .decl
+            .subtitle
+            .get(index)
+            .and_then(|id| self.table.field(id))
+            .and_then(|field| field.picklist)
     }
     /// The mask of subtitle `index`, when the reader sees it masked.
     pub fn subtitle_mask(&self, index: usize) -> Option<&'static str> {
@@ -248,13 +258,18 @@ fn time_of(table: &Table, id: Option<&str>) -> String {
         |c| format!("({c})::timestamptz"),
     )
 }
-// A time leaves as UTC RFC 3339 for the reader's display context to format.
+// A time leaves as UTC RFC 3339 and a date as ISO YYYY-MM-DD for the reader's
+// display context to format.
 fn subtitle_of(planned: &Planned<'_>, index: usize) -> String {
     let value = planned.kind.decl.subtitle.get(index).copied();
-    match value.and_then(|id| column(planned.table, id)) {
-        Some(c) if planned.subtitle_dated(index) => {
+    match (
+        value.and_then(|id| column(planned.table, id)),
+        planned.subtitle_type(index),
+    ) {
+        (Some(c), Some(FieldType::DateTime)) => {
             format!("to_char(({c}) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")
         }
+        (Some(c), Some(FieldType::Date)) => format!("to_char(({c}), 'YYYY-MM-DD')"),
         _ => text_of(planned.table, value),
     }
 }
