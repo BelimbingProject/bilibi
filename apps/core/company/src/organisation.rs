@@ -821,6 +821,7 @@ pub(super) async fn preview_create_with_hierarchy(
 pub struct SearchQuery {
     pub search: String,
     pub status: String,
+    pub primary: Option<bool>,
     pub page: i64,
     pub page_size: i64,
 }
@@ -829,6 +830,7 @@ impl Default for SearchQuery {
         Self {
             search: String::new(),
             status: String::new(),
+            primary: None,
             page: 1,
             page_size: 25,
         }
@@ -872,8 +874,13 @@ pub async fn search(
             total: 0,
         });
     }
+    let primary_filter = match query.primary {
+        Some(true) => " AND EXISTS(SELECT 1 FROM tenant_primary_companies t WHERE t.tenant_id=c.tenant_id AND t.company_id=c.id)",
+        Some(false) => " AND NOT EXISTS(SELECT 1 FROM tenant_primary_companies t WHERE t.tenant_id=c.tenant_id AND t.company_id=c.id)",
+        None => "",
+    };
     let filter = format!(
-        "c.tenant_id=$1 AND c.deleted_at IS NULL AND ($2='' OR c.status=$2) AND ($5::bigint[] IS NULL OR c.id=ANY($5)) AND {}",
+        "c.tenant_id=$1 AND c.deleted_at IS NULL AND ($2='' OR c.status=$2) AND ($5::bigint[] IS NULL OR c.id=ANY($5)){primary_filter} AND {}",
         match (&words, &plain) {
             (Some(_), Some(_)) => "c.search_vector @@ (to_tsquery('simple', bilibi_unaccent($3::text)) || plainto_tsquery('simple', bilibi_unaccent($4::text)))",
             (Some(_), None) => "c.search_vector @@ to_tsquery('simple', bilibi_unaccent($3::text)) AND $4::text IS NULL",

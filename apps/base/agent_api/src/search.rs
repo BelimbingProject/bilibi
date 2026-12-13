@@ -36,7 +36,9 @@ fn stem(word: &str) -> String {
     }
     word
 }
-/// Integer half-points avoid float ordering; each field scores a word once.
+/// Integer scores avoid float ordering; each field scores a query token once,
+/// preferring exact identity (key/title) and multi-token coverage over loose
+/// description or single-word repeated matches.
 pub fn score(
     query: &BTreeSet<String>,
     key: &str,
@@ -45,15 +47,56 @@ pub fn score(
     summary: &str,
     body: Option<&str>,
 ) -> u64 {
-    let keywords = keywords.join(" ");
-    [
-        (key, 6),
-        (title, 6),
-        (&keywords, 4),
-        (summary, 2),
-        (body.unwrap_or(""), 1),
-    ]
-    .into_iter()
-    .map(|(text, weight)| (tokens(text).intersection(query).count() as u64) * weight)
-    .sum()
+    if query.is_empty() {
+        return 0;
+    }
+    let key_tokens = tokens(key);
+    let title_tokens = tokens(title);
+    let keyword_tokens = tokens(&keywords.join(" "));
+    let summary_tokens = tokens(summary);
+    let body_tokens = body.map(tokens).unwrap_or_default();
+    let fields = [
+        (&key_tokens, 8u64, 3u64),
+        (&title_tokens, 6, 2),
+        (&keyword_tokens, 4, 1),
+        (&summary_tokens, 2, 0),
+        (&body_tokens, 1, 0),
+    ];
+    let mut total = 0u64;
+    let mut matched_any = 0u64;
+    let mut matched_identity = 0u64;
+    for q in query {
+        let mut token_matched = false;
+        let can_prefix = q.chars().count() >= 3;
+        for (field_tokens, exact_weight, prefix_weight) in &fields {
+            if field_tokens.contains(q) {
+                total += exact_weight;
+                token_matched = true;
+            } else if *prefix_weight > 0
+                && can_prefix
+                && field_tokens.iter().any(|t| t.starts_with(q.as_str()))
+            {
+                total += prefix_weight;
+                token_matched = true;
+            }
+        }
+        if token_matched {
+            matched_any += 1;
+            if key_tokens.contains(q) || title_tokens.contains(q) {
+                matched_identity += 1;
+            }
+        }
+    }
+    if matched_any == 0 {
+        return 0;
+    }
+    total += matched_any * 8;
+    let query_len = query.len() as u64;
+    if query_len > 1 && matched_any == query_len {
+        total += 12;
+        if matched_identity == query_len {
+            total += 12;
+        }
+    }
+    total
 }
