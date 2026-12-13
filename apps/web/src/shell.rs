@@ -450,7 +450,7 @@ async fn context<'a>(
         pin_icons,
         version: crate::application_version::application_version(
             instance.role,
-            composition.version,
+            &composition,
             &display,
         ),
         can_view_software: platform_operator && capabilities.contains(bilibi_base::software::VIEW),
