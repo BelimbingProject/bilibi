@@ -1833,6 +1833,7 @@ dependencies = [
  "bilibi-module-registry",
  "bilibi-notifications",
  "bilibi-party-ids",
+ "bilibi-picklists",
  "bilibi-principal-directory",
  "bilibi-queue",
  "bilibi-records",

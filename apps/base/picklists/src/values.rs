@@ -421,6 +421,26 @@ impl PickLists {
             retired: value.retired(),
         }))
     }
+    /// Every stored code's label in the reader's language, retired values
+    /// included: how a report or export shows many codes with one read.
+    pub async fn labels(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        list: &str,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let list = self.list(list)?;
+        let language = self.locales.resolve(client, scope, None).await?.language;
+        Ok(self
+            .rows(client, scope, list, "")
+            .await?
+            .into_iter()
+            .map(|value| {
+                let label = value.label_in(language).to_owned();
+                (value.code, label)
+            })
+            .collect())
+    }
     /// Whether a new assignment may use `code`, on the owner's transaction.
     /// The value is locked `FOR SHARE`, so a concurrent retirement waits for
     /// the owner's commit. A record that keeps the code it already holds

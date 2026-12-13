@@ -262,6 +262,7 @@ pub struct Reports {
     locales: Arc<bilibi_locale::Locales>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     labels: Arc<bilibi_labels::Labels>,
+    picklists: Arc<bilibi_picklists::PickLists>,
     /// The public origin emailed links point at (`APP_ORIGIN`).
     origin: String,
     builtins: Vec<&'static Builtin>,
@@ -271,6 +272,41 @@ fn field_errors(field: &str, message: impl Into<String>) -> FieldErrors {
     let mut errors = FieldErrors::new();
     errors.insert(field.into(), vec![message.into()]);
     errors
+}
+
+/// The pick-list whose codes a column shows: a field marked with one, as
+/// itself or as a rollup that draws its codes (a list, least, most or latest).
+fn picklist(column: &Column) -> Option<&'static str> {
+    use bilibi_grid::Agg;
+    let list = column.field?.picklist?;
+    matches!(
+        column.agg,
+        None | Some(Agg::List | Agg::Min | Agg::Max | Agg::Latest)
+    )
+    .then_some(list)
+}
+
+/// The pick-list service, once every Grid field's list is one a module
+/// declares: a misspelt key would otherwise only show when a report runs.
+fn picklists(
+    picklists: Arc<bilibi_picklists::PickLists>,
+) -> Result<Arc<bilibi_picklists::PickLists>, bilibi_module_registry::RegistryError> {
+    let installed = bilibi_grid::installed()
+        .map_err(|error| bilibi_module_registry::RegistryError::Contribution(error.to_string()))?;
+    for table in installed.tables() {
+        for field in table.fields() {
+            if let Some(list) = field.picklist.filter(|list| picklists.list(list).is_err()) {
+                return Err(bilibi_module_registry::RegistryError::Contribution(
+                    format!(
+                        "Grid field {}.{} names pick-list {list}, which no module declares",
+                        table.id(),
+                        field.id
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(picklists)
 }
 
 fn type_key(ty: FieldType) -> &'static str {
@@ -1014,6 +1050,9 @@ impl Reports {
         rows: impl Iterator<Item = &'a mut Vec<Value>>,
         group_keys: bool,
     ) -> Outcome<Vec<ReferenceName>> {
+        let mut rows: Vec<_> = rows.collect();
+        self.name_codes(db, scope, columns, &mut rows, group_keys)
+            .await?;
         let mut names = Vec::new();
         let mut cells: std::collections::BTreeMap<&str, Vec<&mut Value>> = Default::default();
         for row in rows {
@@ -1054,6 +1093,50 @@ impl Reports {
             }
         }
         Ok(names)
+    }
+
+    /// Each cell of a column that holds pick-list codes shows their labels
+    /// in the reader's language: one code, or several joined by `, `, as a
+    /// list rollup draws them. A group key keeps its code for drilling in.
+    async fn name_codes(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        columns: &[Column],
+        rows: &mut [&mut Vec<Value>],
+        group_keys: bool,
+    ) -> Outcome<()> {
+        let mut lists: BTreeMap<&str, std::collections::HashMap<String, String>> = BTreeMap::new();
+        for (i, column) in columns.iter().enumerate() {
+            let Some(list) = picklist(column) else {
+                continue;
+            };
+            if !lists.contains_key(list) {
+                let client = db.get().await.map_err(Error::from)?;
+                let labels = self.picklists.labels(&**client, scope, list).await?;
+                lists.insert(list, labels);
+            }
+            let labels = &lists[list];
+            for row in rows.iter_mut() {
+                let Some(value) = row.get_mut(i) else {
+                    continue;
+                };
+                let Value::String(codes) = &*value else {
+                    continue;
+                };
+                let label = codes
+                    .split(", ")
+                    .map(|code| labels.get(code).map_or(code, String::as_str))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                *value = if group_keys {
+                    json!({"stored_id": codes, "label": label})
+                } else {
+                    Value::String(label)
+                };
+            }
+        }
+        Ok(())
     }
 
     async fn reference_names_current(
@@ -1732,7 +1815,7 @@ fn line(out: &mut String, fields: impl IntoIterator<Item = String>) {
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/reports", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/audit", "base/settings", "base/datetime", "base/grid", "base/agent_api", "base/ui", "base/menu", "base/locale", "base/dashboard", "base/artifacts", "base/queue", "base/notifications", "base/party_ids", "base/schedule", "base/mail", "base/templates", "base/records", "base/principal_directory", "base/labels"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/audit", "base/settings", "base/datetime", "base/grid", "base/agent_api", "base/ui", "base/menu", "base/locale", "base/dashboard", "base/artifacts", "base/queue", "base/notifications", "base/party_ids", "base/schedule", "base/mail", "base/templates", "base/records", "base/principal_directory", "base/labels", "base/picklists"],
         migrations: &MIGRATIONS,
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let reports = Arc::new(Reports {
@@ -1750,6 +1833,7 @@ inventory::submit! {
                 locales: services.get("base/locale.locales")?,
                 directory: services.get("base/principal_directory.directory")?,
                 labels: services.get(bilibi_labels::SERVICE)?,
+                picklists: picklists(services.get(bilibi_picklists::SERVICE)?)?,
                 origin: std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),
                 builtins: builtin::validate(bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?.entries::<Builtin>(BUILTINS)?)?,
             });

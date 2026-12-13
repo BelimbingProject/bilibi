@@ -52,6 +52,10 @@ Depend on `base/grid`, submit one `GridContribution` to `TABLES`
   protected implicitly); `personal(PersonalKind::…)` marks a field that holds a
   person's data, and `base/privacy` then refuses boot unless the owning module
   contributes a personal-data store (`apps/base/personal_data/README.md`).
+  `picklist(list)` marks a field that holds codes of a Base Picklists list, one
+  or several joined by `, `; Reports show each code's label in the reader's
+  language and keep the code for filters, groups and sorts. Base Reports refuses
+  boot when a table names a list no module declares.
 - `LinkDecl`s: `One` (a foreign key to the target's **key**, or an edge yielding at
   most one row per parent) or `Many` (the reverse, or an attachment table), joined
   `on` two declared fields or through a tenant-wide edge `Source` selecting `from_key` and
