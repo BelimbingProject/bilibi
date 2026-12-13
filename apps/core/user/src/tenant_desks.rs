@@ -939,15 +939,7 @@ impl TenantDesks {
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
             )) => return Err(error),
             Err(error) => {
-                let message = match error {
-                    ContractError::InvalidInput(fields) => fields
-                        .values()
-                        .flatten()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    other => other.to_string(),
-                };
+                let message = refusal(error);
                 match &mut self.dialog {
                     Some(Dialog::Assign(assign)) => assign.error = Some(message),
                     _ => self.notice = Some((NoticeKind::Error, message)),
@@ -955,6 +947,39 @@ impl TenantDesks {
             }
         }
         Ok(())
+    }
+}
+
+/// Why a desk or Person link submit was refused, as the page says it.
+fn refusal(error: ContractError) -> String {
+    match error {
+        ContractError::InvalidInput(fields) => fields
+            .iter()
+            .flat_map(|(field, messages)| {
+                let subject = match field.as_str() {
+                    "person_id" => "That Person",
+                    "user_id" => "That account",
+                    "company_id" => "That company",
+                    _ => "This change",
+                };
+                messages.iter().map(move |message| {
+                    if message.starts_with(char::is_lowercase) {
+                        format!("{subject} {message}.")
+                    } else {
+                        message.clone()
+                    }
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
+            "You do not have permission to make this change.".into()
+        }
+        ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
+            "That record is no longer available. Reload the page and try again.".into()
+        }
+        ContractError::Backend(error) => error.to_string(),
+        _ => "The change could not be made.".into(),
     }
 }
 
@@ -1214,7 +1239,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                     error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
                                 )) => return Err(error),
                                 Err(error) => {
-                                    let message = error.to_string();
+                                    let message = refusal(error);
                                     if let Some(Dialog::Link(link)) = &mut self.dialog {
                                         link.error = Some(message);
                                     }
