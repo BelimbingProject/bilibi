@@ -1493,6 +1493,25 @@ impl Reports {
                         true,
                     )
                     .await?;
+                let measure_columns: Vec<_> = summary
+                    .measures
+                    .iter()
+                    .map(|(c, a)| match a {
+                        bilibi_grid::Agg::Min | bilibi_grid::Agg::Max => c.clone(),
+                        _ => Column {
+                            agg: Some(*a),
+                            ..c.clone()
+                        },
+                    })
+                    .collect();
+                let mut values: Vec<_> = summary
+                    .lines
+                    .iter_mut()
+                    .map(|l| &mut l.values)
+                    .chain([&mut summary.total.values])
+                    .collect();
+                self.name_codes(db, scope, &measure_columns, &mut values, false)
+                    .await?;
                 RunResult::Summary {
                     groupings: summary
                         .groupings
