@@ -760,6 +760,7 @@ pub(crate) fn server_fault(error: &Error) -> bool {
             | Error::Invalid
             | Error::Refused(_)
             | Error::Conflict
+            | Error::Busy
             | Error::StepUpRequired { .. }
     )
 }
@@ -772,6 +773,13 @@ impl From<Error> for HttpError {
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let mut response = (errors::status_of(&self.0), self.0.to_string()).into_response();
+        if matches!(self.0, Error::Busy) {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("1"),
+            );
+            response.extensions_mut().insert(errors::Busy);
+        }
         if server_fault(&self.0) {
             use bilibi_module_registry::server_log;
             let error = &self.0;

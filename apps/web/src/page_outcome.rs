@@ -36,7 +36,10 @@ pub(crate) async fn recover(
         return Err(error);
     };
     let status = errors::status_of(&error);
-    if !errors::accepts_html(headers) || (cfg!(debug_assertions) && status.is_server_error()) {
+    if matches!(error, Error::Busy)
+        || !errors::accepts_html(headers)
+        || (cfg!(debug_assertions) && status.is_server_error())
+    {
         return Err(error);
     }
     let copy = bilibi_ui::copy_for(status.as_u16());

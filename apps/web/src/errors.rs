@@ -27,6 +27,9 @@ const SHOWN_HEADERS: [&str; 5] = [
     "user-agent",
 ];
 
+#[derive(Clone, Copy)]
+pub(crate) struct Busy;
+
 pub fn status_of(error: &Error) -> StatusCode {
     match error {
         Error::Unauthorized => StatusCode::UNAUTHORIZED,
@@ -35,7 +38,7 @@ pub fn status_of(error: &Error) -> StatusCode {
         Error::Invalid | Error::Refused(_) => StatusCode::BAD_REQUEST,
         Error::Conflict => StatusCode::CONFLICT,
         // The pool could not hand out a connection: retry later.
-        Error::Pool(_) => StatusCode::SERVICE_UNAVAILABLE,
+        Error::Pool(_) | Error::Busy => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -52,7 +55,10 @@ pub struct Failure {
 impl Failure {
     /// Captured where the error is converted, a few frames below its handler.
     pub fn capture(error: &Error) -> Option<Arc<Self>> {
-        if !cfg!(debug_assertions) || !status_of(error).is_server_error() {
+        if matches!(error, Error::Busy)
+            || !cfg!(debug_assertions)
+            || !status_of(error).is_server_error()
+        {
             return None;
         }
         let mut causes = Vec::new();
@@ -289,7 +295,8 @@ pub async fn pages(
     {
         return response;
     }
-    let document = if cfg!(debug_assertions) && status.is_server_error() {
+    let busy = response.extensions().get::<Busy>().is_some();
+    let document = if cfg!(debug_assertions) && status.is_server_error() && !busy {
         let mut report = describe(&app, &seen);
         report.status = status.as_u16();
         report.reason = status.canonical_reason().unwrap_or("Error").to_owned();
@@ -317,21 +324,32 @@ pub async fn pages(
         // `/portal` needs a customer session and an open portal; without
         // either, the way back is the sign-in card, never the same failure.
         let signed_in = site.is_some() && crate::portal::token(&seen.headers).is_ok();
+        let mut copy = bilibi_ui::portal_copy_for(status.as_u16(), signed_in);
+        if busy {
+            copy.slug = "busy";
+            copy.heading = "Busy";
+            copy.message = "Try again shortly.";
+        }
         bilibi_ui::portal_error_document(
-            bilibi_ui::portal_copy_for(status.as_u16(), signed_in),
+            copy,
             site.as_ref().map(|site| site.title.as_str()),
             site.as_ref().and_then(|site| site.logo_url.as_deref()),
         )
     } else {
         // A portal address on the staff site reaches here only without a
         // staff session (`page_outcome::portal_address`).
-        let copy = if status == StatusCode::NOT_FOUND
+        let mut copy = if status == StatusCode::NOT_FOUND
             && bilibi_module_registry::contributions::in_portal(seen.uri.path())
         {
             bilibi_ui::staff_portal_copy(false)
         } else {
             bilibi_ui::copy_for(status.as_u16())
         };
+        if busy {
+            copy.slug = "busy";
+            copy.heading = "Busy";
+            copy.message = "Try again shortly.";
+        }
         // The handler's unit has ended: the branding read is a unit of its own.
         bilibi_ui::error_document(copy, &app.branding.current(&app.pool.open()).await)
     };

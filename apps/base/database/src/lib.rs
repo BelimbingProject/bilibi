@@ -45,6 +45,9 @@ pub enum Error {
     /// on (a form value over its limit). The message is shown as it stands.
     #[error("{0}")]
     Refused(String),
+    /// A temporary capacity limit; the caller may retry shortly.
+    #[error("Busy. Try again shortly.")]
+    Busy,
     #[error("The record changed. Reload before saving")]
     Conflict,
     #[error("Database unavailable")]
