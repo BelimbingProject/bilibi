@@ -19,7 +19,11 @@ impl Software {
                 () = async {
                     ticks.tick().await;
                     if let Err(error) = self.check_for_update(db).await {
-                        bilibi_module_registry::server_log!(Warning,"warning: software update check failed: {error:?}");
+                        bilibi_module_registry::server_log!(
+                            Warning,
+                            "warning: software update check failed" => "warning: software update check failed: {error:?}",
+                            detail: bilibi_module_registry::log_detail(&error.to_string())
+                        );
                     }
                     db.release();
                 } => {}
@@ -48,9 +52,10 @@ impl Software {
         .await
         .map_err(|_| Error::Internal)?
         .map_err(Error::refused)?;
-        let listing = self
+        let lookup = self
             .github_listing_prepared(None, refresh_minutes, false, false, &policy)
             .await;
+        let listing = lookup.listing;
         if listing.is_null() {
             return Ok(());
         }
@@ -59,7 +64,21 @@ impl Software {
             update["reason"].as_str(),
             Some("check_failed" | "incomplete_list")
         ) {
-            return Err(Error::Internal);
+            if lookup.fresh_attempt {
+                let cause = lookup.diagnostic.as_deref().unwrap_or(
+                    if update["reason"] == "incomplete_list" {
+                        "incomplete listing"
+                    } else {
+                        "release lookup failed"
+                    },
+                );
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "warning: software update check failed" => "warning: software update check failed: {cause}",
+                    detail: bilibi_module_registry::log_detail(cause)
+                );
+            }
+            return Ok(());
         }
         if update["state"] != "ready" {
             return Ok(());
