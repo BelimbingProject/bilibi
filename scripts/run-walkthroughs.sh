@@ -260,6 +260,7 @@ WALKTHROUGHS=(
   'core|user-memberships|apps/core/user|memberships-walkthrough|migrate|BILIBI_MEMBERSHIPS_DEMO=disposable|-'
   'core|user-shared-load|apps/core/user|shared-load-walkthrough|migrate|BILIBI_SHARED_LOAD_DEMO=disposable|-'
   'core|user-tenant-owner-bootstrap|apps/core/user|tenant-owner-bootstrap-walkthrough|migrate|BILIBI_TENANT_OWNER_DEMO=disposable DATABASE_POOL_SIZE=1 BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
+  'core|user-own-desk|apps/core/user|own-desk-walkthrough|migrate|BILIBI_OWN_DESK_DEMO=disposable|-'
   'core|user-ownership-transfer|apps/core/user|ownership-transfer-walkthrough|migrate|BILIBI_OWNERSHIP_DEMO=disposable DATABASE_POOL_SIZE=1|-'
   'core|user-notifications|apps/core/user|notifications-walkthrough|migrate|BILIBI_DISPOSABLE_NOTIFICATIONS_DEMO=yes|-'
   'core|user-two-factor-reset-request|apps/core/user|two-factor-reset-request-walkthrough|migrate|BILIBI_TWO_FACTOR_RESET_REQUEST_DEMO=disposable|-'
@@ -267,6 +268,7 @@ WALKTHROUGHS=(
   # tokens made in a browser (scripts/scim-conformance.py).
   'core|user-scim|apps/core/user|scim-walkthrough|migrate|BILIBI_SCIM_WALKTHROUGH=disposable|-'
   'core|user-sso-agent-review|apps/core/user|sso-agent-review-walkthrough|migrate|BILIBI_SSO_AGENT_REVIEW_WALKTHROUGH=disposable|-'
+  'core|user-staff-desks-migration|apps/core/user|staff-desks-migration-walkthrough|none|BILIBI_STAFF_DESKS_MIGRATION=disposable|-'
   'core|user-staff-choices|apps/core/user|staff-choices-walkthrough|migrate|BILIBI_STAFF_CHOICES_DEMO=disposable|-'
   'core|work-calendar|apps/core/work_calendar|work-calendar-walkthrough|none|BILIBI_WORK_CALENDAR_DEMO=disposable|-'
   'core|work-calendar-arithmetic|apps/core/work_calendar|calendar-arithmetic-walkthrough|none|BILIBI_WORK_CALENDAR_DEMO=disposable|-'

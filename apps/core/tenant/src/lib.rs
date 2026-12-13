@@ -382,6 +382,7 @@ inventory::submit! {
             bilibi_module_registry::Service { id:PAGES, factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope,Error>(Arc::new(web::Pages {
                 contracts:services.get(bilibi_agent_api::page::SERVICE)?,
                 authorization:services.get("base/tenancy.authorization")?,
+                users:services.get("core/user.accounts")?,
             })))) },
             bilibi_module_registry::Service { id:oversight_web::PAGES, factory:oversight_web::service },
             bilibi_module_registry::Service { id:SETUP_PAGES, factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope,Error>(Arc::new(setup_web::Pages {
@@ -424,9 +425,6 @@ bilibi_menu::contribute!(
     "core/tenant",
     bilibi_menu::MenuItem::page("admin.tenancy.tenant", "Tenants", "/tenancy/tenants")
         .under("admin.tenancy")
-        .requires(bilibi_menu::Requirement::AnyOf(&[
-            bilibi_tenancy::LIST,
-            bilibi_tenancy::VIEW
-        ]))
+        .requires(bilibi_menu::Requirement::Capability(bilibi_tenancy::LIST))
         .order(10)
 );

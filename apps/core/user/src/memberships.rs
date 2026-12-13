@@ -26,7 +26,7 @@ pub struct InvitationInput {
     /// Authorization roles to preassign to the pending tenant account.
     pub roles: Vec<i64>,
     /// The company the new member works in once they accept. `None` stores
-    /// none and leaves them with no desk.
+    /// the default company when available.
     pub company: Option<i64>,
 }
 
@@ -379,7 +379,7 @@ impl UserService {
                 format!("include role {role}, which you cannot give"),
             )]));
         }
-        crate::invitation_company::require_company(client, scope.tenant(), input.company).await?;
+        crate::invitation_company::resolve_company(client, &scope, input.company).await?;
         Ok(client
             .query_opt(
                 "SELECT 1 FROM user_invitations WHERE tenant_id=$1 AND email=$2 AND accepted_at IS NULL AND revoked_at IS NULL",
@@ -483,8 +483,8 @@ impl UserService {
                 "already belongs to this workspace",
             )]));
         }
-        crate::invitation_company::require_company(tx.sql(), tenant, input.company).await?;
-        let company = input.company;
+        let company =
+            crate::invitation_company::resolve_company(tx.sql(), &scope, input.company).await?;
         let tenant_name: String = tx
             .sql()
             .query_one(
@@ -815,7 +815,7 @@ impl UserService {
         let client = db.get_mut().await.map_err(Error::from)?;
         let row = client
             .query_opt(
-                "SELECT i.tenant_id,i.user_id,i.email,b.invitation_id IS NOT NULL,i.company_id
+                "SELECT i.tenant_id,i.user_id,i.email,b.invitation_id IS NOT NULL
                  FROM user_invitations i
                  JOIN users u ON u.tenant_id=i.tenant_id AND u.id=i.user_id
                  LEFT JOIN user_tenant_owner_bootstraps b
@@ -829,7 +829,6 @@ impl UserService {
             .ok_or(InvitationError::Link)?;
         let (tenant, user, email): (i64, i64, String) = (row.get(0), row.get(1), row.get(2));
         let owner: bool = row.get(3);
-        let company: Option<i64> = row.get(4);
         let existing: Option<i64> = client
             .query_opt(
                 "SELECT id FROM user_identities WHERE kind='staff' AND deleted_at IS NULL AND lower(email)=$1",
@@ -845,7 +844,7 @@ impl UserService {
             .mutations
             .begin(
                 &mut *client,
-                crate::invitation_company::accept_context(tenant, user, company, owner),
+                crate::invitation_company::accept_context(tenant, user, owner),
             )
             .await?;
         self.lock_tenant_owner_in(&tx, tenant, user).await?;
@@ -870,7 +869,10 @@ impl UserService {
         };
         self.settle_tenant_owner_in(&mut tx, tenant, user, invitation)
             .await?;
-        crate::invitation_company::seat(self, &mut tx, tenant, user, &digest(raw_token)).await?;
+        if !owner {
+            crate::invitation_company::seat(self, &mut tx, tenant, user, &digest(raw_token))
+                .await?;
+        }
         tx.commit().await?;
         Ok((user, email))
     }
@@ -883,18 +885,17 @@ impl UserService {
     ) -> std::result::Result<i64, InvitationError> {
         let row = client
             .query_opt(
-                "SELECT v.tenant_id,v.user_id,v.company_id FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at>clock_timestamp() AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL",
+                "SELECT v.tenant_id,v.user_id FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at>clock_timestamp() AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL",
                 &[&digest(raw_token)],
             )
             .await?
             .ok_or(InvitationError::Link)?;
         let (tenant, user): (i64, i64) = (row.get(0), row.get(1));
-        let company: Option<i64> = row.get(2);
         let mut tx = self
             .mutations
             .begin(
                 client,
-                crate::invitation_company::accept_context(tenant, user, company, false),
+                crate::invitation_company::accept_context(tenant, user, false),
             )
             .await?;
         let identity = match self.hold_invitation_sign_in(tx.sql(), signed_in).await {

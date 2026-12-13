@@ -74,6 +74,7 @@ bilibi_ui::record_fields! { "core/tenant", pub(crate) mod fields {
     NAME: bilibi_ui::RecordField::new("name", "Tenant name", bilibi_ui::RecordFieldType::String),
     PARENT: bilibi_ui::RecordField::new("parent_id", "Parent tenant", bilibi_ui::RecordFieldType::Integer).path("parent"),
     SUB_TENANTS: bilibi_ui::RecordField::new("sub_tenants", "Sub-tenants", bilibi_ui::RecordFieldType::Integer),
+    DESKS: bilibi_ui::RecordField::new("desks", "Desks", bilibi_ui::RecordFieldType::Integer),
     STATUS: bilibi_ui::RecordField::new("status", "Status", bilibi_ui::RecordFieldType::String),
     PRIMARY_COMPANY: bilibi_ui::RecordField::new("primary_company", "Primary company", bilibi_ui::RecordFieldType::String),
     ADDITIONAL_COMPANIES: bilibi_ui::RecordField::new("additional_companies", "Additional companies", bilibi_ui::RecordFieldType::Array).excluded("A list of companies, not a scalar tenant field"),
@@ -94,12 +95,15 @@ fn builtins() -> Vec<BuiltinColumn> {
     sub_tenants.kind = ColumnType::Integer;
     let mut status = builtin(fields::STATUS).sortable("status");
     status.sort_id = Some("tenants-sort-status".into());
+    let mut desks = builtin(fields::DESKS).right();
+    desks.kind = ColumnType::Integer;
     vec![
         id,
         name,
         builtin(fields::PRIMARY_COMPANY),
         builtin(fields::PARENT),
         sub_tenants,
+        desks,
         status,
     ]
 }
@@ -109,6 +113,7 @@ fn builtins() -> Vec<BuiltinColumn> {
 pub struct Pages {
     pub contracts: Arc<PageContracts>,
     pub authorization: Arc<Authorization>,
+    pub users: Arc<bilibi_user::UserService>,
 }
 
 struct DirectoryTenant {
@@ -120,6 +125,7 @@ struct DirectoryTenant {
     is_platform_operator: bool,
     primary_company: Option<String>,
     needs_owner: bool,
+    desks: i64,
 }
 
 /// One tenant as the table shows it.
@@ -133,6 +139,7 @@ struct TenantRow {
     status: TenantStatus,
     primary_company: Option<String>,
     needs_owner: bool,
+    desks: i64,
 }
 
 fn present(
@@ -163,6 +170,7 @@ fn present(
             status: identity.status,
             primary_company: identity.primary_company.clone(),
             needs_owner: identity.needs_owner,
+            desks: identity.desks,
         })
         .collect();
     rows.sort_by(|a, b| {
@@ -622,6 +630,7 @@ impl TenantsPage {
                         value: row.children_count as i64,
                     })?,
                 )
+                .slot("desks", render(NumberCell { value: row.desks })?)
                 .slot(
                     "status",
                     render(Badge {
@@ -836,6 +845,7 @@ impl TenantsPage {
                         .ok_or(Error::Internal)?,
                     primary_company: row["primary_company"].as_str().map(str::to_owned),
                     needs_owner: row["needs_owner"].as_bool().unwrap_or(false),
+                    desks: 0,
                 });
             }
             if rows.is_empty()
@@ -847,6 +857,19 @@ impl TenantsPage {
                 break;
             }
             page += 1;
+        }
+        // Counts only across tenants, under the operator proof: a tenant's
+        // desks are its own private records.
+        let ids: Vec<i64> = identities.iter().map(|identity| identity.id).collect();
+        let counts = {
+            let client = db.get().await?;
+            self.pages
+                .users
+                .tenant_desk_counts(&**client, scope, &ids)
+                .await?
+        };
+        for identity in &mut identities {
+            identity.desks = counts.get(&identity.id).copied().unwrap_or(0);
         }
         let can_create = self.create_proof(db, scope).await?.is_some();
         let may = (
