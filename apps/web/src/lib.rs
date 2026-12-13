@@ -626,6 +626,16 @@ async fn embedded_asset(
     uri: axum::http::Uri,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    // A development build reads these from disk, so they must never be cached:
+    // an edit has to reach the browser on the next request.
+    if let Some(asset) = bilibi_ui::dev_asset(uri.path()) {
+        let mut response =
+            ([(header::CONTENT_TYPE, asset.content_type)], asset.bytes).into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     let Some(asset) = bilibi_ui::Assets::get(uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };

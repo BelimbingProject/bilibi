@@ -11,7 +11,7 @@ pub mod page;
 extern crate self as bilibi_ui;
 
 mod assets;
-pub use assets::{Assets, PublicAsset, StaticAsset, PUBLIC_ASSETS};
+pub use assets::{dev_asset, Assets, DevAsset, PublicAsset, StaticAsset, PUBLIC_ASSETS};
 
 mod auth;
 pub mod board;

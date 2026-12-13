@@ -13,6 +13,13 @@ fn main() {
     embed_icons(&assets, &output);
 
     println!("cargo:rerun-if-env-changed=BILIBI_DEV_CSS");
+    println!("cargo:rerun-if-env-changed=BILIBI_DEV_ASSETS");
+    println!("cargo:rustc-check-cfg=cfg(bilibi_dev_assets)");
+    if env::var_os("BILIBI_DEV_ASSETS").is_some() {
+        // The development server serves the stylesheet and scripts from disk,
+        // so no file under assets/ is a compiler input in this build.
+        println!("cargo:rustc-cfg=bilibi_dev_assets");
+    }
     let css = if let Some(prepared) = env::var_os("BILIBI_DEV_CSS") {
         // The launcher scans its sources before Cargo runs. include_str! tells
         // rustc and Cargo to track the CSS itself without regenerating icons.
@@ -22,6 +29,14 @@ fn main() {
             "BILIBI_DEV_CSS must be an absolute path"
         );
         prepared
+    } else if let Some(directory) = env::var_os("BILIBI_DEV_ASSETS") {
+        // Never embedded: src/assets.rs reads this directory on each request.
+        let directory = PathBuf::from(directory);
+        assert!(
+            directory.is_absolute(),
+            "BILIBI_DEV_ASSETS must be an absolute path"
+        );
+        directory.join("app.css")
     } else {
         build_css(&root, &module, &assets, &output)
     };

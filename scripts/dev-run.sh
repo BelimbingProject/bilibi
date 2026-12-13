@@ -53,14 +53,25 @@ step() {
     fi
 }
 step discovery 'module discovery' python3 scripts/discover-modules.py
-css="$root/.local/dev/app.css"
-step css 'the CSS build' ./scripts/build-assets.sh --output "$css"
+# Stylesheet and scripts are served from disk in development, so this step
+# alone makes a style edit visible. It also refreshes the inputs Tailwind scans.
+step css 'the asset build' ./scripts/dev-assets.sh
+binary="$root/target/debug/bilibi-web"
+before=$(stat -c '%d:%i:%s:%Y' "$binary" 2>/dev/null || true)
 result=0
-BILIBI_DEV_CSS="$css" CARGO_TERM_COLOR=$([[ -n ${NO_COLOR-} ]] && echo never || echo always) \
+CARGO_TERM_COLOR=$([[ -n ${NO_COLOR-} ]] && echo never || echo always) \
     python3 scripts/dev-status.py run build ./bilibi cargo build -p bilibi-web --timings || result=$?
 if [[ $result != 0 ]]; then
     build_failed "the Rust build failed (see above). $retry"
     exit "$result"
+fi
+after=$(stat -c '%d:%i:%s:%Y' "$binary" 2>/dev/null || true)
+# An asset change leaves the binary as it was. Keep the running app, which
+# reads the new files on its next request, instead of restarting it.
+if [[ -n $before && $before == "$after" ]] && python3 scripts/dev-process.py running; then
+    echo serve > "$state"
+    echo 'Assets changed: the app serves the new stylesheet and scripts from disk, no restart needed.'
+    exit 0
 fi
 # Only a successful build may replace the old app. Stop it before migrations:
 # a new schema may be incompatible with the old code. The seed stays launch-only.

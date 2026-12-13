@@ -230,40 +230,28 @@ fn catalogue() -> &'static [StaticAsset] {
             add(&mut assets, path, content_type, bytes);
         }
         for (path, script) in [
-            ("/assets/ui.js", UI_JS),
-            ("/assets/shell.js", SHELL_JS),
-            ("/assets/hooks.js", HOOKS_JS),
-            ("/assets/topbar.js", TOPBAR_JS),
-            (
-                "/assets/ui-feedback-driver.js",
-                include_str!("../assets/static/ui-feedback-driver.js"),
-            ),
+            ("/assets/ui.js", ui_js()),
+            ("/assets/shell.js", shell_js()),
+            ("/assets/hooks.js", hooks_js()),
+            ("/assets/topbar.js", topbar_js()),
+            ("/assets/ui-feedback-driver.js", feedback_driver_js()),
         ] {
             add(
                 &mut assets,
                 path,
                 "text/javascript; charset=utf-8",
-                script.as_bytes(),
+                String::from(script).into_bytes(),
             );
         }
-        let live = JS
-            .replace(
-                "__BILIBI_EVENT_LIMIT__",
-                &crate::LIVE_EVENT_LIMIT.to_string(),
-            )
-            .replace(
-                "__BILIBI_EVENT_TOO_LARGE__",
-                &serde_json::to_string(crate::LIVE_EVENT_TOO_LARGE).expect("static refusal"),
-            );
         add(
             &mut assets,
             "/assets/live.js",
             "text/javascript; charset=utf-8",
-            live.into_bytes(),
+            String::from(live_js()).into_bytes(),
         );
         // Version fonts before the CSS, and CSS before the static HTML: a changed
         // dependency changes the referring asset's bytes and hence its URL too.
-        let css = references(CSS, &assets);
+        let css = references(&css(), &assets);
         add(
             &mut assets,
             "/assets/app.css",
@@ -304,38 +292,139 @@ fn catalogue() -> &'static [StaticAsset] {
         assets
     })
 }
-const CSS: &str = include_str!(env!("BILIBI_EMBEDDED_CSS"));
-const JS: &str = include_str!("../assets/live.js");
+/// A development build reads the generated stylesheet and scripts from the
+/// development asset directory instead of embedding them, so a style edit
+/// shows without a Rust rebuild. A release build embeds them.
+#[cfg(bilibi_dev_assets)]
+macro_rules! source {
+    ($name:literal, $embedded:expr) => {
+        dev_source($name)
+    };
+}
+#[cfg(not(bilibi_dev_assets))]
+macro_rules! source {
+    ($name:literal, $embedded:expr) => {
+        Cow::Borrowed($embedded)
+    };
+}
+
+#[cfg(bilibi_dev_assets)]
+fn dev_source(name: &str) -> Cow<'static, str> {
+    let directory = std::env::var_os("BILIBI_DEV_ASSETS")
+        .expect("BILIBI_DEV_ASSETS names the development asset directory");
+    match std::fs::read_to_string(std::path::Path::new(&directory).join(name)) {
+        Ok(text) => Cow::Owned(text),
+        Err(error) => {
+            eprintln!("Could not read the development asset {name}: {error}");
+            Cow::Borrowed("")
+        }
+    }
+}
+
+fn css() -> Cow<'static, str> {
+    source!("app.css", include_str!(env!("BILIBI_EMBEDDED_CSS")))
+}
+fn live_js() -> Cow<'static, str> {
+    let script = source!("live.js", include_str!("../assets/live.js"));
+    Cow::Owned(
+        script
+            .replace(
+                "__BILIBI_EVENT_LIMIT__",
+                &crate::LIVE_EVENT_LIMIT.to_string(),
+            )
+            .replace(
+                "__BILIBI_EVENT_TOO_LARGE__",
+                &serde_json::to_string(crate::LIVE_EVENT_TOO_LARGE).expect("static refusal"),
+            ),
+    )
+}
 /// The hook controllers of the feedback, dialog and tab components.
-const SHELL_JS: &str = include_str!("../assets/shell.js");
-const UI_JS: &str = include_str!("../assets/ui.js");
+fn shell_js() -> Cow<'static, str> {
+    source!("shell.js", include_str!("../assets/shell.js"))
+}
+fn ui_js() -> Cow<'static, str> {
+    source!("ui.js", include_str!("../assets/ui.js"))
+}
 /// The `data-hook` browser behaviour of the shared form controls, the inline
 /// editors, tiling, the flexible table, timestamp display (`DateTime`,
 /// `BrowserTimeZone`), the calendar and board (`Calendar`, `Board`) and the live file input (`FileUpload`).
-const HOOKS_JS: &str = concat!(
-    include_str!("../assets/hooks.js"),
-    // Both files are semicolon-free IIFEs; without this the second calls the first.
-    "\n;\n",
-    include_str!("../assets/inline.js"),
-    "\n;\n",
-    include_str!("../assets/upload.js"),
-    "\n;\n",
-    include_str!("../assets/tiling.js"),
-    "\n;\n",
-    include_str!("../assets/drops.js"),
-    "\n;\n",
-    include_str!("../assets/flex_table.js"),
-    "\n;\n",
-    include_str!("../assets/datetime.js"),
-    "\n;\n",
-    include_str!("../assets/calendar.js"),
-    "\n;\n",
-    include_str!("../assets/board.js"),
-    "\n;\n",
-    include_str!("../assets/app_frame.js")
-);
+fn hooks_js() -> Cow<'static, str> {
+    join_scripts(&[
+        source!("hooks.js", include_str!("../assets/hooks.js")),
+        source!("inline.js", include_str!("../assets/inline.js")),
+        source!("upload.js", include_str!("../assets/upload.js")),
+        source!("tiling.js", include_str!("../assets/tiling.js")),
+        source!("drops.js", include_str!("../assets/drops.js")),
+        source!("flex_table.js", include_str!("../assets/flex_table.js")),
+        source!("datetime.js", include_str!("../assets/datetime.js")),
+        source!("calendar.js", include_str!("../assets/calendar.js")),
+        source!("board.js", include_str!("../assets/board.js")),
+        source!("app_frame.js", include_str!("../assets/app_frame.js")),
+    ])
+}
 /// The vendored page-loading bar (MIT), shown by live.js for page-level round trips.
-const TOPBAR_JS: &str = include_str!("../assets/vendor/topbar.js");
+fn topbar_js() -> Cow<'static, str> {
+    source!("topbar.js", include_str!("../assets/vendor/topbar.js"))
+}
+fn feedback_driver_js() -> Cow<'static, str> {
+    source!(
+        "ui-feedback-driver.js",
+        include_str!("../assets/static/ui-feedback-driver.js")
+    )
+}
+
+/// Concatenate scripts, keeping two semicolon-free IIFEs apart.
+fn join_scripts(scripts: &[Cow<'static, str>]) -> Cow<'static, str> {
+    if let [only] = scripts {
+        return only.clone();
+    }
+    let mut joined = String::new();
+    for script in scripts {
+        if !joined.is_empty() {
+            joined.push_str("\n;\n");
+        }
+        joined.push_str(script);
+    }
+    Cow::Owned(joined)
+}
+
+/// A development-only asset read from disk for one request.
+pub struct DevAsset {
+    pub content_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// Development only: the generated stylesheet or a script from
+/// `BILIBI_DEV_ASSETS`, processed as its embedded form is. A release build
+/// returns None and serves the embedded catalogue.
+#[cfg(bilibi_dev_assets)]
+pub fn dev_asset(path: &str) -> Option<DevAsset> {
+    const JS: &str = "text/javascript; charset=utf-8";
+    let (content_type, text) = match path {
+        "/assets/app.css" => ("text/css; charset=utf-8", css()),
+        "/assets/live.js" => (JS, live_js()),
+        "/assets/hooks.js" => (JS, hooks_js()),
+        "/assets/shell.js" => (JS, shell_js()),
+        "/assets/ui.js" => (JS, ui_js()),
+        "/assets/topbar.js" => (JS, topbar_js()),
+        "/assets/ui-feedback-driver.js" => (JS, feedback_driver_js()),
+        _ => return None,
+    };
+    let bytes = if path == "/assets/app.css" {
+        references(&text, catalogue())
+    } else {
+        String::from(text).into_bytes()
+    };
+    Some(DevAsset {
+        content_type,
+        bytes,
+    })
+}
+
+#[cfg(not(bilibi_dev_assets))]
+pub fn dev_asset(_path: &str) -> Option<DevAsset> {
+    None
+}
 
 #[derive(Template)]
 #[template(path = "ui_asset_specimen.html")]

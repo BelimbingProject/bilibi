@@ -9,6 +9,10 @@ if [[ ${BILIBI_FRONT_DOOR:-} != 1 ]]; then
     exec "$root/bilibi" start
 fi
 cd "$root"
+# The development app serves the stylesheet and scripts from this directory,
+# kept current by scripts/dev-assets.sh, so a style edit needs no Rust rebuild.
+# Exported before the owner starts, since the owner starts the app.
+export BILIBI_DEV_ASSETS="$root/.local/dev/assets"
 # shellcheck source=scripts/lib/prerequisites.sh
 source "$root/scripts/lib/prerequisites.sh"
 clear_stale_jobserver
