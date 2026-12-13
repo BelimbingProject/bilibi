@@ -259,6 +259,7 @@ WALKTHROUGHS=(
   'core|user-impersonation-capabilities|apps/core/user|impersonation-capabilities-walkthrough|migrate|BILIBI_IMPERSONATION_CAPABILITIES_DEMO=disposable|-'
   'core|user-memberships|apps/core/user|memberships-walkthrough|migrate|BILIBI_MEMBERSHIPS_DEMO=disposable|-'
   'core|user-shared-load|apps/core/user|shared-load-walkthrough|migrate|BILIBI_SHARED_LOAD_DEMO=disposable|-'
+  'core|user-shared-presence|apps/core/user|shared-presence-walkthrough|migrate|BILIBI_SHARED_PRESENCE_DEMO=disposable|-'
   'core|user-tenant-owner-bootstrap|apps/core/user|tenant-owner-bootstrap-walkthrough|migrate|BILIBI_TENANT_OWNER_DEMO=disposable DATABASE_POOL_SIZE=1 BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
   'core|user-own-desk|apps/core/user|own-desk-walkthrough|migrate|BILIBI_OWN_DESK_DEMO=disposable|-'
   'core|user-ownership-transfer|apps/core/user|ownership-transfer-walkthrough|migrate|BILIBI_OWNERSHIP_DEMO=disposable DATABASE_POOL_SIZE=1|-'
