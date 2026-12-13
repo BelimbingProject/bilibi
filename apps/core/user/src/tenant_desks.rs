@@ -363,11 +363,26 @@ impl TenantDesks {
             (Vec::new(), 0, 0, 0, Vec::new(), 0)
         };
 
+        // The tenant's own door to the workflows it defines (ADR 44).
+        let may_view_workflows =
+            bilibi_authz::holds_proof(&**db.get().await?, scope, bilibi_workflow::DEFINITIONS_VIEW)
+                .await?;
+        let workflows = if may_view_workflows {
+            render(&Button {
+                href: bilibi_workflow::DEFINITIONS_PATH,
+                id: "tenant-workflows",
+                body: Html::text("Workflows"),
+                ..Button::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
         let mut summary = Html::EMPTY;
         summary.push(&render(&SectionHeading {
             id: "tenant-summary-heading",
             title: &tenant_name,
             description: "The desks that let this workspace's staff work in its companies.",
+            actions: workflows,
             ..SectionHeading::default()
         })?);
         summary.push(&Html::text(&if can_read {

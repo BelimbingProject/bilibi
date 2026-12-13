@@ -19,7 +19,7 @@ pub(crate) struct Services {
     bindings: Mutex<Bindings>,
     pub(crate) settings: Option<Arc<bilibi_settings::Settings>>,
     notices: Option<Arc<bilibi_notifications::NotificationBoundary>>,
-    step_up: Option<Arc<bilibi_step_up::StepUp>>,
+    pub(crate) step_up: Option<Arc<bilibi_step_up::StepUp>>,
     pub(crate) email: Option<crate::approval_email::MailerServices>,
 }
 #[derive(Default)]

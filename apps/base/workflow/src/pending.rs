@@ -90,7 +90,9 @@ impl Engine {
             None => None,
         };
         if let Some(key) = &query.definition_key {
-            self.registry.process(key, None)?;
+            if !crate::definitions::key(key) {
+                return Err(Error::Invalid);
+            }
         }
         let executors = query.executor_keys.clone();
         if executors.as_ref().is_some_and(Vec::is_empty) {

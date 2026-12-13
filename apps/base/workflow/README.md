@@ -1,8 +1,8 @@
 # Workflow status kernel
 
-**Use it for:** record statuses and their allowed moves, status history, approvals (approvers, rules, cover, reasons, history) and long-running process runs.
+**Use it for:** record statuses and their allowed moves, status history, approvals (approvers, rules, cover, reasons, history), long-running process runs and process steps a tenant edits.
 
-**Not for:** an approvals table, status-history table or state machine of your own.
+**Not for:** an approvals table, status-history table, state machine or step editor of your own.
 
 Workflow owns status configuration, edges, subject bindings, append-only
 history, and immutable versioned process runs with their lifecycle and
@@ -68,6 +68,40 @@ fingerprint and every persisted step and dependency before returning anything.
 Reads take no row locks and graph reads are bounded by the installed definition
 size. A changed contribution under a saved version conflicts; a malformed
 saved graph is refused.
+
+## Tenant definitions
+
+A tenant edits and publishes its own process definitions, and a new run uses the newest published version ([ADR 44](../../../docs/architecture/decisions/44-workflow-definitions-are-tenant-configuration.md)).
+
+**Use it for:** steps a customer changes without a release. A process only your code may change stays a `Process`.
+
+| Term | Meaning |
+|---|---|
+| Definition | One tenant's process for a key and a subject. |
+| Draft | The one editable copy. Each save names the draft it replaces, so two editors cannot overwrite each other. |
+| Version | A published, immutable copy with a SHA-256 fingerprint. A run pins the version it started on. |
+| Code default | A `Process` whose every step maps to a step kind by its executor key. A tenant copies it to a draft. |
+
+### Let tenants edit your processes
+
+Contribute two things for a subject your module owns:
+
+- `Contribution::StepKind(&StepKind)`: one per kind of step. `fields` drive the editor form, the agent schema and the checks; `rules` (a `StepRules`) add your own checks and name the outcomes paths leave by (`Plain` has one outcome, `Terminal` none). Set `sensitive` when the step sends to many people or calls out, so publishing asks for 2FA.
+- `Contribution::ProcessOwner(&ProcessOwner)`: the step limit, rules for the whole definition, the records a picker offers, what happens on publication, and the run policy for keys with no code default.
+
+A module that keeps a definition per record creates it with `Engine::ensure_definition_in` when the record is created. Its key starts with the module ID, dots for slashes.
+
+Do not build a step list, step form or path renumbering of your own. The editor at `/workflow/definitions/{id}` edits every contributed kind.
+
+### Doors
+
+- Page: `/workflow/definitions` under Administration, and a link from the Tenant page.
+- Agent operations: `base.workflow.definitions.{list,versions,get,validate,diff,draft.save,draft.discard,publish,restore,copy}`.
+- History: the audit record history of `base/workflow.definition`.
+
+Capabilities `workflow.definition.view`, `.manage` and `.publish` are held by Tenant Owner and Tenant Admin. Adding or changing a step also needs that kind's capability.
+
+`examples/definitions.rs` runs copy, edit, publish, run and restore against a disposable database, and `examples/reference/catalogue.rs` is the specimen catalogue.
 
 ## Run lifecycle
 

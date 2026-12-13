@@ -85,6 +85,7 @@ pub struct ComponentsSpecimen {
     mail_frame: Html,
     /// A file preview in its frame (the sample is a served stylesheet).
     file_preview: Html,
+    step_list: Html,
     /// The wordmark's brands: Bilibi's own, an installation's name, and an
     /// installation's logo with its name.
     brand: crate::Brand,
@@ -125,6 +126,7 @@ sections! {
         flex_tables: "ui_components_specimen/flex_tables.html",
         charts: "ui_components_specimen/charts.html",
         mail_frame: "ui_components_specimen/mail_frame.html",
+        step_list: "ui_components_specimen/step_list.html",
     }
 }
 
@@ -814,6 +816,7 @@ impl ComponentsSpecimen {
                 "Received mail: Broken part, photo attached",
                 MAIL_SAMPLE,
             ))?,
+            step_list: crate::step_list::specimen()?,
             file_preview: Html::render(&FilePreview {
                 id: "specimen-file-preview",
                 src: "/assets/mail-frame.css",
