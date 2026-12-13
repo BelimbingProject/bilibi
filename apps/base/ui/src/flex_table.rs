@@ -807,6 +807,8 @@ pub struct FlexTable<'a> {
     pub selection: Option<Selection>,
     /// The saved views strip and the save form; `None` draws neither.
     pub views: Option<ViewsBar>,
+    /// Total record count shown beside the customization notch; `None` hides it.
+    pub counts: Option<crate::list_state::PageCounts>,
 }
 
 /// One saved list view on the views strip: a link to the page's own address
@@ -870,7 +872,24 @@ impl<'a> FlexTable<'a> {
             empty: None,
             selection: None,
             views: None,
+            counts: None,
         }
+    }
+
+    /// Shows the total record count beside the table's customization notch.
+    pub fn counts(mut self, counts: crate::list_state::PageCounts) -> Self {
+        self.counts = Some(counts);
+        self
+    }
+
+    pub fn total_label(&self) -> Option<String> {
+        let counts = self.counts?;
+        let n = counts.total_entries;
+        Some(match (n, counts.more) {
+            (1, false) => "1 record".into(),
+            (_, true) => format!("{n}+ records"),
+            (_, false) => format!("{n} records"),
+        })
     }
 
     /// Columns on the phone card, in order. The first is the primary name.

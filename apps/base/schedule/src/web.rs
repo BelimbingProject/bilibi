@@ -1276,8 +1276,13 @@ impl Board {
                 .slot("trigger", Html::text(&trigger));
             rows.push(row);
         }
+        let counts = (loaded == Loaded::Available)
+            .then(|| PageCounts::new(self.runs.page, self.runs.page_size, total));
         let mut table = FlexTable::new("schedule-runs", self.run_columns.flex_columns(), rows)
             .sorted(self.runs.sort_by.as_deref(), self.runs.sort_dir);
+        if let Some(counts) = counts {
+            table = table.counts(counts);
+        }
         table.zoom = self.run_columns.zoom;
         table.suggestions = self.run_columns.flex_suggestions();
         table.add_query = &self.run_columns.add_query;
@@ -1318,14 +1323,10 @@ impl Board {
             body: render(table)?,
             ..Card::default()
         })?;
-        let pagination = if loaded == Loaded::Available {
+        let pagination = if let Some(counts) = counts {
             render(Pagination {
                 filters_event: "filter_runs",
-                ..Pagination::new(
-                    "schedule-history-pagination",
-                    PageCounts::new(self.runs.page, self.runs.page_size, total),
-                    &PAGE_SIZES,
-                )
+                ..Pagination::new("schedule-history-pagination", counts, &PAGE_SIZES)
             })?
         } else {
             Html::default()

@@ -462,25 +462,6 @@ impl Show {
                 clear: params::address(&table_path(&table.name), &query),
             })?);
         }
-        let mut flex = FlexTable::new("database-table-data", data.flex_columns(), flex_rows)
-            .sorted(
-                order.map(|(column, _)| column.name.as_str()),
-                self.list.sort_dir,
-            );
-        flex.caption = "Table data";
-        flex.event = "grid";
-        flex.framed = true;
-        flex.zoom = data.zoom;
-        flex.suggestions = data.flex_suggestions();
-        flex.add_query = &data.add_query;
-        flex.empty = Some(TableEmpty::Content(Html::text(
-            if self.list.search.is_empty() && filtered.is_none() {
-                "This table is empty."
-            } else {
-                "No rows match your search."
-            },
-        )));
-        content.push(&render(flex)?);
         let shown = rows.rows.len() as u64;
         let total = match rows.total {
             Some(total) => total as u64,
@@ -496,11 +477,30 @@ impl Show {
                     }
             }
         };
-        let mut pagination = Pagination::new(
-            "database-table-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
-            &SIZES,
-        );
+        let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let mut flex = FlexTable::new("database-table-data", data.flex_columns(), flex_rows)
+            .sorted(
+                order.map(|(column, _)| column.name.as_str()),
+                self.list.sort_dir,
+            );
+        if rows.total.is_some() {
+            flex = flex.counts(counts);
+        }
+        flex.caption = "Table data";
+        flex.event = "grid";
+        flex.framed = true;
+        flex.zoom = data.zoom;
+        flex.suggestions = data.flex_suggestions();
+        flex.add_query = &data.add_query;
+        flex.empty = Some(TableEmpty::Content(Html::text(
+            if self.list.search.is_empty() && filtered.is_none() {
+                "This table is empty."
+            } else {
+                "No rows match your search."
+            },
+        )));
+        content.push(&render(flex)?);
+        let mut pagination = Pagination::new("database-table-pagination", counts, &SIZES);
         pagination.filters_event = "filter";
         content.push(&render(pagination)?);
         if rows.total.is_none() {

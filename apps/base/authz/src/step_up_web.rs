@@ -635,7 +635,8 @@ impl StepUpPolicy {
             .map(|rule| self.row(rule, owner))
             .collect::<Result<Vec<_>>>()?;
         let mut table = FlexTable::new("step-up-operations", self.columns.flex_columns(), rows)
-            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir);
+            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
+            .counts(page.counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

@@ -71,12 +71,16 @@ impl SetupPage {
         rows: Vec<FlexRow>,
         empty: Html,
         actions: bool,
+        counts: Option<PageCounts>,
     ) -> Result<Html> {
         let mut table = FlexTable::new(id, columns.flex_columns(), rows).phone_columns(match id {
             "tenant-setup-members" => &["name", "status", "roles"],
             "tenant-setup-companies" => &["name", "registration_number"],
             _ => &[],
         });
+        if let Some(counts) = counts {
+            table = table.counts(counts);
+        }
         table.event = match id {
             "tenant-setup-owner" => "owner_grid",
             "tenant-setup-members" => "members_grid",
@@ -136,7 +140,7 @@ impl SetupPage {
             .action(action),
         )?;
         let count = (!rows.is_empty()).then_some(rows.len());
-        let table = Self::table(ID, "Owner", &self.owner_columns, rows, empty, false)?;
+        let table = Self::table(ID, "Owner", &self.owner_columns, rows, empty, false, None)?;
         Self::section(ID, "Tenant Owner", count, "", Html::EMPTY, table)
     }
 
@@ -173,6 +177,7 @@ impl SetupPage {
             rows,
             Html::text("No members or invitations yet."),
             true,
+            Some(counts),
         )?;
         body.push(&render(Pagination {
             page_event: "members_page",
@@ -244,6 +249,7 @@ impl SetupPage {
             rows,
             Html::text("This tenant has no roles."),
             false,
+            None,
         )?;
         let action = switch_action(
             operator,
@@ -357,6 +363,7 @@ impl SetupPage {
             rows,
             Html::text("This tenant has no companies."),
             false,
+            Some(counts),
         )?;
         body.push(&render(Pagination {
             page_event: "companies_page",

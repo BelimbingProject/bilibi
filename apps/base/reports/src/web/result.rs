@@ -164,7 +164,12 @@ pub(crate) fn rows(host: &ListColumns, list: &RowsPage<'_>, sizes: &[u64]) -> Re
         last.dom_id = Some("report-rows-total".into());
         flex.push(last);
     }
-    let mut table = FlexTable::new("report-rows", host.flex_columns(), flex);
+    let counts = PageCounts::new(
+        list.page as u64 + 1,
+        list.page_size as u64,
+        list.total.max(0) as u64,
+    );
+    let mut table = FlexTable::new("report-rows", host.flex_columns(), flex).counts(counts);
     table.zoom = host.zoom;
     table.caption = "Report rows";
     table.framed = false;
@@ -174,11 +179,6 @@ pub(crate) fn rows(host: &ListColumns, list: &RowsPage<'_>, sizes: &[u64]) -> Re
         )));
     }
     let mut body = render(table)?;
-    let counts = PageCounts::new(
-        list.page as u64 + 1,
-        list.page_size as u64,
-        list.total.max(0) as u64,
-    );
     body.push(&render(Pagination::new(
         "report-pagination",
         counts,

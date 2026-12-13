@@ -1438,22 +1438,26 @@ impl LinksPage {
             .iter()
             .map(|entry| link_row(entry, self.columns.mode(), false, workspace, can_update))
             .collect::<Result<Vec<_>>>()?;
-        body.push(&render(&link_table(
-            &self.columns,
-            rows,
-            "Company Relationships",
-            can_update,
-            if !self.list.search.trim().is_empty() {
-                "No relationships match this search."
-            } else if self.history {
-                "No relationships recorded for this company, current or past."
-            } else {
-                "No company relationships configured yet."
-            },
-        ))?);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, links.total as u64);
+        body.push(&render(
+            &link_table(
+                &self.columns,
+                rows,
+                "Company Relationships",
+                can_update,
+                if !self.list.search.trim().is_empty() {
+                    "No relationships match this search."
+                } else if self.history {
+                    "No relationships recorded for this company, current or past."
+                } else {
+                    "No company relationships configured yet."
+                },
+            )
+            .counts(counts),
+        )?);
         body.push(&render(&Pagination::new(
             "company-relationships-pages",
-            PageCounts::new(self.list.page, self.list.page_size, links.total as u64),
+            counts,
             &PAGE_SIZES,
         ))?);
         html.push(&render(&Card {
@@ -2105,21 +2109,19 @@ impl Panel {
             .iter()
             .map(|entry| link_row(entry, self.columns.mode(), true, false, false))
             .collect::<Result<Vec<_>>>()?;
+        let counts = PageCounts::new(self.list.page, self.list.page_size, links.total as u64);
         let mut table = link_table(
             &self.columns,
             rows,
             "Relationships",
             false,
             "No relationships defined.",
-        );
+        )
+        .counts(counts);
         table.target = &self.id;
         body.push(&render(&table)?);
         let pages = format!("{}-pages", self.id);
-        let mut pagination = Pagination::new(
-            &pages,
-            PageCounts::new(self.list.page, self.list.page_size, links.total as u64),
-            &PAGE_SIZES,
-        );
+        let mut pagination = Pagination::new(&pages, counts, &PAGE_SIZES);
         pagination.target = &self.id;
         body.push(&render(&pagination)?);
         let card = render(&Card {

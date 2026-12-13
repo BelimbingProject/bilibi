@@ -547,7 +547,8 @@ impl Results {
         if let Some(updated) = views.iter_mut().find(|column| column.id == "updated") {
             updated.kind = ColumnKind::Field;
         }
-        let mut table = FlexTable::new("search-results", views, rows);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let mut table = FlexTable::new("search-results", views, rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -559,7 +560,7 @@ impl Results {
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
             "search-results-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
+            counts,
             &SIZES,
         ))?);
         body.push(&render(Card {

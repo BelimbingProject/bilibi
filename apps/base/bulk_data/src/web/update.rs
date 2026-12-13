@@ -358,7 +358,9 @@ impl UpdatePage {
             row.dom_id = Some(format!("bulk-update-row-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("bulk-update-rows", self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let mut table =
+            FlexTable::new("bulk-update-rows", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -374,7 +376,7 @@ impl UpdatePage {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "bulk-update-rows-pagination",
-            PageCounts::new(self.state.page, self.state.page_size, total as u64),
+            counts,
             &PAGE_SIZES,
         ))?);
         html.push(&render(Card {

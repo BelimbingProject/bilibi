@@ -845,10 +845,12 @@ impl Index {
             ));
         }
         let toolbar = render(&FilterToolbar::new("users-filters", controls))?;
+        let counts = PageCounts::new(self.list.page, self.list.page_size, page.total_entries);
         let mut table = self
             .columns
             .flex_table("users", rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         // The reset column is only useful when a listed user has one pending.
         if page
             .entries
@@ -874,11 +876,7 @@ impl Index {
             inner_class: "p-0",
             body: render(&CardBody {
                 table: render(&table)?,
-                pagination: render(&Pagination::new(
-                    "users-pagination",
-                    PageCounts::new(self.list.page, self.list.page_size, page.total_entries),
-                    &PAGE_SIZES,
-                ))?,
+                pagination: render(&Pagination::new("users-pagination", counts, &PAGE_SIZES))?,
             })?,
             ..Card::default()
         })?;

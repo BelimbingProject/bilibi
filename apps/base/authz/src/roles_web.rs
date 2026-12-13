@@ -307,8 +307,10 @@ impl Pages {
                 .and_then(Option::as_ref);
             rows.push(role_row(role, columns.mode(), owner)?);
         }
+        let counts = PageCounts::new(state.page, state.page_size, page.total_entries);
         let mut table = FlexTable::new("roles", columns.flex_columns(), rows)
-            .sorted(state.sort_by.as_deref(), state.sort_dir);
+            .sorted(state.sort_by.as_deref(), state.sort_dir)
+            .counts(counts);
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.add_query = &columns.add_query;
@@ -324,11 +326,7 @@ impl Pages {
             )));
         }
         let mut card = render(table)?;
-        let mut pagination = Pagination::new(
-            "roles-pagination",
-            PageCounts::new(state.page, state.page_size, page.total_entries),
-            &PAGE_SIZES,
-        );
+        let mut pagination = Pagination::new("roles-pagination", counts, &PAGE_SIZES);
         pagination.filters_event = "search";
         card.push(&render(pagination)?);
         html.push(&render(Card {

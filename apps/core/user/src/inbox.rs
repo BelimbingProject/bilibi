@@ -386,9 +386,10 @@ async fn render_inbox(
         title_actions: Html::EMPTY,
         actions,
     }))?;
+    let counts = PageCounts::new(list.page, list.page_size, total);
     let pagination = fragment(Html::render(&Pagination::new(
         "notifications-pagination",
-        PageCounts::new(list.page, list.page_size, total),
+        counts,
         &PAGE_SIZES,
     )))?;
     let addresses: Vec<_> = ["all", "unread", "read"]
@@ -425,7 +426,7 @@ async fn render_inbox(
     if let Some(created) = views.iter_mut().find(|column| column.id == "created") {
         created.kind = bilibi_ui::flex_table::ColumnKind::Field;
     }
-    let mut table = FlexTable::new("notifications-list", views, rows);
+    let mut table = FlexTable::new("notifications-list", views, rows).counts(counts);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.add_query = &columns.add_query;
