@@ -135,7 +135,6 @@ struct SetupPage {
     moving: Option<MoveDraft>,
     statuses: CommitStates,
     flash: Option<(StatusKind, String)>,
-    notice: String,
 }
 
 fn column(key: &str, label: &str) -> BuiltinColumn {
@@ -185,7 +184,6 @@ impl SetupPage {
             moving: None,
             statuses: CommitStates::default(),
             flash: None,
-            notice: String::new(),
         })
     }
 
@@ -417,7 +415,6 @@ impl SetupPage {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        self.notice.clear();
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         let event = get("type").ok_or(Error::Invalid)?;
         match event {
@@ -665,7 +662,6 @@ impl LiveState<Scope, Error> for SetupPage {
             Ok(LiveBody {
                 html,
                 query: self.query(),
-                notice: self.notice.clone(),
                 ..LiveBody::default()
             })
         })

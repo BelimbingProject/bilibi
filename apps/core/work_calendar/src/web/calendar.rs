@@ -94,7 +94,7 @@ pub(super) struct Record {
     /// list reads it (`in_force_now`).
     in_force: Option<Date>,
     statuses: CommitStates,
-    notice: String,
+    notice: Option<(bilibi_ui::StatusKind, String)>,
     flash: Flash,
     dialog: Dialog,
     rules: ListColumns,
@@ -119,7 +119,7 @@ impl Record {
             today: None,
             in_force: None,
             statuses: CommitStates::default(),
-            notice: String::new(),
+            notice: None,
             flash: Flash::default(),
             dialog: Dialog::None,
             rules: mount("work-calendar-rules", rule_columns())?,
@@ -190,7 +190,7 @@ impl Record {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        self.notice.clear();
+        self.notice = None;
         let name = event(value)?;
         let grid = |columns: &mut ListColumns| -> Result<()> {
             match columns.handle(
@@ -230,7 +230,7 @@ impl Record {
         if !self.pages.allowed(db, scope, MANAGE).await? {
             self.dialog = Dialog::None;
             self.statuses.clear_saved();
-            self.notice = DENIED.into();
+            self.notice = Some((bilibi_ui::StatusKind::Error, DENIED.into()));
             self.flash.put(StatusKind::Error, DENIED);
             return Ok(());
         }
@@ -1268,7 +1268,7 @@ impl LiveState<Scope, Error> for Record {
                 query.insert("page".into(), self.page.to_string());
             }
             let rows = self.calendar()?.exceptions.rows.len();
-            Ok(body(html, query, rows, &self.notice))
+            Ok(body(html, query, rows, self.notice.take()))
         })
     }
 }

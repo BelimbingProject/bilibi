@@ -231,7 +231,8 @@ impl Pages {
             history: false,
             record_panels: self.record_panels.clone(),
             mounted_panels: Vec::new(),
-            notice: String::new(),
+            notice: None,
+            live_notice: None,
             landing: Flash::default(),
             parent_query: String::new(),
             parent_hits: Vec::new(),
@@ -494,7 +495,8 @@ struct CompanyPage {
     history: bool,
     record_panels: Vec<RecordPanel>,
     mounted_panels: Vec<PanelSpec>,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
+    live_notice: Option<(StatusKind, String)>,
     /// What the page a create redirects to shows.
     landing: Flash,
     /// The parent picker: the typed search, its hits, the create form's
@@ -801,8 +803,7 @@ impl CompanyPage {
                 return Err(Error::Unauthorized);
             }
             Err(bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound)) => {
-                self.notice = "You no longer have permission to change this company, or the company is archived.".into();
-                CommitStatus::Error(self.notice.clone())
+                self.set_edit_denied()
             }
             Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
                 CommitStatus::stale("The record changed. Your draft is kept; reload before saving.")
@@ -1039,7 +1040,7 @@ impl CompanyPage {
                         facts: &facts,
                         statuses: &self.statuses,
                         pending: self.pending.as_ref(),
-                        notice: &self.notice,
+                        notice: self.notice.as_ref(),
                         pending_activity: self.pending_activity.as_ref(),
                         departments_columns: &mut self.departments_columns,
                         children_columns: &self.children_columns,
@@ -1107,7 +1108,7 @@ impl CompanyPage {
                 }
                 _ => HashMap::new(),
             },
-            notice: self.notice.clone(),
+            notice: self.live_notice.take(),
             rows: 1,
             ..LiveBody::default()
         })
@@ -1183,10 +1184,25 @@ impl CompanyPage {
                 Ok(None)
             }
             Err(_) => {
-                self.notice = "The company was not created. Try again.".into();
+                self.set_notice(StatusKind::Error, "The company was not created. Try again.");
                 Ok(None)
             }
         }
+    }
+
+    fn set_notice(&mut self, kind: StatusKind, message: impl Into<String>) {
+        let message = message.into();
+        if self.operation == "detail" {
+            self.notice = Some((kind, message.clone()));
+        }
+        self.live_notice = Some((kind, message));
+    }
+
+    fn set_edit_denied(&mut self) -> CommitStatus {
+        const DENIED: &str =
+            "You no longer have permission to change this company, or the company is archived.";
+        self.set_notice(StatusKind::Error, DENIED);
+        CommitStatus::Error(DENIED.into())
     }
 
     async fn event(
@@ -1360,10 +1376,7 @@ impl CompanyPage {
                     Err(
                         bilibi_agent_api::Error::Forbidden
                         | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
-                    ) => {
-                        self.notice = "You no longer have permission to change this company, or the company is archived.".into();
-                        CommitStatus::Error(self.notice.clone())
-                    }
+                    ) => self.set_edit_denied(),
                     Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => CommitStatus::stale(
                         "The record changed. Your draft is kept; reload before saving.",
                     ),
@@ -1488,10 +1501,7 @@ impl CompanyPage {
                     Err(
                         bilibi_agent_api::Error::Forbidden
                         | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
-                    ) => {
-                        self.notice = "You no longer have permission to change this company, or the company is archived.".into();
-                        CommitStatus::Error(self.notice.clone())
-                    }
+                    ) => self.set_edit_denied(),
                     Err(bilibi_agent_api::Error::InvalidInput(_)) => {
                         CommitStatus::Error("Choose a time zone from the list.".into())
                     }
@@ -1559,10 +1569,7 @@ impl CompanyPage {
                     Err(
                         bilibi_agent_api::Error::Forbidden
                         | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
-                    ) => {
-                        self.notice="You no longer have permission to change this company, or the company is archived.".into();
-                        CommitStatus::Error(self.notice.clone())
-                    }
+                    ) => self.set_edit_denied(),
                     Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => CommitStatus::stale(
                         "The record changed. Your draft is kept; reload before saving.",
                     ),
@@ -1675,7 +1682,7 @@ impl CompanyPage {
                 }
             }
             "cancel_remove_activity" => self.pending_activity = None,
-            "clear-flash" => self.notice.clear(),
+            "clear-flash" => self.notice = None,
             "request_lifecycle" if self.operation == "detail" => {
                 let op: Operation = serde_json::from_value(Value::String(get("operation").into()))
                     .map_err(|_| Error::Invalid)?;
@@ -1714,7 +1721,7 @@ impl CompanyPage {
                 match self.contracts.submit(db, &call, input).await {
                     Ok(_) => {
                         self.pending = None;
-                        self.notice = "Company status changed.".into();
+                        self.set_notice(StatusKind::Success, "Company status changed.");
                     }
                     Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized);
@@ -1889,8 +1896,10 @@ impl CompanyPage {
                 db.release();
                 if anyway && self.duplicate_review_input.as_ref() != Some(&input) {
                     self.clear_duplicate_review();
-                    self.notice =
-                        "The company details changed. Review the possible duplicates again.".into();
+                    self.set_notice(
+                        StatusKind::Error,
+                        "The company details changed. Review the possible duplicates again.",
+                    );
                     return Ok(None);
                 }
                 let call = Call {
@@ -1975,7 +1984,10 @@ impl CompanyPage {
                         self.create_errors(fields);
                     }
                     Err(_) => {
-                        self.notice = "The company could not be reviewed. Try again.".into();
+                        self.set_notice(
+                            StatusKind::Error,
+                            "The company could not be reviewed. Try again.",
+                        );
                     }
                 }
             }
@@ -1992,7 +2004,7 @@ impl LiveState<Scope, Error> for CompanyPage {
                 LiveInput::Params(values) => {
                     if self.operation == "detail" {
                         self.tab = detail::parse_tab(values);
-                        self.notice.clear();
+                        self.notice = None;
                     } else {
                         self.params = list_state(values, &self.custom_sorts)?;
                         self.field_filters = filter_drafts(values);

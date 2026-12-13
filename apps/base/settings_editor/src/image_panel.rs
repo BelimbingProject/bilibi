@@ -347,6 +347,7 @@ impl Panel {
 impl LiveState<Scope, Error> for Panel {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut announced = None;
             if let LiveInput::Event(value) = request.input {
                 self.notice = None;
                 let saved = match value.get("type").and_then(Value::as_str) {
@@ -380,10 +381,13 @@ impl LiveState<Scope, Error> for Panel {
                         ..LiveBody::default()
                     });
                 }
+                announced = self
+                    .notice
+                    .map(|message| (StatusKind::Error, message.to_owned()));
             }
             Ok(LiveBody {
                 html: self.html(request.db, request.scope).await?,
-                notice: self.notice.unwrap_or_default().to_owned(),
+                notice: announced,
                 rows: 1,
                 ..LiveBody::default()
             })

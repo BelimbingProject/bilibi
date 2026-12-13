@@ -439,16 +439,23 @@
   }
 
   // Some pages already render the same outcome in a flash or panel notice.
-  // Keep that richer, typed message and avoid showing a second one.
+  // Keep that page-owned message and avoid showing a second one.
   const notices = new Map();
   let noticePath = location.pathname;
-  function showNotice(source, message = '', asked = false) {
-    if (!asked && notices.get(source) === message) return;
-    notices.set(source, message);
+  function showNotice(source, notice = null, asked = false) {
+    const kind = ['info', 'success', 'warning', 'error'].includes(notice?.kind) ? notice.kind : 'info';
+    const message = typeof notice?.message === 'string' ? notice.message : '';
+    const key = message ? `${kind}\0${message}` : '';
+    if (!asked && notices.get(source) === key) return;
+    notices.set(source, key);
     if (!message) return;
     const alreadyVisible = [...document.querySelectorAll('[data-flash-message], [role="alert"], [role="status"]')]
       .some((node) => node !== feedback && node.getClientRects().length && node.textContent.trim() === message);
-    if (!alreadyVisible && !showFlash('info', message)) feedback.textContent = message;
+    if (alreadyVisible) return;
+    if (!showFlash(kind, message)) {
+      feedback.setAttribute('role', kind === 'error' || kind === 'warning' ? 'alert' : 'status');
+      feedback.textContent = message;
+    }
   }
 
   function leaveNotices(url) {
@@ -1048,7 +1055,7 @@
       && !protectDraft(form)) return;
     changeSent.set(form, {key, at: performance.now()});
     if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true});
-    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form});
+    else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, asked: true});
   }
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing) return;
@@ -1209,6 +1216,7 @@
     const owner = origin && origin.closest('[data-target]');
     enqueue({type: 'event', target: detail.target || (owner && owner.dataset.target) || 'page', payload},
       {onReply: typeof detail.onReply === 'function' ? detail.onReply : null, history: detail.history,
+        asked: true,
         prepareOriginal: typeof detail.prepareOriginal === 'function' ? detail.prepareOriginal : null});
   });
 

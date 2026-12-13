@@ -113,7 +113,7 @@ pub(super) struct Rates {
     /// Every rate of the page as last read.
     rates: Vec<Rate>,
     statuses: CommitStates,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
     draft: Option<Draft>,
     confirm: Option<Rate>,
     check: Check,
@@ -130,8 +130,8 @@ impl Rates {
     pub(super) fn flash(&self) -> &Option<(StatusKind, String)> {
         &self.flash
     }
-    pub(super) fn notice(&self) -> String {
-        self.notice.clone()
+    pub(super) fn take_notice(&mut self) -> Option<(StatusKind, String)> {
+        self.notice.take()
     }
     pub(super) fn shown(&self) -> usize {
         self.shown
@@ -155,7 +155,7 @@ impl Rates {
             shown: 0,
             rates: Vec::new(),
             statuses: CommitStates::default(),
-            notice: String::new(),
+            notice: None,
             draft: None,
             confirm: None,
             check: Check::default(),
@@ -174,7 +174,7 @@ impl Rates {
         value: &Value,
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
-        self.notice.clear();
+        self.notice = None;
         self.rows_changed = true;
         match get("type").ok_or(Error::Invalid)? {
             "page" => self.state.put_page(get("page")),
@@ -275,7 +275,10 @@ impl Rates {
                     .parse()
                     .map_err(|_| Error::Invalid)?;
                 let Some(current) = self.rate(id).cloned() else {
-                    self.notice = "This rate no longer exists; reload the page.".into();
+                    self.notice = Some((
+                        StatusKind::Error,
+                        "This rate no longer exists; reload the page.".into(),
+                    ));
                     return Ok(());
                 };
                 let mut input = json!({
@@ -320,7 +323,12 @@ impl Rates {
                         self.flash = None;
                         self.confirm = Some(rate);
                     }
-                    None => self.notice = "This rate no longer exists; reload the page.".into(),
+                    None => {
+                        self.notice = Some((
+                            StatusKind::Error,
+                            "This rate no longer exists; reload the page.".into(),
+                        ));
+                    }
                 }
             }
             "cancel_confirm" => self.confirm = None,

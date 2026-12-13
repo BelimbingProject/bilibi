@@ -652,9 +652,9 @@ impl LiveState<Scope, Error> for Inbox {
                 html,
                 query: self.list.to_params(),
                 notice: if self.all_read && !notice_before {
-                    ALL_READ.into()
+                    Some((bilibi_ui::StatusKind::Success, ALL_READ.into()))
                 } else {
-                    String::new()
+                    None
                 },
                 redirect,
                 ..LiveBody::default()

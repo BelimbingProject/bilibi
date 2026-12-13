@@ -74,7 +74,7 @@ impl LiveState<Scope, Error> for Contact {
                         .await?,
                 })?
                 .to_string(),
-                notice: self.detail.notice.clone(),
+                notice: self.detail.notice.take(),
                 rows: 1,
                 ..LiveBody::default()
             })

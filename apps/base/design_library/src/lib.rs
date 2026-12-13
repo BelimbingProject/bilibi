@@ -103,7 +103,6 @@ impl LiveState<Scope, Error> for Mounted {
                     .body()
                     .map_err(|_| Error::Internal)?,
                 query: self.state.query(),
-                notice: String::new(),
                 redirect: self.state.redirect.take(),
                 ..LiveBody::default()
             })

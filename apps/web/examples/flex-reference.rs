@@ -119,7 +119,7 @@ struct ReferenceState {
     mode: Mode,
     list: ListState,
     columns: ListColumns,
-    notice: String,
+    notice: Option<(bilibi_ui::StatusKind, String)>,
 }
 
 impl ReferenceState {
@@ -130,7 +130,7 @@ impl ReferenceState {
             mode: Mode::Company,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount("vendors", builtins()).map_err(|_| Error::Internal)?,
-            notice: String::new(),
+            notice: None,
         })
     }
 
@@ -316,7 +316,7 @@ fn value(event: &serde_json::Value, key: &str) -> Option<String> {
 impl LiveState<Scope, Error> for ReferenceState {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.notice.clear();
+            self.notice = None;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
@@ -335,10 +335,13 @@ impl LiveState<Scope, Error> for ReferenceState {
                             }
                         }
                         Some("preview-company") => {
-                            self.notice = format!(
-                                "Preview of example company {}.",
-                                get("id").unwrap_or_default()
-                            );
+                            self.notice = Some((
+                                bilibi_ui::StatusKind::Info,
+                                format!(
+                                    "Preview of example company {}.",
+                                    get("id").unwrap_or_default()
+                                ),
+                            ));
                         }
                         Some("grid") => {
                             let params: HashMap<String, String> = event
@@ -362,7 +365,7 @@ impl LiveState<Scope, Error> for ReferenceState {
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),
-                notice: std::mem::take(&mut self.notice),
+                notice: self.notice.take(),
                 ..LiveBody::default()
             })
         })

@@ -510,8 +510,10 @@ impl LiveState<Scope, Error> for Dash {
                 .collect();
             // The status region announces a message once, when it is new.
             let notice = match &self.flash {
-                Some((StatusKind::Success, message)) if self.flash != before => message.clone(),
-                _ => String::new(),
+                Some((StatusKind::Success, message)) if self.flash != before => {
+                    Some((StatusKind::Success, message.clone()))
+                }
+                _ => None,
             };
             Ok(LiveBody {
                 html: render(scope, self.editing, self.flash.as_ref(), &arrangement)?,

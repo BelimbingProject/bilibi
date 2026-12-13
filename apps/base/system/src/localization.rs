@@ -96,7 +96,7 @@ impl LiveState<Scope, Error> for Editor {
             self.pages
                 .authorize(request.db, request.scope, LOCALIZATION_MANAGE)
                 .await?;
-            let mut notice = String::new();
+            let mut notice = None;
             if let LiveInput::Event(value) = request.input {
                 if value.get("type").and_then(Value::as_str) != Some("save_locale") {
                     return Err(Error::Invalid);
@@ -126,7 +126,7 @@ impl LiveState<Scope, Error> for Editor {
                     ),
                     Err(_) => (StatusKind::Error, "Could not save the installation locale."),
                 };
-                notice = message.into();
+                notice = Some((kind, message.into()));
                 self.flash = Some((kind, message.into()));
             }
             Ok(LiveBody {

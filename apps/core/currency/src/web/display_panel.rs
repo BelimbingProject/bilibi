@@ -169,7 +169,7 @@ impl LiveState<Scope, Error> for DisplayCurrencyPanel {
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let mut announced = String::new();
+            let mut announced = None;
             match request.input {
                 LiveInput::Refresh => {
                     self.load(request.db, request.scope).await?;
@@ -227,7 +227,7 @@ impl LiveState<Scope, Error> for DisplayCurrencyPanel {
                                 Err(_) => (NoticeKind::Error, FAILED),
                             };
                             self.notice = Some(next);
-                            announced = next.1.to_owned();
+                            announced = Some((next.0.status(), next.1.to_owned()));
                         }
                         self.load(request.db, request.scope).await?;
                     }

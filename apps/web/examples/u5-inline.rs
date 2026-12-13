@@ -100,7 +100,7 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let tenant = request.scope.tenant();
-            let mut notice = String::new();
+            let mut notice = None;
             match request.input {
                 LiveInput::Refresh => self.refreshes += 1,
                 LiveInput::Params(params) if params.is_empty() => {}
@@ -144,7 +144,10 @@ impl LiveState<Scope, Error> for State {
                         let status = if self.readonly {
                             // Forbidden is the whole outcome; the page stays mounted.
                             self.statuses.clear_saved();
-                            notice = "You can no longer edit these facts.".into();
+                            notice = Some((
+                                bilibi_ui::StatusKind::Error,
+                                "You can no longer edit these facts.".into(),
+                            ));
                             None
                         } else if value == "server-error" {
                             Some(CommitStatus::failure())
