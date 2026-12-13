@@ -559,7 +559,7 @@ def selects_ui(args):
 
 
 def prepare_css(root, args):
-    if os.environ.get("BILIBI_DEV_CSS") or not shutil.which("npm"):
+    if os.environ.get("BILIBI_DEV_CSS") or os.environ.get("BILIBI_DEV_ASSETS") or not shutil.which("npm"):
         return
     if not selects_ui(args):
         return
