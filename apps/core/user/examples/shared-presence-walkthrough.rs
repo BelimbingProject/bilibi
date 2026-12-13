@@ -5,7 +5,7 @@
 //! `BILIBI_SHARED_PRESENCE_DEMO=disposable`.
 use bilibi_database::{Error, MutationBoundary, Result};
 use bilibi_user::{
-    UserService, occupied_among, occupied_elsewhere, set_shared_presence, works_elsewhere,
+    occupied_among, occupied_elsewhere, set_shared_presence, works_elsewhere, UserService,
 };
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -161,15 +161,13 @@ async fn main() -> Result<()> {
         .get(0);
     set(&tenant_one, customer, true).await?;
     assert!(!occupied_elsewhere(&**client, tb, b).await?);
-    assert!(
-        client
-            .query_opt(
-                "SELECT 1 FROM user_shared_presence WHERE user_id=$1",
-                &[&customer]
-            )
-            .await?
-            .is_none()
-    );
+    assert!(client
+        .query_opt(
+            "SELECT 1 FROM user_shared_presence WHERE user_id=$1",
+            &[&customer]
+        )
+        .await?
+        .is_none());
     println!("a customer account never reports presence");
 
     // A membership that is gone stops counting.
