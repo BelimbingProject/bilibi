@@ -2364,6 +2364,7 @@ version = "0.2.1"
 dependencies = [
  "argon2",
  "askama",
+ "axum",
  "base64 0.23.1",
  "bilibi-affiliation",
  "bilibi-agent-api",
@@ -2404,6 +2405,7 @@ dependencies = [
  "bilibi-walkthrough-fixture",
  "bilibi-web",
  "data-encoding",
+ "futures-util",
  "getrandom 0.4.3",
  "hmac 0.13.0",
  "inventory",
@@ -2420,6 +2422,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-postgres",
+ "tokio-tungstenite",
  "url",
  "uuid",
 ]

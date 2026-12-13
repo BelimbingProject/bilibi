@@ -64,13 +64,9 @@ pub(crate) fn instance_output() -> Value {
         "properties": {
             "origin": { "type": "string" },
             "role": { "type": "string", "enum": ["development", "staging", "production"] },
-            "label": { "type": "string" },
-            "colour": { "type": "string", "enum": ["info", "success", "warning", "danger"] },
-            "stored_label": { "type": ["string", "null"] },
-            "stored_colour": { "type": ["string", "null"] },
             "step_up_enforced": { "type": "boolean" }
         },
-        "required": ["origin", "role", "label", "colour", "step_up_enforced"]
+        "required": ["origin", "role", "step_up_enforced"]
     })
 }
 
@@ -87,16 +83,6 @@ pub(crate) fn instance_save_schema() -> Value {
                 "type": "string",
                 "enum": ["development", "staging", "production"],
                 "description": "Target server role. Changing role requires a fresh base.system.instance.role.change 2FA code."
-            },
-            "label": {
-                "type": "string",
-                "maxLength": 40,
-                "description": "At most 40 bytes. Omit to keep the stored label override; an empty string clears it and uses the role label."
-            },
-            "colour": {
-                "type": "string",
-                "enum": ["", "info", "success", "warning", "danger"],
-                "description": "Omit to keep the stored colour override; an empty string clears it. Ignored when the current role is Production."
             }
         },
         "required": ["expected_role", "role"],

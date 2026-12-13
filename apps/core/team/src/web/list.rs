@@ -17,16 +17,18 @@ pub(super) fn columns() -> Vec<BuiltinColumn> {
     .into_iter()
     .map(|(k, v)| {
         if k == "members" {
-            BuiltinColumn::new(k, v).right()
+            BuiltinColumn::new(k, v).right().sortable(k)
         } else {
-            BuiltinColumn::new(k, v).grid_field(format!(
-                "teams.{}",
-                match k {
-                    "parent" => "parent_id",
-                    "company" => "company_id",
-                    _ => k,
-                }
-            ))
+            BuiltinColumn::new(k, v)
+                .grid_field(format!(
+                    "teams.{}",
+                    match k {
+                        "parent" => "parent_id",
+                        "company" => "company_id",
+                        _ => k,
+                    }
+                ))
+                .sortable(k)
         }
     })
     .collect()
@@ -122,6 +124,8 @@ pub(super) fn view(state: &State) -> Result<(Html, Vec<Html>, PageVariant)> {
         ],
     ))?];
     let mut table = table(state, &state.columns, "teams", &state.rows)?;
+    table.sort_by = state.list.sort_by.as_deref();
+    table.sort_dir = state.list.sort_dir;
     table.caption = "Teams";
     let filtered = !state.list.search.is_empty()
         || !state.list.filters["kind"].is_empty()

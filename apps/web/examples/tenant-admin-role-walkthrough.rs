@@ -39,16 +39,16 @@ const HOLDS: &[(&str, &str)] = &[
     ("admin.user.desk.manage", "give or take a desk"),
     ("admin.person.list", "find the Person to link"),
     ("admin.company.view", "open a company's Access panel"),
-    ("admin.company.update", "add or remove staff there"),
     (
         "admin.company.tenant-wide.manage",
         "reach every company of the tenant",
     ),
 ];
 
-/// Keys a Tenant Admin must not hold: owner powers, role administration,
-/// credentials, impersonation and SSO.
+/// Keys a Tenant Admin must not hold: owner powers, company-record edits,
+/// role administration, credentials, impersonation and SSO.
 const WITHHELD: &[&str] = &[
+    "admin.company.update",
     "admin.authz.role.list",
     "admin.authz.role.view",
     "admin.authz.role.create",
@@ -234,6 +234,32 @@ async fn main() -> Result<()> {
         .get(0);
     require(removed, "the desk was not removed")?;
     println!("  gave and took a desk in company 2");
+
+    println!("== It cannot edit a company record it reaches");
+    let version: i64 = checking
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=2",
+            &[],
+        )
+        .await?
+        .get(0);
+    match app
+        .company
+        .save_as(
+            db,
+            &scope,
+            &bilibi_company::Edit {
+                id: 2,
+                field: "name".into(),
+                value: "Renamed by Tenant Admin".into(),
+                version,
+            },
+        )
+        .await
+    {
+        Err(Error::Forbidden) => println!("  refused: Forbidden"),
+        other => return Err(format!("editing a company record was {other:?}").into()),
+    }
 
     println!("== It cannot give Tenant Owner");
     match grants.assign_role(db, &scope, 3, owner_role, true).await {

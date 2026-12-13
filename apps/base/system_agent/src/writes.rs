@@ -6,10 +6,7 @@ use crate::{
 use bilibi_agent_api::{invalid, text_field, OperationClient, OperationFuture, WriteHandler};
 use bilibi_authz::authorize_operator;
 use bilibi_database::MutationTransaction;
-use bilibi_system::{
-    valid_instance_label, Colour, InstallationMode, InstanceSettings, Instances, Role,
-    LOCALIZATION_MANAGE,
-};
+use bilibi_system::{InstallationMode, InstanceSettings, Instances, Role, LOCALIZATION_MANAGE};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
@@ -79,35 +76,9 @@ fn parse_role(field: &str, raw: &str) -> bilibi_agent_api::Result<Role> {
 fn parse_instance(input: &Value) -> bilibi_agent_api::Result<InstanceSettings> {
     let expected_role = parse_role("expected_role", &text_field(input, "expected_role"))?;
     let role = parse_role("role", &text_field(input, "role"))?;
-    let label = input
-        .get("label")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    if label
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty() && !valid_instance_label(value))
-    {
-        return Err(invalid("label", "must be at most 40 bytes"));
-    }
-    let colour = input
-        .get("colour")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_owned());
-    if expected_role != Role::Production
-        && colour
-            .as_deref()
-            .is_some_and(|value| !value.is_empty() && Colour::parse(value).is_none())
-    {
-        return Err(invalid(
-            "colour",
-            "must be '', 'info', 'success', 'warning', or 'danger'",
-        ));
-    }
     Ok(InstanceSettings {
         expected_role,
         role,
-        label,
-        colour,
     })
 }
 
@@ -139,7 +110,7 @@ async fn preview(
         Write::Instance => {
             Instances::authorize_in(client, scope).await?;
             let settings = parse_instance(input)?;
-            let (before, stored_label, stored_colour) = bound.instances.read_stored(client).await?;
+            let before = bound.instances.read_stored(client).await?;
             if before.role != settings.expected_role {
                 return Err(invalid(
                     "expected_role",
@@ -149,37 +120,9 @@ async fn preview(
                     ),
                 ));
             }
-            let label = settings
-                .label
-                .as_deref()
-                .or(stored_label.as_deref())
-                .unwrap_or("")
-                .trim();
-            let effective_label = if label.is_empty() {
-                settings.role.label().to_owned()
-            } else {
-                label.to_owned()
-            };
-            let colour = if before.role == Role::Production {
-                stored_colour.as_deref()
-            } else {
-                settings.colour.as_deref().or(stored_colour.as_deref())
-            }
-            .and_then(Colour::parse);
-            let effective_colour = colour.unwrap_or_else(|| settings.role.colour()).as_str();
             Ok(json!({
-                "before": {
-                    "role": before.role.env_value(),
-                    "label": before.label,
-                    "colour": before.colour.as_str(),
-                    "stored_label": stored_label,
-                    "stored_colour": stored_colour,
-                },
-                "after": {
-                    "role": settings.role.env_value(),
-                    "label": effective_label,
-                    "colour": effective_colour,
-                },
+                "before": {"role": before.role.env_value()},
+                "after": {"role": settings.role.env_value()},
                 "requires_step_up": settings.role != before.role,
             }))
         }

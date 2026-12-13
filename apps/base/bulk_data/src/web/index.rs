@@ -1,6 +1,6 @@
 //! The tenant's import history, the person's export history and the company's
 //! bulk update history.
-use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, NEW};
+use super::{dismiss, render, status, view, when, Confirmation, Pages, NEW};
 use crate::{ExportRun, Run, RunState, UpdateRun, CREATE};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
@@ -453,7 +453,6 @@ impl Index {
             if let Some(run) = runs.iter().find(|run| {
                 run.id == id && (!matches!(confirm, RowConfirm::Undo) || undoable.contains(&id))
             }) {
-                let banner = banner(db, &pages, "imports-confirm-instance").await?;
                 let (consequence, detail, confirm_label, working, event) = match confirm {
                     RowConfirm::Cancel => (
                         format!("Stop importing {}?", run.file_name),
@@ -485,7 +484,6 @@ impl Index {
                     working,
                     confirm_event: event,
                     cancel_event: "dismiss_confirm",
-                    banner,
                 })?);
             } else {
                 self.confirm = None;

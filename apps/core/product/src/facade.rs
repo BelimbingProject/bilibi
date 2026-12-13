@@ -114,6 +114,9 @@ pub struct ProductQuery<'a> {
     pub search: &'a str,
     pub status: &'a str,
     pub category: &'a str,
+    /// A column to order by: code, name, kind, base_unit, category or status.
+    pub sort: &'a str,
+    pub desc: bool,
     pub limit: i64,
     pub offset: i64,
 }
@@ -163,6 +166,8 @@ impl Products {
             search,
             status,
             category,
+            sort,
+            desc,
             limit,
             offset,
         } = *query;
@@ -186,9 +191,20 @@ impl Products {
             )
             .await?
             .get(0);
+        let order = match sort {
+            "code" => "code",
+            "kind" => "kind",
+            "base_unit" => "base_unit",
+            "category" => "category",
+            "status" => "status",
+            _ => "name",
+        };
+        let direction = if desc { "DESC" } else { "ASC" };
         let rows = client
             .query(
-                &format!("SELECT {COLUMNS} {predicate} ORDER BY name,id LIMIT $5 OFFSET $6"),
+                &format!(
+                    "SELECT {COLUMNS} {predicate} ORDER BY {order} {direction},id LIMIT $5 OFFSET $6"
+                ),
                 &[
                     &scope.tenant(),
                     &needle,

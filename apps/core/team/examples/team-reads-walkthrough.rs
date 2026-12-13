@@ -108,6 +108,8 @@ async fn main() -> Result<(), Failure> {
         search: "",
         kind: "",
         parent: None,
+        sort: "",
+        desc: false,
         limit: 100,
         offset: 0,
     };
@@ -115,6 +117,25 @@ async fn main() -> Result<(), Failure> {
     prove(
         "a reader who works in company 2 sees all three teams",
         all_total == 3 && all.len() == 3,
+    )?;
+    let (sorted, _) = teams
+        .list(
+            &**client,
+            &admin,
+            &TeamQuery {
+                sort: "name",
+                desc: true,
+                ..query
+            },
+        )
+        .await?;
+    prove(
+        "the list sorts by a column named in the query",
+        sorted.iter().map(|row| row.team.name.as_str()).eq([
+            "Open crew",
+            "Company 2 crew",
+            "Company 1 crew",
+        ]),
     )?;
     let (rows, total) = teams.list(&**client, &reader, &query).await?;
     prove(

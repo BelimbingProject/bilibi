@@ -702,7 +702,7 @@ impl View {
                 .render("software-step-up", &review.step_up_error)
                 .map_err(|_| Error::Internal)?;
             return Ok(self
-                .review_dialog(&instance, lost, review, code, &display, scope.csrf.as_str())?
+                .review_dialog(lost, review, code, &display, scope.csrf.as_str())?
                 .to_string());
         }
         let status = read(db, &pages.contracts, scope, "base.software.status").await?;
@@ -719,7 +719,7 @@ impl View {
             } else {
                 Html::EMPTY
             };
-            details.push(&self.instance_card(&instance, &status)?);
+            details.push(&self.instance_card(&status)?);
             let state = text(&status["job"]["state"]);
             let mut job = Html::EMPTY;
             if !status["job"].is_null() {
@@ -737,19 +737,15 @@ impl View {
             self.modules
                 .body(&status, &catalogue, &self.propose, &display)?
         };
-        self.page(&instance, content)
+        self.page(content)
     }
 
-    fn page(&mut self, instance: &Instance, content: Html) -> Result<String> {
-        let label = instance.label.clone();
+    fn page(&mut self, content: Html) -> Result<String> {
         let header = render(Header {
             title: Html::text("Software"),
             subtitle: DESCRIPTION,
             ..Header::default()
         })?;
-        let banner = instance
-            .banner("software-instance", "mb-4")
-            .map_err(|_| Error::Internal)?;
         let releases = self.query.get("tab").is_some_and(|tab| tab == "releases");
         let mut domains_query = self.query.clone();
         domains_query.remove("tab");
@@ -781,7 +777,7 @@ impl View {
                     format!("Cancel job {job} before it starts?")
                 };
                 let detail = if *running {
-                    format!("Nothing has changed yet, so stopping is safe: {label} keeps running as it is.")
+                    "Nothing has changed yet, so stopping is safe: the server keeps running as it is.".to_owned()
                 } else {
                     "It is removed from the queue. Nothing has changed.".to_owned()
                 };
@@ -813,7 +809,6 @@ impl View {
         PageView {
             flash,
             header,
-            banner,
             tabs,
             list: !releases,
             content,
@@ -824,9 +819,8 @@ impl View {
     }
 
     /// What runs now, from the program itself.
-    fn instance_card(&self, instance: &Instance, status: &Value) -> Result<Html> {
+    fn instance_card(&self, status: &Value) -> Result<Html> {
         let installed = &status["installed"];
-        let role = instance.notice();
         let platform = &installed["platform"];
         let mut bilibi = format!("Bilibi {}", text(&platform["version"]));
         if let Some(release) = platform["release"].as_str() {
@@ -900,11 +894,6 @@ impl View {
             body: render(Facts {
                 items: vec![
                     Fact {
-                        title: "Server",
-                        id: "software-fact-role",
-                        value: Html::text(&role),
-                    },
-                    Fact {
                         title: "Enabled add-ons",
                         id: "software-fact-plugins",
                         value: Html::text(&plugins),
@@ -959,9 +948,6 @@ impl View {
         let awaiting_go = parked && job["switch"] == "ask";
         let handed_over = awaiting_go;
         let ready = "copied";
-        let label = job["review"]["instance"]["label"]
-            .as_str()
-            .unwrap_or(&instance.label);
         let nothing_changed =
             job["result"]["migrated"] != true && job["result"]["release"].is_null();
         let unchanged = if nothing_changed {
@@ -979,8 +965,7 @@ impl View {
                 "Release {} is {ready} and waiting to be installed",
                 built.unwrap_or_default()
             ),
-            // The job's own review names the instance it was asked on.
-            "running" => format!("{doing} on {label}…"),
+            "running" => format!("{doing}…"),
             "done" => format!("Job {id} finished"),
             "failed" => format!("Job {id} failed{unchanged}"),
             "cancelled" => format!("Job {id} was stopped. Nothing changed"),
@@ -1292,10 +1277,7 @@ impl View {
             body.push(&render(Alert {
                 kind: StatusKind::Info,
                 id: "software-no-upload",
-                body: Html::text(&format!(
-                    "Upload a release file to review and install it on {}.",
-                    instance.label
-                )),
+                body: Html::text("Upload a release file to review and install it."),
                 ..Alert::default()
             })?);
         }
@@ -1400,7 +1382,6 @@ impl View {
     /// the warnings, what will happen, and the code field.
     fn review_dialog(
         &self,
-        instance: &Instance,
         lost: Option<u64>,
         review: &Review,
         code: Html,
@@ -1408,10 +1389,6 @@ impl View {
         csrf: &str,
     ) -> Result<Html> {
         let facts = &review.facts;
-        let label = instance.label.as_str();
-        let banner = instance
-            .banner("software-review-instance", "mb-3")
-            .map_err(|_| Error::Internal)?;
         let mut lines: Vec<ChangeLine> = Vec::new();
         let mut checks: Vec<String> = Vec::new();
         let (title, lead, submit, variant) = match review.kind {
@@ -1427,7 +1404,7 @@ impl View {
                     .map(|d| format!("{} {}", text(&d["id"]), text(&d["version"])))
                     .collect();
                 lines.push(ChangeLine::keep(format!(
-                    "{label} runs Bilibi {} with {} now",
+                    "This server runs Bilibi {} with {} now",
                     text(&running["platform"]),
                     if domains.is_empty() {
                         "no business modules".to_owned()
@@ -1448,26 +1425,26 @@ impl View {
                 (
                     "Review the install".to_owned(),
                     format!(
-                        "Bilibi checks and copies the update. Then {label} pauses for {} while it backs up and installs.",
+                        "Bilibi checks and copies the update. Then the server pauses for {} while it backs up and installs.",
                         minutes_text(pause)
                     ),
-                    format!("Install on {label}"),
+                    "Install".to_owned(),
                     ButtonVariant::Primary,
                 )
             }
             Kind::Go => {
                 let release = facts["release"].as_i64().unwrap_or_default();
                 lines.push(ChangeLine::change(format!(
-                    "Put release {release} into service on {label}"
+                    "Put release {release} into service"
                 )));
                 let pause = facts["pause_minutes"].as_u64().unwrap_or(1);
                 (
                     "Go ahead with the pause".to_owned(),
                     format!(
-                        "Release {release} is ready. {label} pauses for {} once you go ahead.",
+                        "Release {release} is ready. The server pauses for {} once you go ahead.",
                         minutes_text(pause)
                     ),
-                    format!("Install now on {label}"),
+                    "Install now".to_owned(),
                     ButtonVariant::Primary,
                 )
             }
@@ -1485,8 +1462,11 @@ impl View {
                 let pause = facts["pause_minutes"].as_u64().unwrap_or(1);
                 (
                     "Undo the last change".to_owned(),
-                    format!("{label} pauses for {} to switch back.", minutes_text(pause)),
-                    format!("Undo on {label}"),
+                    format!(
+                        "The server pauses for {} to switch back.",
+                        minutes_text(pause)
+                    ),
+                    "Undo".to_owned(),
                     ButtonVariant::Danger,
                 )
             }
@@ -1588,7 +1568,6 @@ impl View {
         let mut actions = cancel;
         actions.push(&confirm);
         let body = render(ReviewBody {
-            banner,
             lead,
             lines,
             checks,
@@ -1669,7 +1648,6 @@ impl ChangeLine {
 struct PageView<'a> {
     flash: FlashMap<'a>,
     header: Html,
-    banner: Html,
     tabs: Html,
     list: bool,
     content: Html,
@@ -1701,7 +1679,6 @@ struct JobSteps {
 #[derive(Template)]
 #[template(path = "software_review.html")]
 struct ReviewBody {
-    banner: Html,
     lead: String,
     lines: Vec<ChangeLine>,
     checks: Vec<String>,

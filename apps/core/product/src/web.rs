@@ -19,6 +19,16 @@ const DESCRIPTION: &str = "Goods and services shared across your work.";
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
+        sortable: [
+            ("code".into(), SortDir::Asc),
+            ("name".into(), SortDir::Asc),
+            ("kind".into(), SortDir::Asc),
+            ("base_unit".into(), SortDir::Asc),
+            ("category".into(), SortDir::Asc),
+            ("status".into(), SortDir::Asc),
+        ]
+        .into(),
+        default_sort: Some("name".into()),
         page_sizes: SIZES.to_vec(),
         filters: [
             (
@@ -67,6 +77,7 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub products: Arc<Products>,
+    pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub contracts: Arc<PageContracts>,
     pub panels: Vec<RecordPanel>,
     pub views: Arc<PageViews>,
@@ -102,6 +113,7 @@ impl Pages {
             prices: Vec::new(),
             total: 0,
             company: None,
+            has_company: false,
             can_manage: false,
             can_price: false,
             company_archived: false,
@@ -178,8 +190,10 @@ fn cols(price: bool) -> Vec<BuiltinColumn> {
         .map(|(k, v)| {
             if k == "amount" {
                 BuiltinColumn::new(k, v).right()
-            } else {
+            } else if price {
                 BuiltinColumn::new(k, v)
+            } else {
+                BuiltinColumn::new(k, v).sortable(k)
             }
         })
         .collect()
@@ -201,6 +215,8 @@ struct State {
     prices: Vec<Price>,
     total: u64,
     company: Option<i64>,
+    /// Whether the person can reach any company, so the desk switcher has a choice.
+    has_company: bool,
     can_manage: bool,
     can_price: bool,
     company_archived: bool,
@@ -264,6 +280,14 @@ impl State {
         let limit = self.list.page_size as i64;
         let offset = (self.list.page - 1) as i64 * limit;
         if let Some(id) = self.id {
+            if self.company.is_none() {
+                self.has_company = !self
+                    .pages
+                    .parties
+                    .reachable_organisations(client, scope)
+                    .await?
+                    .is_empty();
+            }
             self.product = Some(self.pages.products.get(client, scope, id).await?);
             if let Some(company) = self.company {
                 match self
@@ -363,6 +387,8 @@ impl State {
                         search: &self.list.search,
                         status: &self.list.filters["status"],
                         category: &self.list.filters["category"],
+                        sort: self.list.sort_by.as_deref().unwrap_or("name"),
+                        desc: self.list.sort_dir == Some(SortDir::Desc),
                         limit,
                         offset,
                     },
@@ -382,6 +408,8 @@ impl State {
                             search: &self.list.search,
                             status: &self.list.filters["status"],
                             category: &self.list.filters["category"],
+                            sort: self.list.sort_by.as_deref().unwrap_or("name"),
+                            desc: self.list.sort_dir == Some(SortDir::Desc),
                             limit,
                             offset: (self.list.page - 1) as i64 * limit,
                         },
@@ -506,24 +534,29 @@ impl State {
                 } else {
                     &mut self.columns
                 };
-                if matches!(
-                    columns
-                        .handle(
-                            db,
-                            scope,
-                            &params,
-                            bilibi_grid::ViewCaller {
-                                contracts: &self.pages.contracts,
-                                credential,
-                                service: "core/product.pages",
-                                event: "grid",
-                                query,
-                            }
-                        )
-                        .await?,
-                    bilibi_grid::Outcome::Patch
-                ) {
-                    self.reload = true;
+                match columns
+                    .handle(
+                        db,
+                        scope,
+                        &params,
+                        bilibi_grid::ViewCaller {
+                            contracts: &self.pages.contracts,
+                            credential,
+                            service: "core/product.pages",
+                            event: "grid",
+                            query,
+                        },
+                    )
+                    .await?
+                {
+                    bilibi_grid::Outcome::Patch => self.reload = true,
+                    bilibi_grid::Outcome::Sort(key) => {
+                        if !self.list.next_sort(&key) {
+                            return Err(Error::Invalid);
+                        }
+                        self.reload = true;
+                    }
+                    bilibi_grid::Outcome::Update | bilibi_grid::Outcome::Noop => {}
                 }
             }
             "clear-flash" => self.flash.clear(),
@@ -796,6 +829,10 @@ impl State {
             }
         }
         let mut table = columns.flex_table(if price { "product-prices" } else { "products" }, rows);
+        if !price {
+            table.sort_by = self.list.sort_by.as_deref();
+            table.sort_dir = self.list.sort_dir;
+        }
         table.caption = if price { "Selling prices" } else { "Products" };
         table.empty = Some(if price {
             TableEmpty::Content(Html::text(
@@ -971,7 +1008,12 @@ impl State {
                 ..BackLink::default()
             })?);
             sections.push(self.facts(p, &words)?);
-            sections.push(render(SectionHeading{title:"Selling prices",description:"Prices for the company selected above, per base unit. Earlier prices stay in the history.",..SectionHeading::default()})?);
+            sections.push(render(SectionHeading {
+                title: "Selling prices",
+                description:
+                    "Prices are per company and base unit. Earlier prices stay in the history.",
+                ..SectionHeading::default()
+            })?);
             if self.company.is_some() {
                 sections.push(self.table(true)?);
                 if p.status == "retired" {
@@ -994,8 +1036,12 @@ impl State {
             } else {
                 sections.push(render(EmptyState::missing(
                     "Selling company",
-                    "Choose a company you may work in to see selling prices.",
-                ))?);
+                    if self.has_company {
+                        "Choose a company in the desk switcher at the top of the page to see selling prices."
+                    } else {
+                        "You have no desk yet. Ask a tenant owner for a desk in a company."
+                    },
+                ).id("product-selling-company"))?);
             }
             render(Header {
                 title: Html::text(&p.name),

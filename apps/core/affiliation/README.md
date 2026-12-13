@@ -20,7 +20,7 @@ contacts, merge identities or create accounts/grants. No HR fields or People
 dependency are installed.
 
 Optional title/work contacts are trimmed and blank becomes null. Title permits
-160 characters, phone 64; email uses the Person owner's shape/254-byte validator.
+160 characters; email and phone use the Person owner's validators (email shape/254 bytes; phone 64 characters of digits, spaces and `+ - ( ) .`), and a stored work phone is not re-checked.
 K0's calendar parser rejects impossible/reversed dates; SQL repeats the date
 range and ordering constraints. Null date bounds mean unbounded. General search
 is paged 1–100 and can filter Person, Organisation and an inclusive calendar day.

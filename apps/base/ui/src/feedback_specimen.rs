@@ -5,9 +5,7 @@
 //! fragments rendered by the same macros; `static/ui-feedback-driver.js` stands in
 //! for the server by inserting and removing them.
 use crate::section::sections;
-use crate::{
-    FlashMap, InstanceBadge, InstanceBanner, InstanceStatus, StatusKind, StatusbarTag, Tab,
-};
+use crate::{FlashMap, StatusbarTag, Tab};
 use askama::Template;
 
 /// The page is cut into sections, each its own template; see `section`.
@@ -22,9 +20,6 @@ pub struct FeedbackSpecimen {
     tabs_counted: Vec<Tab<'static>>,
     long_paragraphs: Vec<usize>,
     flash_in_dialog: FlashMap<'static>,
-    instance_statuses: Vec<InstanceStatus<'static>>,
-    instance_badges: Vec<InstanceBadge<'static>>,
-    instance_banners: Vec<InstanceBanner<'static>>,
     statusbar_tags: Vec<StatusbarTag<'static>>,
 }
 
@@ -33,7 +28,7 @@ sections! {
         flash_group: "ui_feedback_specimen/flash_group.html",
         flash: "ui_feedback_specimen/flash.html",
         alerts: "ui_feedback_specimen/alerts.html",
-        instances: "ui_feedback_specimen/instances.html",
+        statusbar_tags: "ui_feedback_specimen/statusbar_tags.html",
         connection: "ui_feedback_specimen/connection.html",
         dialogs: "ui_feedback_specimen/dialogs.html",
         tab_strips: "ui_feedback_specimen/tab_strips.html",
@@ -106,71 +101,6 @@ impl FeedbackSpecimen {
                     controls: "design-library-ai-panel",
                     state: "on",
                     quiet: false,
-                },
-            ],
-            instance_statuses: vec![
-                InstanceStatus {
-                    id: "",
-                    tone: StatusKind::Info,
-                    role: "development",
-                    role_label: "Dev",
-                    label: "Dev",
-                    title: "You are on Dev.",
-                    editable: true,
-                },
-                InstanceStatus {
-                    id: "",
-                    tone: StatusKind::Warning,
-                    role: "staging",
-                    role_label: "Staging",
-                    label: "Training",
-                    title: "You are on Training (Staging).",
-                    editable: false,
-                },
-                InstanceStatus {
-                    id: "",
-                    tone: StatusKind::Error,
-                    role: "production",
-                    role_label: "Production",
-                    label: "Production",
-                    title: "You are on Production.",
-                    editable: false,
-                },
-            ],
-            instance_badges: vec![
-                InstanceBadge {
-                    tone: StatusKind::Info,
-                    role: "development",
-                    label: "Dev",
-                    title: "You are on Dev.",
-                },
-                InstanceBadge {
-                    tone: StatusKind::Warning,
-                    role: "staging",
-                    label: "SBG Staging",
-                    title: "You are on SBG Staging.",
-                },
-            ],
-            instance_banners: vec![
-                InstanceBanner {
-                    id: "design-library-instance-staging",
-                    tone: StatusKind::Warning,
-                    role: "staging",
-                    role_label: "Staging",
-                    label: "SBG Staging",
-                    origin: "https://staging.example.com",
-                    message: "",
-                    class: "",
-                },
-                InstanceBanner {
-                    id: "design-library-instance-production",
-                    tone: StatusKind::Error,
-                    role: "production",
-                    role_label: "Production",
-                    label: "SBG Production",
-                    origin: "https://bilibi.example.com",
-                    message: "",
-                    class: "",
                 },
             ],
         }

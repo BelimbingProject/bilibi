@@ -24,10 +24,7 @@ type Result<T> = std::result::Result<T, SoftwareError>;
 const PAUSE_MINUTES: u64 = 1;
 
 pub fn instance_json(instance: &Instance) -> Value {
-    json!({
-        "role": instance.role.env_value(), "label": instance.label, "colour": instance.colour.as_str(),
-        "origin": instance.origin,
-    })
+    json!({"role": instance.role.env_value(), "origin": instance.origin})
 }
 /// The running program's make-up: the one truth about installed Domains.
 pub fn installed_json(made: &Composition) -> Value {
@@ -229,11 +226,8 @@ pub fn install(
     };
     let downloads = matches!(chosen, Chosen::GitHub(_));
     let summary = match release {
-        Some(release) => format!(
-            "{}: install release {release} from {source_text}",
-            instance.label
-        ),
-        None => format!("{}: install the release in {source_text}", instance.label),
+        Some(release) => format!("install release {release} from {source_text}"),
+        None => format!("install the release in {source_text}"),
     };
     let mut warnings = production_warnings(instance);
     if let Chosen::GitHub(pin) = &chosen {
@@ -252,8 +246,7 @@ pub fn install(
             return Err(SoftwareError::field(
                 "release",
                 &format!(
-                    "{} already runs this program (checksum {}…). There is nothing to install.",
-                    instance.label,
+                    "This server already runs this program (checksum {}…). There is nothing to install.",
                     &sha[..12.min(sha.len())]
                 ),
             ));
@@ -330,9 +323,8 @@ pub fn install(
         "warnings": warnings,
         "pause_minutes": PAUSE_MINUTES,
         "switch": switch,
-        "what_happens": format!("{}Then {} pauses for about {PAUSE_MINUTES} minute to back up the database, update it, switch and check. If the check fails it switches back by itself.",
-            if matches!(chosen, Chosen::GitHub(_)) { "The release is downloaded from GitHub, its check code and pinned release proof are verified, then it is copied and checked. " } else { "The release's pinned proof was verified when it was uploaded; it is copied and checked again. " },
-            instance.label),
+        "what_happens": format!("{}Then the server pauses for about {PAUSE_MINUTES} minute to back up the database, update it, switch and check. If the check fails it switches back by itself.",
+            if matches!(chosen, Chosen::GitHub(_)) { "The release is downloaded from GitHub, its check code and pinned release proof are verified, then it is copied and checked. " } else { "The release's pinned proof was verified when it was uploaded; it is copied and checked again. " }),
         "steps": jobs::install_steps(downloads).iter().map(|s| json!({"seq": s.seq, "key": s.key, "label": s.label, "pauses": s.pauses})).collect::<Vec<_>>(),
         "step_up": [STEP_UP],
     });
@@ -582,8 +574,8 @@ pub fn undo(
             format!(" The enabled add-ons go back too: {words}.")
         });
     let summary = format!(
-        "{}: undo job {} (back to release {} from {})",
-        instance.label, last.id, facts.previous_release, facts.release
+        "undo job {} (back to release {} from {})",
+        last.id, facts.previous_release, facts.release
     );
     let request = json!({"job": last.id});
     let facts_json = json!({
@@ -599,7 +591,7 @@ pub fn undo(
         "backup_at": backup_at.filter(|_| facts.restores_backup),
         "plugins": plugins,
         "pause_minutes": PAUSE_MINUTES,
-        "what_happens": format!("{} pauses for about {PAUSE_MINUTES} minute, switches back to release {} and checks that it works.{plugin_note}", instance.label, facts.previous_release),
+        "what_happens": format!("The server pauses for about {PAUSE_MINUTES} minute, switches back to release {} and checks that it works.{plugin_note}", facts.previous_release),
         "steps": jobs::undo_steps(facts.restores_backup).iter().map(|s| json!({"seq": s.seq, "key": s.key, "label": s.label, "pauses": s.pauses})).collect::<Vec<_>>(),
         "step_up": [STEP_UP],
     });
@@ -653,8 +645,8 @@ pub fn go(instance: &Instance, job: &Job, parked: Option<i64>) -> Result<Review>
         ));
     };
     let summary = format!(
-        "{}: go ahead with the pause for job {} (release {release})",
-        instance.label, job.id
+        "go ahead with the pause for job {} (release {release})",
+        job.id
     );
     let facts = json!({
         "summary": summary,
@@ -663,7 +655,7 @@ pub fn go(instance: &Instance, job: &Job, parked: Option<i64>) -> Result<Review>
         "release": release,
         "warnings": production_warnings(instance),
         "pause_minutes": PAUSE_MINUTES,
-        "what_happens": format!("{} pauses for about {PAUSE_MINUTES} minute to back up the database, update it, switch and check.", instance.label),
+        "what_happens": format!("The server pauses for about {PAUSE_MINUTES} minute to back up the database, update it, switch and check."),
         "steps": steps.iter().skip_while(|s| s.key != "backup").map(|s| json!({"seq": s.seq, "key": s.key, "label": s.label, "pauses": s.pauses})).collect::<Vec<_>>(),
         "step_up": [STEP_UP],
     });

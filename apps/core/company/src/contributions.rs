@@ -50,7 +50,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/company", provenance!()
     capabilities: &[C::tenant(VIEW).setup(), C::tenant(LIST).setup(), C::tenant(CREATE), C::tenant(UPDATE).setup(), C::tenant(DELETE), C::tenant(TENANT_WIDE).setup()],
     // Staff keep the companies they trade with, in every company of the
     // tenant. Giving a desk there is Core User's and asks more.
-    roles: &[role("tenant_owner", "Tenant Owner", &CAPABILITIES), RoleDefinition::staff(&CAPABILITIES), RoleDefinition::extension("tenant_admin", &[VIEW, UPDATE, TENANT_WIDE])],
+    // Tenant Admin opens the Access panel and reaches every company, but the
+    // desk key proves the target, so it never edits company records.
+    roles: &[role("tenant_owner", "Tenant Owner", &CAPABILITIES), RoleDefinition::staff(&CAPABILITIES), RoleDefinition::extension("tenant_admin", &[VIEW, TENANT_WIDE])],
     system_principals: &[],
 }) }
 

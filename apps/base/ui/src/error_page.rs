@@ -176,7 +176,6 @@ pub fn error_document(copy: ErrorCopy, brand: &Brand) -> askama::Result<String> 
         body: card,
         brand,
         workspace: None,
-        instance: Html::default(),
         flash: NO_FLASH,
     })?;
     ErrorDocument {

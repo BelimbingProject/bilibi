@@ -178,8 +178,7 @@ fn facts(state: &State, record: &Record, words: &bilibi_grid::RecordWords) -> Re
         words.field("name", "Label"),
         &team.name,
     )
-    .version(team.version)
-    .hint("Example: Sales team");
+    .version(team.version);
     name.editable = record.can_change;
     name.status = state.commits.get("name");
     let mut parents = vec![Choice::new("No parent team", "")];

@@ -842,16 +842,12 @@ pub(crate) async fn open(
     // validation. Never echo drafts or 2FA codes in model context or write here.
     let mut operations_json = serde_json::to_value(&operations)
         .map_err(|_| Error::Backend(bilibi_database::Error::Internal))?;
+    let origin = plans.instance(db).await?.origin;
     let mut card = json!({"key":operations[0].key,"entries":operations.iter().map(|op|&op.input).collect::<Vec<_>>(),"operation":descriptions[0],
         "operations":if linked {Some(&operations)} else {None},"descriptions":descriptions,"linked":linked,
-        "instance":plans.instance(db).await?.agent_json(),"plan_max_operations":review_settings.max_operations,"mcp_requests_per_minute":review_settings.requests_per_minute,"review_max_entries":review_max_entries,"two_factor_methods":methods,
+        "instance":{"origin":&origin},"plan_max_operations":review_settings.max_operations,"mcp_requests_per_minute":review_settings.requests_per_minute,"review_max_entries":review_max_entries,"two_factor_methods":methods,
         "meta":{"content_notice":crate::CONTENT_NOTICE}});
     let review_id = uuid::Uuid::new_v4().simple().to_string();
-    let origin = card
-        .pointer("/instance/origin")
-        .and_then(Value::as_str)
-        .ok_or(Error::Backend(bilibi_database::Error::Internal))?
-        .to_owned();
     card["review_id"] = json!(review_id);
     card["review_url"] = json!(format!(
         "{origin}/ai/reviews/{}",

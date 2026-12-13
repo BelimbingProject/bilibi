@@ -1,19 +1,17 @@
-//! Instance identity, shared by the shell, banners, Software and agents.//! `instance.role` is initialized by the explicit production seed from
+//! Instance identity: the stored server role that decides install-time
+//! behavior, and the shared/isolated installation mode.//! `instance.role` is initialized by the explicit production seed from
 //! `BILIBI_ENV`; later environment changes cannot override the stored role.
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{
-    Definition, Editor, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
+    Definition, ScopeKind, Setting, Settings, Validator, ValueType, DEFINITIONS,
 };
-use bilibi_ui::{Html, InstanceBadge, InstanceBanner, InstanceStatus, StatusKind};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio_postgres::GenericClient;
 
 pub const INSTANCE_ROLE_KEY: &str = "instance.role";
-pub const INSTANCE_LABEL_KEY: &str = "instance.label";
-pub const INSTANCE_COLOUR_KEY: &str = "instance.colour";
 pub const INSTALLATION_MODE_KEY: &str = "installation.mode";
-/// Changing how the instance announces itself.
+/// Changing the stored server role.
 pub const INSTANCE_MANAGE: &str = "admin.system.instance.manage";
 
 /// What this server is for. Software is built locally; servers install tested releases.
@@ -96,89 +94,6 @@ impl Role {
             Self::Production => "production",
         }
     }
-    /// The default label: what the banner says when the operator set none.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Dev => "Dev",
-            Self::Staging => "Staging",
-            Self::Production => "Production",
-        }
-    }
-    /// What this copy is, to follow "is": "a development copy".
-    pub fn kind(self) -> &'static str {
-        match self {
-            Self::Dev => "a development copy",
-            Self::Staging => "a test copy",
-            Self::Production => "the live system",
-        }
-    }
-    /// What a change here does, as one sentence.
-    pub fn effect(self) -> &'static str {
-        ""
-    }
-    /// What a change here does, in one or two short sentences.
-    pub fn consequence(self) -> &'static str {
-        ""
-    }
-    /// The default colour, one of `DESIGN.md`'s status roles.
-    pub fn colour(self) -> Colour {
-        match self {
-            Self::Dev => Colour::Info,
-            Self::Staging => Colour::Warning,
-            Self::Production => Colour::Danger,
-        }
-    }
-}
-
-/// A `DESIGN.md` status role the banner is drawn in. Never an arbitrary colour.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Colour {
-    Info,
-    Success,
-    Warning,
-    Danger,
-}
-
-pub(super) fn colour_input(field: bilibi_ui::Field, role: &str) -> bilibi_ui::ColourInput {
-    use bilibi_ui::{ColourChoice, ColourInput, ColourRole};
-    let swatch = |colour| match colour {
-        Colour::Info => ColourRole::Info,
-        Colour::Success => ColourRole::Success,
-        Colour::Warning => ColourRole::Warning,
-        Colour::Danger => ColourRole::Danger,
-    };
-    let inherited = swatch(Role::parse(role).unwrap_or(Role::Production).colour());
-    let mut options = vec![ColourChoice::new("Use role colour", "", inherited)];
-    options.extend(Colour::ALL.map(|colour| {
-        let role = swatch(colour);
-        ColourChoice::new(role.label(), colour.as_str(), role)
-    }));
-    ColourInput::new(field, options)
-}
-
-impl Colour {
-    pub const ALL: [Colour; 4] = [Self::Info, Self::Success, Self::Warning, Self::Danger];
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Success => "success",
-            Self::Warning => "warning",
-            Self::Danger => "danger",
-        }
-    }
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|colour| colour.as_str() == value)
-    }
-    fn status(self) -> StatusKind {
-        match self {
-            Self::Info => StatusKind::Info,
-            Self::Success => StatusKind::Success,
-            Self::Warning => StatusKind::Warning,
-            Self::Danger => StatusKind::Error,
-        }
-    }
 }
 
 /// The same rule `scripts/install-server.sh` applies to an instance name.
@@ -193,51 +108,31 @@ pub fn valid_instance_name(name: &str) -> bool {
 /// The longest [`Instance::server_name`].
 const SERVER_NAME_LIMIT: usize = 32;
 
-/// This instance as it should be announced.
+/// This instance: its canonical address and stored role.
 #[derive(Clone, Debug)]
 pub struct Instance {
     /// Canonical public address from APP_ORIGIN, never the request Host.
     pub origin: String,
     pub role: Role,
-    pub label: String,
-    pub colour: Colour,
 }
 impl Instance {
-    /// Resolve identity from global settings. Unset label and colour follow the stored role.
+    /// Resolve identity from global settings.
     pub async fn resolve(
         settings: &Settings,
         client: &(impl GenericClient + Sync),
     ) -> bilibi_database::Result<Self> {
-        let values = settings
-            .get_globals(
-                client,
-                &[INSTANCE_ROLE_KEY, INSTANCE_LABEL_KEY, INSTANCE_COLOUR_KEY],
-            )
-            .await?;
-        let role = values
-            .get(INSTANCE_ROLE_KEY)
-            .and_then(Value::as_str)
+        let role = settings
+            .get_global(client, INSTANCE_ROLE_KEY)
+            .await?
+            .as_str()
             .and_then(Role::parse)
             .ok_or(bilibi_database::Error::Invalid)?;
-        let label = values
-            .get(INSTANCE_LABEL_KEY)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-            .map_or_else(|| role.label().to_owned(), str::to_owned);
-        let colour = values
-            .get(INSTANCE_COLOUR_KEY)
-            .and_then(Value::as_str)
-            .and_then(Colour::parse)
-            .unwrap_or_else(|| role.colour());
         Ok(Self {
             origin: std::env::var("APP_ORIGIN")
                 .unwrap_or_else(|_| "http://localhost:3000".into())
                 .trim_end_matches('/')
                 .to_owned(),
             role,
-            label,
-            colour,
         })
     }
     /// The name an AI app saves this Bilibi under: the host of the canonical
@@ -371,71 +266,6 @@ impl Instance {
             && host.contains('.')
             && !LOCAL_ONLY.iter().any(|suffix| host.ends_with(suffix))
     }
-    /// The sentence an agent or a hover shows: "You are on Staging."
-    pub fn notice(&self) -> String {
-        format!("You are on {}.", self.label)
-    }
-    /// Agent connection identity includes the role even when the operator's
-    /// label is ambiguous, and the canonical address rather than request data.
-    pub fn agent_notice(&self) -> String {
-        format!(
-            "You are on {} ({}), at {}.",
-            self.label,
-            self.role.label(),
-            self.origin,
-        )
-    }
-    /// What the Agent API and MCP send, so an agent can tell its person
-    /// "this will create the order on Staging".
-    pub fn agent_json(&self) -> Value {
-        json!({
-            "environment": self.role.env_value(),
-            "role": self.role.label(),
-            "origin": self.origin,
-            "label": self.label,
-            "production": self.role == Role::Production,
-            "notice": self.agent_notice(),
-        })
-    }
-    /// Sign-in uses this badge for Dev and Staging.
-    pub fn badge(&self) -> askama::Result<Html> {
-        let title = self.notice();
-        Html::render(&InstanceBadge {
-            tone: self.colour.status(),
-            role: self.role.env_value(),
-            label: &self.label,
-            title: &title,
-        })
-    }
-    /// The status bar names the role on Dev and Staging.
-    pub fn status(&self, editable: bool) -> askama::Result<Html> {
-        Html::render(&InstanceStatus {
-            id: "app-env",
-            tone: self.colour.status(),
-            role: self.role.env_value(),
-            role_label: self.role.label(),
-            label: &self.label,
-            title: &self.notice(),
-            editable,
-        })
-    }
-    /// The server identity at the top of a review or confirmation.
-    /// Dev omits this note. Production uses plain text. `class` places the note (`mb-4`).
-    pub fn banner(&self, id: &str, class: &str) -> askama::Result<Html> {
-        if self.role == Role::Dev {
-            return Ok(Html::EMPTY);
-        }
-        Html::render(&InstanceBanner {
-            id,
-            tone: self.colour.status(),
-            role: self.role.env_value(),
-            role_label: self.role.label(),
-            label: &self.label,
-            origin: &self.origin,
-            message: self.role.consequence(),
-            class,
-        })
-    }
 }
 
 macro_rules! provenance {
@@ -447,11 +277,6 @@ macro_rules! provenance {
         }
     };
 }
-pub fn valid_instance_label(label: &str) -> bool {
-    let label = label.trim();
-    !label.is_empty() && label.len() <= 40
-}
-
 const GLOBAL: &[ScopeKind] = &[ScopeKind::Global];
 inventory::submit! { Contribution::new(DEFINITIONS, INSTALLATION_MODE_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: GLOBAL, default: || json!("shared"), nullable: false, encrypted: false,
@@ -459,22 +284,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, INSTALLATION_MODE_KEY, prove
     validator: Some(Validator { accepts: |value: &Value| value.as_str().is_some_and(|mode| InstallationMode::parse(mode).is_some()), message: "Choose Shared service or Isolated installation." }),
     // The owner-only Instance settings operation owns this protected setting.
     editor: None,
-})) }
-inventory::submit! { Contribution::new(DEFINITIONS, INSTANCE_LABEL_KEY, provenance!(), &Setting::Definition(Definition {
-    value_type: ValueType::String, scopes: GLOBAL, default: || json!(null), nullable: true, encrypted: false,
-    minimum: None, maximum: None,
-    validator: Some(Validator { accepts: |value: &Value| value.is_null() || value.as_str().is_some_and(valid_instance_label), message: "The instance name must be 1 to 40 characters, like Production or Dev (laptop)." }),
-    editor: Some(Editor { group: "Instance", label: "Instance name shown on every page",
-        help: "Shown in the banner and in every confirm page so people know which server they are on. The default follows the server's role: Dev, Staging or Production (server owner only).",
-        capability: Some(INSTANCE_MANAGE), reveal_duration_ms: 5_000 }),
-})) }
-inventory::submit! { Contribution::new(DEFINITIONS, INSTANCE_COLOUR_KEY, provenance!(), &Setting::Definition(Definition {
-    value_type: ValueType::String, scopes: GLOBAL, default: || json!(null), nullable: true, encrypted: false,
-    minimum: None, maximum: None,
-    validator: Some(Validator { accepts: |value: &Value| value.is_null() || value.as_str().is_some_and(|colour| Colour::parse(colour).is_some()), message: "The colour must be info (blue), success (green), warning (amber) or danger (red)." }),
-    editor: Some(Editor { group: "Instance", label: "Dev and Staging banner colour",
-        help: "info (blue), success (green), warning (amber) or danger (red). Shared Dev badges and banners default to blue and Staging defaults to amber. Shared Production badges are always neutral.",
-        capability: Some(INSTANCE_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 // The dedicated Core Administrator page guards this setting; the generic editor cannot change it.
 inventory::submit! { Contribution::new(DEFINITIONS, INSTANCE_ROLE_KEY, provenance!(), &Setting::Definition(Definition {

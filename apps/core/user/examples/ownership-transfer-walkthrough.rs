@@ -1,10 +1,18 @@
 //! Running proof of the two-person installation ownership transfer on a disposable database.
+//! The last part drives `/settings/ownership` over the live socket, so the page's offer and
+//! accept events reach their contracts through the page writes it declares (#1388).
 use bilibi_database::{Db, Error};
 use bilibi_security::Authentication;
 use bilibi_system::Instances;
 use bilibi_tenancy::{prove_owner, Scope};
 use bilibi_user::OwnershipError;
-use std::time::Duration;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::{future::IntoFuture, time::Duration};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -58,6 +66,7 @@ fn code(key: &str) -> String {
 
 struct Account {
     scope: Scope,
+    token: String,
     key: String,
     used: i64,
 }
@@ -81,18 +90,82 @@ impl Account {
             .map_err(|error| format!("confirm 2FA: {error:?}"))?;
         Ok(Self {
             scope,
+            token: login.token,
             key: enrollment.key,
             used: now_step(),
         })
     }
 
-    async fn step_up(&mut self) -> Scope {
+    /// A code from a time step this account has not spent yet.
+    async fn fresh_code(&mut self) -> String {
         while now_step() <= self.used {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         self.used = now_step();
-        self.scope.clone().presenting_step_up(&code(&self.key))
+        code(&self.key)
     }
+
+    async fn step_up(&mut self) -> Scope {
+        let code = self.fresh_code().await;
+        self.scope.clone().presenting_step_up(&code)
+    }
+
+    /// The account's browser session on the staff live socket, mounted on
+    /// `/settings/ownership`. Returns the socket and the mounted page HTML.
+    async fn ownership_page(&self, port: u16, host: &str) -> Result<(Socket, String)> {
+        let mut request = format!("ws://127.0.0.1:{port}/live").into_client_request()?;
+        let headers = request.headers_mut();
+        headers.insert("Host", host.parse()?);
+        headers.insert("Origin", format!("http://{host}").parse()?);
+        headers.insert(
+            "Cookie",
+            format!("{}={}", bilibi_web::STAFF_COOKIE, self.token).parse()?,
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await?;
+        let mounted = send(
+            &mut socket,
+            json!({"type": "mount", "path": "/settings/ownership", "params": {}}),
+        )
+        .await?;
+        if mounted["type"] != "page" {
+            return Err(format!("mount /settings/ownership: {mounted}").into());
+        }
+        Ok((socket, html(&mounted)))
+    }
+}
+
+/// Sends one live message and returns the reply that answers it.
+async fn send(socket: &mut Socket, mut message: Value) -> Result<Value> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    message["request_id"] = json!(id);
+    socket.send(Message::text(message.to_string())).await?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(message) = socket.next().await {
+            if let Message::Text(text) = message? {
+                let reply: Value = serde_json::from_str(&text)?;
+                if reply["request_id"] == id {
+                    return Ok(reply);
+                }
+            }
+        }
+        Err("the live socket closed without a reply".into())
+    })
+    .await?
+}
+
+/// Raises one page event and returns the page HTML it answers with.
+async fn event(socket: &mut Socket, payload: Value) -> Result<String> {
+    let reply = send(
+        socket,
+        json!({"type": "event", "target": "page", "payload": payload}),
+    )
+    .await?;
+    Ok(html(&reply))
+}
+
+fn html(reply: &Value) -> String {
+    reply["html"].as_str().unwrap_or_default().to_owned()
 }
 
 #[tokio::main]
@@ -123,7 +196,10 @@ async fn main() -> Result<()> {
         )
         .await?;
     db.release();
-    let app = bilibi_web::App::new(&pool, "http://localhost:35579")?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let host = format!("staff.localhost:{port}");
+    let app = bilibi_web::App::new(&pool, &format!("http://{host}"))?;
     let mut owner = Account::enroll(db, &app, "manager@example.test").await?;
     let mut next = Account::enroll(db, &app, "contractor@example.test").await?;
 
@@ -324,6 +400,93 @@ async fn main() -> Result<()> {
         owner_changes == 1,
         "one audited owner-record change moved the receipt",
     )?;
+    db.release();
+
+    // The same handover through the page: the new owner offers ownership back
+    // on /settings/ownership and the former owner accepts it there.
+    let server = tokio::spawn(
+        axum::serve(
+            listener,
+            bilibi_web::staff_router(app.clone())
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .into_future(),
+    );
+    let former: String = db
+        .get()
+        .await?
+        .query_one("SELECT name FROM users WHERE tenant_id=1 AND id=1", &[])
+        .await?
+        .get(0);
+    db.release();
+    let (mut offering, page) = next.ownership_page(port, &host).await?;
+    ensure(
+        page.contains("id=\"ownership-offer-form\""),
+        "the owner's ownership page shows the offer form",
+    )?;
+    event(
+        &mut offering,
+        json!({"type": "search_ownership_target", "ownership[target_search]": former}),
+    )
+    .await?;
+    event(
+        &mut offering,
+        json!({"type": "pick_ownership_target", "record": "account:1"}),
+    )
+    .await?;
+    let offer_code = next.fresh_code().await;
+    let offered = event(
+        &mut offering,
+        json!({"type": "request_offer_ownership", "step_up_code": offer_code}),
+    )
+    .await?;
+    ensure(
+        offered.contains("Ownership offered."),
+        "Offer ownership on the page saves the offer and says so",
+    )?;
+    let offer_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM user_ownership_transfers WHERE tenant_id=1 AND status='pending' AND from_user_id=7 AND to_user_id=1",
+            &[],
+        )
+        .await?
+        .get(0);
+    db.release();
+
+    let (mut accepting, page) = owner.ownership_page(port, &host).await?;
+    ensure(
+        page.contains("id=\"ownership-response-form\""),
+        "the named person's ownership page shows the accept form",
+    )?;
+    let accept_code = owner.fresh_code().await;
+    let accepted = event(
+        &mut accepting,
+        json!({
+            "type": "request_accept_ownership",
+            "ownership_id": offer_id.to_string(),
+            "step_up_code": accept_code,
+        }),
+    )
+    .await?;
+    ensure(
+        accepted.contains("You are now the installation owner."),
+        "Accept ownership on the page moves ownership and says so",
+    )?;
+    let client = db.get().await?;
+    ensure(
+        prove_owner(&**client, &owner.scope).await.is_ok()
+            && prove_owner(&**client, &next.scope).await.is_err(),
+        "the page handover moved owner standing back",
+    )?;
+    db.release();
+    let (_, page) = next.ownership_page(port, &host).await?;
+    ensure(
+        page.contains("Only the installation owner can offer ownership."),
+        "a person who is not the owner sees why the card has no actions",
+    )?;
+    server.abort();
     println!("Ownership transfer proof passed.");
     Ok(())
 }

@@ -166,7 +166,7 @@ pub async fn dispatch(
                 error(id, -32_602, "Invalid params")
             } else {
                 match plans.instance(db).await {
-                    Ok(instance) => result(id, json!({"tools": listed(registry, &instance)})),
+                    Ok(_) => result(id, json!({"tools": listed(registry)})),
                     Err(backend) => Outcome::Unavailable(backend),
                 }
             }
@@ -259,8 +259,8 @@ fn initialize(id: Value, params: &Map<String, Value>, instance: &Instance) -> Ou
             // The name every door gives this Bilibi (`Instance::server_name`):
             // its address, so a host that lists servers by name never merges
             // two deployments.
-            "serverInfo": {"name": instance.server_name(), "title": format!("Bilibi {} ({}) at {}", instance.label, instance.role.label(), instance.origin), "version": env!("CARGO_PKG_VERSION")},
-            "instructions": format!("{} {INSTRUCTIONS} {SELF_REPORT_INSTRUCTION} {app_instruction} {} {} {}", crate::BUSINESS_CONTEXT, instance.agent_notice(), crate::INSTANCE_INSTRUCTIONS, crate::REVIEW_INSTRUCTIONS),
+            "serverInfo": {"name": instance.server_name(), "title": format!("Bilibi at {}", instance.origin), "version": env!("CARGO_PKG_VERSION")},
+            "instructions": format!("{} {INSTRUCTIONS} {SELF_REPORT_INSTRUCTION} {app_instruction} {}", crate::BUSINESS_CONTEXT, crate::REVIEW_INSTRUCTIONS),
         }),
     )
 }
@@ -685,31 +685,11 @@ fn failure(error: Error) -> Value {
     }
 }
 
-/// The tools as this installation lists them: the generic ones, `plan`
-/// and `commit` naming the instance so a host's own review of either
-/// says where the change lands, then one tool per registered app.
-fn listed(registry: &Registry, instance: &Instance) -> Vec<Value> {
+/// The tools as this installation lists them: the generic ones, then one
+/// tool per registered app.
+fn listed(registry: &Registry) -> Vec<Value> {
     let mut tools = tools();
-    for tool in &mut tools {
-        if matches!(tool["name"].as_str(), Some("plan" | "commit")) {
-            let description = format!(
-                "{} This Bilibi is {}. {}",
-                tool["description"].as_str().unwrap_or_default(),
-                instance.label,
-                instance.role.consequence()
-            );
-            tool["description"] = json!(description.trim_end());
-        }
-    }
-    tools.extend(app_tools(registry).into_iter().map(|mut tool| {
-        let description = format!(
-            "{} This Bilibi is {}. The card names it on every screen.",
-            tool["description"].as_str().unwrap_or_default(),
-            instance.label
-        );
-        tool["description"] = json!(description.trim_end());
-        tool
-    }));
+    tools.extend(app_tools(registry));
     tools
 }
 

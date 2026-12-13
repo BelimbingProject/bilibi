@@ -12,7 +12,7 @@
 //! sorted in the URL (`linked_sort_by`/`linked_sort_dir`). `?company=ID` or
 //! `?person=ID` naming a linked owner adds the way back to it.
 use super::{
-    location::{Ids, Labels, LocationDraft},
+    location::{Ids, LocationDraft},
     *,
 };
 use crate::{
@@ -30,9 +30,6 @@ const IDS: Ids = Ids {
     prefix: "address-location",
     country: "address-location-country",
     admin1: "address-location-admin1",
-};
-const LOCATION_LABELS: Labels = Labels {
-    admin1_prompt: "Choose a division",
 };
 /// The facts an inline edit may write, by the name the editor posts.
 const TEXT_FACTS: [(&str, &str); 7] = [
@@ -583,7 +580,6 @@ impl Detail {
                 fields: editing.draft.render(
                     "location",
                     &IDS,
-                    &LOCATION_LABELS,
                     words,
                     &self.countries,
                     &editing.errors,

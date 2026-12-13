@@ -3,7 +3,7 @@
 //! only holds a form's location draft and draws its four controls.
 use super::*;
 use crate::{Auto, FieldError, Location, Options};
-use bilibi_ui::{error_sentence, Choice, Combobox, Field, InputKind};
+use bilibi_ui::{error_sentence, Choice, Combobox, Field};
 
 /// DOM ids: `country` and `admin1` as each caller names them (they differ in
 /// the source), the rest derived from `prefix`.
@@ -12,20 +12,13 @@ pub(super) struct Ids {
     pub country: &'static str,
     pub admin1: &'static str,
 }
-/// The nouns a caller puts on the labels.
-pub(super) struct Labels {
-    pub admin1_prompt: &'static str,
-}
-pub(super) const LABELS: Labels = Labels {
-    admin1_prompt: "Choose a division",
-};
 
 #[derive(Template)]
 #[template(path = "location_fields.html")]
 struct View<'a> {
     prefix: &'a str,
     country: Combobox,
-    admin1: Field,
+    admin1: Combobox,
     postcode: Field,
     locality: Field,
     postcodes: &'a [String],
@@ -76,7 +69,6 @@ impl LocationDraft {
         &self,
         form: &str,
         ids: &Ids,
-        labels: &Labels,
         words: &bilibi_grid::RecordWords,
         countries: &[Choice],
         errors: &[FieldError],
@@ -104,24 +96,24 @@ impl LocationDraft {
         if country_blank {
             country = country.hint("Choose a country to enter the postcode, state and locality.");
         }
+        // A state or province is a coded choice: the box searches its name
+        // and its code, as the country box beside it does.
         let admin1_options: Vec<Choice> = self
             .options
             .admin1
             .iter()
-            .map(|(label, code)| Choice::new(label, code))
+            .map(|(label, code)| Choice::new(label, code).detail(code))
             .collect();
-        let mut admin1 = Field::in_form(form, "admin1_code")
-            .id(ids.admin1)
-            .kind(InputKind::Select)
+        let mut admin1 = Combobox::new(ids.admin1, format!("{form}[admin1_code]"))
             .label(words.get(&super::fields::ADMIN1_CODE))
-            .prompt(labels.admin1_prompt)
+            .placeholder("Choose a state or province")
             .value(&self.location.admin1_code)
             .errors(errors_for(
                 "admin1_code",
                 words.get(&super::fields::ADMIN1_CODE),
             ));
         if admin1_options.is_empty() {
-            admin1 = admin1.disabled();
+            admin1.attrs.disabled = true;
             if !country_blank {
                 admin1 = admin1.hint("This country has no states or provinces.");
             }

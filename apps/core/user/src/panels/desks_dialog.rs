@@ -219,7 +219,7 @@ async fn search_candidates(
             .selectable(
                 client,
                 scope,
-                bilibi_company::UPDATE,
+                crate::DESK_MANAGE,
                 OrganisationSearch::text(picker_query).limit(PICKER_LIMIT + assigned.len()),
             )
             .await?
@@ -270,7 +270,7 @@ pub(super) async fn resolve_pick(
             .selectable(
                 client,
                 scope,
-                bilibi_company::UPDATE,
+                crate::DESK_MANAGE,
                 OrganisationSearch::among(&[org_id]),
             )
             .await?

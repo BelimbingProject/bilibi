@@ -294,12 +294,6 @@ pub struct ShellContext<'a> {
     /// with the icon it was stored with. The page-header pin stores none, so
     /// its pin borrows the glyph of the sidebar row for its address, if any.
     pub pin_icons: Vec<String>,
-    pub instance_title: String,
-    /// The shared status-bar role and label, linked for a Core Administrator.
-    pub instance_status: Html,
-    /// The bind address of this server, shown after the role. The host supplies
-    /// it only when the role is Dev.
-    pub listen_address: Option<&'a str>,
     /// The application or working-build identity supplied by the host.
     pub version: Option<VersionBadge>,
     pub can_view_software: bool,
@@ -373,7 +367,6 @@ pub struct Framed<'a> {
 pub struct StandaloneReview<'a> {
     pub body: &'a str,
     pub brand: &'a crate::Brand,
-    pub instance: &'a Html,
     pub live: bool,
     pub body_digest: &'a str,
     pub tenant_id: i64,

@@ -383,8 +383,7 @@ impl Plans {
             .await
             .map_err(Error::from)
     }
-    /// The installation every plan and commit names (`instance` in both
-    /// answers), so the person's review says where the change lands.
+    /// The installation whose stored role and address the agent doors read.
     pub async fn instance(&self, db: &Db) -> bilibi_database::Result<Instance> {
         let client = db.get().await?;
         Instance::resolve(&self.settings, &**client).await
@@ -789,7 +788,7 @@ impl Plans {
                 }
             }
         }
-        let mut response = json!({"valid":valid,"instance":instance.agent_json(),"work_company_id":plan_scope.current_company().map(OrganisationId::get),"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
+        let mut response = json!({"valid":valid,"work_company_id":plan_scope.current_company().map(OrganisationId::get),"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
         if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
             response["permission_label"] = json!(agent.permission().label());
@@ -1039,13 +1038,13 @@ impl Plans {
                         _ => false,
                     })
             });
+        let instance = Instance::resolve(&self.settings, tx.sql()).await?;
         if save_without_review
             && !reducing_permission
             && !final_scope
                 .agent()
                 .is_some_and(|agent| agent.permission().skips_review())
         {
-            let instance = Instance::resolve(&self.settings, tx.sql()).await?;
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),
             });
@@ -1066,7 +1065,6 @@ impl Plans {
         {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
-        let instance = Instance::resolve(&self.settings, tx.sql()).await?;
         if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
             crate::review_batches::record_batch(
                 tx.sql(),
@@ -1086,7 +1084,7 @@ impl Plans {
             }
             tx.commit_operations(&audit_events).await?;
         }
-        let mut answer = json!({"instance":instance.agent_json(),"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
+        let mut answer = json!({"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
         if save_without_review {
             if let Some(permission) = work_scope.agent().map(|agent| agent.permission()) {
                 answer["agent_permission"] = json!(permission.code());

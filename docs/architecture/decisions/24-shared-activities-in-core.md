@@ -65,7 +65,7 @@ Core records `core/activity.happened` (`base/events`) when a shared activity has
 
 **A task, call, meeting and note are one event with tags**, added 2026-12-11 for CX #514. `core_activities` holds the event and `core_activity_tags` its Base Picklists tags; no kind column remains, and the per-kind CHECKs are gone (one ordered span, both or neither related id, `shared` needs a related record, `closed_at` exactly with a closing status stay in the database). The four shape codes `call`, `meeting`, `task` and `note` are locked pick-list values, because module code reads them: an event carries exactly one of them (a write refuses none or several), and that shape decides only defaults and which fields the model and the form expect. One create contract, `core.activity.create`, takes every field; the four per-kind operations (`create_task`, `log_call`, `create_meeting`, `create_note`) and their Rust constructors are removed, with no wrappers. Migration 013 keeps a free tag that was already named like a shape code by moving it to `<code>-tag` with its label.
 
-The migration keeps production data: each row's kind becomes a tag row before the column is dropped. The `core/activity.happened` payload moves to v2 (tags instead of kind) in a later slice, with v1 still recorded until its subscribers move.
+The migration keeps production data: each row's kind becomes a tag row before the column is dropped. The `core/activity.happened` payload moves to v2 (tags instead of kind) in a later slice. A subscriber lists `[1, 2]` in its `On` until it moves, because only v2 is recorded.
 
 ## Rejected alternatives
 

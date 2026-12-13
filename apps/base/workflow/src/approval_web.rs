@@ -14,7 +14,6 @@ pub(crate) const VIEW: &str = "workflow.approvals.view";
 pub(crate) struct Pages {
     pub engine: Arc<Engine>,
     pub contracts: Arc<PageContracts>,
-    pub settings: Arc<bilibi_settings::Settings>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
@@ -1134,26 +1133,18 @@ impl State {
             }
         }
         let dialog = if let Some(dialog) = &self.dialog {
-            let client = db.get().await?;
-            let instance =
-                bilibi_system::Instance::resolve(&self.pages.settings, &**client).await?;
-            let mut body = vec![
-                instance
-                    .banner("approval-instance", "")
-                    .map_err(|_| Error::Internal)?,
-                form(
-                    "approval-reason",
-                    "reason_change",
-                    vec![field("reason", "Reason", &self.reason)
-                        .kind(InputKind::Textarea)
-                        .attrs(Attrs {
-                            maxlength: Some(dialog.case.reason_characters.to_string()),
-                            ..Attrs::default()
-                        })],
-                    Html::EMPTY,
-                    true,
-                )?,
-            ];
+            let mut body = vec![form(
+                "approval-reason",
+                "reason_change",
+                vec![field("reason", "Reason", &self.reason)
+                    .kind(InputKind::Textarea)
+                    .attrs(Attrs {
+                        maxlength: Some(dialog.case.reason_characters.to_string()),
+                        ..Attrs::default()
+                    })],
+                Html::EMPTY,
+                true,
+            )?];
             if !self.error.is_empty() {
                 body.push(render(Alert {
                     kind: StatusKind::Error,

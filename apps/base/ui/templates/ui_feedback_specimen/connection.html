@@ -2,7 +2,7 @@
 {%- import "feedback.html" as fb -%}
 {% call ui::card(id="component-connection-banners", title="Connection banners", inner_class="space-y-3 p-4") %}
 <p class="text-xs text-ink-muted">The banner the browser reveals once a dropped websocket has stayed down for two seconds: "Connection interrupted", until it reconnects. Shown here already revealed and bound to no connection event; the real one is in the flash group's toast rail at the bottom right, or an open dialog's.</p>
-<div class="grid gap-3 lg:grid-cols-2">
+<div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
 {% call fb::connection_banners(id="design-library-connection", revealed=true) %}{% endcall %}
 </div>
 <div id="connection-triggers" class="flex flex-wrap gap-2 border-t border-line pt-3">

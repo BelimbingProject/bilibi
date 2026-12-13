@@ -84,11 +84,11 @@ The running specimen at `/assets/ui-components.html#specimen-markdown` pairs the
 - **Sizes:** `WordmarkSize::Sidebar` for the workspace sidebar header at menu-label scale. Use `WordmarkSize::Credential` above a credential card.
 - **Link:** pass the home or dashboard address as `href`. The `label` says where it goes after the brand's name ("home", "dashboard") for assistive technology.
 - **Font:** `static/fonts/lexend-wordmark.woff2` holds only the letters b, i and l. See [assets](assets/README.md#pinned-sources-and-licenses).
-- **Credential pages:** `AuthLayout` wraps one card body with the wordmark. On sign-in, the installation owner's company (`LoginWorkspace`) appears below the wordmark. The layout applies the shared [server identity rules](../../../DESIGN.md#dialogs-and-feedback). Card bodies use the macros in `templates/credential.html` (`heading`, `link`, `back`).
+- **Credential pages:** `AuthLayout` wraps one card body with the wordmark. On sign-in, the installation owner's company (`LoginWorkspace`) appears below the wordmark. Card bodies use the macros in `templates/credential.html` (`heading`, `link`, `back`).
 
 ## Signed-in standalone reviews
 
-Return `PageChrome::StandaloneReview` from a page operation that needs the signed-in credential layout instead of the workspace shell. Web keeps the normal route guard, session binding, CSRF and live transport, then `StandaloneReview` draws the wordmark, the [server identity](../../../DESIGN.md#dialogs-and-feedback) and one review card. OAuth consent is the running use. The page supplies only the card body; it never draws its own logo, instance banner or shell.
+Return `PageChrome::StandaloneReview` from a page operation that needs the signed-in credential layout instead of the workspace shell. Web keeps the normal route guard, session binding, CSRF and live transport, then `StandaloneReview` draws the wordmark and one review card. OAuth consent is the running use. The page supplies only the card body; it never draws its own logo or shell.
 
 ## Embedded application frames
 
@@ -100,7 +100,7 @@ A module publishes a self-contained document under `/assets` by contributing one
 
 ## Searchable multi-select
 
-Use `MultiSelect::searchable()` to filter a supplied set of options locally; it preserves checked options while they are hidden. Use `SearchMultiSelect` for a server-searched set of records. Supply selected `SearchMultiOption`s separately from a bounded list of results; the control renders at most 50 hits. An option may carry detail or be disabled with a note and an optional local link shown beside the note. `.create("Create company", "create-company")` adds the trailing action. `.wrap_chips()` shows all selected chips; the default limits the row to one line and offers an overflow button that reveals the remaining chips.
+Use `MultiSelect::searchable()` to filter a supplied set of options locally; it preserves checked options while they are hidden. Use `SearchMultiSelect` for a server-searched set of records. Supply selected `SearchMultiOption`s separately from a bounded list of results; the control renders at most 50 hits. An option may carry detail or be disabled with a note and an optional local link shown beside the note. `.create("Create company", "create-company")` adds the trailing action. `.required()` marks the choice as required, adding the label's star and `aria-required` before the first submit. `.wrap_chips()` shows all selected chips; the default limits the row to one line and offers an overflow button that reveals the remaining chips.
 
 The owner handles the configured search event with `query`, pick and remove events with `value` (pick toggles that value), and the create event with `query`. A pick closes the result list and keeps focus in the box, so the list never stays over the controls below it (a dialog's actions); typing, an arrow key or a click on the field opens it again. Search is debounced 300 ms; results for an older query cannot be selected while the person types; the control compares the echoed query with the input ignoring surrounding spaces, so the owner may trim it. Keep selection in the mounted owner across searches, check each event against current authorization and availability, and recheck on save. The control posts selected values under its array name; the empty value denotes no selection. Bound the owner's query and database result count before rendering. The control never downloads or filters the full record set.
 
@@ -170,7 +170,7 @@ let colour = ColourInput::new(
 
 The label is what people read; the value is what the form submits. The owner supplies the default choice's actual colour. Render with `Html::render(&colour)` or `forms::colour_input(control=colour)`.
 
-- `ColourRole` permits the status roles from `DESIGN.md`. The chip uses the same light and dark surface, border and text tokens as the banner, without inline styles or fixed colour values. `ColourInput` adds the default colour's name to the choice with an empty value, so "Use role colour" shows as "Use role colour (Blue)".
+- `ColourRole` permits the status roles from `DESIGN.md`. The chip uses the same light and dark surface, border and text tokens as the banner, without inline styles or fixed colour values. `ColourInput` adds the default colour's name to the choice with an empty value, so "Use default" shows as "Use default (Blue)".
 - The field label stays small inside the field. `Field` supplies the hint, errors, required and disabled state.
 - Arrow keys, Home, End and typing a colour's name move through the list. Enter or Space selects; Escape cancels and Tab leaves the field. Each option keeps its plain name for screen readers.
 - A native select owns the form value and reset behaviour. Without JavaScript, the named select remains available.
@@ -300,7 +300,6 @@ Set `PickerHit::instant` from the reader’s `DisplayContext::render` when a hit
 
 ## Where to go next
 
-See [`base/system`](../system/README.md) for Banner colour on Server Instance.
 
 ## MessageThread and MentionInput
 

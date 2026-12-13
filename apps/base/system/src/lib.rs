@@ -28,8 +28,7 @@ use bilibi_ui::{
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub use instance::{
-    valid_instance_label, valid_instance_name, Colour, InstallationMode, Instance, Role,
-    INSTALLATION_MODE_KEY, INSTANCE_COLOUR_KEY, INSTANCE_LABEL_KEY, INSTANCE_MANAGE,
+    valid_instance_name, InstallationMode, Instance, Role, INSTALLATION_MODE_KEY, INSTANCE_MANAGE,
     INSTANCE_ROLE_KEY,
 };
 

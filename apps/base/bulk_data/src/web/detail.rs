@@ -4,7 +4,7 @@
 //! Cancel; and it lists each row's result for the dry run or the real run,
 //! with the file of failed rows. The mapping is kept here as the person edits
 //! it, and sent with the contract that starts a pass.
-use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, INDEX};
+use super::{dismiss, render, status, view, when, Confirmation, Pages, INDEX};
 use crate::load::auto_mapping;
 use crate::{
     mapping::FieldErrors, FieldMap, Format, Kind, Mapping, Outcome, Pass, Policy, RowQuery, Run,
@@ -935,8 +935,7 @@ impl Detail {
             parts.push(self.results(&run, readable, pass, &results, total, counts)?);
         }
         if self.confirm.is_some() {
-            let banner = banner(db, &pages, "import-confirm-instance").await?;
-            if let Some(dialog) = self.dialog(banner)? {
+            if let Some(dialog) = self.dialog()? {
                 parts.push(dialog);
             }
         }
@@ -2081,7 +2080,7 @@ impl Detail {
         Ok(html)
     }
 
-    fn dialog(&self, banner: Html) -> Result<Option<Html>> {
+    fn dialog(&self) -> Result<Option<Html>> {
         let Some(confirm) = &self.confirm else {
             return Ok(None);
         };
@@ -2094,7 +2093,6 @@ impl Detail {
                 working: "Stopping…",
                 confirm_event: "cancel",
                 cancel_event: "dismiss_confirm",
-                banner,
             })?,
             Confirm::Undo => render(Confirmation {
                 id: "import-undo-confirm",
@@ -2104,7 +2102,6 @@ impl Detail {
                 working: "Starting…",
                 confirm_event: "undo",
                 cancel_event: "dismiss_confirm",
-                banner,
             })?,
         }))
     }

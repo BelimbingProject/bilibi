@@ -137,15 +137,9 @@ impl Desks {
         let allowed = {
             let client = db.get().await?;
             bilibi_authz::holds_proof(&**client, scope, crate::DESK_MANAGE).await?
-                && bilibi_authz::holds_proof(&**client, scope, bilibi_company::UPDATE).await?
-                && bilibi_company::authorize_target(
-                    &**client,
-                    scope,
-                    self.id,
-                    bilibi_company::UPDATE,
-                )
-                .await
-                .is_ok()
+                && bilibi_company::authorize_target(&**client, scope, self.id, crate::DESK_MANAGE)
+                    .await
+                    .is_ok()
                 && bilibi_company::require_writable(&**client, scope, self.id, false)
                     .await
                     .is_ok()
@@ -266,13 +260,7 @@ impl Desks {
         {
             false
         } else if self.company {
-            bilibi_authz::holds_proof(&**client, scope, bilibi_company::UPDATE).await?
-                && bilibi_company::authorize_target(
-                    &**client,
-                    scope,
-                    self.id,
-                    bilibi_company::UPDATE,
-                )
+            bilibi_company::authorize_target(&**client, scope, self.id, crate::DESK_MANAGE)
                 .await
                 .is_ok()
         } else {
@@ -280,7 +268,7 @@ impl Desks {
                 .selectable(
                     &**client,
                     scope,
-                    bilibi_company::UPDATE,
+                    crate::DESK_MANAGE,
                     OrganisationSearch::text("").limit(1),
                 )
                 .await?
@@ -369,7 +357,7 @@ impl Desks {
                 .selectable(
                     &**client,
                     scope,
-                    bilibi_company::UPDATE,
+                    crate::DESK_MANAGE,
                     OrganisationSearch::among(&listed),
                 )
                 .await?
@@ -449,14 +437,9 @@ impl Desks {
             let removable = self.company
                 || manageable_company_ids.contains(&id)
                 || (archived
-                    && bilibi_company::authorize_target(
-                        &**client,
-                        scope,
-                        id,
-                        bilibi_company::UPDATE,
-                    )
-                    .await
-                    .is_ok());
+                    && bilibi_company::authorize_target(&**client, scope, id, crate::DESK_MANAGE)
+                        .await
+                        .is_ok());
             if can_manage && removable {
                 let remove_label = if self.company {
                     format!("Remove {name}")

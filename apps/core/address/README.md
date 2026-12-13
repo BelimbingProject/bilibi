@@ -38,16 +38,19 @@ snake_case here.
 
 - `AddressService::validate` is the only way to a `ValidAddress`, which every
   store write takes. It trims, turns blanks into `None`, uppercases the
-  country, bounds lengths, checks the confidence is a 0–1 decimal with at most
-  four places, then checks against Geonames that the country is imported and
-  the division belongs to it. Postcode and locality stay free text.
-  Failures are `WriteError::Invalid` with per-field messages for a form.
+  country, requires at least one location fact (a street line, a locality, a
+  postcode or a country), bounds lengths, checks the confidence is a 0–1
+  decimal with at most four places, then checks against Geonames that the
+  country is imported and the division belongs to it. Postcode and locality
+  stay free text. Failures are `WriteError::Invalid` with per-field messages
+  for a form.
 - Country and division are foreign keys into Geonames; its migrations install countries and Admin1 divisions so both are available on a fresh install. See [Geonames](../geonames/README.md#initial-reference-data).
 - `suggest`/`options` (`src/location.rs`) serve the create form, the detail page's grouped Apply and a panel's
   create-and-attach form: a country change clears the dependents; a postcode
   change fills the division and a single unambiguous locality and clears what
   was only suggested; typed values are never replaced. Use them; do not
   re-implement the cascade in a page.
+- Those forms share one location fieldset (`src/web/location.rs`): Country and State / province are searchable comboboxes that show each choice's name and code and find either.
 
 ## Owner attachments
 
@@ -61,7 +64,8 @@ Several owners may share one address.
 
 - Reads: `attached(owner)` (primary first, then priority, then id),
   `primary(owner)`, `available(owner, q)`
-  (the attach picker, 50 rows) and `detail(id)` with country/division names and
+  (the attach dialog's search as the person types, up to 50 matches on label,
+  street, locality, postcode or country) and `detail(id)` with country/division names and
   every live owner named through its owner. Archived companies' and retired
   Persons' addresses stay readable; `detail` flags those owners `read_only`.
 - Writes: `attach`, `create_and_attach` (a `manual`, `unverified` address

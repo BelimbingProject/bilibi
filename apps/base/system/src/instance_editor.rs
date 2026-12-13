@@ -1,7 +1,6 @@
-//! Core Administrator settings for instance identity.
+//! Core Administrator settings for the stored server role.
 use super::{
-    render, Colour, Instance, Role, SystemPages, INSTANCE_COLOUR_KEY, INSTANCE_LABEL_KEY,
-    INSTANCE_MANAGE, INSTANCE_ROLE_KEY, INSTANCE_SAVE,
+    render, Instance, Role, SystemPages, INSTANCE_MANAGE, INSTANCE_ROLE_KEY, INSTANCE_SAVE,
 };
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_settings::{Settings, Target};
@@ -17,7 +16,7 @@ use std::sync::Arc;
 
 pub const SERVICE: &str = "base/system.instances";
 /// The line under the page title, shared with `Page::description` so page search matches it.
-pub(super) const DESCRIPTION: &str = "Set this instance as Dev, Staging, or Production";
+pub(super) const DESCRIPTION: &str = "Set the stored role as Dev, Staging, or Production";
 pub const CHANGE_ROLE: &str = "base.system.instance.role.change";
 bilibi_step_up::declare!(
     "base/system",
@@ -38,8 +37,6 @@ pub struct Instances {
 pub struct InstanceSettings {
     pub expected_role: Role,
     pub role: Role,
-    pub label: Option<String>,
-    pub colour: Option<String>,
 }
 impl Instances {
     async fn core_administrator(
@@ -78,25 +75,8 @@ impl Instances {
     pub async fn read_stored(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
-    ) -> Result<(Instance, Option<String>, Option<String>)> {
-        let instance = Instance::resolve(&self.settings, client).await?;
-        let values = self
-            .settings
-            .get_globals(client, &[INSTANCE_LABEL_KEY, INSTANCE_COLOUR_KEY])
-            .await?;
-        let stored_label = values
-            .get(INSTANCE_LABEL_KEY)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-        let stored_colour = values
-            .get(INSTANCE_COLOUR_KEY)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-        Ok((instance, stored_label, stored_colour))
+    ) -> Result<Instance> {
+        Instance::resolve(&self.settings, client).await
     }
     pub async fn save(&self, db: &mut Db, scope: &Scope, input: InstanceSettings) -> Result<()> {
         let client = db.get_mut().await?;
@@ -141,24 +121,6 @@ impl Instances {
                     json!(input.role.env_value()),
                 )
                 .await?;
-        }
-        for (key, value) in [
-            (INSTANCE_LABEL_KEY, input.label),
-            (INSTANCE_COLOUR_KEY, input.colour),
-        ] {
-            if key == INSTANCE_COLOUR_KEY && before.role == Role::Production {
-                continue;
-            }
-            let Some(value) = value else {
-                continue;
-            };
-            if value.trim().is_empty() {
-                self.settings.delete(tx, scope, Target::Global, key).await?;
-            } else {
-                self.settings
-                    .put(tx, scope, Target::Global, key, json!(value.trim()))
-                    .await?;
-            }
         }
         Ok(())
     }
@@ -211,7 +173,7 @@ impl Editor {
             Field::named("instance[role]")
                 .id("instance-role")
                 .kind(InputKind::Select)
-                .label("Server Instance")
+                .label("Server role")
                 .value(draft("role").unwrap_or(instance.role.env_value()))
                 .options(vec![
                     Choice::new("Dev", "development"),
@@ -231,46 +193,6 @@ impl Editor {
         .await?;
         if !code.is_empty() {
             body.push(&code);
-        }
-        let client = db.get().await?;
-        for (key, label, hint) in [
-            (INSTANCE_LABEL_KEY, "Server Label", "Display server name"),
-            (
-                INSTANCE_COLOUR_KEY,
-                "Dev and Staging banner colour",
-                "Choose a colour, or follow the server role.",
-            ),
-        ] {
-            if key == INSTANCE_COLOUR_KEY && self.role == Role::Production {
-                continue;
-            }
-            let value = self
-                .pages
-                .instances
-                .settings
-                .get_global(&**client, key)
-                .await?;
-            let field = Field::named(format!("instance[{key}]"))
-                .id(key.replace('.', "-"))
-                .label(label)
-                .hint(hint)
-                .value(draft(key).unwrap_or_else(|| {
-                    value.as_str().unwrap_or_else(|| {
-                        if key == INSTANCE_LABEL_KEY {
-                            self.role.label()
-                        } else {
-                            ""
-                        }
-                    })
-                }));
-            if key == INSTANCE_COLOUR_KEY {
-                body.push(&render(super::instance::colour_input(
-                    field,
-                    self.role.env_value(),
-                ))?);
-            } else {
-                body.push(&render(field)?);
-            }
         }
         let form = Form {
             id: "instance-settings",
@@ -325,15 +247,9 @@ impl Editor {
             "" => self.role, // The shared enrollment guard disables the role field.
             _ => return Err(Error::Invalid),
         };
-        let colour = text(INSTANCE_COLOUR_KEY);
-        if self.role != Role::Production && !colour.is_empty() && Colour::parse(colour).is_none() {
-            return Err(Error::Invalid);
-        }
         Ok(InstanceSettings {
             expected_role: self.role,
             role,
-            label: Some(text(INSTANCE_LABEL_KEY).into()),
-            colour: Some(colour.into()),
         })
     }
 }
@@ -349,7 +265,7 @@ impl LiveState<Scope, Error> for Editor {
                     Some("save_instance") => {
                         let post = bilibi_ui::StepUpCode::posted(value);
                         self.draft = Some(Value::Object(
-                            ["role", INSTANCE_LABEL_KEY, INSTANCE_COLOUR_KEY]
+                            ["role"]
                                 .into_iter()
                                 .filter_map(|key| {
                                     let key = format!("instance[{key}]");
@@ -374,8 +290,6 @@ impl LiveState<Scope, Error> for Editor {
                                         json!({
                                             "expected_role": input.expected_role.env_value(),
                                             "role": input.role.env_value(),
-                                            "label": input.label.clone(),
-                                            "colour": input.colour.clone(),
                                         }),
                                     )
                                     .await

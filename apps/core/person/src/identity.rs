@@ -538,10 +538,11 @@ async fn prepare_update(
     lock: bool,
 ) -> std::result::Result<(Person, PersonInput, Restrictions), WriteError> {
     bilibi_authz::authorize_proof(client, scope, UPDATE).await?;
-    let mut input = validate(&update.identity).map_err(WriteError::Validation)?;
     let masked = read_fields(client, scope).await?;
-    restricted_input(&input, &masked)?;
     let old = raw(client, scope, id, lock).await?;
+    let mut input =
+        validate_keeping(&update.identity, old.phone.as_deref()).map_err(WriteError::Validation)?;
+    restricted_input(&input, &masked)?;
     if old.version != update.version {
         return Err(Error::Conflict.into());
     }
@@ -905,12 +906,15 @@ impl crate::PersonService {
         let tenant = tx.context().tenant;
         let row = tx.sql().query_opt(&format!("SELECT {COLUMNS} FROM persons WHERE tenant_id=$1 AND id=$2 AND retired_at IS NULL AND system_key IS NULL FOR UPDATE"), &[&tenant, &id.get()]).await?.ok_or(Error::Forbidden)?;
         let old = Person::from_row(&row)?;
-        let input = validate(&PersonInput {
-            name: name.into(),
-            kind: old.kind,
-            email: Some(email.into()),
-            phone: old.phone.clone(),
-        })
+        let input = validate_keeping(
+            &PersonInput {
+                name: name.into(),
+                kind: old.kind,
+                email: Some(email.into()),
+                phone: old.phone.clone(),
+            },
+            old.phone.as_deref(),
+        )
         .map_err(|_| Error::Invalid)?;
         tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_one(&format!("UPDATE persons SET name=$3,email=$4,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"), &[&tenant, &id.get(), &input.name, &input.email]).await?;

@@ -58,11 +58,6 @@ p { margin: 0; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .grow { flex: 1 1 auto; }
 main { padding: 10px 12px; }
-.banner { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-left: 5px solid; }
-.banner .role { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 2px 6px; border-radius: 4px; border: 1px solid; }
-.banner .label { font-size: 15px; font-weight: 700; }
-.banner .message { font-size: 12px; }
-#review-instance { overflow-wrap: anywhere; }
 [data-tone="info"] { background: var(--info-surface); border-color: var(--info); color: var(--info-ink); }
 [data-tone="success"] { background: var(--success-surface); border-color: var(--success); color: var(--success-ink); }
 [data-tone="warning"] { background: var(--warning-surface); border-color: var(--warning); color: var(--warning-ink); }
@@ -104,7 +99,6 @@ pre { white-space: pre-wrap; font-size: 11px; background: var(--surface-sunken);
 </style>
 </head>
 <body>
-<header id="banner" role="status" aria-live="polite"></header>
 <main id="main" class="stack"><p class="muted" id="connecting">Connecting to Bilibi…</p></main>
 <script>
 (() => {
@@ -227,35 +221,6 @@ function alertBox(tone, text, id) { return el('div', { class: 'alert', role: ton
 function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many || one + 's'); }
 
 // ---------------------------------------------------------------------------
-// The instance banner: on every screen, in the instance's own colour.
-// ---------------------------------------------------------------------------
-const ROLE_WORD = { development: 'Dev', staging: 'Staging', production: 'Production' };
-const ROLE_MESSAGE = {
-  development: '',
-  staging: '',
-};
-function banner(instance) {
-  const box = document.getElementById('banner');
-  if (instance.role === 'production' || instance.role === 'development') {
-    box.replaceChildren();
-    return;
-  }
-  const tone = instance.colour || 'info';
-  box.replaceChildren(el('div', { class: 'banner', data: { tone }, id: 'instance-banner' }, [
-    el('span', { class: 'role', text: ROLE_WORD[instance.role] || instance.role }),
-    el('span', { class: 'label', text: instance.label }),
-    ROLE_MESSAGE[instance.role] ? el('span', { class: 'message', text: ROLE_MESSAGE[instance.role] }) : null,
-  ]));
-}
-function instanceLine(instance) {
-  const role = ROLE_WORD[instance.role] || instance.role;
-  return el('p', { class: 'small', id: 'review-instance', 'data-tone': instance.role === 'production' ? null : instance.colour }, [
-    'On ', el('strong', { text: instance.label }), role !== instance.label ? ' (' + role + ')' : '', ' at ' + instance.origin + '.',
-    ROLE_MESSAGE[instance.role] ? ' ' + ROLE_MESSAGE[instance.role] : '',
-  ]);
-}
-
-// ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 const state = {
@@ -284,7 +249,6 @@ function opened(result) {
   }
   state.data = unwrap(body) || {};
   if (!state.data.instance) return showError('The answer has no instance; is this the open_software tool?');
-  banner(state.data.instance);
   const job = state.data.job;
   if (job && (job.state === 'queued' || job.state === 'running')) {
     state.job = job;
@@ -360,14 +324,14 @@ function footer() {
   const question = el('input', { type: 'text', placeholder: 'Ask the assistant…', 'aria-label': 'Question for the assistant', id: 'ask-text' });
   const ask = el('button', { class: 'quiet', id: 'ask-assistant', text: 'Ask', onclick: async () => {
     const requested = Object.values(state.data.proposal || {}).filter(Array.isArray).flat().join(', ') || 'none';
-    const text = 'From the Bilibi ' + instance().label + ' card · requested: ' + requested + '. ' + (question.value.trim() || 'What would you suggest?');
+    const text = 'From the Bilibi software card · requested: ' + requested + '. ' + (question.value.trim() || 'What would you suggest?');
     try { await askAssistant(text); question.value = ''; } catch (e) { showError('The host did not take the message: ' + (e.message || e.code)); }
   } });
   return el('div', { class: 'stack' }, [
     el('div', { class: 'row' }, [el('span', { class: 'grow' }), question, ask]),
     undo.available ? el('div', { class: 'row small', id: 'undo-row' }, [
       el('span', { class: 'muted grow', text: 'Undo is available for job #' + undo.job + (undo.restores_backup ? ' (restores the backup)' : ' (your data stays as it is)') }),
-      el('button', { class: 'danger', id: 'undo', onclick: () => review('base.software.undo', { job: undo.job }, 'Undo on ' + instance().label), text: 'Undo' }),
+      el('button', { class: 'danger', id: 'undo', onclick: () => review('base.software.undo', { job: undo.job }, 'Undo'), text: 'Undo' }),
     ]) : null,
   ]);
 }
@@ -449,11 +413,11 @@ function installView() {
         el('h3', { text: asset.tag + ' · ' + asset.target + (asset.installed ? ' · Installed' : '') }),
         el('p', { class: 'small', text: asset.name + ' · repository ' + github.repository_id + ' / release ' + asset.release_id + ' / asset ' + asset.asset_id }),
         el('p', { class: 'small', text: 'Archive SHA-256: ' + asset.digest }),
-        el('button', { class: 'primary', text: 'Review install', disabled: !github.accepted || github.identity_changed || asset.installed, onclick: () => review('base.software.install', { asset: asset.asset_id, repository_id: github.repository_id, release_id: asset.release_id, tag: asset.tag, target: asset.target, digest: asset.digest, switch: state.switchMode }, 'Install on ' + instance().label) }),
+        el('button', { class: 'primary', text: 'Review install', disabled: !github.accepted || github.identity_changed || asset.installed, onclick: () => review('base.software.install', { asset: asset.asset_id, repository_id: github.repository_id, release_id: asset.release_id, tag: asset.tag, target: asset.target, digest: asset.digest, switch: state.switchMode }, 'Install') }),
       ]));
     }
     for (const upload of listing.uploads || []) {
-      children.push(el('button', { text: 'Review uploaded file ' + upload.bundle, onclick: () => review('base.software.install', { bundle: upload.bundle, switch: state.switchMode }, 'Install on ' + instance().label) }));
+      children.push(el('button', { text: 'Review uploaded file ' + upload.bundle, onclick: () => review('base.software.install', { bundle: upload.bundle, switch: state.switchMode }, 'Install') }));
     }
   }
   children.push(el('p', { class: 'small muted', text: 'Configure GitHub or upload a release file on Software’s Releases tab. Every install requires its own review and a fresh 2FA code.' }));
@@ -514,7 +478,7 @@ function authenticatorInput(method) {
 }
 async function review(key, input, verb) {
   stopPolling();
-  show(el('p', { class: 'muted', text: 'Checking with ' + instance().label + '…' }));
+  show(el('p', { class: 'muted', text: 'Checking…' }));
   let planned;
   try { planned = await tool('plan', { operations: [{ key, input }] }); } catch (e) { return showError('The assistant could not send the request: ' + (e.message || e.code)); }
   if (planned.failed) return showError(errorText(planned.body));
@@ -544,10 +508,8 @@ async function review(key, input, verb) {
     el('span', { class: 'muted', text: 'When the new version is ready:' }),
     ...['auto', 'ask'].map((mode) => el('label', { class: 'row' }, [el('input', { type: 'radio', name: 'switch', value: mode, checked: state.switchMode === mode, onchange: () => { state.switchMode = mode; input.switch = mode; review(key, input, verb); } }), mode === 'auto' ? 'switch to it at once' : 'copy it now, ask me before the pause'])),
   ]) : null;
-  const role = inst.environment || instance().role;
   show(
     el('h1', { text: verb + '?' }),
-    instanceLine({ role, label: inst.label || instance().label, origin: inst.origin || instance().origin, colour: instance().colour }),
     el('div', { class: 'card stack', id: 'review' }, [
       el('p', {}, [el('strong', { text: facts.summary || '' })]),
       factsList(key, facts),
@@ -608,9 +570,8 @@ async function commit(key, verb, chosen, facts) {
   }
   const first = ((done.body || {}).results || [])[0] || {};
   const job = unwrap(first.result) || {};
-  const label = (done.body && done.body.instance && done.body.instance.label) || instance().label;
   state.job = job;
-  tellModel('Bilibi ' + label + ': job #' + job.id + ' queued (' + (facts.summary || key) + '). The card follows its progress.', { instance: label, job: job.id, state: job.state, summary: facts.summary });
+  tellModel('Bilibi: job #' + job.id + ' queued (' + (facts.summary || key) + '). The card follows its progress.', { instance: instance().origin, job: job.id, state: job.state, summary: facts.summary });
   renderJob();
   startPolling();
 }
@@ -635,22 +596,22 @@ function renderJob() {
   const detail = (s) => s && s.detail && (s.detail.message || s.detail.reason) || '';
   const result = job.result || {};
   const tone = { done: 'success', failed: 'danger', cancelled: 'warning', interrupted: 'warning', running: 'info', queued: 'info' }[job.state] || 'info';
-  const headline = job.state === 'queued' ? 'Waiting for the installer on ' + inst.label
-    : job.state === 'running' ? (running ? running.label : 'Running') + ' on ' + inst.label
-    : job.state === 'done' ? 'Done on ' + inst.label
-    : job.state === 'failed' ? 'Failed on ' + inst.label + '. Nothing changed.'
-    : job.state === 'cancelled' ? 'Stopped on ' + inst.label
-    : job.state === 'interrupted' ? 'Interrupted on ' + inst.label + '. Nothing changed.'
-    : job.state + ' on ' + inst.label;
+  const headline = job.state === 'queued' ? 'Waiting for the installer'
+    : job.state === 'running' ? (running ? running.label : 'Running')
+    : job.state === 'done' ? 'Done'
+    : job.state === 'failed' ? 'Failed. Nothing changed.'
+    : job.state === 'cancelled' ? 'Stopped'
+    : job.state === 'interrupted' ? 'Interrupted. Nothing changed.'
+    : job.state;
   const progress = el('progress', { max: String(steps.length || 1), value: String(doneCount + (running ? 0.5 : 0)) });
   const buttons = [];
-  if (job.kind === 'install' && job.state === 'running' && job.switch === 'ask' && job.cancel === 'available' && steps.some((s) => s.key === 'fetch' && s.state === 'done') && !steps.some((s) => s.pauses && s.state !== 'pending')) buttons.push(el('button', { class: 'primary', id: 'go', text: 'Install now', onclick: () => review('base.software.go', { job: job.id }, 'Install now on ' + inst.label) }));
-  const stopHint = 'Stop cancels this job before the pause. Nothing changes on ' + inst.label + '.';
+  if (job.kind === 'install' && job.state === 'running' && job.switch === 'ask' && job.cancel === 'available' && steps.some((s) => s.key === 'fetch' && s.state === 'done') && !steps.some((s) => s.pauses && s.state !== 'pending')) buttons.push(el('button', { class: 'primary', id: 'go', text: 'Install now', onclick: () => review('base.software.go', { job: job.id }, 'Install now') }));
+  const stopHint = 'Stop cancels this job before the pause. Nothing changes.';
   if (active && job.cancel === 'available') buttons.push(el('button', { class: 'danger', id: 'cancel', text: 'Stop', title: stopHint, 'aria-description': stopHint, onclick: () => cancelJob(job.id) }), el('span', { class: 'small muted', text: stopHint }));
   if (active && job.cancel === 'requested') buttons.push(el('span', { class: 'small muted', text: 'Stop requested…' }));
   if (active && job.cancel === 'too_late') buttons.push(el('span', { class: 'small muted', text: 'Too late to stop: the pause has started.' }));
   if (!active) buttons.push(el('button', { onclick: refreshHome, text: 'Back' }));
-  if (!active && state.data.undo && state.data.undo.available && state.data.undo.job === job.id) buttons.push(el('button', { class: 'danger', id: 'undo', onclick: () => review('base.software.undo', { job: job.id }, 'Undo on ' + inst.label), text: 'Undo' }));
+  if (!active && state.data.undo && state.data.undo.available && state.data.undo.job === job.id) buttons.push(el('button', { class: 'danger', id: 'undo', onclick: () => review('base.software.undo', { job: job.id }, 'Undo'), text: 'Undo' }));
   show(
     el('h1', { id: 'job-headline', text: 'Job #' + job.id + ': ' + headline }),
     el('p', { class: 'small muted', text: (job.review && job.review.summary) || '' }),
@@ -665,7 +626,7 @@ function renderJob() {
   );
   if (!active && state.lastReported !== job.id + ':' + job.state) {
     state.lastReported = job.id + ':' + job.state;
-    tellModel('Bilibi ' + inst.label + ': job #' + job.id + ' ' + job.state + '. ' + (result.message || ''), { instance: inst.label, job: job.id, state: job.state, result });
+    tellModel('Bilibi: job #' + job.id + ' ' + job.state + '. ' + (result.message || ''), { instance: inst.origin, job: job.id, state: job.state, result });
   }
 }
 function failedDetails(steps) {
@@ -680,13 +641,12 @@ async function refreshHome() {
     if (!opened.failed) {
       const status = unwrap(opened.body) || {};
       Object.assign(state.data, { instance: status.instance || state.data.instance, installed: status.installed, installed_asset: status.installed_asset, plugins: status.plugins, job: status.job, undo: status.undo, jobs: status.jobs });
-      banner(state.data.instance);
     }
   } catch (_) {}
   renderHome();
 }
 async function cancelJob(id) {
-  show(el('p', { class: 'muted', text: 'Asking ' + instance().label + ' to stop job #' + id + '…' }));
+  show(el('p', { class: 'muted', text: 'Asking the server to stop job #' + id + '…' }));
   try {
     const planned = await tool('plan', { operations: [{ key: 'base.software.cancel', input: { job: id } }] });
     if (planned.failed || !planned.body.valid) { flashJob('danger', planned.failed ? errorText(planned.body) : 'Cannot stop: ' + rejected(planned.body.results)); return; }

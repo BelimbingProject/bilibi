@@ -38,30 +38,6 @@
 </div>
 {% endmacro %}
 
-{#- Which installation this is (src/instance.rs): a small badge for
-    sign-in. Production is the default state and renders nothing.
-    The label is always in words; the colour only repeats it. -#}
-{% macro instance_badge(badge) %}
-{% if badge.role != "production" %}
-<span data-instance="{{ badge.role }}" title="{{ badge.title }}" class="inline-flex h-5 min-w-0 shrink items-center gap-1 rounded-sm border px-1.5 text-xs font-semibold {{ badge.tone.surface_class() }}">{% call c::icon(name=badge.tone.icon(), class="size-3.5 shrink-0") %}{% endcall %}<span class="min-w-0 truncate uppercase tracking-wide">{{ badge.label }}</span></span>
-{% endif %}
-{% endmacro %}
-
-{#- Which installation a review or confirmation acts on, at its top
-    (src/instance.rs). Production uses plain text. -#}
-{% macro instance_banner(banner) %}
-{% if banner.role != "development" %}
-<div{% if !banner.id.is_empty() %} id="{{ banner.id }}"{% endif %} role="note" aria-label="Server identity" data-instance="{{ banner.role }}" class="text-sm{% if banner.role != "production" %} flex items-start gap-3 rounded-lg border-2 px-3 py-2.5 {{ banner.tone.surface_class() }}{% endif %}{% if !banner.class.is_empty() %} {{ banner.class }}{% endif %}">
-{% if banner.role != "production" %}{% call c::icon(name=banner.tone.icon(), class="mt-0.5 size-5 shrink-0") %}{% endcall %}{% endif %}
-<div class="min-w-0 break-words">
-<p class="font-semibold{% if banner.role != "production" %} text-base uppercase tracking-wide{% endif %}">{{ banner.label }}{% if banner.label != banner.role_label %} ({{ banner.role_label }}){% endif %}</p>
-<p>{{ banner.origin }}</p>
-{% if banner.role != "production" && !banner.message.is_empty() %}<p>{{ banner.message }}</p>{% endif %}
-</div>
-</div>
-{% endif %}
-{% endmacro %}
-
 {#- An inline status alert. -#}
 {% macro alert(kind=bilibi_ui::StatusKind::Info, id="", class="") %}
 <div{% if !id.is_empty() %} id="{{ id }}"{% endif %} role="{{ kind.role() }}" aria-live="{{ kind.live() }}" class="flex items-start gap-2 rounded-lg border px-panel py-feedback text-sm {{ kind.surface_class() }}{% if !class.is_empty() %} {{ class }}{% endif %}">{% call c::icon(name=kind.icon(), class="mt-0.5 size-4 shrink-0") %}{% endcall %}<div class="min-w-0">{{ caller() }}</div></div>
@@ -86,13 +62,6 @@
 {%- let kind = bilibi_ui::StatusKind::Error -%}
 <div id="{{ summary.id }}" role="{{ kind.role() }}" aria-labelledby="{{ summary.id }}-heading" class="mb-3 flex items-start gap-2 rounded-lg border px-panel py-feedback text-sm {{ kind.surface_class() }}">{% call c::icon(name=kind.icon(), class="mt-0.5 size-4 shrink-0") %}{% endcall %}<div class="min-w-0"><p id="{{ summary.id }}-heading" class="font-semibold">{{ summary.heading() }}</p><ul class="mt-1 list-disc space-y-0.5 pl-4">{% for item in summary.items %}<li><a href="#{{ item.target }}" data-focus-link class="underline underline-offset-2 hover:no-underline">{{ item.message }}</a></li>{% endfor %}</ul></div></div>
 {%- endif -%}
-{% endmacro %}
-
-{# The stored server role, never the compiler's build mode. Production is the default state and renders nothing. #}
-{% macro instance_status(status) %}
-{% if status.role != "production" %}
-{% if status.editable %}<a{% if !status.id.is_empty() %} id="{{ status.id }}"{% endif %} href="/system/instance" title="Server Instance · {{ status.title }}" data-instance="{{ status.role }}" class="block min-w-0 truncate rounded-sm border px-1.5 font-semibold {{ status.tone.surface_class() }}">{% else %}<span{% if !status.id.is_empty() %} id="{{ status.id }}"{% endif %} title="{{ status.title }}" data-instance="{{ status.role }}" class="block min-w-0 truncate rounded-sm border px-1.5 font-semibold {{ status.tone.surface_class() }}">{% endif %}{{ status.role_label }}{% if status.label != status.role_label %} · {{ status.label }}{% endif %}{% if status.editable %}</a>{% else %}</span>{% endif %}
-{% endif %}
 {% endmacro %}
 
 {#- A tag in the status bar that opens a panel (src/statusbar.rs):

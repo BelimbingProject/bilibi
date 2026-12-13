@@ -198,7 +198,7 @@ The role comes from **`instance.role` in the settings table**. The explicit inst
 
 Builds run in a development workspace, which may live on a Dev server, or in your application repository’s GitHub Actions. The role identifies the instance; it never enables a build job in Bilibi.
 
-See [Server Instance](../apps/base/system/README.md#instance-identity-srcinstancers) for where to change the role, label and colour after installation and which changes require 2FA.
+See [Server Instance](../apps/base/system/README.md#instance-identity-srcinstancers) for where to change the role after installation and which changes require 2FA.
 
 ## One machine or two
 

@@ -74,7 +74,6 @@ fn text(value: &Value) -> &str {
 #[derive(Clone)]
 pub struct Pages {
     pub contracts: Arc<PageContracts>,
-    pub settings: Arc<bilibi_settings::Settings>,
 }
 
 impl Pages {
@@ -405,7 +404,7 @@ impl State {
         let schedules = self.schedule_card(&facts["schedule"], &search)?;
         let events = self.events_card(&facts["events"], &search)?;
         let principals = self.principal_card(db, scope, &search).await?;
-        let principal_dialog = self.principal_dialog(db).await?;
+        let principal_dialog = self.principal_dialog().await?;
         let dialog = match self.pending {
             Some(Pending { kind:Kind::Schedule, granted:true }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Allow scheduled work for your organisation?", detail:"Every schedule listed here may run for your organisation. You can withdraw access later.", confirm:"Grant", working:"Granting…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
             Some(Pending { kind:Kind::Schedule, granted:false }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Withdraw scheduled work access?", detail:"Waiting and future scheduled work will be refused at its next authorization check.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" }.destructive())?,

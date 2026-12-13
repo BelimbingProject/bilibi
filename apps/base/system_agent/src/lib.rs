@@ -151,8 +151,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, ID, provenance!(), &Definiti
         Operation {
             key: INSTANCE_READ,
             title: "Read server instance settings",
-            summary: "Inspect server role, display label, banner colour, and step-up enforcement (Core Administrator only).",
-            keywords: &["instance", "role", "label", "colour", "banner", "environment"],
+            summary: "Inspect the stored server role and step-up enforcement (Core Administrator only).",
+            keywords: &["instance", "role", "environment"],
             capability: SIGNED_IN,
             input: schemas::empty_schema,
             output: schemas::instance_output,
@@ -163,8 +163,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, ID, provenance!(), &Definiti
         Operation {
             key: INSTANCE_SAVE,
             title: "Save server instance settings",
-            summary: "Update server role, label, or Dev/Staging banner colour, fenced by expected_role. Changing role requires a fresh base.system.instance.role.change 2FA code.",
-            keywords: &["instance", "role", "label", "colour", "banner", "save"],
+            summary: "Update the stored server role, fenced by expected_role. Changing role requires a fresh base.system.instance.role.change 2FA code.",
+            keywords: &["instance", "role", "save"],
             capability: INSTANCE_MANAGE,
             input: schemas::instance_save_schema,
             output: schemas::instance_output,
@@ -233,8 +233,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, ID, provenance!(), &Definiti
         Guide {
             key: "base.system_agent.instance",
             title: "Server instance and installation policy",
-            summary: "Read or update server instance role/label/colour and installation extension policy.",
-            keywords: &["instance", "role", "label", "colour", "installation", "mode"],
+            summary: "Read or update the stored server role and installation extension policy.",
+            keywords: &["instance", "role", "installation", "mode"],
             capability: INSTANCE_MANAGE,
             body: "Call base.system_agent.instance.read before base.system_agent.instance.save so expected_role matches the live server role. Changing the server role requires Core Administrator standing and a fresh base.system.instance.role.change 2FA confirmation via confirm_url. The installation owner can also read and change installation.mode ('shared' vs 'isolated') with base.system_agent.installation_mode.read and .set (always 2FA-protected via base.system.installation.mode.change).",
         },

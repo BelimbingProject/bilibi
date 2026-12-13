@@ -47,15 +47,10 @@ impl Read {
             }
             Self::Instance => {
                 Instances::authorize_in(sql, scope).await?;
-                let (instance, stored_label, stored_colour) =
-                    bound.instances.read_stored(sql).await?;
+                let instance = bound.instances.read_stored(sql).await?;
                 json!({
                     "origin": instance.origin,
                     "role": instance.role.env_value(),
-                    "label": instance.label,
-                    "colour": instance.colour.as_str(),
-                    "stored_label": stored_label,
-                    "stored_colour": stored_colour,
                     "step_up_enforced": instance.role != Role::Dev,
                 })
             }
@@ -176,14 +171,10 @@ pub(crate) async fn instance_snapshot(
     bound: &Bound,
     client: &(impl tokio_postgres::GenericClient + Sync),
 ) -> bilibi_agent_api::Result<Value> {
-    let (instance, stored_label, stored_colour) = bound.instances.read_stored(client).await?;
+    let instance = bound.instances.read_stored(client).await?;
     Ok(json!({
         "origin": instance.origin,
         "role": instance.role.env_value(),
-        "label": instance.label,
-        "colour": instance.colour.as_str(),
-        "stored_label": stored_label,
-        "stored_colour": stored_colour,
         "step_up_enforced": instance.role != Role::Dev,
     }))
 }

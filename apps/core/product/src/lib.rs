@@ -36,7 +36,7 @@ inventory::submit! {Module{
     migrations:&[("core-product-001-product",include_str!("../migrations/001-product.sql"))],
     services:&[
         Service{id:SERVICE,factory:|s|{let products=Arc::new(Products{currencies:s.get(bilibi_currency::SERVICE)?,records:s.get(bilibi_records::SERVICE)?});operations::bind(products.clone(),s.get(bilibi_bulk_data::SERVICE)?)?;Ok(products)}},
-        Service{id:PAGES,factory:|s|Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope,bilibi_database::Error>(Arc::new(web::Pages{products:s.get(SERVICE)?,contracts:s.get(bilibi_agent_api::page::SERVICE)?,panels:web::record_panels()?,views:s.get("base/grid.page_views")?,display:s.get("base/datetime.display")?,locales:s.get("base/locale.locales")?}))))},
+        Service{id:PAGES,factory:|s|Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope,bilibi_database::Error>(Arc::new(web::Pages{products:s.get(SERVICE)?,parties:s.get("base/tenancy.parties")?,contracts:s.get(bilibi_agent_api::page::SERVICE)?,panels:web::record_panels()?,views:s.get("base/grid.page_views")?,display:s.get("base/datetime.display")?,locales:s.get("base/locale.locales")?}))))},
     ],
 }}
 inventory::submit! {Contribution::new(VOCABULARY,"core/product",provenance!(),&VocabularyContribution{
