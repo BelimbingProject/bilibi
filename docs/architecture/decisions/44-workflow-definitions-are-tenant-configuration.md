@@ -1,7 +1,7 @@
-# ADR 43: Workflow definitions are tenant configuration, edited in one shared step editor
+# ADR 44: Workflow definitions are tenant configuration, edited in one shared step editor
 
 **Document Type:** Architecture Decision Record
-**Status:** Proposed
+**Status:** Accepted
 **Agents:** pi/subq-savant-1.4-high (author)
 **Scope:** Tenant-owned Workflow definitions, the shared step editor, the step catalogue, AI authoring, versioning, retention and the first CX journeys slice
 **Last Updated:** 2026-12-11
@@ -128,10 +128,10 @@ The migration is additive and keeps existing runs. Two definition sources exist 
 - Status flows and edges move into the same tenant store.
 - A process needs a shape that an ordered list with named paths cannot show.
 
-## Answers proposed, owner to confirm
+## Answers decided by the owner
 
-1. CX journeys already runs on Workflow runs, so the first slice only moves the step kinds onto the catalogue. (proposed, owner to confirm)
-2. Status flows and edges join the tenant store in a later record. (proposed, owner to confirm)
-3. `workflow.definition.*` holders: `tenant_owner` and the Tenant Admin role; nobody else by default, and a tenant may grant the keys to a custom role. (proposed, owner to confirm)
-4. Publish asks for 2FA only when a step kind declares a sensitive effect. (proposed, owner to confirm)
-5. Menu home: Administration → Workflow for operators and the Tenant page for tenant-level definitions; one editor, two doors. (proposed, owner to confirm)
+1. CX journeys already runs on Workflow runs, so the first slice only moves the step kinds onto the catalogue.
+2. Status flows and edges join the tenant store in a later record.
+3. `workflow.definition.*` holders: `tenant_owner` and the Tenant Admin role; nobody else by default, and a tenant may grant the keys to a custom role.
+4. Publish asks for 2FA only when a step kind declares a sensitive effect.
+5. Menu home: Administration → Workflow for operators and the Tenant page for tenant-level definitions; one editor, two doors.

@@ -182,4 +182,4 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 
 | Record | Status |
 | --- | --- |
-| [43 Workflow definitions are tenant configuration, edited in one shared step editor](./43-workflow-definitions-are-tenant-configuration.md) | Proposed |
+| [44 Workflow definitions are tenant configuration, edited in one shared step editor](./44-workflow-definitions-are-tenant-configuration.md) | Accepted |
