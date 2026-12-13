@@ -50,6 +50,12 @@ fn version_label(version: Option<&str>) -> String {
         .map(|v| format!("v{}", v.trim_start_matches('v')))
         .unwrap_or_else(|| "Version unavailable".into())
 }
+fn installed_version_label(module: &Value) -> String {
+    module["build_label"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| version_label(module["version"].as_str()))
+}
 fn latest_label(
     item: &Value,
     display: &DisplayContext,
@@ -121,7 +127,7 @@ fn entries(
                 id: id.to_owned(),
                 name: item["name"].as_str().unwrap_or(id).to_owned(),
                 description: text(&item["description"]).to_owned(),
-                installed: installed.map(|m| version_label(m["version"].as_str())),
+                installed: installed.map(installed_version_label),
                 installed_at: installed
                     .and_then(|m| m["committed_at"].as_str())
                     .and_then(|at| instant(display, at)),
@@ -152,7 +158,7 @@ fn entries(
                     .as_str()
                     .map(|code| format!("Code review: {code}"))
                     .unwrap_or_default(),
-                installed: Some(version_label(item["version"].as_str())),
+                installed: Some(installed_version_label(item)),
                 installed_at: item["committed_at"]
                     .as_str()
                     .and_then(|at| instant(display, at)),
@@ -187,6 +193,7 @@ impl Modules {
                     BuiltinColumn::new("name", "Name"),
                     BuiltinColumn::new("kind", "Kind"),
                     BuiltinColumn::new("installed", "Installed version"),
+                    BuiltinColumn::new("installed_at", "Installed date"),
                     BuiltinColumn::new("latest", "Latest version"),
                     BuiltinColumn::new("compatibility", "Compatibility"),
                     BuiltinColumn::new("description", "Description"),
@@ -310,7 +317,8 @@ impl Modules {
 
         let rows = page.entries.iter().map(row).collect::<Result<Vec<_>>>()?;
         let mut table = FlexTable::new("software-modules", self.columns.flex_columns(), rows)
-            .phone_columns(&["name", "installed", "latest"]);
+            .phone_columns(&["name", "installed", "latest"])
+            .counts(page.counts);
         table.event = "modules_grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -369,23 +377,30 @@ fn row(entry: &Entry) -> Result<FlexRow> {
     let mut row = FlexRow::new(key.clone())
         .slot("name", name)
         .cell("kind", Cell::text(entry.kind_word))
-        .slot("installed", {
-            let mut value = render(BuildLabel {
+        .slot(
+            "installed",
+            render(BuildLabel {
                 text: entry.installed.as_deref().unwrap_or("Not installed"),
                 commit: entry.commit.as_deref(),
-            })?;
-            if let Some(i) = &entry.installed_at {
-                value.push(&Html::text(" · "));
-                value.push(&render(InstantCell {
-                    id: format!("software-{key}-installed-at"),
-                    i: i.clone(),
-                })?);
-            }
-            value
-        })
+            })?,
+        )
+        .cell(
+            "installed_at",
+            entry
+                .installed_at
+                .clone()
+                .map_or_else(|| Cell::text(""), Cell::instant),
+        )
         .slot("latest", latest)
         .cell("compatibility", Cell::text(&entry.compatibility))
-        .cell("description", Cell::text(&entry.description));
+        .slot(
+            "description",
+            Html::text(if entry.description.is_empty() {
+                "—"
+            } else {
+                &entry.description
+            }),
+        );
     row.dom_id = Some(format!("software-module-{key}"));
     row.label = Some(entry.name.clone());
     if entry.commands {
@@ -468,7 +483,7 @@ fn has_commands(item: &Value) -> bool {
 
 #[derive(Template)]
 #[template(
-    source = r#"<span{% if let Some(commit) = commit %} title="{{ commit }}" tabindex="0"{% endif %}>{{ text }}</span>"#,
+    source = r#"<span class="whitespace-nowrap"{% if let Some(commit) = commit %} title="{{ commit }}" tabindex="0"{% endif %}>{{ text }}</span>"#,
     ext = "html"
 )]
 struct BuildLabel<'a> {

@@ -376,9 +376,15 @@ impl Actions {
         for action in &shown.page.entries {
             rows.push(row(&shown.display, shown.can_manage, action, &names)?);
         }
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            shown.page.total_entries,
+        );
         let mut table = FlexTable::new("actions-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .phone_columns(&["event", "result", "actor_type", "occurred_at"]);
+            .phone_columns(&["event", "result", "actor_type", "occurred_at"])
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -398,15 +404,7 @@ impl Actions {
                 "No actions in this period. Choose a longer period, or Show Diagnostics to include background traffic."
             })));
         }
-        let pagination = render(Pagination::new(
-            "actions-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                shown.page.total_entries,
-            ),
-            &PAGE_SIZES,
-        ))?;
+        let pagination = render(Pagination::new("actions-pagination", counts, &PAGE_SIZES))?;
         ActionsView {
             flash,
             toolbar,

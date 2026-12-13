@@ -381,7 +381,11 @@ fn members(state: &State, record: &Record) -> Result<Html> {
         }
         rows.push(row);
     }
-    let mut table = state.columns.flex_table("team-members", rows);
+    let counts = PageCounts::new(state.list.page, state.list.page_size, record.member_total);
+    let mut table = state
+        .columns
+        .flex_table("team-members", rows)
+        .counts(counts);
     table.caption = "Members";
     table.framed = false;
     table.actions = record.can_change;
@@ -401,7 +405,7 @@ fn members(state: &State, record: &Record) -> Result<Html> {
     let mut body = render(table)?;
     body.push(&render(Pagination::new(
         "team-member-pagination",
-        PageCounts::new(state.list.page, state.list.page_size, record.member_total),
+        counts,
         &super::SIZES,
     ))?);
     render(Card {

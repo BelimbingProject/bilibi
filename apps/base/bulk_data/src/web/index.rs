@@ -425,7 +425,8 @@ impl Index {
             row.dom_id = Some(format!("imports-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("imports", self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let mut table = FlexTable::new("imports", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -435,7 +436,6 @@ impl Index {
         if total == 0 {
             table.empty = Some(TableEmpty::Content(Html::text("No imports yet.")));
         }
-        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "imports-pagination",
@@ -536,7 +536,8 @@ impl Index {
             History::Imports => return Err(Error::Internal),
         };
         let id = self.history.id();
-        let mut table = FlexTable::new(id, self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let mut table = FlexTable::new(id, self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -545,7 +546,6 @@ impl Index {
         if total == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(empty)));
         }
-        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             &format!("{id}-pagination"),

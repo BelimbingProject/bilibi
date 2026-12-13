@@ -311,7 +311,9 @@ impl Index {
             row.dom_id = Some(format!("watchers-{id}"));
             flex.push(row);
         }
-        let mut table = FlexTable::new("watchers", self.columns.flex_columns(), flex);
+        let counts = bilibi_ui::PageCounts::new(self.state.page, self.state.page_size, total);
+        let mut table =
+            FlexTable::new("watchers", self.columns.flex_columns(), flex).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -331,7 +333,7 @@ impl Index {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "watchers-pagination",
-            bilibi_ui::PageCounts::new(self.state.page, self.state.page_size, total),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {

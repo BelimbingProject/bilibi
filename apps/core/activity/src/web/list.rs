@@ -1246,8 +1246,14 @@ impl Index {
             rows.push(row);
         }
 
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            page.total.max(0) as u64,
+        );
         let mut table = FlexTable::new("activities", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.event = "grid";
         table.sort_event = "sort";
         table.zoom = self.columns.zoom;
@@ -1275,11 +1281,7 @@ impl Index {
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
             "activities-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                page.total.max(0) as u64,
-            ),
+            counts,
             &SIZES,
         ))?);
         let card = render(Card {

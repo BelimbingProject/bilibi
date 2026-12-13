@@ -356,7 +356,8 @@ impl Index {
             row.dom_id = Some(format!("picklist-{}", dom(list.key)));
             rows.push(row);
         }
-        let mut table = FlexTable::new("picklists", self.columns.flex_columns(), rows);
+        let mut table =
+            FlexTable::new("picklists", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -995,7 +996,8 @@ impl Values {
             row.dom_id = Some(format!("picklist-value-{}", value.id));
             rows.push(row);
         }
-        let mut table = FlexTable::new("picklist-values", self.columns.flex_columns(), rows);
+        let mut table =
+            FlexTable::new("picklist-values", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

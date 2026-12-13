@@ -514,7 +514,8 @@ impl Desks {
 
         let table_id = format!("{}-table", self.anchor);
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         if entries.is_empty() {
             let state = if !self.list.search.is_empty() {
                 EmptyState::missing(

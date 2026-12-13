@@ -249,8 +249,14 @@ impl Index {
         for status in &found.entries {
             rows.push(row(&display, status, names.get(&status.tenant), compact)?);
         }
+        let counts = PageCounts::new(
+            self.state.page,
+            self.state.page_size,
+            found.total.max(0) as u64,
+        );
         let mut table = FlexTable::new("resident-readers", self.columns.flex_columns(), rows)
-            .phone_columns(&["key", "status", "last_error"]);
+            .phone_columns(&["key", "status", "last_error"])
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -273,11 +279,7 @@ impl Index {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "readers-pagination",
-            PageCounts::new(
-                self.state.page,
-                self.state.page_size,
-                found.total.max(0) as u64,
-            ),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {

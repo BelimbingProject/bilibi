@@ -257,14 +257,20 @@ impl Reader {
             )
             .await
             .map_err(|failure| {
-                format!("{url} could not be fetched ({})", failure_text(&failure))
+                format!(
+                    "Could not reach the online software catalogue ({}). Installed domains and extensions still work normally, but new ones and latest versions cannot be listed. Check that this server has outbound HTTPS access, or review Release catalogue address in System Settings.",
+                    failure_text(&failure)
+                )
             })?;
         if reply.status != 200 {
-            return Err(format!("{url} answered HTTP {}", reply.status));
+            return Err(format!(
+                "The online software catalogue returned HTTP {}. Installed domains and extensions still work normally, but new ones and latest versions cannot be listed. Check Release catalogue address in System Settings or try again later.",
+                reply.status
+            ));
         }
-        let catalogue = Catalogue::parse(&reply.body)
-            .map(Arc::new)
-            .map_err(|_| format!("{url} is not a catalogue in format 1"))?;
+        let catalogue = Catalogue::parse(&reply.body).map(Arc::new).map_err(|_| {
+            "The software catalogue response could not be read. Installed domains and extensions still work normally, but new ones and latest versions cannot be listed. Check Release catalogue address in System Settings.".to_owned()
+        })?;
         Ok(catalogue)
     }
 }
@@ -272,10 +278,18 @@ impl Reader {
 /// A transport failure in plain words; the exchange log has the detail.
 fn failure_text(failure: &Failure) -> String {
     match failure {
-        Failure::Transport { class, status, .. } => match status {
-            Some(status) => format!("{class}, HTTP {status}"),
-            None => (*class).to_string(),
-        },
+        Failure::Transport { class, status, .. } => {
+            let reason = match *class {
+                "connect" => "connection failed",
+                "timeout" => "request timed out",
+                "dns" => "host lookup failed",
+                other => other,
+            };
+            match status {
+                Some(status) => format!("{reason}, HTTP {status}"),
+                None => reason.to_string(),
+            }
+        }
         Failure::Invalid => "the address is not valid".into(),
         Failure::Unrecorded => "the exchange could not be recorded".into(),
     }

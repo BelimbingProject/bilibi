@@ -11,8 +11,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     forms::{Field, InputKind},
     page::{LiveInput, LiveRequest, Uploads},
-    ActionLink, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, Fact, Facts, FlexRow,
-    FlexTable, Fold, Form, Html, ListColumns, SectionHeading, StatusKind, TableEmpty, UploadSpec,
+    ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, Fact, Facts,
+    FlexRow, FlexTable, Fold, Form, Html, ListColumns, SectionHeading, StatusKind, TableEmpty,
+    UploadSpec,
 };
 use serde_json::{json, Value};
 
@@ -27,12 +28,13 @@ struct TerminalCommand<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}<div data-hook="ClipboardCopy">{{ label }} {% call ui::copy_button(id=id, text=prompt, label=label) %}{% endcall %}</div>"#,
+    source = r#"{% import "components.html" as ui %}<div data-hook="ClipboardCopy">{% call ui::copy_box(id=id, label=label, text=prompt, copy_label=copy_label) %}{% endcall %}</div>"#,
     ext = "html"
 )]
 pub(super) struct UpdatePrompt<'a> {
     pub id: &'a str,
     pub label: &'a str,
+    pub copy_label: &'a str,
     pub prompt: &'a str,
 }
 
@@ -270,6 +272,25 @@ impl ReleaseFiles {
         let manages = authorize_operator(&**client, scope, MANAGE).await.is_ok();
         let instance = Instance::resolve(&self.pages.settings, &**client).await?;
         let update = &facts["update"];
+        if update["state"] == "source_checkout" {
+            let mut body = render(Facts {
+                id: "software-update-versions",
+                items: vec![Fact {
+                    id: "software-update-installed",
+                    title: "Installed version",
+                    value: Html::text(update["current"].as_str().unwrap_or("Unknown")),
+                }],
+            })?;
+            body.push(&render(Alert {
+                kind: StatusKind::Info,
+                id: "software-source-checkout",
+                body: Html::text(
+                    "This is a development server running from source. Packaged release updates do not apply here — update from your source checkout instead.",
+                ),
+                ..Alert::default()
+            })?);
+            return Ok(body);
+        }
         let release = &update["release"];
         let latest = match (
             facts["github"]["repository"].as_str(),
@@ -308,6 +329,16 @@ impl ReleaseFiles {
                 },
             ],
         })?;
+        if update["reason"] == "unknown_installed_release" {
+            body.push(&render(Alert {
+                kind: StatusKind::Info,
+                id: "software-unknown-release",
+                body: Html::text(
+                    "This server was not installed from a tracked release package, so it cannot compare its version automatically. Install a release below to start tracking updates.",
+                ),
+                ..Alert::default()
+            })?);
+        }
         if manages {
             if !active && update["state"] == "ready" {
                 let asset = &update["asset"];
@@ -324,7 +355,8 @@ impl ReleaseFiles {
             }
             body.push(&render(UpdatePrompt {
                 id: "software-update-prompt",
-                label: "Copy AI update prompt",
+                label: "AI prompt to check for updates",
+                copy_label: "Copy AI update prompt",
                 prompt: &format!(
                     "Check the Bilibi server at {} for an update and show me the install review.",
                     instance.origin

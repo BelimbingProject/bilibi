@@ -394,7 +394,8 @@ impl Index {
             ));
             rows.push(row);
         }
-        let mut table = FlexTable::new("labels-table", self.columns.flex_columns(), rows);
+        let mut table =
+            FlexTable::new("labels-table", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

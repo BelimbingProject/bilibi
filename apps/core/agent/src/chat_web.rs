@@ -258,8 +258,9 @@ impl ChatListPage {
                 "Try a different search term.",
             ))
         };
+        let counts = PageCounts::new(page, page_size, u64::try_from(total).unwrap_or(0));
         let columns = self.columns.flex_columns();
-        let mut flex = FlexTable::new("ai-chat-table", columns, rows);
+        let mut flex = FlexTable::new("ai-chat-table", columns, rows).counts(counts);
         flex.zoom = self.columns.zoom;
         flex.suggestions = self.columns.flex_suggestions();
         flex.add_query = &self.columns.add_query;
@@ -276,7 +277,6 @@ impl ChatListPage {
             )],
         ))
         .map_err(|_| Error::Internal)?;
-        let counts = PageCounts::new(page, page_size, u64::try_from(total).unwrap_or(0));
         let pagination = Html::render(&Pagination::new("ai-chat-pagination", counts, &PAGE_SIZES))
             .map_err(|_| Error::Internal)?;
         let composer = if tenant_ai_enabled {

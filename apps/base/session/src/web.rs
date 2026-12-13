@@ -492,7 +492,8 @@ impl Index {
             rows.push(row);
         }
         let mut table = FlexTable::new("sessions", self.columns.flex_columns(), rows)
-            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir);
+            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -910,7 +911,8 @@ impl Own {
             rows.push(row);
         }
         let mut table = FlexTable::new("own-sessions", self.columns.flex_columns(), rows)
-            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir);
+            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

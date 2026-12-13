@@ -1128,7 +1128,8 @@ impl View {
                 .join(" ");
             body.push(&render(UpdatePrompt {
                 id: "software-diagnosis-prompt",
-                label: "Copy AI diagnosis prompt",
+                label: "AI prompt to diagnose this job",
+                copy_label: "Copy AI diagnosis prompt",
                 prompt: &format!("Diagnose and help fix Bilibi software job {id} at {}. Step: {step}. Message: {message}", instance.origin),
             })?);
         }
