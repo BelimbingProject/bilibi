@@ -232,6 +232,15 @@ async fn main() -> Result<()> {
         connect_agent(db, &app, "ai@agent.my", "System Core Admin walkthrough").await?;
     let ai_browser = app.security.guard(db, &ai_token).await?;
     let ai_totp = enroll_totp(db, &app, &ai_browser).await?;
+    // Clear the browser's fresh 2FA window from enrollment so the Full-access
+    // agent connection must present a 2FA code for step-up actions.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE sessions SET stepped_up_at=NULL,step_up_used_at=NULL,step_up_spent_at=NULL WHERE user_id=$1",
+            &[&ai_browser.user()],
+        )
+        .await?;
     let ai_auth = AgentAuthority {
         access: &ai_access,
         claims: ai_claims,
@@ -249,6 +258,13 @@ async fn main() -> Result<()> {
         connect_agent(db, &app, "admin@example.test", "System Owner walkthrough").await?;
     let owner_browser = app.security.guard(db, &owner_token).await?;
     let owner_totp = enroll_totp(db, &app, &owner_browser).await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE sessions SET stepped_up_at=NULL,step_up_used_at=NULL,step_up_spent_at=NULL WHERE user_id=$1",
+            &[&owner_browser.user()],
+        )
+        .await?;
     let owner_auth = AgentAuthority {
         access: &owner_access,
         claims: owner_claims,

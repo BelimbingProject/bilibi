@@ -2066,6 +2066,14 @@ async fn main() -> Result<()> {
         .await?;
     let viewer = login(db, &app, "viewer@example.test").await?;
     let viewer_key = enroll(db, &app, &viewer).await?;
+    // Clear the browser's fresh 2FA window from enrollment so the Full-access
+    // agent connection must present a 2FA code to approve erasure.
+    client
+        .execute(
+            "UPDATE sessions SET stepped_up_at=NULL,step_up_used_at=NULL,step_up_spent_at=NULL WHERE tenant_id=1 AND user_id=$1",
+            &[&viewer.user()],
+        )
+        .await?;
     let admin_agent = agent(&app, db, &admin, "walkthrough-admin-agent").await?;
     let viewer_agent = agent(&app, db, &viewer, "walkthrough-viewer-agent").await?;
     let by_agent = privacy

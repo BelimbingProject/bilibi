@@ -105,6 +105,12 @@ bilibi_step_up::declare!(
         .off_by_default()
 );
 pub const ACCESS_TOKEN_SECONDS: i64 = 86_400;
+/// Seconds after a refresh token's first rotation during which the same client
+/// and resource may present it again (covering concurrent client processes and
+/// network retries) without triggering replay revocation.
+pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 300;
+/// Associated-data owner for the sealed successor pair of a rotation.
+const GRACE_SUCCESSOR: &str = "core/agent.refresh-successor";
 pub const SEEN_LIMIT: usize = 20;
 pub const UNSTATED: &str = "(not stated)";
 /// How long a registration outlives its last use or its last connection.
@@ -233,6 +239,15 @@ pub struct TokenResponse {
     pub token_type: &'static str,
     pub expires_in: i64,
     pub scope: Option<String>,
+}
+/// The pair a rotation issued, kept sealed on the spent token for the grace
+/// window so a concurrent reuse, from any process, returns the same grant.
+#[derive(Deserialize)]
+struct GraceSuccessor {
+    access_token: String,
+    refresh_token: String,
+    expires_in: i64,
+    scope: Option<String>,
 }
 
 /// Stable claims of a live access token, before any tenant scope exists. The
@@ -720,6 +735,18 @@ fn secret_shaped(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Resource audience check for access and refresh tokens: an endpoint requiring
+/// a resource (`Some(r)`) matches only a grant bound to that exact resource; an
+/// endpoint without a resource (`None`, such as `/api/v1` or a refresh omitting
+/// `resource`) accepts grants whether or not they also carry a resource.
+fn resource_matches(stored: Option<&str>, required: Option<&str>) -> bool {
+    match (stored, required) {
+        (Some(s), Some(r)) => s == r,
+        (None, Some(_)) => false,
+        (_, None) => true,
+    }
+}
+
 impl AgentAccess {
     /// Validates a registered authorization-code request before
     /// displaying consent.
@@ -1011,9 +1038,12 @@ impl AgentAccess {
         if !valid_label(agent_id) {
             return Err(OAuthError::InvalidRequest);
         }
-        if resource.is_some_and(|resource| resource != mcp_resource) {
-            return Err(OAuthError::InvalidTarget);
-        }
+        let resource = match resource {
+            Some(r) if r != mcp_resource => return Err(OAuthError::InvalidTarget),
+            Some(r) => Some(r),
+            None if !mcp_resource.is_empty() => Some(mcp_resource),
+            None => None,
+        };
         let device_code = secrets::secret()?;
         let user_code = secrets::user_code()?;
         let client = db.get().await?;
@@ -1302,8 +1332,10 @@ impl AgentAccess {
     }
     /// Rotates a refresh token. A spent token presented again by the same
     /// client and resource within `REFRESH_REUSE_GRACE_SECONDS` of its first
-    /// Exchanges a live refresh token for a fresh access token without rotating
-    /// or revoking the refresh token on retries or concurrent renewals (ADR 43).
+    /// rotation returns the same successor pair the first rotation issued,
+    /// without extending the window or starting another chain, covering
+    /// concurrent client processes and retries; any reuse after the grace
+    /// window revokes the whole connection, committing before the refusal.
     pub async fn refresh(
         &self,
         db: &mut Db,
@@ -1320,6 +1352,7 @@ impl AgentAccess {
         }
         let digest = secrets::digest(refresh_token);
         let client = db.get_mut().await?;
+        // Locate the immutable parent first, then lock parent before token.
         let found = client
             .query_opt(
                 "SELECT id,connection_id FROM core_agent_tokens WHERE token_hash=$1 AND kind='refresh'",
@@ -1340,21 +1373,117 @@ impl AgentAccess {
         let token = tx
             .sql()
             .query_one(
-                "SELECT expires_at>now() AS live FROM core_agent_tokens WHERE id=$1 FOR SHARE",
-                &[&token_id],
+                "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live,successor_sealed,successor_expires_at>now() AS successor_live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
+                &[&token_id, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
             )
             .await?;
         if connection.client_id != client_id
-            || connection.resource.as_deref() != resource
-            || !token.get::<_, bool>("live")
+            || !resource_matches(connection.resource.as_deref(), resource)
         {
             tx.rollback().await?;
             return Err(OAuthError::InvalidGrant);
         }
+        let used = token.get::<_, bool>("used");
+        if used
+            && !token
+                .get::<_, Option<bool>>("within_grace")
+                .unwrap_or(false)
+        {
+            let cancelled = Self::revoke_connection(&mut tx, &connection, "security_event").await?;
+            tx.commit().await?;
+            self.notify_confirmations(cancelled);
+            return Err(OAuthError::InvalidGrant);
+        }
+        if !token.get::<_, bool>("live") {
+            tx.rollback().await?;
+            return Err(OAuthError::InvalidGrant);
+        }
         self.live(tx.sql(), &connection).await?;
-        let tokens = self
-            .issue_access(&mut tx, &connection, refresh_token.to_owned())
+        if used {
+            // A reuse inside the window returns the pair the first rotation
+            // issued, so it starts no second chain. Without a live stored pair
+            // refuse rather than chain.
+            let successor = match token.get::<_, Option<Value>>("successor_sealed") {
+                Some(sealed) if token.get::<_, bool>("successor_live") => Some(sealed),
+                _ => None,
+            };
+            let Some(sealed) = successor else {
+                tx.rollback().await?;
+                return Err(OAuthError::InvalidGrant);
+            };
+            let successor =
+                self.settings
+                    .open_owned(GRACE_SUCCESSOR, connection.tenant, token_id, &sealed)?;
+            let successor: GraceSuccessor = serde_json::from_value(successor)
+                .map_err(|_| OAuthError::Other(Error::Internal))?;
+            tx.commit().await?;
+            return Ok(TokenResponse {
+                access_token: successor.access_token,
+                refresh_token: successor.refresh_token,
+                token_type: "Bearer",
+                expires_in: successor.expires_in,
+                scope: successor.scope,
+            });
+        }
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE core_agent_tokens SET used_at=now() WHERE id=$1",
+                    &[&token_id],
+                )
+                .await?;
+                sql.execute(
+                    "UPDATE core_agent_tokens SET successor_sealed=NULL,successor_expires_at=NULL WHERE connection_id=$1 AND successor_expires_at<=now()",
+                    &[&connection_id],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![change(
+                        "agent_token",
+                        token_id,
+                        json!({"used":false}),
+                        json!({"used":true}),
+                    )],
+                ))
+            })
+        })
+        .await?;
+        let tokens = self.issue(&mut tx, &connection).await?;
+        // Without an installation key, renewal still works but a concurrent
+        // reuse has no stored successor to return, so it is refused.
+        if self.settings.encryption_available() {
+            let sealed = self.settings.seal_owned(
+                GRACE_SUCCESSOR,
+                connection.tenant,
+                token_id,
+                &json!({
+                    "access_token": tokens.access_token.clone(),
+                    "refresh_token": tokens.refresh_token.clone(),
+                    "expires_in": tokens.expires_in,
+                    "scope": tokens.scope.clone(),
+                }),
+            )?;
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    sql.execute(
+                        "UPDATE core_agent_tokens SET successor_sealed=$2,successor_expires_at=now()+make_interval(secs => $3::double precision) WHERE id=$1",
+                        &[&token_id, &sealed, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
+                    )
+                    .await?;
+                    Ok((
+                        (),
+                        vec![change(
+                            "agent_token",
+                            token_id,
+                            json!({"grace_successor":false}),
+                            json!({"grace_successor":true,"connection_id":connection_id}),
+                        )],
+                    ))
+                })
+            })
             .await?;
+        }
         tx.commit().await?;
         Ok(tokens)
     }
@@ -1378,7 +1507,10 @@ impl AgentAccess {
             )
             .await?
         {
-            if row.get::<_, Option<String>>("resource").as_deref() != resource {
+            if !resource_matches(
+                row.get::<_, Option<String>>("resource").as_deref(),
+                resource,
+            ) {
                 return Err(OAuthError::InvalidToken);
             }
             if row.get::<_, bool>("revoked") {
@@ -1415,7 +1547,10 @@ impl AgentAccess {
             )
             .await?
         {
-            if ended.get::<_, Option<String>>("resource").as_deref() == resource {
+            if resource_matches(
+                ended.get::<_, Option<String>>("resource").as_deref(),
+                resource,
+            ) {
                 return Err(OAuthError::ConnectionEnded {
                     connection: ended.get("id"),
                     end_reason: ended.get("end_reason"),
@@ -2269,49 +2404,6 @@ impl AgentAccess {
             .await?;
         Ok(cancelled)
     }
-    /// Issues a fresh access token while keeping the existing refresh token.
-    async fn issue_access(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        connection: &Connection,
-        refresh_token: String,
-    ) -> std::result::Result<TokenResponse, OAuthError> {
-        let access_token = secrets::secret()?;
-        let access_hash = secrets::digest(&access_token);
-        let id = connection.id;
-        let expires_in = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    sql.execute(
-                        "DELETE FROM core_agent_tokens WHERE connection_id=$1 AND kind='access' AND expires_at<=now()",
-                        &[&id],
-                    )
-                    .await?;
-                    let access = sql.query_one(
-                        "INSERT INTO core_agent_tokens(connection_id,token_hash,kind,expires_at) VALUES($1,$2,'access',date_trunc('second',now()+make_interval(secs => $3::double precision))) RETURNING id,expires_at::text,GREATEST(0,floor(EXTRACT(EPOCH FROM expires_at-now())))::bigint",
-                        &[&id, &access_hash, &(ACCESS_TOKEN_SECONDS as f64)],
-                    ).await?;
-                    Ok((
-                        access.get::<_, i64>(2),
-                        vec![change(
-                            "agent_token",
-                            access.get(0),
-                            json!({}),
-                            json!({"connection_id":id,"kind":"access","expires_at":access.get::<_,String>(1)}),
-                        )],
-                    ))
-                })
-            })
-            .await?;
-        Ok(TokenResponse {
-            access_token,
-            refresh_token,
-            token_type: "Bearer",
-            expires_in,
-            scope: connection.oauth_scope.clone(),
-        })
-    }
-
     /// One access token bounded by `ACCESS_TOKEN_SECONDS` and the grant, one
     /// refresh token bounded by the grant. Digests are stored; the raw values
     /// are returned.

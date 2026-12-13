@@ -76,11 +76,42 @@ impl ConnectionOwner {
     }
 }
 
+/// Authority resolved for an enabled AI connection. A tenant-bound grant
+/// (`identity_id IS NULL` or approved under a tenant-SSO session) stays
+/// restricted to its own tenant even after the approving browser session ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HolderAuthority {
+    Portable,
+    TenantBound(i64),
+}
+
+impl HolderAuthority {
+    pub(crate) fn from_session(authority: AuthenticationAuthority) -> Self {
+        match authority {
+            AuthenticationAuthority::Portable => Self::Portable,
+            AuthenticationAuthority::TenantSso { tenant, .. } => Self::TenantBound(tenant),
+        }
+    }
+
+    pub(crate) fn is_portable(self) -> bool {
+        matches!(self, Self::Portable)
+    }
+
+    pub(crate) fn admits_tenant(self, tenant: i64) -> bool {
+        match self {
+            Self::Portable => true,
+            Self::TenantBound(bound) => bound == tenant,
+        }
+    }
+}
+
 /// Resolves the authority of an enabled connection independently of whether
 /// the approving browser session is still alive (ADR 43). When the approving
 /// browser session is still live, its authority is respected (preserving
-/// tenant-SSO bounds); once the browser session expires or ends, the
-/// connection remains enabled as long as its owner still holds access.
+/// tenant-SSO bounds); once the browser session expires or ends, a portable
+/// connection keeps portable authority only while its owner still holds that
+/// portable identity, and a tenant-bound connection stays strictly bound to
+/// `conn_tenant` (never upgraded to portable).
 pub(crate) async fn holder_authority(
     sessions: &bilibi_session::Sessions,
     users: &bilibi_user::UserService,
@@ -89,13 +120,16 @@ pub(crate) async fn holder_authority(
     conn_user: i64,
     conn_identity: Option<i64>,
     session: &str,
-) -> Result<Option<AuthenticationAuthority>> {
+) -> Result<Option<HolderAuthority>> {
     if session.is_empty() {
         return Ok(None);
     }
     if let Some((holder, authority)) = sessions.live_session(client, session).await? {
         if (holder.tenant(), holder.user()) == (conn_tenant, conn_user) {
-            return Ok(Some(authority));
+            if conn_identity.is_none() {
+                return Ok(Some(HolderAuthority::TenantBound(conn_tenant)));
+            }
+            return Ok(Some(HolderAuthority::from_session(authority)));
         }
         if let Some(identity) = conn_identity {
             if authority.is_portable()
@@ -103,7 +137,7 @@ pub(crate) async fn holder_authority(
                     .holds_portable_identity(client, holder.tenant(), holder.user(), identity)
                     .await?
             {
-                return Ok(Some(authority));
+                return Ok(Some(HolderAuthority::Portable));
             }
         }
     }
@@ -112,11 +146,11 @@ pub(crate) async fn holder_authority(
             .holds_portable_identity(client, conn_tenant, conn_user, identity)
             .await?
         {
-            return Ok(Some(AuthenticationAuthority::Portable));
+            return Ok(Some(HolderAuthority::Portable));
         }
         return Ok(None);
     }
-    Ok(Some(AuthenticationAuthority::Portable))
+    Ok(Some(HolderAuthority::TenantBound(conn_tenant)))
 }
 
 impl AgentAccess {

@@ -17,6 +17,7 @@ use bilibi_audit::{record_action, Attribution};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
+use bilibi_session::AuthenticationAuthority;
 use bilibi_tenancy::{Channel, Scope};
 use bilibi_user::AgentEntryRefusal;
 use serde_json::{json, Value};
@@ -285,9 +286,15 @@ impl AgentAccess {
         )
         .await?
         .ok_or(Error::Unauthorized)?;
+        if !authority.is_portable() {
+            return Err(field(
+                "tenant_id",
+                "A tenant-bound sign-in connection works only in the tenant it was approved for.",
+            ));
+        }
         Ok(Some(
             self.users
-                .agent_tenant_entry(sql, scope, authority, target)
+                .agent_tenant_entry(sql, scope, AuthenticationAuthority::Portable, target)
                 .await
                 .map_err(entry_refusal)?,
         ))

@@ -14,7 +14,7 @@
 {% call fb::statusbar_panel(id="app-ai-panel", label="AI") %}
 <div class="flex items-center justify-between border-b border-line bg-surface-muted/50 px-3 py-2">
 <span class="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">AI</span>
-<span id="app-ai-state" class="font-medium {% if any_direct_save %}text-warning-ink{% else if connected %}text-ink{% else %}text-ink-muted{% endif %}">{{ state_text }}</span>
+<span id="app-ai-state" class="font-medium {% if connected %}text-ink{% else %}text-ink-muted{% endif %}">{{ state_text }}</span>
 </div>
 <div class="ui-stack ui-inset max-h-[70vh] overflow-y-auto">
 {% if !tenant_ai_enabled %}

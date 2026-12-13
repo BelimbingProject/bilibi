@@ -89,7 +89,6 @@ struct AiStatusView {
     /// "On", "Off", or "Off in this tenant", under the panel's title.
     state_text: &'static str,
     tenant_ai_enabled: bool,
-    any_direct_save: bool,
     auto_save_modal: Html,
     /// False for an impersonating or agent session, which manages nothing here.
     own_account: bool,
@@ -280,18 +279,10 @@ impl AiStatus {
         let any_working_tenant_off = connections
             .iter()
             .any(|connection| connection.enabled && !connection.working_tenant_ai_enabled);
-        let any_direct_save = connections.iter().any(|connection| {
-            connection.enabled
-                && connection.working_available
-                && connection.working_tenant_ai_enabled
-                && connection.permission != bilibi_tenancy::AgentPermission::Review.label()
-        });
         let all_blocked_by_tenant_off = (!tenant_ai_enabled && !any_working_enabled)
             || (any_working_tenant_off && !any_working_enabled);
         let tag_title = if !own_account {
             "AI bots are connected from your own account".to_owned()
-        } else if any_direct_save {
-            "An AI Connect app can save without review. Open to manage permissions.".to_owned()
         } else if connections.iter().any(|connection| {
             connection.enabled
                 && connection.working_tenant_ai_enabled
@@ -319,9 +310,7 @@ impl AiStatus {
         html(AiStatusView {
             tag: render(Html::render(&StatusbarTag {
                 id: "app-ai-tag",
-                label: if any_direct_save {
-                    "AI · Direct save"
-                } else if any_working_enabled {
+                label: if any_working_enabled {
                     "AI"
                 } else if all_blocked_by_tenant_off {
                     "AI · Off"
@@ -330,13 +319,7 @@ impl AiStatus {
                 },
                 title: &tag_title,
                 controls: "app-ai-panel",
-                state: if any_direct_save {
-                    "warning"
-                } else if any_working_enabled {
-                    "on"
-                } else {
-                    "off"
-                },
+                state: if any_working_enabled { "on" } else { "off" },
                 quiet: !any_working_enabled,
             }))?,
             footer_links: chat_open
@@ -382,7 +365,6 @@ impl AiStatus {
                 "Off"
             },
             tenant_ai_enabled,
-            any_direct_save,
             auto_save_modal,
             own_account,
             connected,
