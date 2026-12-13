@@ -610,14 +610,6 @@ impl Dialog {
         let starts_untouched = starts.zip(starts_filled).is_some_and(|(a, b)| a == b);
         let ends_untouched =
             ends.zip(ends_filled).is_some_and(|(a, b)| a == b) && value.get("ends_typed").is_none();
-        let moved_end = if !starts_untouched && ends_untouched {
-            starts
-                .and_then(|start| self.clock.parse(start).ok().flatten())
-                .zip(self.follows)
-                .map(|(start, length)| self.clock.local(Some(start + length)))
-        } else {
-            None
-        };
         for key in [
             "title",
             "due_at",
@@ -664,9 +656,6 @@ impl Dialog {
                     self.values.insert(key.into(), v.clone());
                 }
             }
-        }
-        if let Some(end) = moved_end {
-            self.values.insert("ends_at".into(), end);
         }
         // The browser marks an Ends the person edited.
         if value.get("ends_typed").is_some() {

@@ -548,39 +548,7 @@ async fn main() -> Result<(), Failure> {
             && shown(&round_trip, start) == 1
             && shown(&round_trip, due) == 0,
     )?;
-    // A Save can leave before the change reply patches the dialog. Both
-    // snapshots carry the baseline drawn with the boxes.
-    const FAST: &str = "Fast calendar meeting";
-    let fast_snapshot = |event: &str| {
-        serde_json::json!({
-            "type": event,
-            "activity[title]": FAST,
-            "activity[kind]": "meeting",
-            "activity[starts_at]": five,
-            "activity[ends_at]": three,
-            "activity[starts_filled]": two,
-            "activity[ends_filled]": three,
-        })
-    };
-    proof
-        .slot(
-            db,
-            &manager,
-            vec![
-                slot(two, three, true, false),
-                fast_snapshot("activity_change"),
-                fast_snapshot("save_event"),
-            ],
-        )
-        .await?;
-    let fast: Option<f64> = db.get().await?.query_opt(
-        "SELECT extract(epoch FROM ends_at - starts_at)::float8 FROM core_activities WHERE tenant_id=$1 AND subject=$2",
-        &[&manager.tenant(), &FAST],
-    ).await?.map(|row| row.get(0));
-    prove(
-        "a fast Save keeps the prefilled end one hour after the edited start",
-        fast == Some(3600.0),
-    )?;
+    // A Save can leave before the change reply patches the dialog.
     const PLANNED_FAST: &str = "Fast planned call";
     proof.fast_planned_call(db, &manager, PLANNED_FAST).await?;
     let planned: bool = db.get().await?.query_one(
