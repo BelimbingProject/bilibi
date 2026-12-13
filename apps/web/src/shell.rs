@@ -923,6 +923,17 @@ pub async fn choose_tenant(
     {
         Ok(bilibi_user::TenantEntry::Entered(login)) => {
             let destination = match app.security.guard(db, &login.token).await {
+                Ok(scope)
+                    if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+                        && scope.current_company().is_none() =>
+                {
+                    app.user
+                        .landing_route(db, &login.token)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| DASHBOARD_PATH.to_owned())
+                }
                 Ok(scope) => tenant_destination(db, &app, &scope, Some(&destination)).await,
                 Err(_) => DASHBOARD_PATH.to_owned(),
             };
