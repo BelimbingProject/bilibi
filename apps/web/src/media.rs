@@ -92,12 +92,7 @@ fn held_response(error: &Error) -> Response {
 }
 /// Every stream slot is taken: the browser may try again in a moment.
 fn busy() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        [(header::RETRY_AFTER, "1")],
-        "Busy",
-    )
-        .into_response()
+    crate::HttpError::from(bilibi_database::Error::Busy).into_response()
 }
 
 /// The one byte range a request asks for, or `None` for the whole file. A

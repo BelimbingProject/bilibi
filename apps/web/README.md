@@ -141,7 +141,7 @@ RFC 6266 `content-disposition` with an ASCII fallback and `filename*`,
 `cache-control: private, no-store`, `nosniff`, and a policy that forbids
 scripts (sandboxing an attachment) and foreign framing. A refused or missing
 file is a bare 403 or 404 (the error layer renders the page for a browser);
-no missing-record redirect or shell applies.
+no missing-record redirect or shell applies. An owner maps a temporary capacity refusal such as Media `Busy` to `bilibi_database::Error::Busy`: the host answers 503 with `Retry-After: 1` and a busy card for browser navigation. `download-reference` demonstrates the outcome at `/reference/exports/busy/csv`.
 
 `PageBody.live` enables the browser socket adapter for owners implementing
 `Page::mount` and `LiveState`. See `docs/live-pages.md` for module-owned state,

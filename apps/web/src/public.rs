@@ -469,7 +469,9 @@ async fn link(
         .await;
     let reply = match reply {
         Ok(reply) => reply,
-        Err(error) if crate::server_fault(&error) => return Err(error.into()),
+        Err(error) if matches!(error, Error::Busy) || crate::server_fault(&error) => {
+            return Err(error.into())
+        }
         Err(_) => return Ok(refused()),
     };
     let status = StatusCode::from_u16(reply.status()).map_err(|_| Error::Internal)?;

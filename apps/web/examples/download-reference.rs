@@ -10,6 +10,8 @@
 //! proves the capability on every request and the owner's facade asks again,
 //! so a direct deny or an unassigned role refuses the next click with 403; the
 //! owner prints one line per file it served, so a refused request shows none.
+//! `/reference/exports/busy/csv` is for demonstration only: it shows a
+//! temporary capacity refusal.
 use bilibi_authz::{
     authorize_key, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };
@@ -148,6 +150,9 @@ impl Exports {
     async fn read(&self, db: &Db, scope: &Scope, id: Option<&String>) -> Result<&'static Return> {
         let client = db.get().await?;
         authorize_key(&**client, scope, VIEW).await?;
+        if id.is_some_and(|id| id == "busy") {
+            return Err(Error::Busy);
+        }
         find(id)
     }
 }
