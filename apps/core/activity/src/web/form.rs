@@ -670,7 +670,9 @@ impl Dialog {
         }
         // The browser marks an Ends the person edited.
         if value.get("ends_typed").is_some() {
-            self.defaulted = None;
+            if let Some((_, end)) = &mut self.defaulted {
+                end.clear();
+            }
             self.follows = None;
         }
         // After the posted values, which still carry the old times.
