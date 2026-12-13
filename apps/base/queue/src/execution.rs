@@ -1,6 +1,6 @@
 //! Tokio execution edge. DB leases provide at-least-once delivery, not exactly-once
 //! effects. Handlers must use owner idempotency and reauthorize owner operations.
-use crate::{arguments, store, Queue};
+use crate::{arguments, claim_failures::ClaimFailures, store, Queue};
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_database_pool::Pool;
@@ -473,6 +473,7 @@ pub struct Executor {
     observers: Vec<Arc<ObserverService>>,
     endings: BTreeMap<&'static str, BoundEnding>,
     config: Config,
+    claim_failures: ClaimFailures,
 }
 impl Executor {
     /// Call after Services::install: owners are upstream of Queue and bind their
@@ -557,6 +558,7 @@ impl Executor {
             observers,
             endings,
             config: config.validate()?,
+            claim_failures: ClaimFailures::default(),
         }))
     }
     /// One loop per slot, bounded by config; each app process runs independently.
@@ -652,6 +654,7 @@ impl Executor {
             .await;
             match claimed {
                 Ok(Some(claim)) => {
+                    self.claim_failures.record_recovery();
                     if self.execute(claim).await.is_ok() {
                         // More jobs may be waiting: claim the next at once. A
                         // job that failed backs off in the database (its
@@ -664,11 +667,8 @@ impl Executor {
                     );
                 }
                 // Only an empty queue or an error waits a poll interval.
-                Ok(None) => {}
-                Err(_) => bilibi_module_registry::server_log!(
-                    Error,
-                    "queue claim infrastructure unavailable"
-                ),
+                Ok(None) => self.claim_failures.record_recovery(),
+                Err(error) => self.claim_failures.record_failure(error.diagnostic_class()),
             }
             tokio::select! {
                 _ = tokio::time::sleep(self.config.poll_interval) => {}
