@@ -67,7 +67,7 @@ pub(crate) async fn companies(
 }
 
 /// The sole eligible company, using at most two rows to detect ambiguity.
-async fn sole_company(
+pub(crate) async fn sole_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     tenant: i64,
 ) -> Result<Option<i64>> {

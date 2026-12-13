@@ -6,8 +6,9 @@
 //! `admin.user.desk.manage` (and `admin.user.update` for a Person link), proved
 //! again by each operation. Counts are per company and per tenant.
 use crate::{
-    account_agent::UPDATE_ACCOUNT,
+    account_agent::{LINK_SELF, UPDATE_ACCOUNT},
     contributions::{DESK_MANAGE, UPDATE, VIEW},
+    desks::LIVE_DESKS,
     panels::{escape_like, event, render},
     web::Pages,
 };
@@ -185,6 +186,42 @@ impl TenantDesks {
             .get(0))
     }
 
+    /// Whether the actor may read staff and change their desks. Nothing about
+    /// a named record is looked up or shown without it.
+    async fn manages(
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<bool> {
+        Ok(bilibi_authz::holds_proof(client, scope, VIEW).await?
+            && bilibi_authz::holds_proof(client, scope, DESK_MANAGE).await?
+            && !bilibi_company::Directory
+                .selectable(
+                    client,
+                    scope,
+                    DESK_MANAGE,
+                    OrganisationSearch::text("").limit(1),
+                )
+                .await?
+                .is_empty())
+    }
+
+    async fn links(
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<bool> {
+        Ok(Self::manages(client, scope).await?
+            && bilibi_authz::holds_proof(client, scope, UPDATE).await?
+            && bilibi_authz::holds_proof(client, scope, bilibi_person::LIST).await?)
+    }
+
+    async fn require_manage(db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
+        if !Self::manages(&**client, scope).await? {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     /// Staff matching the assign picker's query, by Person (one row per Person).
     async fn staff_hits(
         client: &(impl tokio_postgres::GenericClient + Sync),
@@ -236,17 +273,7 @@ impl TenantDesks {
             let client = db.get().await?;
             let tenant_name = Self::tenant_name(&**client, tenant).await?;
             let can_read = bilibi_authz::holds_proof(&**client, scope, VIEW).await?;
-            let can_manage = can_read
-                && bilibi_authz::holds_proof(&**client, scope, DESK_MANAGE).await?
-                && !bilibi_company::Directory
-                    .selectable(
-                        &**client,
-                        scope,
-                        DESK_MANAGE,
-                        OrganisationSearch::text("").limit(1),
-                    )
-                    .await?
-                    .is_empty();
+            let can_manage = Self::manages(&**client, scope).await?;
             let can_view_person = can_read
                 && bilibi_authz::holds_proof(&**client, scope, bilibi_person::VIEW).await?;
             (tenant_name, can_read, can_manage, can_view_person)
@@ -259,24 +286,22 @@ impl TenantDesks {
                 .then(|| format!("%{}%", escape_like(&self.list.search)));
             let desc = self.list.sort_dir == Some(SortDir::Desc);
             let order = if desc {
-                "lower(p.name) DESC, c.name DESC, d.id DESC"
+                "lower(d.person_name) DESC, d.company_name DESC, d.id DESC"
             } else {
-                "lower(p.name) ASC, c.name ASC, d.id ASC"
+                "lower(d.person_name) ASC, d.company_name ASC, d.id ASC"
             };
             let limit = self.list.page_size as i64;
             let offset = self.list.offset() as i64;
             let sql = format!(
-                "SELECT d.person_id, p.name, staff.email, d.company_id, c.name, count(*) OVER () AS total \
-                 FROM user_desks d \
-                 JOIN persons p ON p.tenant_id = d.tenant_id AND p.id = d.person_id \
-                 JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
+                "SELECT d.person_id, d.person_name, staff.email, d.company_id, d.company_name, count(*) OVER () AS total \
+                 FROM {LIVE_DESKS} d \
                  LEFT JOIN LATERAL ( \
                      SELECT min(i.email) AS email FROM users u \
                      JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-                     WHERE u.tenant_id = p.tenant_id AND u.person_id = p.id AND u.kind = 'staff' AND u.deleted_at IS NULL \
+                     WHERE u.tenant_id = d.tenant_id AND u.person_id = d.person_id AND u.kind = 'staff' AND u.deleted_at IS NULL \
                  ) staff ON true \
-                 WHERE d.tenant_id = $1 AND c.deleted_at IS NULL AND p.retired_at IS NULL \
-                   AND ($4::text IS NULL OR p.name ILIKE $4 OR staff.email ILIKE $4 OR c.name ILIKE $4) \
+                 WHERE d.tenant_id = $1 \
+                   AND ($4::text IS NULL OR d.person_name ILIKE $4 OR staff.email ILIKE $4 OR d.company_name ILIKE $4) \
                  ORDER BY {order} LIMIT $2 OFFSET $3"
             );
             let mut rows = client
@@ -290,33 +315,24 @@ impl TenantDesks {
             }
             let total = rows.first().map_or(0, |row| row.get::<_, i64>(5));
             let desks: Vec<DeskRow> = rows.iter().map(DeskRow::from_row).collect();
-            let desk_total: i64 = client
+            let counts = client
                 .query_one(
-                    "SELECT count(*) FROM user_desks d \
-                     JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-                     JOIN persons p ON p.tenant_id = d.tenant_id AND p.id = d.person_id \
-                     WHERE d.tenant_id = $1 AND c.deleted_at IS NULL AND p.retired_at IS NULL",
+                    &format!(
+                        "SELECT count(*), count(DISTINCT d.company_id) FROM {LIVE_DESKS} d WHERE d.tenant_id = $1"
+                    ),
                     &[&tenant],
                 )
-                .await?
-                .get(0);
-            let companies: i64 = client
-                .query_one(
-                    "SELECT count(DISTINCT d.company_id) FROM user_desks d \
-                     JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-                     WHERE d.tenant_id = $1 AND c.deleted_at IS NULL",
-                    &[&tenant],
-                )
-                .await?
-                .get(0);
+                .await?;
+            let desk_total: i64 = counts.get(0);
+            let companies: i64 = counts.get(1);
+            let deskless_where = format!(
+                "(u.person_id IS NULL OR NOT EXISTS ( \
+                     SELECT 1 FROM {LIVE_DESKS} d \
+                     WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id))"
+            );
             let deskless_total: i64 = client
                 .query_one(
-                    "SELECT count(*) FROM users u WHERE u.tenant_id = $1 AND u.kind = 'staff' AND u.deleted_at IS NULL \
-                     AND u.status IN ('active', 'disabled') \
-                     AND (u.person_id IS NULL OR NOT EXISTS ( \
-                         SELECT 1 FROM user_desks d \
-                         JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-                         WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id AND c.deleted_at IS NULL))",
+                    &format!("SELECT count(*) {ACCOUNTS} AND {deskless_where}"),
                     &[&tenant],
                 )
                 .await?
@@ -325,10 +341,7 @@ impl TenantDesks {
                 .query(
                     &format!(
                         "SELECT u.id, u.name, i.email, p.id, p.name, u.version {ACCOUNTS} \
-                         AND (u.person_id IS NULL OR NOT EXISTS ( \
-                             SELECT 1 FROM user_desks d \
-                             JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-                             WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id AND c.deleted_at IS NULL)) \
+                         AND {deskless_where} \
                          ORDER BY lower(u.name), u.id LIMIT 100"
                     ),
                     &[&tenant],
@@ -522,12 +535,9 @@ impl TenantDesks {
                 description: "A staff account with no company access cannot work in a company until it has one.",
                 ..SectionHeading::default()
             })?);
-            let may_link = if can_manage {
+            let may_link = {
                 let client = db.get().await?;
-                bilibi_authz::holds_proof(&**client, scope, UPDATE).await?
-                    && bilibi_authz::holds_proof(&**client, scope, bilibi_person::LIST).await?
-            } else {
-                false
+                Self::links(&**client, scope).await?
             };
             let mut rows = Vec::with_capacity(deskless.len());
             for account in &deskless {
@@ -608,11 +618,29 @@ impl TenantDesks {
                 self.assign_dialog(&**client, scope, assign, can_manage)
                     .await?
             }
-            Some(Dialog::Link(link)) => match self.pages.person_choices(db, scope).await? {
-                Some(persons) => self.link_dialog(link, persons).await?,
-                None => Html::EMPTY,
-            },
-            None => match &self.pending {
+            Some(Dialog::Link(link)) => {
+                let may_link = {
+                    let client = db.get().await?;
+                    Self::links(&**client, scope).await?
+                };
+                let persons = if may_link {
+                    self.pages.person_choices(db, scope).await?
+                } else {
+                    None
+                };
+                match persons {
+                    Some(persons) => {
+                        let event = if link.account.user == scope.user() {
+                            LINK_SELF
+                        } else {
+                            "tenant_link_submit"
+                        };
+                        self.link_dialog(link, persons, event).await?
+                    }
+                    None => Html::EMPTY,
+                }
+            }
+            None => match self.pending.as_ref().filter(|_| can_manage) {
                 Some(pending) => render(&(ConfirmDialog {
                     id: &format!("{ANCHOR}-remove"),
                     consequence: &format!(
@@ -806,6 +834,7 @@ impl TenantDesks {
         &self,
         link: &Link,
         persons: Vec<crate::account_ui::PersonChoice>,
+        event: &str,
     ) -> Result<Html> {
         let mut body = Html::EMPTY;
         if let Some(error) = &link.error {
@@ -848,7 +877,7 @@ impl TenantDesks {
         })?);
         body.push(&render(&Form {
             id: &format!("{ANCHOR}-link-form"),
-            event: "tenant_link_submit",
+            event,
             body: person,
             actions,
             ..Form::default()
@@ -996,6 +1025,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                         "tenant_open_assign_for" => {
                             let user =
                                 params::positive_id(value["id"].as_str()).ok_or(Error::Invalid)?;
+                            Self::require_manage(request.db, request.scope).await?;
                             let client = request.db.get().await?;
                             let account = Self::account(&**client, request.scope, user)
                                 .await?
@@ -1030,6 +1060,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                     value["record"].as_str().or_else(|| value["value"].as_str()),
                                 )
                                 .ok_or(Error::Invalid)?;
+                                Self::require_manage(request.db, request.scope).await?;
                                 let client = request.db.get().await?;
                                 let hit = client
                                     .query_opt(
@@ -1090,11 +1121,14 @@ impl LiveState<Scope, Error> for TenantDesks {
                             let (person, company) = id.split_once('-').ok_or(Error::Invalid)?;
                             let person = person.parse::<i64>().map_err(|_| Error::Invalid)?;
                             let company = company.parse::<i64>().map_err(|_| Error::Invalid)?;
+                            Self::require_manage(request.db, request.scope).await?;
                             let client = request.db.get().await?;
                             let row = client
                                 .query_opt(
-                                    "SELECT p.name, c.name FROM persons p, companies c \
-                                     WHERE p.tenant_id = $1 AND p.id = $2 AND c.tenant_id = $1 AND c.id = $3",
+                                    &format!(
+                                        "SELECT d.person_name, d.company_name FROM {LIVE_DESKS} d \
+                                         WHERE d.tenant_id = $1 AND d.person_id = $2 AND d.company_id = $3"
+                                    ),
                                     &[&request.scope.tenant(), &person, &company],
                                 )
                                 .await?
@@ -1125,6 +1159,9 @@ impl LiveState<Scope, Error> for TenantDesks {
                             let user =
                                 params::positive_id(value["id"].as_str()).ok_or(Error::Invalid)?;
                             let client = request.db.get().await?;
+                            if !Self::links(&**client, request.scope).await? {
+                                return Err(Error::Forbidden);
+                            }
                             let account = Self::account(&**client, request.scope, user)
                                 .await?
                                 .ok_or(Error::NotFound)?;
@@ -1139,7 +1176,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                             self.pending = None;
                             self.notice = None;
                         }
-                        "tenant_link_submit" => {
+                        "tenant_link_submit" | LINK_SELF => {
                             let person = params::positive_id(value["person_id"].as_str())
                                 .ok_or_else(|| Error::Refused("Choose a Person to link.".into()))?;
                             let (user, version) = match &mut self.dialog {

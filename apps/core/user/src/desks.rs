@@ -75,6 +75,10 @@ impl bilibi_company::WorkAccess for crate::UserService {
         })
     }
 }
+/// The desks that are counted and listed: at a live company, of a live Person
+/// with a staff account that is not removed.
+pub(crate) const LIVE_DESKS: &str = "(SELECT d.id,d.tenant_id,d.person_id,d.company_id,p.name AS person_name,c.name AS company_name FROM user_desks d JOIN persons p ON p.tenant_id=d.tenant_id AND p.id=d.person_id AND p.retired_at IS NULL JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL))";
+
 /// Owner checks shared by preview and commit; the latter locks the company
 /// and person so retirement or archival cannot race the assignment. A desk is
 /// workplace access, so the actor needs `admin.user.desk.manage` and reach
@@ -139,6 +143,30 @@ pub(crate) async fn provision_in(
         return Err(Error::Forbidden);
     }
     write_record(tx, tx.context().tenant, company, person).await
+}
+/// A Person just linked to a staff account takes a desk in the tenant's sole
+/// company that can take one, unless they already have a desk. With several
+/// companies, someone has to choose.
+pub(crate) async fn seat_sole_in(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+    person: i64,
+) -> Result<()> {
+    let Some(company) = crate::invitation_company::sole_company(tx.sql(), tenant).await? else {
+        return Ok(());
+    };
+    let seated: bool = tx
+        .sql()
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=$1 AND d.person_id=$2)",
+            &[&tenant, &person],
+        )
+        .await?
+        .get(0);
+    if !seated {
+        write_record(tx, tenant, company, person).await?;
+    }
+    Ok(())
 }
 /// The one archived guard every new desk passes, whichever path creates it
 /// (assignment, a new account, provider provisioning): a desk is read access
@@ -237,7 +265,7 @@ impl crate::UserService {
         bilibi_authz::authorize_operator(client, scope, bilibi_tenancy::LIST).await?;
         let rows = client
             .query(
-                "SELECT tenant_id, count(*) FROM user_desks WHERE tenant_id = ANY($1) GROUP BY tenant_id",
+                &format!("SELECT d.tenant_id, count(*) FROM {LIVE_DESKS} d WHERE d.tenant_id = ANY($1) GROUP BY d.tenant_id"),
                 &[&tenants],
             )
             .await?;
