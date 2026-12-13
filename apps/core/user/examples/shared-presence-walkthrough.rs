@@ -4,7 +4,9 @@
 //! alone. Run it against a migrated disposable database with
 //! `BILIBI_SHARED_PRESENCE_DEMO=disposable`.
 use bilibi_database::{Error, MutationBoundary, Result};
-use bilibi_user::{UserService, occupied_among, occupied_elsewhere, set_shared_presence};
+use bilibi_user::{
+    UserService, occupied_among, occupied_elsewhere, set_shared_presence, works_elsewhere,
+};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
