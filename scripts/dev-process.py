@@ -185,14 +185,40 @@ def stop(process, first=signal.SIGTERM):
             time.sleep(0.1)
 
 
+def address():
+    host = os.environ.get('BILIBI_DEV_HOST', 'bilibi.localhost')
+    try:
+        saved_host, _, https_port = Path('.local/https/instance').read_text().split()
+        if saved_host == host and https_port != '443':
+            return f'https://{host}:{https_port}'
+    except (OSError, ValueError):
+        pass
+    return f'https://{host}'
+
+
 def watch(command):
     DEV.mkdir(parents=True, exist_ok=True)
     # A second launcher must not unlink the active owner's socket or PID record.
-    with LOCK.open("w") as lock:
+    while True:
+        lock = LOCK.open("w")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            sys.exit("This checkout already has a dev launcher. Stop it before starting another.")
+            lock.close()
+            print(f'Bilibi is already running from this folder at {address()}.')
+            answer = ''
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                try:
+                    answer = input('Restart it now? This stops only Bilibi started from this folder. (y/N) ')
+                except EOFError:
+                    answer = ''
+            if answer.strip().lower() not in ('y', 'yes'):
+                sys.exit('To restart it: ./bilibi stop, then ./bilibi start.')
+            if down() != 0:
+                sys.exit(1)
+            continue
+        break
+    with lock:
         OWNER_PID.write_text(f"{os.getpid()}\n")
         status.write('prepare')
         (DEV / 'seed-needed').touch()

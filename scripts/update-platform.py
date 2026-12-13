@@ -4,6 +4,7 @@
 Only discovery's exact output and a lock reproduced from the committed lock
 may be put aside. All branch decisions happen before changing the index or files.
 """
+import fcntl
 import importlib.util
 import os
 from pathlib import Path
@@ -359,6 +360,20 @@ def update_components(remote):
     return outcomes
 
 
+def running():
+    """True while this checkout's launcher owns the app, using ./bilibi stop's own lock."""
+    lock = ROOT / '.local/dev/owner.lock'
+    if not lock.is_file():
+        return False
+    with lock.open('a') as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(stream, fcntl.LOCK_UN)
+        return False
+
+
 def move_branch(folder, branch, upstream):
     if git(folder, 'branch', '--show-current') != branch:
         if run(folder, 'git', 'show-ref', '--verify', f'refs/heads/{branch}', check=False).returncode:
@@ -397,8 +412,9 @@ def update():
             (ROOT / path).write_bytes(working)
         raise
     after = git(ROOT, 'rev-parse', 'HEAD')
-    print(f'Platform: {before[:12]} -> {after[:12]} on {branch}.' if before != after
-          else f'Platform: already up to date on {branch} ({after[:12]}).', flush=True)
+    version = discovery.workspace_version(ROOT)
+    print(f'Platform {version}: {before[:12]} -> {after[:12]} on {branch}.' if before != after
+          else f'Platform {version}: already up to date on {branch} ({after[:12]}).', flush=True)
     if before != after:
         print(git(ROOT, 'diff', '--stat', before, after), flush=True)
     outcomes = update_components(remote)
@@ -412,7 +428,11 @@ def update():
         print('Component update summary:', flush=True)
         for folder, stopped, reason in outcomes:
             print(f'{"Left alone" if stopped else "Updated"}: {folder}: {reason.rstrip(chr(46))}.', flush=True)
-    print('Next: ./bilibi start', flush=True)
+    if running():
+        print('Bilibi is running from this folder and will rebuild and restart by itself. '
+              'Reload the page when the new build is ready.', flush=True)
+    else:
+        print('Next: ./bilibi start', flush=True)
 
 
 if __name__ == '__main__':
