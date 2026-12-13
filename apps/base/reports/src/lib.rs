@@ -9,6 +9,7 @@ mod definition;
 mod export;
 mod exports;
 mod listing;
+mod naming;
 mod oversight;
 mod schedules;
 mod store;
@@ -272,41 +273,6 @@ fn field_errors(field: &str, message: impl Into<String>) -> FieldErrors {
     let mut errors = FieldErrors::new();
     errors.insert(field.into(), vec![message.into()]);
     errors
-}
-
-/// The pick-list whose codes a column shows: a field marked with one, as
-/// itself or as a rollup that draws its codes (a list, least, most or latest).
-fn picklist(column: &Column) -> Option<&'static str> {
-    use bilibi_grid::Agg;
-    let list = column.field?.picklist?;
-    matches!(
-        column.agg,
-        None | Some(Agg::List | Agg::Min | Agg::Max | Agg::Latest)
-    )
-    .then_some(list)
-}
-
-/// The pick-list service, once every Grid field's list is one a module
-/// declares: a misspelt key would otherwise only show when a report runs.
-fn picklists(
-    picklists: Arc<bilibi_picklists::PickLists>,
-) -> Result<Arc<bilibi_picklists::PickLists>, bilibi_module_registry::RegistryError> {
-    let installed = bilibi_grid::installed()
-        .map_err(|error| bilibi_module_registry::RegistryError::Contribution(error.to_string()))?;
-    for table in installed.tables() {
-        for field in table.fields() {
-            if let Some(list) = field.picklist.filter(|list| picklists.list(list).is_err()) {
-                return Err(bilibi_module_registry::RegistryError::Contribution(
-                    format!(
-                        "Grid field {}.{} names pick-list {list}, which no module declares",
-                        table.id(),
-                        field.id
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(picklists)
 }
 
 fn type_key(ty: FieldType) -> &'static str {
@@ -1042,133 +1008,6 @@ impl Reports {
             .collect())
     }
 
-    async fn name_references<'a>(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        columns: &[Column],
-        rows: impl Iterator<Item = &'a mut Vec<Value>>,
-        group_keys: bool,
-    ) -> Outcome<Vec<ReferenceName>> {
-        let mut rows: Vec<_> = rows.collect();
-        self.name_codes(db, scope, columns, &mut rows, group_keys)
-            .await?;
-        let mut names = Vec::new();
-        let mut cells: std::collections::BTreeMap<&str, Vec<&mut Value>> = Default::default();
-        for row in rows {
-            for (column, value) in columns.iter().zip(row) {
-                if let Some(kind) = column.reference.filter(|_| !value.is_null()) {
-                    cells.entry(kind).or_default().push(value);
-                }
-            }
-        }
-        for (kind, values) in cells {
-            let ids: std::collections::BTreeSet<String> = values.iter().map(|v| cell(v)).collect();
-            let references: Vec<_> = ids
-                .into_iter()
-                .map(|id| bilibi_records::Reference::new(kind, id))
-                .collect();
-            let mut labels = std::collections::BTreeMap::new();
-            for chunk in references.chunks(100) {
-                for resolved in self.records.resolve(db, scope, chunk).await? {
-                    names.push(ReferenceName {
-                        kind: kind.to_owned(),
-                        id: resolved.reference.id.clone(),
-                        label: resolved.label.clone(),
-                    });
-                    labels.insert(
-                        resolved.reference.id,
-                        resolved.label.unwrap_or_else(|| "Restricted".into()),
-                    );
-                }
-            }
-            for value in values {
-                let id = cell(value);
-                let label = labels.get(&id).map(String::as_str).unwrap_or("Restricted");
-                *value = if group_keys {
-                    serde_json::json!({"stored_id": id, "label": label})
-                } else {
-                    Value::String(label.to_owned())
-                };
-            }
-        }
-        Ok(names)
-    }
-
-    /// Each cell of a column that holds pick-list codes shows their labels
-    /// in the reader's language: one code, or several joined by `, `, as a
-    /// list rollup draws them. A group key keeps its code for drilling in.
-    async fn name_codes(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        columns: &[Column],
-        rows: &mut [&mut Vec<Value>],
-        group_keys: bool,
-    ) -> Outcome<()> {
-        let mut lists: BTreeMap<&str, std::collections::HashMap<String, String>> = BTreeMap::new();
-        for (i, column) in columns.iter().enumerate() {
-            let Some(list) = picklist(column) else {
-                continue;
-            };
-            if !lists.contains_key(list) {
-                let client = db.get().await.map_err(Error::from)?;
-                let labels = self.picklists.labels(&**client, scope, list).await?;
-                lists.insert(list, labels);
-            }
-            let labels = &lists[list];
-            for row in rows.iter_mut() {
-                let Some(value) = row.get_mut(i) else {
-                    continue;
-                };
-                let Value::String(codes) = &*value else {
-                    continue;
-                };
-                let label = codes
-                    .split(", ")
-                    .map(|code| labels.get(code).map_or(code, String::as_str))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                *value = if group_keys {
-                    json!({"stored_id": codes, "label": label})
-                } else {
-                    Value::String(label)
-                };
-            }
-        }
-        Ok(())
-    }
-
-    async fn reference_names_current(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        names: &[ReferenceName],
-    ) -> Outcome<bool> {
-        let mut kinds: BTreeMap<&str, Vec<&ReferenceName>> = BTreeMap::new();
-        for name in names {
-            kinds.entry(&name.kind).or_default().push(name);
-        }
-        for (kind, names) in kinds {
-            for chunk in names.chunks(100) {
-                let references: Vec<_> = chunk
-                    .iter()
-                    .map(|name| bilibi_records::Reference::new(kind, &name.id))
-                    .collect();
-                let current = self.records.resolve(db, scope, &references).await?;
-                if current.len() != chunk.len()
-                    || current
-                        .iter()
-                        .zip(chunk)
-                        .any(|(now, before)| now.label != before.label)
-                {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
     /// Each row's own page, through Base Records: a kind its owner registers
     /// for this table names the record only when the reader may open it.
     async fn record_pages(
@@ -1852,7 +1691,7 @@ inventory::submit! {
                 locales: services.get("base/locale.locales")?,
                 directory: services.get("base/principal_directory.directory")?,
                 labels: services.get(bilibi_labels::SERVICE)?,
-                picklists: picklists(services.get(bilibi_picklists::SERVICE)?)?,
+                picklists: naming::picklists(services.get(bilibi_picklists::SERVICE)?)?,
                 origin: std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),
                 builtins: builtin::validate(bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?.entries::<Builtin>(BUILTINS)?)?,
             });
