@@ -253,17 +253,14 @@ impl Index {
                 PartyId::Organisation(id) => ("company", format!("/companies/{id}")),
                 PartyId::Person(id) => ("contact", format!("/contacts/{id}")),
             };
-            let link = render(RecordLink {
+            parts.push(render(RecordLink {
                 workspace: false,
                 kind: "",
                 record_id: "",
                 href: &href,
                 class: "font-medium underline underline-offset-2",
                 body: Html::text(&format!("{name} ({kind})")),
-            })?;
-            // The macro ends its markup with a newline, which would show as a
-            // space before the comma or full stop that follows.
-            parts.push(Html::raw(link.as_str().trim()));
+            })?);
         }
         if blocked.hidden > 0 {
             parts.push(Html::text(&format!(
