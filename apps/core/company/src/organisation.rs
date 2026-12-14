@@ -414,6 +414,30 @@ pub fn email_shaped(email: &str) -> bool {
     }
 }
 
+/// A typed code another company of the tenant already holds. An empty or
+/// over-long code is already an error in [`validate`]; this only adds the
+/// taken error when [`validate`] stopped before [`check_references`].
+async fn taken_typed_code(
+    client: &dyn ReadClient,
+    tenant: i64,
+    new: &NewCompany,
+) -> Result<Option<FieldError>> {
+    let Some(code) = trimmed(&new.code) else {
+        return Ok(None);
+    };
+    if code.chars().count() > 255 {
+        return Ok(None);
+    }
+    let taken = client
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code=$2",
+            &[&tenant, &code],
+        )
+        .await?
+        .is_some();
+    Ok(taken.then(|| FieldError::new("code", "has already been taken")))
+}
+
 /// Whether a jurisdiction ISO code names a known country. Geonames is the
 /// reference; a country it does not hold cannot be recorded as a jurisdiction.
 pub async fn known_country(client: &dyn ReadClient, iso: &str) -> Result<bool> {
@@ -624,7 +648,12 @@ pub async fn create_with_fields(
     }
     let mut company = match validate(new, &restricted) {
         Ok(company) => company,
-        Err(errors) => return Ok(CreateOutcome::Refused(errors)),
+        Err(mut errors) => {
+            if let Some(error) = taken_typed_code(tx.sql(), scope.tenant(), new).await? {
+                errors.push(error);
+            }
+            return Ok(CreateOutcome::Refused(errors));
+        }
     };
     let tenant = scope.tenant();
     crate::hierarchy::lock(tx.sql(), scope).await?;
@@ -793,7 +822,12 @@ pub(super) async fn preview_create_with_hierarchy(
     }
     let mut company = match validate(new, &restricted) {
         Ok(company) => company,
-        Err(errors) => return Ok(Err(errors)),
+        Err(mut errors) => {
+            if let Some(error) = taken_typed_code(client, scope.tenant(), new).await? {
+                errors.push(error);
+            }
+            return Ok(Err(errors));
+        }
     };
     if trimmed(&new.code).is_none() {
         company.code = available_code(client, scope.tenant(), &company.name).await?;

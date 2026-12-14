@@ -2066,24 +2066,32 @@ pub struct Form<'a> {
 impl Form<'_> {
     /// Renders this form with `submit_event` as the event raised by submission.
     pub fn submit_event(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, false, "")
+        self.with_attributes(submit_event, false, "", false)
+    }
+
+    /// Like [`Form::submit_event`], and sets `novalidate`. The browser checks
+    /// `type="email"` and other constraints before the submit event, so a
+    /// form that must name every field error on one submit skips that check
+    /// and lets the server report them.
+    pub fn submit_event_unvalidated(&self, submit_event: &str) -> askama::Result<Html> {
+        self.with_attributes(submit_event, false, "", true)
     }
 
     /// Like [`Form::submit_event`], and marks the form
     /// `data-preserve-newer-draft`: its typed values survive a socket remount
     /// and a step-up return (`docs/live-pages.md`).
     pub fn submit_event_keeping_draft(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, true, "")
+        self.with_attributes(submit_event, true, "", false)
     }
 
     /// Posts this form with the session token, so it runs when JavaScript is off.
     pub fn posting(&self, csrf: &str) -> askama::Result<Html> {
-        self.with_attributes("", false, csrf)
+        self.with_attributes("", false, csrf, false)
     }
 
     /// [`Form::submit_event`] that also posts with the session token.
     pub fn submit_event_posting(&self, submit_event: &str, csrf: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, false, csrf)
+        self.with_attributes(submit_event, false, csrf, false)
     }
 
     fn with_attributes(
@@ -2091,9 +2099,10 @@ impl Form<'_> {
         submit_event: &str,
         keep_draft: bool,
         csrf: &str,
+        novalidate: bool,
     ) -> askama::Result<Html> {
         let form = Html::render(self)?;
-        if submit_event.is_empty() && !keep_draft && csrf.is_empty() {
+        if submit_event.is_empty() && !keep_draft && csrf.is_empty() && !novalidate {
             return Ok(form);
         }
         let mut markup = form.as_str().to_owned();
@@ -2101,6 +2110,9 @@ impl Form<'_> {
             .find('>')
             .expect("the shared Form template renders an opening form tag");
         let mut attributes = String::new();
+        if novalidate {
+            attributes.push_str(" novalidate");
+        }
         if !csrf.is_empty() {
             attributes.push_str(" method=\"post\"");
         }

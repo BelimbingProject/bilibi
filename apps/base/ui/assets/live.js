@@ -672,6 +672,10 @@
     if (options.flash) next.insertAdjacentHTML('beforeend', options.flash);
     const focus = captureFocus();
     const scroll = captureScroll(root);
+    // A submit keeps the focused button in view. A warning inserted above
+    // the form then stays off screen, so the press looks ignored.
+    const revealId = "company-duplicates";
+    const hadReveal = !!root.querySelector("#" + revealId);
     const context = {
       submitted: options.submitted,
       touched: new Set(),
@@ -697,6 +701,16 @@
     const anchor = options.anchor && document.getElementById(options.anchor);
     restoreScroll(scroll, options.navigation, anchor && root.contains(anchor) ? anchor : null);
     restoreFocus(focus);
+    // A navigation replaces the page without parsing it, so the browser never
+    // honours autofocus. Focus that control when the new page has none.
+    if (options.navigation) focusAutofocus(root);
+    if (!hadReveal) {
+      const reveal = document.getElementById(revealId);
+      if (reveal) {
+        const box = reveal.getBoundingClientRect();
+        if (box.bottom < 0 || box.top > window.innerHeight) reveal.scrollIntoView({block: "center"});
+      }
+    }
     if (window.BilibiUI) window.BilibiUI.patched(context.touched);
   }
 
@@ -883,6 +897,13 @@
       // Selection does not apply to this control.
     }
     return saved;
+  }
+
+  function focusAutofocus(root) {
+    const active = document.activeElement;
+    if (active && active !== document.body && root.contains(active)) return;
+    const target = root.querySelector("[autofocus]");
+    if (target && typeof target.focus === "function") target.focus();
   }
 
   function restoreFocus(saved) {
