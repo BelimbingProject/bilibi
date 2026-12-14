@@ -1005,26 +1005,19 @@ pub(crate) async fn authenticate(
         .await
         .map_err(|error| unavailable(&error))?;
     if !allowed {
-        // A cleared session is a switch-off. A session id that is no longer
-        // live is the browser session ending, which is a different fact.
-        let switched_off = claims.enabled_session.is_none();
-        let code = if switched_off {
-            "ai_switched_off"
-        } else {
-            "ai_session_ended"
-        };
-        note_refusal(access, db, claims.connection, code).await;
+        // A cleared session is a switch-off. Otherwise the connection's account
+        // can no longer act: browser sign-out never refuses (ADR 43).
+        if claims.enabled_session.is_some() {
+            note_refusal(access, db, claims.connection, "tenant_unavailable").await;
+            return Err(fail(OAuthError::TenantUnavailable));
+        }
+        note_refusal(access, db, claims.connection, "ai_switched_off").await;
         let settings_url = format!("{}/settings/ai-connections", origin(app));
-        let description = if switched_off {
-            format!("AI access is off for this connection. Open {settings_url}, switch it on, then try again.")
-        } else {
-            bilibi_agent::REASON_SESSION_ENDED.to_owned()
-        };
         return Err(refusal(
             StatusCode::FORBIDDEN,
             json!({
-                "error": code,
-                "error_description": description,
+                "error": "ai_switched_off",
+                "error_description": format!("AI access is off for this connection. Open {settings_url}, switch it on, then try again."),
                 "settings_url": settings_url,
             }),
         ));

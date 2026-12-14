@@ -127,11 +127,11 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
         UNAVAILABLE.to_owned()
     } else if pending.cap < AgentPermission::Full {
         format!(
-            "Your role allows up to {}. Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering needs no 2FA.",
+            "Your role allows up to {}. Raising the level opens a Bilibi page where you confirm it.",
             pending.cap.label()
         )
     } else {
-        "Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering the level needs no 2FA. Actions that always need 2FA still ask for it.".to_owned()
+        "Raising the level opens a Bilibi page where you confirm it. Actions that always need 2FA still ask for it.".to_owned()
     };
     Html::render(&ModalView {
         id: &id,

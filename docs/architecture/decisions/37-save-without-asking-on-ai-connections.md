@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted; implemented
-**Agents:** antigravity/gemini-4-neon-high (author), antigravity/claude-opus-5.5-medium (author, live proof fixes), Codex/gpt-daybreak-blue-latest/high (permissions revision)
+**Agents:** antigravity/gemini-4-neon-high (author), antigravity/claude-opus-5.5-medium (author, live proof fixes), Codex/gpt-daybreak-blue-latest/high (permissions revision), claude-code/claude-sonnet-5-5 (ADR 43 amendment)
 **Scope:** AI Connect write review, AI-specific 2FA, confirmation links and audit attribution
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-14
 
 ## Decision
 
@@ -18,11 +18,11 @@ Each live AI Connect app has one permission level:
 
 Actions that always need 2FA still ask for it. The third level does not bypass an operation's ordinary browser 2FA policy.
 
-New connections start at **Ask before saving**. Switching tenants keeps the connection’s permission level, subject to the destination tenant’s role limits. Switching to another tenant or returning home cancels pending confirmations. Revoking a connection also resets the level and cancels pending confirmations.
+New connections start at **Full access**, limited by the role cap ([ADR 43](./43-ai-connections-stay-independent-of-browser-sessions.md)). Switching tenants keeps the connection’s permission level, subject to the destination tenant’s role limits. Switching to another tenant or returning home cancels pending confirmations. Revoking a connection also resets the level and cancels pending confirmations.
 
-Switching the app off, an expired browser session or temporarily unavailable membership stops the AI from acting but preserves the stored level. The person can still see and lower that level. If the same connection becomes available again, the stored level applies unless the person lowered it. Switching the app off or transferring it to another browser session cancels pending confirmations; a pending, unexpired confirmation checked after its session expires, or submitted while its working membership is unavailable, is cancelled. An agent request made while the working tenant is unavailable is refused without changing the working tenant or stored level.
+Switching the app off or temporarily unavailable membership stops the AI from acting but preserves the stored level. Signing out of the browser and session expiry change nothing ([ADR 43](./43-ai-connections-stay-independent-of-browser-sessions.md)). The person can still see and lower that level. If the same connection becomes available again, the stored level applies unless the person lowered it. Switching the app off or transferring it to another browser session cancels pending confirmations; a pending, unexpired confirmation submitted while its working membership is unavailable is cancelled. An agent request made while the working tenant is unavailable is refused without changing the working tenant or stored level.
 
-Raising a level always needs the person's fresh 2FA code on Bilibi's `/ai/confirm/{id}` page. Lowering a level needs no 2FA. A person can change the level on `/settings/ai-connections` or in the status-bar AI panel. The AI can request the same change through `core.agent.permission.set`; a raise returns the short-lived confirmation link and the AI waits with `core.agent.confirm.status`. The code is entered only in Bilibi, never in chat. The confirmation locks and rechecks the connection, live browser-session switch, working tenant and company, live role cap and requested level before spending the code.
+Raising a level always needs the person's confirmation on Bilibi's `/ai/confirm/{id}` page, so an AI cannot raise itself. The page asks for a fresh 2FA code only where the organisation turned on the Step-up operation `core.agent.connection.permission`, which is off by default ([ADR 43](./43-ai-connections-stay-independent-of-browser-sessions.md)). Lowering a level needs no confirmation and no 2FA. A person can change the level on `/settings/ai-connections` or in the status-bar AI panel. The AI can request the same change through `core.agent.permission.set`; a raise returns the short-lived confirmation link and the AI waits with `core.agent.confirm.status`. A code is entered only in Bilibi, never in chat. The confirmation locks and rechecks the connection, its switch, working tenant and company, live role cap and requested level before it spends a code or changes anything.
 
 Tenant administrators holding `admin.agent.permission-cap.manage` can cap the highest level each built-in or custom role may choose through the tenant setting `agent_access.role_permission_caps` on `/settings/ai-connections` or via `core.agent.role_cap.list` and `core.agent.role_cap.set`. Missing role entries default to **Full access**; when an account holds several active roles, the highest cap among them wins; an account with no active roles fails closed to **Ask before saving**. Lowering a cap takes effect immediately without 2FA across browser, MCP, `/api/v1`, confirmation creation/submission, direct saves and reviewed-card preparation/commit, and no path may raise a connection above its current effective cap. See [Role permission caps](../../../apps/core/agent/README.md#contract) for how a cap reduction affects pending raises.
 

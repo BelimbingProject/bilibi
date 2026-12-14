@@ -3,8 +3,8 @@
 //! The staff-side facade is `chat.rs`; shutoff is `chat_shutoff.rs`.
 use crate::chat::{
     db_err, pg_err, random_hex_id, CHAT_NOTIFY_CHANNEL, CHAT_REPLIES_PER_MINUTE, MAX_MESSAGE_CHARS,
-    MAX_REPLIES_PER_MESSAGE, REASON_SESSION_ENDED, REASON_SWITCHED_OFF, REASON_TENANT_MOVED,
-    REASON_TENANT_OFF,
+    MAX_REPLIES_PER_MESSAGE, REASON_SWITCHED_OFF, REASON_TENANT_MOVED, REASON_TENANT_OFF,
+    REASON_TENANT_UNAVAILABLE,
 };
 use crate::{tenant_switch, AgentAccess, OAuthError};
 use bilibi_agent_api::{
@@ -76,9 +76,9 @@ impl AgentAccess {
             .await?
         {
             return Err(ChatError::Refusal(ChatRefusal::new(
-                403,
-                "ai_session_ended",
-                REASON_SESSION_ENDED,
+                409,
+                "tenant_unavailable",
+                REASON_TENANT_UNAVAILABLE,
             )));
         }
         if working_tenant != scope.tenant() || working_user != scope.user() {
@@ -102,7 +102,7 @@ impl AgentAccess {
             Err(OAuthError::TenantUnavailable) => Err(ChatError::Refusal(ChatRefusal::new(
                 409,
                 "tenant_unavailable",
-                "Your access to this tenant is no longer available.",
+                REASON_TENANT_UNAVAILABLE,
             ))),
             Err(OAuthError::Other(err)) => Err(ChatError::Backend(err)),
             Err(_) => Err(ChatError::Unauthorized),

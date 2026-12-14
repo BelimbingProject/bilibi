@@ -22,7 +22,7 @@ pub fn device_page(instance: &Instance) -> String {
 }
 
 /// Sign-in and recovery guidance shared by the copy box and exported setup skill.
-// TODO(copy): the `core.agent.chat.show` sentence, the `ai_session_ended` sentence and the `chat_next` polling sentence.
+// TODO(copy): the `core.agent.chat.show` sentence and the `chat_next` polling sentence.
 pub(super) fn connection_guidance(instance: &Instance) -> String {
     let address = address(instance);
     let settings = format!("{}/settings/ai-connections", instance.origin);
@@ -38,7 +38,7 @@ Check with authenticated `hello`; a public handshake does not count. On any refu
 - To show the person a page, call `core.agent.chat.show`. Use `place` `main` only when they asked to be shown a page, and pass that message's `message_id`: it moves the main tile of the workspace where this chat is open, and one Back step returns them to the previous page. Otherwise use `place` `link` (a Show link in the chat) or `place` `tile` (a new tile). Do not replace the page they are on unless they asked. Only a path on this Bilibi. If the answer says no chat window is open, say so once and do not keep retrying.\n\
 - `409 tenant_unavailable`: keep the existing connection and draft, tell the person their access to that working tenant is unavailable, and ask them to restore access or switch tenant before retrying.\n\
 - `429 rate_limited`: keep the existing connection and draft, wait for `Retry-After`, and retry without reconnecting.\n\
-State the exact `permission_label` from `hello` or `plan` and never claim a higher level. Ask before saving needs the usual review for every write. Save without asking and Full access may commit valid plans with `without_review: true`. The person can ask you to run `core.agent.permission.set` to change the level up to their role's `permission_cap`; a raise returns a Bilibi link where they enter 2FA, and a lower level applies immediately. Wait on `core.agent.confirm.status`. Switching tenants keeps the connection’s permission level, subject to the destination tenant’s role limits. Actions that always need 2FA still ask for it. When any write returns `step_up_required` with a `confirm_url`, direct the person to enter their 2FA code there instead of chat (never ask for 2FA codes in chat), then wait on `core.agent.confirm.status` and retry.",
+State the exact `permission_label` from `hello` or `plan` and never claim a higher level. Ask before saving needs the usual review for every write. Save without asking and Full access may commit valid plans with `without_review: true`. The person can ask you to run `core.agent.permission.set` to change the level up to their role's `permission_cap`; a raise returns a Bilibi link where they confirm it, and a lower level applies immediately. Wait on `core.agent.confirm.status`. Switching tenants keeps the connection’s permission level, subject to the destination tenant’s role limits. Actions that always need 2FA still ask for it. When any write returns `step_up_required` with a `confirm_url`, direct the person to enter their 2FA code there instead of chat (never ask for 2FA codes in chat), then wait on `core.agent.confirm.status` and retry.",
         client = crate::CLIENT_ID,
         device = device_page(instance),
     )

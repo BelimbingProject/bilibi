@@ -23,6 +23,9 @@ use serde_json::json;
 use std::time::{Duration, Instant, SystemTime};
 use tokio_postgres::{Client, Transaction};
 
+#[path = "agent-access/permission_raise.rs"]
+mod permission_raise;
+
 struct WalkthroughFactor;
 impl bilibi_step_up::Provider for WalkthroughFactor {
     fn enrolled<'a>(
@@ -1714,6 +1717,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[],
         )
         .await?;
+    permission_raise::check(
+        db,
+        permission_raise::Fixture {
+            plans: &plans,
+            registry: &registry,
+            pages: &*services
+                .get::<bilibi_ui::page::PageService<Scope, Error>>("core/agent.pages")?,
+            grants: &grants,
+            claims: &full_claims,
+            authority: &authority,
+            actor: &actor,
+            connection_id,
+        },
+    )
+    .await?;
     let switch = [PlannedOperation {
         key: "core.agent.tenant.switch".into(),
         input: json!({"tenant_id": 2}),
