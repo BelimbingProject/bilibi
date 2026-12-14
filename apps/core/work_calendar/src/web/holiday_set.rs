@@ -297,10 +297,31 @@ impl Record {
                     "code": code, "version": self.set()?.version,
                     "add": [{"date": field("date"), "name": field("name")}],
                 });
-                let added = format!("{} is added.", field("name"));
-                let year = field("date")
-                    .parse::<Date>()
-                    .ok()
+                let date = field("date").parse::<Date>().ok();
+                // A date the set already holds is renamed: say so, with the
+                // name it had.
+                let before = match date {
+                    Some(date) => self
+                        .pages
+                        .calendars
+                        .holiday_set(db, scope, &code, Some(date), Some(date), 1)
+                        .await?
+                        .holidays
+                        .rows
+                        .into_iter()
+                        .next(),
+                    None => None,
+                };
+                let added = match before {
+                    Some(old) => format!(
+                        "“{}” on {} is renamed “{}”.",
+                        old.name,
+                        long_date(old.date),
+                        field("name")
+                    ),
+                    None => format!("{} is added.", field("name")),
+                };
+                let year = date
                     .map(|date| date.year())
                     .filter(|year| YEARS.contains(year));
                 match self

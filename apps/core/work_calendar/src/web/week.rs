@@ -16,6 +16,12 @@ pub(super) const DAYS: [(&str, &str); 7] = [
     ("saturday", "Saturday"),
     ("sunday", "Sunday"),
 ];
+/// What each day type means, wherever a person picks or reads one.
+pub(super) const TYPES_EXPLAINED: &str = "Off is a non-working day such as Saturday in a five-day week. Rest is the weekly rest day. Holiday closes the day for a holiday. Only a working day has hours.";
+/// The week editor's line: how hours are typed and what each type means.
+pub(super) fn description() -> String {
+    format!("Opening hours as HH:MM-HH:MM, several separated by commas. An end before the start runs past midnight, as in 22:00-02:00. {TYPES_EXPLAINED} Hours left on another day are not kept.")
+}
 /// The type choices, in the order a person meets them.
 pub(super) fn types() -> Vec<Choice> {
     [

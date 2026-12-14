@@ -322,7 +322,7 @@ impl Page<Scope, Error> for Pages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "calendars" => "Calendars",
+            "calendars" => "Work calendars",
             "calendar" => "Work Calendar",
             "month" => "Month",
             "holiday_sets" => "Holiday sets",
@@ -481,6 +481,7 @@ struct DialogForm<'a> {
     submit: &'a str,
     rows: Vec<Vec<Html>>,
     week_heading: &'a str,
+    week_description: String,
     week: Html,
     actions: Html,
 }
@@ -556,20 +557,73 @@ fn commit_status(
         Err(Refusal::Failed) => CommitStatus::failure(),
     }
 }
-/// A dialog form's submit and Cancel.
+/// A dialog form's Cancel and submit, Cancel first as in every dialog.
 fn dialog_actions(verb: &str, working: &str, cancel: &str) -> Result<Html> {
     let mut actions = render(bilibi_ui::Button {
+        event: cancel,
+        button_type: "button",
+        body: Html::text("Cancel"),
+        ..bilibi_ui::Button::default()
+    })?;
+    actions.push(&render(bilibi_ui::Button {
         variant: bilibi_ui::ButtonVariant::Primary,
         button_type: "submit",
         working,
         body: Html::text(verb),
         ..bilibi_ui::Button::default()
-    })?;
-    actions.push(&render(bilibi_ui::Button {
-        event: cancel,
-        button_type: "button",
-        body: Html::text("Cancel"),
-        ..bilibi_ui::Button::default()
     })?);
     Ok(actions)
+}
+
+/// A zone as people read it: its name with its offset from UTC now,
+/// `Asia/Kuala_Lumpur` as "Asia/Kuala Lumpur (UTC+08:00)".
+fn zone_label(zone: &str) -> String {
+    match zone_offset(zone) {
+        Some(offset) => format!("{} ({offset})", zone.replace('_', " ")),
+        None => zone.replace('_', " "),
+    }
+}
+/// "UTC+08:00" now, or nothing for a zone this build does not know.
+fn zone_offset(zone: &str) -> Option<String> {
+    let seconds = jiff::tz::TimeZone::get(zone)
+        .ok()?
+        .to_offset(jiff::Timestamp::now())
+        .seconds();
+    let minutes = seconds.abs() / 60;
+    Some(format!(
+        "UTC{}{:02}:{:02}",
+        if seconds < 0 { '-' } else { '+' },
+        minutes / 60,
+        minutes % 60
+    ))
+}
+/// The Zone of a dialog: a box that searches every zone by name, each with
+/// its offset now, so a zone is picked rather than typed.
+fn zone_field(
+    id: &str,
+    name: &str,
+    label: &str,
+    value: String,
+    errors: Vec<String>,
+) -> Result<Html> {
+    let options = bilibi_datetime::timezones()
+        .into_iter()
+        .map(|zone| {
+            let detail = zone_offset(&zone).unwrap_or_default();
+            bilibi_ui::Choice::new(zone.replace('_', " "), zone).detail(detail)
+        })
+        .collect();
+    render(
+        bilibi_ui::Combobox::new(id, name)
+            .label(label)
+            .options(options)
+            .value(value)
+            .placeholder("Type a city, such as Kuala Lumpur")
+            .hint("Opening hours are read in this time zone.")
+            .errors(errors)
+            .attrs(bilibi_ui::Attrs {
+                required: true,
+                ..bilibi_ui::Attrs::default()
+            }),
+    )
 }

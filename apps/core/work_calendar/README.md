@@ -109,20 +109,21 @@ Setting `work_calendar.default` (tenant and company scopes, null by default) nam
 
 ### Pages
 
-Open **Administration → Work calendars** and choose **Calendars** or **Holiday sets**. The menu and lists require `admin.work-calendar.list`. Record pages require `admin.work-calendar.view`. Each write uses a contract declared in `PAGE_WRITES` that checks permission again.
+Open **Administration → Work calendars** and choose **Work calendars** or **Holiday sets**. The menu and lists require `admin.work-calendar.list`. Record pages require `admin.work-calendar.view`. Each write uses a contract declared in `PAGE_WRITES` that checks permission again.
 
 | Page | Path | What |
 | --- | --- | --- |
-| Calendars | `/work-calendars` | Code, name, status, zone today, included sets; search; New Calendar opens a dialog (code, name, zone, first date, substitution, week) and lands on the calendar |
+| Work calendars | `/work-calendars` | Code, name, status, zone today (with its UTC offset), included sets by label; sorted by code, name, status or zone; search; New Calendar opens a dialog (code, name, zone picked from a searchable list, first date, substitution, week) and lands on the calendar |
 | Calendar | `/work-calendars/{code}` | Name and substitution edited in place; Retire (confirmed) or Reactivate; weekly hours by version with Set week from a date; included sets with Include and Leave out; exceptions with Add and Remove (confirmed), 50 a page (`?page=`); Include searches every set by code or name |
-| Month | `/work-calendars/{code}/month?month=YYYY-MM` | Each date of the month as a day tile (`base/ui` `DayTile`): type, opening periods, reason; previous and next month are links, from January 1900 to December 2999 |
-| Holiday sets | `/holiday-sets` | Code, name, country, division, local or installation-wide; search; New Holiday Set opens a dialog whose divisions follow the country |
-| Holiday Set | `/holiday-sets/{code}?year=YYYY` | Marked when installation-wide; name, country and division edited in place only by its keeper; the reader's calendars that include it; one year's holidays with Add, rename in the row and Remove (confirmed, warning when it affects every company); a holiday added for another year moves the page to that year; the copy icon creates an independent local set, optionally over a date range (at most 400 holidays), without changing calendar inclusions |
+| Month | `/work-calendars/{code}/month?month=YYYY-MM` | Each date of the month as a day tile (`base/ui` `DayTile`): type, opening periods, reason, today marked; previous month, this month and next month are links, from January 1900 to December 2999 |
+| Holiday sets | `/holiday-sets` | Code, name, country, division, local or installation-wide; sorted by code, name or country; search; New Holiday Set opens a dialog whose divisions follow the country |
+| Holiday Set | `/holiday-sets/{code}?year=YYYY` | Marked when installation-wide; name, country and division edited in place only by its keeper; the reader's calendars that include it; one year's holidays with Add (a date the set holds is renamed, and the message says so), rename in the row and Remove (confirmed, warning when it affects every company); a holiday added for another year moves the page to that year; the copy icon creates an independent local set, optionally over a date range (at most 400 holidays), without changing calendar inclusions |
 
 - A new calendar's zone starts as the current company's `localization.timezone` (else the tenant's); the default month, year and dates are today there.
 - "Today" for the version in force (the record's In force and Zone today, the list's zone) is the calendar's date in that version's zone, never the database session's date, so the pages agree whatever zone the database runs in.
 - A write against a version that moved on since the page read it says so and asks for a reload; nothing is overwritten.
-- Grid table `work_calendars` (keyed by code): code, name, status, substitution, zone today and included sets, behind `.list`.
+- The week editor and the exception dialog say what Off, Rest and Holiday mean, and that an end before the start runs past midnight. Hours typed for an exception that is not working are refused, never dropped; a weekday changed away from working keeps no hours, as the editor says.
+- Grid table `work_calendars` (keyed by code): code, name, status, substitution, zone today and included sets (by label), behind `.list`.
 
 ### Retirement
 

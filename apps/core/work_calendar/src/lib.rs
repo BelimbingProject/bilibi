@@ -22,8 +22,8 @@ mod web;
 
 pub use model::{
     Calendar, CalendarEntry, Choice, Day, DayType, Exception, FieldError, Holiday, HolidaySet,
-    HolidaySetEntry, Listing, Period, Reason, Rows, Rule, Substitute, Week, WeekDay, WriteError,
-    WriteResult, MAX_CHOICES, MAX_PAGE_SIZE, MAX_ROWS,
+    HolidaySetEntry, Listing, Order, Period, Reason, Rows, Rule, Substitute, Week, WeekDay,
+    WriteError, WriteResult, MAX_CHOICES, MAX_PAGE_SIZE, MAX_ROWS,
 };
 pub use publish::{PUBLISH, PUBLISHER};
 pub use timetable::{TimeError, Timetable, MAX_WINDOW_DAYS, SEARCH_DAYS};
@@ -219,7 +219,7 @@ impl WorkCalendars {
         Timetable::load(&**client, scope, code, from, to).await
     }
 
-    /// One page of the tenant's calendars by code, with the total. Needs
+    /// One page of the tenant's calendars in the listing's order (code unless set), with the total. Needs
     /// `admin.work-calendar.list`; a page out of range is `Invalid`.
     pub async fn calendars(
         &self,
@@ -232,7 +232,7 @@ impl WorkCalendars {
         authorize_key(&**client, &scope, LIST).await?;
         store::calendars(&**client, scope.tenant(), listing).await
     }
-    /// One page of the tenant's holiday sets by code, with the total. Needs
+    /// One page of the tenant's holiday sets in the listing's order, with the total. Needs
     /// `admin.work-calendar.list`.
     pub async fn holiday_sets(
         &self,

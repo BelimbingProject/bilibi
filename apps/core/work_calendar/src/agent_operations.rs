@@ -119,6 +119,7 @@ fn listing(input: &Value) -> bilibi_agent_api::Result<Listing> {
         search,
         page: page(input)?,
         page_size: number(input, "page_size", 1, MAX_PAGE_SIZE, MAX_PAGE_SIZE)?,
+        ..Listing::default()
     })
 }
 /// The UTC date of an instant: a window around it covers its civil date in
