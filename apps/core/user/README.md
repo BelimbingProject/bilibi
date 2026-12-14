@@ -211,6 +211,8 @@ The same page uploads or removes the account's own `ui.profile_image_asset_id`. 
 
 Agents use `core.user.landing.read` for the reachable menu pages and current choice, then `core.user.landing.set` or `core.user.landing.restore` with its version. Use `core.user.pins.read` for the account's ordered shortcuts, `core.user.pins.set` to set that list and `core.user.pins.restore` to clear the list or remove one pin by ID. The existing shell and profile actions enforce the same owner rules. The account can remove a pin or restore the landing default under My settings › Customisations.
 
+`core.user.appearance.read` returns the signed-in person's theme, time display (`company`, `local` or `utc`) and locale. `core.user.appearance.set` changes any of those through `UserService::apply_appearance`, the same writer the appearance page uses after its session check. `system` clears a saved theme, and an empty locale follows the installation. An impersonated session can read the choices and cannot change them. Neither call needs a selected company, and neither changes another person's appearance.
+
 ## Account administration (K16; `src/accounts.rs`, `src/account_ui/`)
 
 `/users/invite` (`admin.user.invite`) is the only customer-administrator door for a new staff membership. The emailed holder accepts the one-time invitation and chooses the initial portable password when a new identity is needed. There is no `/users/new` page and no administrator-entered password.

@@ -374,6 +374,8 @@ that is the page's own is not kept: the reset op returns the page to its own
 columns and rows and forgets what was kept. A write the store refused costs
 the memory of the arrangement, not the arrangement.
 
+AI Connect uses `base.grid.page_columns.read` and `base.grid.page_columns.remember` for that same memory. The page key is the one `base.grid.view.pages` lists. Remembering sends the columns in order, and may send lenses, a row height and a change-since date. An empty column list at the normal row height, with no date, forgets the page. The write goes through `PageViews::keep`, the same writer the page uses, and it checks the permission needed to open that list. It changes only the signed-in person's arrangement. `base.grid.view.save` is the separate shared view, and that one changes the list for other people.
+
 `load` resolves the view's specs against a fresh catalog for the scope: a
 field an operator restricted since, a table the account may no longer read
 or a spec no catalog knows is pruned from the table, the address and the

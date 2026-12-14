@@ -18,7 +18,7 @@
 //! through the shared mutation boundary and is audited like any other, and an
 //! arrangement equal to the one stored writes nothing.
 use crate::view::View;
-use bilibi_database::{Db, MutationBoundary, Result};
+use bilibi_database::{Db, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{
     Definition, ScopeKind, Setting, Settings, Target, Validator, ValueType, DEFINITIONS,
@@ -48,8 +48,18 @@ impl PageViews {
     /// The view this account last arranged on `page`, if it arranged one.
     pub async fn fetch(&self, db: &Db, scope: &Scope, page: &str) -> Result<Option<View>> {
         let client = db.get().await?;
+        self.stored(&**client, scope, page).await
+    }
+
+    /// The view stored for `page` on this connection, if the account arranged one.
+    pub(crate) async fn stored(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        page: &str,
+    ) -> Result<Option<View>> {
         Ok(self
-            .read(&**client, scope)
+            .read(client, scope)
             .await?
             .iter()
             .find(|entry| entry.get("page").and_then(Value::as_str) == Some(page))
@@ -63,15 +73,7 @@ impl PageViews {
     pub async fn remember(&self, db: &mut Db, scope: &Scope, view: &View) -> Result<()> {
         let client = db.get_mut().await?;
         let entries = self.read(&**client, scope).await?;
-        let mut updated: Vec<Value> = entries
-            .iter()
-            .filter(|entry| entry.get("page").and_then(Value::as_str) != Some(&view.table))
-            .cloned()
-            .collect();
-        if !view.is_default() {
-            updated.push(json!({"page": view.table, "view": view.to_json()}));
-        }
-        if updated == entries {
+        if next_entries(&entries, view) == entries {
             return Ok(());
         }
         let mut tx = self
@@ -79,16 +81,33 @@ impl PageViews {
             // A person's list columns are view state, not business data.
             .begin_view_state(&mut *client, scope.mutation_context("grid.page_columns"))
             .await?;
+        self.keep(&mut tx, scope, view).await?;
+        tx.commit().await
+    }
+
+    /// Writes the account's arrangement on the caller's transaction, or
+    /// forgets a default view. The list page and `base.grid.page_columns.remember`
+    /// both use this. An unchanged arrangement writes nothing.
+    pub(crate) async fn keep(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        view: &View,
+    ) -> Result<()> {
+        let entries = self.read(tx.sql(), scope).await?;
+        let updated = next_entries(&entries, view);
+        if updated == entries {
+            return Ok(());
+        }
         self.settings
             .put(
-                &mut tx,
+                tx,
                 scope,
                 Target::User { company: None },
                 KEY,
                 Value::Array(updated),
             )
-            .await?;
-        tx.commit().await
+            .await
     }
 
     async fn read(
@@ -105,6 +124,18 @@ impl PageViews {
             _ => Vec::new(),
         })
     }
+}
+
+fn next_entries(entries: &[Value], view: &View) -> Vec<Value> {
+    let mut updated: Vec<Value> = entries
+        .iter()
+        .filter(|entry| entry.get("page").and_then(Value::as_str) != Some(view.table.as_str()))
+        .cloned()
+        .collect();
+    if !view.is_default() {
+        updated.push(json!({"page": view.table, "view": view.to_json()}));
+    }
+    updated
 }
 
 fn is_entry(entry: &Value) -> bool {
@@ -158,5 +189,6 @@ pub(crate) fn service(
         services.get::<MutationBoundary>("base/database.mutations")?,
     ));
     crate::view_operations::bind(views.clone())?;
+    crate::page_column_operations::bind(views.clone())?;
     Ok(views)
 }

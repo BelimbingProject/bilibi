@@ -75,6 +75,25 @@ pub struct Presentation {
     pub capture_timezone: bool,
 }
 
+/// One appearance write for the signed-in account. Omitted fields stay as
+/// they are. `system` removes a saved theme, and an empty locale follows the
+/// installation.
+pub(crate) struct AppearanceDraft<'a> {
+    pub theme: Option<&'a str>,
+    pub timezone: Option<&'a str>,
+    pub locale: Option<&'a str>,
+}
+
+pub(crate) fn appearance_supported(draft: &AppearanceDraft<'_>) -> bool {
+    draft.theme.is_none_or(|value| THEMES.contains(&value))
+        && draft
+            .timezone
+            .is_none_or(|value| Mode::parse(value).is_some())
+        && draft
+            .locale
+            .is_none_or(|value| value.is_empty() || bilibi_locale::supports(value))
+}
+
 /// The account's resolved theme, time display and locale. The locale is
 /// resolved once and handed to the display policy.
 pub async fn presentation(
@@ -173,7 +192,6 @@ impl UserService {
         if scope.impersonator().is_some() {
             return Err(PreferenceError::Impersonating);
         }
-        let own = Target::User { company: None };
         match kind {
             "theme" if THEMES.contains(&value) => {
                 let mut tx = self
@@ -183,15 +201,16 @@ impl UserService {
                         scope.mutation_context("user.preference.theme"),
                     )
                     .await?;
-                if value == "system" {
-                    self.settings
-                        .delete(&mut tx, &scope, own, THEME_KEY)
-                        .await?;
-                } else {
-                    self.settings
-                        .put(&mut tx, &scope, own, THEME_KEY, json!(value))
-                        .await?;
-                }
+                self.apply_appearance(
+                    &mut tx,
+                    &scope,
+                    &AppearanceDraft {
+                        theme: Some(value),
+                        timezone: None,
+                        locale: None,
+                    },
+                )
+                .await?;
                 tx.commit().await?;
             }
             "timezone" => {
@@ -202,17 +221,23 @@ impl UserService {
                         scope.mutation_context("user.preference.timezone"),
                     )
                     .await?;
-                match if only_if_unset {
-                    self.display.put_mode_if_unset(&mut tx, &scope, value).await
+                if only_if_unset {
+                    match self.display.put_mode_if_unset(&mut tx, &scope, value).await {
+                        Ok(_) => {}
+                        Err(Error::Invalid) => return Err(PreferenceError::Invalid),
+                        Err(error) => return Err(error.into()),
+                    }
                 } else {
-                    self.display
-                        .put_mode(&mut tx, &scope, value)
-                        .await
-                        .map(|_| true)
-                } {
-                    Ok(_) => {}
-                    Err(Error::Invalid) => return Err(PreferenceError::Invalid),
-                    Err(error) => return Err(error.into()),
+                    self.apply_appearance(
+                        &mut tx,
+                        &scope,
+                        &AppearanceDraft {
+                            theme: None,
+                            timezone: Some(value),
+                            locale: None,
+                        },
+                    )
+                    .await?;
                 }
                 tx.commit().await?;
             }
@@ -224,14 +249,64 @@ impl UserService {
                         scope.mutation_context("user.preference.locale"),
                     )
                     .await?;
-                if value.is_empty() {
-                    self.locales.delete_user(&mut tx, &scope).await?;
-                } else {
-                    self.locales.put_user(&mut tx, &scope, value).await?;
-                }
+                self.apply_appearance(
+                    &mut tx,
+                    &scope,
+                    &AppearanceDraft {
+                        theme: None,
+                        timezone: None,
+                        locale: Some(value),
+                    },
+                )
+                .await?;
                 tx.commit().await?;
             }
             _ => return Err(PreferenceError::Invalid),
+        }
+        Ok(())
+    }
+
+    /// Writes the signed-in account's appearance on the caller's transaction.
+    /// The appearance page and `core.user.appearance.set` both use this.
+    pub(crate) async fn apply_appearance(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        draft: &AppearanceDraft<'_>,
+    ) -> std::result::Result<(), PreferenceError> {
+        if scope.impersonator().is_some() {
+            return Err(PreferenceError::Impersonating);
+        }
+        if !appearance_supported(draft) {
+            return Err(PreferenceError::Invalid);
+        }
+        let own = Target::User { company: None };
+        if let Some(value) = draft.theme {
+            if value == "system" {
+                self.settings.delete(tx, scope, own, THEME_KEY).await?;
+            } else {
+                self.settings
+                    .put(tx, scope, own, THEME_KEY, json!(value))
+                    .await?;
+            }
+        }
+        if let Some(value) = draft.timezone {
+            match self.display.put_mode(tx, scope, value).await {
+                Ok(_) => {}
+                Err(Error::Invalid) => return Err(PreferenceError::Invalid),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if let Some(value) = draft.locale {
+            if value.is_empty() {
+                self.locales.delete_user(tx, scope).await?;
+            } else {
+                match self.locales.put_user(tx, scope, value).await {
+                    Ok(_) => {}
+                    Err(Error::Invalid) => return Err(PreferenceError::Invalid),
+                    Err(error) => return Err(error.into()),
+                }
+            }
         }
         Ok(())
     }
