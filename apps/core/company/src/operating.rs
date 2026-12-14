@@ -89,6 +89,10 @@ pub(crate) fn require_operating(standing: Standing) -> Result<()> {
 /// are none or more than one. Trading partners (current customers, vendors and
 /// prospects outside the primary company's hierarchy) do not create ambiguity
 /// for a single-company tenant.
+///
+/// Accepts a raw `tenant` ID rather than a sealed `Scope` because invitation
+/// acceptance runs before the invitee has a signed-in scope; callers still
+/// prove the returned company with `require_writable_in`.
 pub async fn sole_writable_operating_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     tenant: i64,

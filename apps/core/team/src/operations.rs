@@ -204,6 +204,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/team"
     }
+    fn uses_selected_work_company(&self) -> bool {
+        !matches!(self, Self::Create)
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
