@@ -482,6 +482,8 @@ impl Index {
                     ("kind".into(), "all".into()),
                     ("state".into(), "all".into()),
                     ("mine".into(), "any".into()),
+                    ("tag".into(), String::new()),
+                    ("exclude_tag".into(), String::new()),
                 ]));
             }
             "page" => self
@@ -1092,7 +1094,9 @@ impl Index {
                     .filter(|(_, code)| !code.is_empty())
                     .map(|(label, code)| (code.clone(), label.clone()))
                     .collect();
-                let (card, count) = self.table_view(db, scope, &clock, &mut tag_labels).await?;
+                let (card, count) = self
+                    .table_view(db, scope, &clock, &mut tag_labels, may_create)
+                    .await?;
                 body.push(&card);
                 count
             }
@@ -1168,6 +1172,7 @@ impl Index {
         scope: &Scope,
         clock: &Clock,
         tag_labels: &mut HashMap<String, String>,
+        may_create: bool,
     ) -> Result<(Html, usize)> {
         let mut page = self
             .pages
@@ -1266,20 +1271,47 @@ impl Index {
         table.actions = true;
         table.framed = false;
         if page.entries.is_empty() {
-            let clear = render(Button {
-                id: "activities-clear",
-                button_type: "button",
-                event: "clear",
-                body: Html::text("Clear filters"),
-                ..Button::default()
-            })?;
-            table.empty = Some(TableEmpty::State(
+            let filtered = !self.list.search.trim().is_empty()
+                || self.list.filters["kind"] != "all"
+                || self.list.filters["mine"] != "any"
+                || !self.list.filters["tag"].is_empty()
+                || !self.list.filters["exclude_tag"].is_empty()
+                || self.list.filters["state"] == "closed"
+                || self.related.is_some()
+                || self.series.is_some();
+            table.empty = Some(TableEmpty::State(if filtered {
+                let clear = render(Button {
+                    id: "activities-clear",
+                    button_type: "button",
+                    event: "clear",
+                    body: Html::text("Clear filters"),
+                    ..Button::default()
+                })?;
                 EmptyState::missing(
                     "No activities match",
                     "Clear the filters to see every activity you may see.",
                 )
-                .action(clear),
-            ));
+                .action(clear)
+            } else {
+                let empty = EmptyState::missing(
+                    "No activities yet",
+                    "Add a task, call, meeting or note to track work here.",
+                );
+                if may_create {
+                    empty.action(render(Button {
+                        id: "activities-new-task-empty",
+                        button_type: "button",
+                        event: "new",
+                        name: "kind",
+                        value: "task",
+                        variant: ButtonVariant::Primary,
+                        body: Html::text("New task"),
+                        ..Button::default()
+                    })?)
+                } else {
+                    empty
+                }
+            }));
         }
         let mut card = render(table)?;
         card.push(&render(Pagination::new(

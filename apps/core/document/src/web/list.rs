@@ -705,31 +705,49 @@ impl Index {
         }
         table.actions = may_manage || !downloadable.is_empty();
         if page.entries.is_empty() {
-            let clear = render(Button {
-                id: "documents-clear",
-                button_type: "button",
-                event: "clear",
-                body: Html::text("Clear filters"),
-                ..Button::default()
-            })?;
-            let (title, detail) = if self
-                .query()
-                .get("show")
-                .is_some_and(|v| v == "retention_due")
-            {
-                (
-                    "No documents due",
-                    "A document appears here when every file has cleared its scan and passed its retention window, and all legal holds and revision pins have been lifted.",
-                )
+            let filtered = self.list.has_filters() || self.related.is_some();
+            table.empty = Some(TableEmpty::State(if filtered {
+                let clear = render(Button {
+                    id: "documents-clear",
+                    button_type: "button",
+                    event: "clear",
+                    body: Html::text("Clear filters"),
+                    ..Button::default()
+                })?;
+                let (title, detail) = if self
+                    .query()
+                    .get("show")
+                    .is_some_and(|v| v == "retention_due")
+                {
+                    (
+                        "No documents due",
+                        "A document appears here when every file has cleared its scan and passed its retention window, and all legal holds and revision pins have been lifted.",
+                    )
+                } else {
+                    (
+                        "No documents match",
+                        "Clear the filters to see every document you may see.",
+                    )
+                };
+                EmptyState::missing(title, detail).action(clear)
             } else {
-                (
-                    "No documents match",
-                    "Clear the filters to see every document you may see.",
-                )
-            };
-            table.empty = Some(TableEmpty::State(
-                EmptyState::missing(title, detail).action(clear),
-            ));
+                let empty = EmptyState::missing(
+                    "No documents yet",
+                    "Add a document to keep its files and revisions in one place.",
+                );
+                if may_manage {
+                    empty.action(render(Button {
+                        id: "documents-quick-empty",
+                        button_type: "button",
+                        event: "quick",
+                        variant: ButtonVariant::Primary,
+                        body: Html::text("Add document"),
+                        ..Button::default()
+                    })?)
+                } else {
+                    empty
+                }
+            }));
         }
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
