@@ -29,8 +29,11 @@ fn submit(label: &str, working: &str) -> Result<Html> {
         ..Button::default()
     })
 }
-fn errors(errors: &BTreeMap<String, Vec<String>>, key: &str) -> Vec<String> {
-    errors.get(key).cloned().unwrap_or_default()
+fn errors(errors: &BTreeMap<String, Vec<String>>, key: &str, label: &str) -> Vec<String> {
+    errors
+        .get(key)
+        .map(|vs| vs.iter().map(|m| error_sentence(label, m)).collect())
+        .unwrap_or_default()
 }
 /// The shared staff picker of both dialogs.
 fn picker(id: &str, name: &str, label: &str, picker: &Picker, required: bool) -> Result<Html> {
@@ -70,20 +73,20 @@ pub(super) fn create(
 ) -> Result<Html> {
     let value = |k: &str| d.values.get(k).cloned().unwrap_or_default();
     let field = |k: &str, label: &str| {
+        let label = words.field(k, label);
         Field::in_form("team", k)
             .id(format!("team-new-{}", k.replace('_', "-")))
-            .label(words.field(k, label))
+            .label(label)
             .value(value(k))
-            .errors(errors(&d.errors, k))
+            .errors(errors(&d.errors, k, label))
     };
     let mut parents = vec![Choice::new("No parent team", "")];
     parents.extend(
-        state
-            .team_choices
+        d.parents
             .iter()
             .map(|(id, name)| Choice::new(name, id.to_string())),
     );
-    let mut body = summary("team-new", &d.errors)?;
+    let mut body = summary("team-new", &d.errors, Some(words))?;
     body.push(&render(
         field("name", "Label")
             .hint("Example: Sales team")
@@ -96,13 +99,14 @@ pub(super) fn create(
             .options(state.kinds.clone())
             .required(),
     )?);
+    let parent_label = words.field("parent_id", "Parent team");
     body.push(&render(
         Combobox::new("team-new-parent-id", "team[parent_id]")
-            .label(words.field("parent_id", "Parent team"))
+            .label(parent_label)
             .value(value("parent_id"))
             .options(parents)
             .placeholder("No parent team")
-            .errors(errors(&d.errors, "parent_id")),
+            .errors(errors(&d.errors, "parent_id", parent_label)),
     )?);
     body.push(&render(
         field("company_id", "Company")
@@ -133,7 +137,7 @@ pub(super) fn create(
     })
 }
 pub(super) fn add(state: &State, d: &AddDraft) -> Result<Html> {
-    let mut body = summary("team-add", &d.errors)?;
+    let mut body = summary("team-add", &d.errors, None)?;
     let team_name = state.record.as_ref().map(|r| r.team.name.clone());
     if team_name.is_none() {
         body.push(&render(
@@ -148,7 +152,7 @@ pub(super) fn add(state: &State, d: &AddDraft) -> Result<Html> {
                         .collect(),
                 )
                 .placeholder("Choose a team")
-                .errors(errors(&d.errors, "team_id")),
+                .errors(errors(&d.errors, "team_id", "Team")),
         )?);
     }
     body.push(&picker(
@@ -210,7 +214,7 @@ pub(super) fn remove(state: &State) -> Result<Html> {
 /// "Add role": the roles the reader may give, with what giving one means.
 pub(super) fn add_role(record: &Record, d: &RoleDraft) -> Result<Html> {
     let team = &record.team.name;
-    let mut body = summary("team-role", &d.errors)?;
+    let mut body = summary("team-role", &d.errors, None)?;
     let mut actions = button("Cancel", "close_role")?;
     if record.role_choices.is_empty() {
         body.push(&render(EmptyState::missing(
@@ -239,7 +243,7 @@ pub(super) fn add_role(record: &Record, d: &RoleDraft) -> Result<Html> {
                 )
                 .placeholder("Choose a role")
                 .hint(hint)
-                .errors(errors(&d.errors, "role_id")),
+                .errors(errors(&d.errors, "role_id", "Role")),
         )?);
         actions.push(&submit("Give role", "Giving…")?);
     }
@@ -322,6 +326,46 @@ impl State {
     fn refuse(&mut self, message: &str) {
         self.flash = Some((StatusKind::Error, message.into()));
     }
+    /// Checks a pending member removal before opening the confirmation dialog,
+    /// so a removal that would always be refused (such as leaving a team
+    /// without a lead) is refused immediately instead of asking first.
+    async fn prepare_remove(&mut self, db: &Db, scope: &Scope, users: Vec<i64>) -> Result<()> {
+        let id = self.id.ok_or(Error::Invalid)?;
+        let client = db.get().await?;
+        match self
+            .pages
+            .teams
+            .plan_members(
+                &**client,
+                scope,
+                id,
+                &crate::MemberChange::Remove(users.clone()),
+                false,
+            )
+            .await
+        {
+            Ok(Ok(_)) => self.removing = users,
+            Ok(Err(fields)) => {
+                let message = fields
+                    .iter()
+                    .flat_map(|(k, vs)| {
+                        vs.iter()
+                            .map(move |v| error_sentence(&super::label_of(k), v))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.refuse(&message);
+            }
+            Err(Error::Forbidden) => {
+                self.refuse("You do not have permission to change this team.");
+            }
+            Err(Error::NotFound) => {
+                self.refuse("This team or person no longer exists. Reload the page.");
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
     pub(super) async fn dialog_event(
         &mut self,
         db: &mut Db,
@@ -354,7 +398,7 @@ impl State {
         }
         match event {
             "new" => {
-                let companies = {
+                let (companies, mut parents) = {
                     let client = db.get().await?;
                     let mut companies = vec![Choice::new("No company", "")];
                     companies.extend(
@@ -366,7 +410,8 @@ impl State {
                             .filter(|c| !c.archived)
                             .map(|c| Choice::new(c.name, c.id.get().to_string())),
                     );
-                    companies
+                    let parents = crate::tree::parent_choices(&**client, scope, None).await?;
+                    (companies, parents)
                 };
                 let kind = self
                     .kinds
@@ -374,13 +419,25 @@ impl State {
                     .map(|c| c.value.clone())
                     .unwrap_or_default();
                 let mut values = std::collections::HashMap::from([("kind".to_owned(), kind)]);
-                if let Some(parent) = v["parent"].as_str().filter(|p| p.parse::<i64>().is_ok()) {
-                    values.insert("parent_id".into(), parent.into());
+                let parent = v["parent"]
+                    .as_str()
+                    .and_then(|p| p.parse::<i64>().ok())
+                    .or_else(|| v["parent"].as_i64())
+                    .or(self.id);
+                if let Some(parent) = parent {
+                    if let Some(record) = &self.record {
+                        if record.team.id == parent && !parents.iter().any(|(id, _)| *id == parent)
+                        {
+                            parents.push((record.team.id, record.team.name.clone()));
+                        }
+                    }
+                    values.insert("parent_id".into(), parent.to_string());
                 }
                 self.add = None;
                 self.create = Some(CreateDraft {
                     values,
                     companies,
+                    parents,
                     ..CreateDraft::default()
                 });
                 self.search_staff(db, scope, String::new()).await?;
@@ -438,6 +495,8 @@ impl State {
                         }
                     }
                     Err(fields) => {
+                        // The dialog's ErrorSummary and field errors already report the refusal.
+                        self.flash = None;
                         draft.errors = fields;
                         self.create = Some(draft);
                     }
@@ -481,6 +540,7 @@ impl State {
                         }
                     }
                     Err(fields) => {
+                        self.flash = None;
                         draft.errors = fields;
                         self.add = Some(draft);
                     }
@@ -518,7 +578,13 @@ impl State {
                     Err(fields) => {
                         // The reason shows on the fact itself, once.
                         self.flash = None;
-                        let messages: Vec<String> = fields.values().flatten().cloned().collect();
+                        let messages: Vec<String> = fields
+                            .iter()
+                            .flat_map(|(k, vs)| {
+                                vs.iter()
+                                    .map(move |v| error_sentence(&super::label_of(k), v))
+                            })
+                            .collect();
                         CommitStatus::Error(messages.join(" "))
                     }
                 };
@@ -552,21 +618,23 @@ impl State {
             }
             "remove_one" => {
                 if let Ok(user) = text(v, "user").parse::<i64>() {
-                    self.removing = vec![user];
+                    self.prepare_remove(db, scope, vec![user]).await?;
                 }
             }
             "remove_selected" => {
                 if self.selection.all_matching {
                     self.refuse("Tick the members to remove on this page; removing every member at once is not offered.");
                 } else {
-                    self.removing = self
+                    let users: Vec<i64> = self
                         .selection
                         .selected
                         .iter()
                         .filter_map(|k| k.parse().ok())
                         .collect();
-                    if self.removing.is_empty() {
+                    if users.is_empty() {
                         self.refuse("Tick the members to remove first.");
+                    } else {
+                        self.prepare_remove(db, scope, users).await?;
                     }
                 }
             }
@@ -603,6 +671,7 @@ impl State {
                 {
                     Ok(result) => self.flash = Some((StatusKind::Success, done(&result["result"]))),
                     Err(fields) => {
+                        self.flash = None;
                         draft.errors = fields;
                         self.role_add = Some(draft);
                     }

@@ -103,8 +103,12 @@ impl Pages {
             list: ListState::parse(r.query, spec).map_err(|_| Error::Invalid)?,
             columns: PageColumns::mount(self.views.clone(), table, builtins)
                 .map_err(|_| Error::Internal)?,
-            sub_columns: PageColumns::mount(self.views.clone(), "team-subteams", list::columns())
-                .map_err(|_| Error::Internal)?,
+            sub_columns: PageColumns::mount(
+                self.views.clone(),
+                "team-subteams",
+                list::sub_columns(),
+            )
+            .map_err(|_| Error::Internal)?,
             rows: Vec::new(),
             total: 0,
             record: None,
@@ -190,6 +194,8 @@ pub(crate) struct Record {
     can_change: bool,
     archived: bool,
     companies: Vec<Choice>,
+    /// Teams that may sit above this team (excludes itself, its sub-teams and too-deep parents).
+    parent_choices: Vec<(i64, String)>,
     history: bool,
     /// When each member on the page joined, as the reader reads dates.
     added: BTreeMap<i64, bilibi_ui::flex_table::Instant>,
@@ -206,6 +212,8 @@ pub(crate) struct CreateDraft {
     values: HashMap<String, String>,
     /// The companies the reader works in, offered for the team's company.
     companies: Vec<Choice>,
+    /// Teams that may sit above a new team (leaves out teams already at max depth).
+    parents: Vec<(i64, String)>,
     leads: Picker,
     errors: BTreeMap<String, Vec<String>>,
 }
@@ -271,20 +279,29 @@ fn permitted<T>(result: Result<T>) -> Result<bool> {
         Err(e) => Err(e),
     }
 }
-pub(crate) fn summary(prefix: &str, errors: &BTreeMap<String, Vec<String>>) -> Result<Html> {
+pub(crate) fn summary(
+    prefix: &str,
+    errors: &BTreeMap<String, Vec<String>>,
+    words: Option<&bilibi_grid::RecordWords>,
+) -> Result<Html> {
     let mut summary = ErrorSummary::new(format!("{prefix}-errors"));
     for (field, messages) in errors {
+        let fallback = label_of(field);
+        let label = words
+            .map(|w| w.field(field, &fallback))
+            .unwrap_or(&fallback);
         for message in messages {
             summary.push(
                 format!("{prefix}-{}", field.replace('_', "-")),
-                error_sentence(&label_of(field), message),
+                error_sentence(label, message),
             );
         }
     }
     render(summary)
 }
-fn label_of(field: &str) -> String {
+pub(crate) fn label_of(field: &str) -> String {
     match field {
+        "name" => "Label".into(),
         "parent_id" => "Parent team".into(),
         "company_id" => "Company".into(),
         "user_ids" => "People".into(),

@@ -1,7 +1,7 @@
 //! The tree of teams: one parent each, no loops, at most [`MAX_DEPTH`]
 //! levels, and distinct names among siblings.
 use crate::access::{load_visible, reach, seen};
-use crate::facade::{invalid, FieldErrors, MAX_DEPTH};
+use crate::facade::{invalid, FieldErrors, MAX_CHOICES, MAX_DEPTH};
 use bilibi_database::{MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use tokio_postgres::GenericClient;
@@ -88,4 +88,51 @@ pub(crate) async fn sibling_taken(
         )
         .await?
         .is_some())
+}
+/// Visible teams that may sit above `team` (or a new team when `None`):
+/// leaves out `team` itself, its own sub-teams at any depth, and any team
+/// already deep enough that nesting under it would pass [`MAX_DEPTH`].
+pub(crate) async fn parent_choices(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    team: Option<i64>,
+) -> Result<Vec<(i64, String)>> {
+    let reach = reach(client, scope).await?;
+    let team_id = team.unwrap_or(0);
+    let rows = client
+        .query(
+            &format!(
+                "WITH RECURSIVE \
+                   tree(id,depth) AS ( \
+                     SELECT t.id,1 FROM core_teams t WHERE t.tenant_id=$1 AND t.parent_id IS NULL \
+                     UNION ALL \
+                     SELECT c.id,tree.depth+1 FROM tree JOIN core_teams c ON c.tenant_id=$1 AND c.parent_id=tree.id WHERE tree.depth<=$4 \
+                   ), \
+                   down(id,depth) AS ( \
+                     SELECT id,1 FROM core_teams WHERE tenant_id=$1 AND id=$2 \
+                     UNION ALL \
+                     SELECT t.id,down.depth+1 FROM down JOIN core_teams t ON t.tenant_id=$1 AND t.parent_id=down.id WHERE down.depth<=$4 \
+                   ), \
+                   height AS (SELECT COALESCE((SELECT max(depth) FROM down),1) AS h) \
+                 SELECT t.id,t.name \
+                 FROM core_teams t \
+                 LEFT JOIN tree ON tree.id=t.id \
+                 CROSS JOIN height \
+                 WHERE t.tenant_id=$1 AND {} \
+                   AND t.id NOT IN (SELECT id FROM down) \
+                   AND COALESCE(tree.depth,1)+height.h<=$5 \
+                 ORDER BY lower(t.name),t.id LIMIT $6",
+                seen("t", "$3")
+            ),
+            &[
+                &scope.tenant(),
+                &team_id,
+                &reach,
+                &(MAX_DEPTH + 1),
+                &MAX_DEPTH,
+                &MAX_CHOICES,
+            ],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }

@@ -432,7 +432,7 @@ impl Teams {
         let mut after = input.clone();
         match checked_text(&input.name, 200) {
             Some(name) => after.name = name,
-            None => errors.extend(invalid("name", "Use 1 to 200 characters.")),
+            None => errors.extend(invalid("name", "must be 1 to 200 characters.")),
         }
         if after.kind.trim().is_empty() {
             after.kind = self
@@ -619,7 +619,7 @@ impl Teams {
             match field.as_str() {
                 "name" => match value.as_str().and_then(|v| checked_text(v, 200)) {
                     Some(name) => after.name = name,
-                    None => return Ok(Err(invalid("name", "Use 1 to 200 characters."))),
+                    None => return Ok(Err(invalid("name", "must be 1 to 200 characters."))),
                 },
                 "kind" => {
                     let kind = value.as_str().unwrap_or_default().trim().to_owned();

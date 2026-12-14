@@ -102,6 +102,19 @@ pub(super) async fn read(
             companies.push(Choice::new(name, company.to_string()));
         }
     }
+    let mut parent_choices = if can_change {
+        crate::tree::parent_choices(client, scope, Some(id)).await?
+    } else {
+        Vec::new()
+    };
+    if let (Some(pid), Some(pname)) = (team.parent_id, &parent_name) {
+        if !parent_choices
+            .iter()
+            .any(|(choice_id, _)| *choice_id == pid)
+        {
+            parent_choices.push((pid, pname.clone()));
+        }
+    }
     let leads = teams.leads(client, scope, id).await?;
     let above = teams.leads_above(client, scope, id).await?;
     let roles = teams.roles(client, scope, id).await?;
@@ -130,6 +143,7 @@ pub(super) async fn read(
         can_change,
         archived,
         companies,
+        parent_choices,
         history,
     })
 }
@@ -183,10 +197,9 @@ fn facts(state: &State, record: &Record, words: &bilibi_grid::RecordWords) -> Re
     name.status = state.commits.get("name");
     let mut parents = vec![Choice::new("No parent team", "")];
     parents.extend(
-        state
-            .team_choices
+        record
+            .parent_choices
             .iter()
-            .filter(|(id, _)| *id != team.id)
             .map(|(id, name)| Choice::new(name, id.to_string())),
     );
     let mut kinds = state.kinds.clone();

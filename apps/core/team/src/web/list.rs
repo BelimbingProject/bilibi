@@ -6,6 +6,14 @@ use bilibi_grid::PageColumns;
 use bilibi_ui::*;
 
 pub(super) fn columns() -> Vec<BuiltinColumn> {
+    columns_with_sort(true)
+}
+/// Sub-teams on a team's record page share the list's columns without sort
+/// headers, because the record page's paging state belongs to Members.
+pub(super) fn sub_columns() -> Vec<BuiltinColumn> {
+    columns_with_sort(false)
+}
+fn columns_with_sort(sortable: bool) -> Vec<BuiltinColumn> {
     [
         ("name", "Label"),
         ("kind", "Kind"),
@@ -15,20 +23,30 @@ pub(super) fn columns() -> Vec<BuiltinColumn> {
         ("company", "Company"),
     ]
     .into_iter()
-    .map(|(k, v)| {
-        if k == "members" {
-            BuiltinColumn::new(k, v).right().sortable(k)
-        } else {
-            BuiltinColumn::new(k, v)
-                .grid_field(format!(
-                    "teams.{}",
-                    match k {
-                        "parent" => "parent_id",
-                        "company" => "company_id",
-                        _ => k,
-                    }
-                ))
-                .sortable(k)
+    .map(|(k, v)| match k {
+        "members" => {
+            let col = BuiltinColumn::new(k, v).right();
+            if sortable {
+                col.sortable(k)
+            } else {
+                col
+            }
+        }
+        "leads" => BuiltinColumn::new(k, v),
+        _ => {
+            let col = BuiltinColumn::new(k, v).grid_field(format!(
+                "teams.{}",
+                match k {
+                    "parent" => "parent_id",
+                    "company" => "company_id",
+                    _ => k,
+                }
+            ));
+            if sortable {
+                col.sortable(k)
+            } else {
+                col
+            }
         }
     })
     .collect()
