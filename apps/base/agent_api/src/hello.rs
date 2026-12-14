@@ -34,6 +34,9 @@ pub fn hello(instance: &Instance, scope: Option<&Scope>, message: Option<&str>) 
                 body["settings_url"] = json!(crate::settings_url(instance));
             }
         }
+        if let Some(company) = scope.and_then(Scope::current_company) {
+            body["work_company_id"] = json!(company.get());
+        }
         body
     })
 }

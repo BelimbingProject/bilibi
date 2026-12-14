@@ -431,7 +431,7 @@ impl ChatTransport for AgentAccess {
             // business write, so it stays outside MutationBoundary (as the AI
             // interaction log does) and does not add an audit row per wait.
             self.note_chat_heard(db, scope, conn_id).await?;
-            if !first.is_empty() || input.wait_seconds == 0 {
+            if !first.is_empty() || !acked.is_empty() || input.wait_seconds == 0 {
                 return Ok(json!({
                     "messages": first,
                     "acked": acked,
