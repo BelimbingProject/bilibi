@@ -97,9 +97,10 @@ def matrix(event, event_name, ref, domains_at):
             repository = re.fullmatch(r'https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)', url)
             expect(repository, f'{role}/{container}: CI needs a GitHub repository URL')
             finance = (role, container) == ('domains', 'finance')
+            dedup_main_lint = not finance and 'check' in profiles and 'release' in profiles
             selected_ref = overrides.get((role, container), 'refs/heads/main')
             commit, error = '', ''
-            if finance:
+            if finance or dedup_main_lint:
                 try:
                     if latest_release:
                         tags = release_tags(repository.group(1))
@@ -112,15 +113,23 @@ def matrix(event, event_name, ref, domains_at):
                 except Refused as refusal:
                     error = str(refusal)
 
-            phases = [(build, 'build' if finance else 'all') for build in profiles]
             if finance:
+                phases = [(build, 'build') for build in profiles]
                 phases.append(('check', 'lint'))
+            elif dedup_main_lint:
+                # On main, the check row already runs fmt, clippy and
+                # walkthrough lint against the pinned commit, so the release
+                # row skips duplicate debug lint and runs only the release
+                # build and boot gates.
+                phases = [(build, 'build' if build == 'release' else 'all') for build in profiles]
+            else:
+                phases = [(build, 'all') for build in profiles]
             entries.extend({
                 'role': role,
                 'id': container,
                 'repository': repository.group(1),
                 'ref': selected_ref,
-                'latest_release': latest_release and not finance,
+                'latest_release': latest_release and not (finance or dedup_main_lint),
                 'commit': commit,
                 'error': error,
                 'build': build,
