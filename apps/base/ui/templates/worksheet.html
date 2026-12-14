@@ -33,7 +33,7 @@
 </thead>
 <tbody data-grid-body data-live-ignore>
 {% for row in rows %}
-<tr data-grid-row class="group hover:bg-surface-muted/40">
+<tr data-grid-row{% if !row.meta.is_empty() %} data-row-meta="{{ row.meta_json() }}"{% endif %} class="group hover:bg-surface-muted/40">
 {% if !readonly %}
 <td class="align-top cursor-pointer border border-line/70 px-1.5 py-1.5 text-center text-xs tabular-nums text-ink-faint select-none hover:bg-surface-muted" data-grid-index>{{ loop.index }}</td>
 {% endif %}

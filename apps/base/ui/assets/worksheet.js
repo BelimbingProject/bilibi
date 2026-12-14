@@ -144,6 +144,37 @@
     return value.toFixed(decimals);
   }
 
+  function normalizeRowMeta(meta) {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+    const keys = Object.keys(meta)
+      .filter((k) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && typeof meta[k] === 'string')
+      .sort();
+    if (keys.length === 0) return null;
+    const out = {};
+    for (const k of keys) out[k] = meta[k];
+    return out;
+  }
+
+  function readRowMeta(tr) {
+    const raw = tr?.getAttribute?.('data-row-meta');
+    if (!raw) return null;
+    try {
+      return normalizeRowMeta(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  }
+
+  function writeRowMeta(tr, meta) {
+    if (!tr) return;
+    const clean = normalizeRowMeta(meta);
+    if (clean) {
+      tr.setAttribute('data-row-meta', JSON.stringify(clean));
+    } else {
+      tr.removeAttribute('data-row-meta');
+    }
+  }
+
   const CELL_SELECTOR = '[data-grid-cell]';
   const MAX_HISTORY = 50;
 
@@ -466,6 +497,7 @@
         tr.className = 'bg-surface-sunken/20 hover:bg-surface-muted/30';
       } else {
         tr.className = 'group hover:bg-surface-muted/40';
+        writeRowMeta(tr, rowData?._meta);
       }
 
       const idxTd = document.createElement('td');
@@ -781,6 +813,7 @@
       if (!tr || !tr.hasAttribute('data-grid-ghost')) return;
       if (this.realRows().length >= this.maxRows) return;
       tr.removeAttribute('data-grid-ghost');
+      tr.removeAttribute('data-row-meta');
       tr.classList.remove('bg-surface-sunken/20');
       tr.classList.add('group');
       // Populate defaults on untouched cells of the newly promoted row.
@@ -841,6 +874,7 @@
       if (!tr || !tr.isConnected || tr.hasAttribute('data-grid-ghost')) return;
       if (this.realRows().length >= this.maxRows) return;
       const clone = tr.cloneNode(true);
+      writeRowMeta(clone, readRowMeta(tr));
       const origFields = tr.querySelectorAll(CELL_SELECTOR);
       const cloneFields = clone.querySelectorAll(CELL_SELECTOR);
       origFields.forEach((orig, idx) => {
@@ -1278,6 +1312,10 @@
             }
           }
           obj[col.key] = val;
+        }
+        const meta = readRowMeta(tr);
+        if (meta) {
+          obj._meta = meta;
         }
         return obj;
       });
