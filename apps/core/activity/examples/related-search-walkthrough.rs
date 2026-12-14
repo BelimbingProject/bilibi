@@ -511,6 +511,201 @@ async fn main() -> Result<(), Failure> {
         cross_tenant.is_empty(),
     )?;
 
+    // 9. Deterministic ORDER BY key DESC on both LIMIT 200 bounds (target branch + split-query holder arm).
+    client
+        .execute(
+            "INSERT INTO companies (id,tenant_id,name,code,status,deleted_at)
+             SELECT 5001000 + g, 1, 'Boundco Group ' || g, 'rel_bound_' || g, 'active', NULL
+             FROM generate_series(1, 205) g",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO core_activities
+               (id,tenant_id,company_id,subject,status,related_kind,related_id,shared,assignee_user_id,created_by,starts_at,ends_at)
+             OVERRIDING SYSTEM VALUE VALUES
+               (5001001,1,1,'Early group review','scheduled','company','5001001',false,$1,$1,now()+interval '1 hour',now()+interval '2 hours'),
+               (5001205,1,1,'Latest group review','scheduled','company','5001205',false,$1,$1,now()+interval '1 hour',now()+interval '2 hours')",
+            &[&admin.user()],
+        )
+        .await?;
+    let (bound_targets, _) = find_activities(db, &search, &admin, "Boundco").await?;
+    prove(
+        "target LIMIT 200 deterministically keeps newest keys (ORDER BY key DESC): finds 5001205 and excludes 5001001",
+        hit_for(&bound_targets, 5001205).is_some() && hit_for(&bound_targets, 5001001).is_none(),
+    )?;
+
+    client
+        .execute(
+            "INSERT INTO core_activities
+               (id,tenant_id,company_id,subject,status,related_kind,related_id,shared,assignee_user_id,created_by,starts_at,ends_at)
+             OVERRIDING SYSTEM VALUE
+             SELECT 5002000 + g, 1, 1, 'Splitcand item ' || g, 'scheduled', 'company', '5000002', false, $1, $1,
+                    CASE
+                        WHEN g = 1 THEN now() + interval '10 days'
+                        WHEN g = 205 THEN now() + interval '9 days'
+                        ELSE now() + interval '1 hour'
+                    END,
+                    now() + interval '11 days'
+             FROM generate_series(1, 205) g",
+            &[&admin.user()],
+        )
+        .await?;
+    let (bound_split, bound_split_count) =
+        find_activities(db, &search, &admin, "Splitcand Meridian").await?;
+    prove(
+        "split-query holder LIMIT 200 deterministically keeps newest keys (ORDER BY key DESC): finds 5002205, excludes 5002001, and caps at 200",
+        hit_for(&bound_split, 5002205).is_some()
+            && hit_for(&bound_split, 5002001).is_none()
+            && bound_split_count == 200,
+    )?;
+
+    // 10. Direct-only fallback on cost gate and savepoint-guarded QUERY_CANCELED (57014).
+    client
+        .execute(
+            "INSERT INTO core_activities
+               (id,tenant_id,company_id,subject,status,related_kind,related_id,shared,assignee_user_id,created_by,starts_at,ends_at)
+             OVERRIDING SYSTEM VALUE
+             VALUES (5000010,1,1,'Surviving direct review','scheduled','company','5000004',false,$1,$1,now()+interval '1 hour',now()+interval '2 hours')",
+            &[&admin.user()],
+        )
+        .await?;
+    let before_fallback = search.find(db, &admin, "Surviving", None, 1, 20).await?;
+    prove(
+        "baseline before fallback returns direct company 5000004, direct activity 5000010, and related-only activity 5000004",
+        !before_fallback.broad
+            && before_fallback
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "companies" && h.id == "5000004")
+            && before_fallback
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "activities" && h.id == "5000010")
+            && before_fallback
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "activities" && h.id == "5000004"),
+    )?;
+
+    // 10a. Cost-gate fallback: shadow base_records_redirects on this session with a high-COST
+    // PL/pgSQL predicate (not inlined) so EXPLAIN on the related-target SQL exceeds
+    // MAX_ESTIMATED_COST while direct-only SQL stays cheap.
+    {
+        let conn = db.get_mut().await?;
+        conn.batch_execute(
+            "CREATE FUNCTION pg_temp.costly_related() RETURNS boolean
+                 LANGUAGE plpgsql VOLATILE COST 100000000 AS $$
+             BEGIN
+                 RETURN true;
+             END;
+             $$;
+             CREATE TEMP VIEW base_records_redirects AS
+                 SELECT tenant_id, kind, from_id, to_id
+                 FROM public.base_records_redirects
+                 WHERE pg_temp.costly_related();",
+        )
+        .await?;
+    }
+    let cost_fallback = search.find(db, &admin, "Surviving", None, 1, 20).await?;
+    prove(
+        "cost-gate fallback drops related-only hit 5000004 while preserving direct company 5000004 and direct activity 5000010 with subline",
+        !cost_fallback.broad
+            && cost_fallback
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "companies" && h.id == "5000004")
+            && cost_fallback.hits.iter().any(|h| {
+                h.kind.id == "activities"
+                    && h.id == "5000010"
+                    && h.detail.first().map(String::as_str) == Some("Surviving Holdings Bhd")
+            })
+            && !cost_fallback
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "activities" && h.id == "5000004"),
+    )?;
+
+    // 10b. Savepoint-guarded QUERY_CANCELED (57014) fallback: low-COST VOLATILE predicate passes
+    // EXPLAIN, enters SAVEPOINT search_related, raises SQLSTATE 57014 (same as statement_timeout)
+    // only on the related-target statement, rolls back to the savepoint, and runs direct-only SQL
+    // + subline resolution cleanly on the same REPEATABLE READ transaction.
+    {
+        let conn = db.get_mut().await?;
+        conn.batch_execute(
+            "DROP VIEW pg_temp.base_records_redirects;
+             DROP FUNCTION pg_temp.costly_related();
+             CREATE FUNCTION pg_temp.cancel_related() RETURNS boolean
+                 LANGUAGE plpgsql VOLATILE AS $$
+             BEGIN
+                 IF current_query() LIKE '%rel_targets%' THEN
+                     RAISE EXCEPTION 'canceling statement due to statement timeout' USING ERRCODE = '57014';
+                 END IF;
+                 RETURN true;
+             END;
+             $$;
+             CREATE TEMP VIEW base_records_redirects AS
+                 SELECT tenant_id, kind, from_id, to_id
+                 FROM public.base_records_redirects
+                 WHERE pg_temp.cancel_related();",
+        )
+        .await?;
+    }
+    let cancel_fallback = search.find(db, &admin, "Surviving", None, 1, 20).await?;
+    let cancel_suggest = search.suggest(db, &admin, "Surviving").await?;
+    prove(
+        "savepoint-guarded QUERY_CANCELED fallback on Search::find preserves direct hits and subline while dropping related-only hit 5000004",
+        !cancel_fallback.broad
+            && cancel_fallback
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "companies" && h.id == "5000004")
+            && cancel_fallback.hits.iter().any(|h| {
+                h.kind.id == "activities"
+                    && h.id == "5000010"
+                    && h.detail.first().map(String::as_str) == Some("Surviving Holdings Bhd")
+            })
+            && !cancel_fallback
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "activities" && h.id == "5000004"),
+    )?;
+    prove(
+        "savepoint-guarded QUERY_CANCELED fallback on Search::suggest preserves direct hits while dropping related-only hit 5000004",
+        !cancel_suggest.broad
+            && cancel_suggest
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "companies" && h.id == "5000004")
+            && cancel_suggest
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "activities" && h.id == "5000010")
+            && !cancel_suggest
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "activities" && h.id == "5000004"),
+    )?;
+
+    // Clean up session-local view and confirm normal related-target matching resumes immediately.
+    {
+        let conn = db.get_mut().await?;
+        conn.batch_execute(
+            "DROP VIEW pg_temp.base_records_redirects;
+             DROP FUNCTION pg_temp.cancel_related();",
+        )
+        .await?;
+    }
+    let after_fallback = search.find(db, &admin, "Surviving", None, 1, 20).await?;
+    prove(
+        "after clearing cancellation, related-only activity 5000004 matches again",
+        after_fallback
+            .hits
+            .iter()
+            .any(|h| h.kind.id == "activities" && h.id == "5000004"),
+    )?;
+
     println!("related-search-walkthrough: all checks passed");
     Ok(())
 }

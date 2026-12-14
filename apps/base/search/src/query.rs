@@ -550,8 +550,9 @@ fn branch(
         if multi_word {
             // Split matches (part in holder subject, part in related title):
             // start from this reader's own candidate holder rows (GIN-indexed,
-            // capped at MAX_RELATED_TARGETS) and resolve each single related
-            // target by PK rather than scanning every target matching any word.
+            // deterministically capped at the newest MAX_RELATED_TARGETS rows
+            // by key DESC) and resolve each single related target by PK rather
+            // than scanning every target matching any word.
             let candidate = tsquery("$7", "$10");
             let mut own_cand = format!("{vector} @@ {candidate}");
             if prefix {
@@ -570,7 +571,7 @@ fn branch(
             let mixed_vec =
                 format!("(cand.vec || setweight(to_tsvector('simple', {folded_mt}), 'B'))");
             let mixed_arm = format!(
-                "SELECT cand.kind, cand.id, cand.title, cand.sub0, cand.sub1, cand.state, cand.inactive, 2 AS quality, ((ts_rank_cd({mixed_vec}, {query})) * {boost:.4})::float8 AS rank, cand.at, cand.updated, cand.related_kind, cand.related_id, false AS own_matched FROM (SELECT {kind_lit}::text AS kind, ({key})::text AS id, {title} AS title, {sub0} AS sub0, {sub1} AS sub1, {state} AS state, {inactive} AS inactive, {at} AS at, {updated} AS updated, {related_kind} AS related_kind, {related_id} AS related_id, {ranked} AS vec FROM {source} r WHERE {rk_col} IS NOT NULL AND ({own_cand}) LIMIT {MAX_RELATED_TARGETS}) cand CROSS JOIN LATERAL ({pk_lookup}) mt WHERE {mixed_vec} @@ {query}"
+                "SELECT cand.kind, cand.id, cand.title, cand.sub0, cand.sub1, cand.state, cand.inactive, 2 AS quality, ((ts_rank_cd({mixed_vec}, {query})) * {boost:.4})::float8 AS rank, cand.at, cand.updated, cand.related_kind, cand.related_id, false AS own_matched FROM (SELECT {kind_lit}::text AS kind, ({key})::text AS id, {title} AS title, {sub0} AS sub0, {sub1} AS sub1, {state} AS state, {inactive} AS inactive, {at} AS at, {updated} AS updated, {related_kind} AS related_kind, {related_id} AS related_id, {ranked} AS vec FROM {source} r WHERE {rk_col} IS NOT NULL AND ({own_cand}) ORDER BY {key} DESC LIMIT {MAX_RELATED_TARGETS}) cand CROSS JOIN LATERAL ({pk_lookup}) mt WHERE {mixed_vec} @@ {query}"
             );
             arms.push_str(&format!(" UNION ALL {mixed_arm}"));
         }
