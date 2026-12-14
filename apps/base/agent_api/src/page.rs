@@ -31,10 +31,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     future::Future,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::Arc,
 };
 use tokio_postgres::Transaction;
 
@@ -47,23 +44,16 @@ tokio::task_local! {
     static CONTRACT_REFUSALS: RefCell<Vec<Map<String, Value>>>;
 }
 
-/// What [`watching`] saw while a page handled one event.
-pub struct Watched {
-    refusals: Vec<Map<String, Value>>,
-    committed: bool,
-}
+/// What [`watching`] saw a page event's contract calls refuse.
+pub struct ContractRefusals(Vec<Map<String, Value>>);
 
 /// Runs a host's handling of one page event, keeping why its contract calls
-/// were refused and whether it committed anything.
-pub fn watching<F: Future>(update: F) -> impl Future<Output = (F::Output, Watched)> {
+/// were refused: a page may paint a refusal itself and answer no notice.
+pub fn watching<F: Future>(update: F) -> impl Future<Output = (F::Output, ContractRefusals)> {
     CONTRACT_REFUSALS.scope(RefCell::default(), async {
-        let committed = Arc::new(AtomicBool::new(false));
-        let output = page_write::observing(committed.clone(), update).await;
-        let watched = Watched {
-            refusals: CONTRACT_REFUSALS.with(RefCell::take),
-            committed: committed.load(Ordering::Relaxed),
-        };
-        (output, watched)
+        let output = update.await;
+        let refusals = CONTRACT_REFUSALS.with(RefCell::take);
+        (output, ContractRefusals(refusals))
     })
 }
 
@@ -97,28 +87,18 @@ fn note(outcome: &Result<Value>) {
     });
 }
 
-/// One handled page event: its page or panel, its name, whether it was
-/// declared to write, and the errors painted before it.
-pub struct Handled<'a> {
-    pub service: &'a str,
-    pub event: &'a str,
-    pub writes: bool,
-    pub painted: &'a [String],
-}
-
 /// Records a page event in Base Audit for each way it was refused or failed:
-/// the host got an error, a contract call was refused, or the reply shows an
-/// error this event raised. An error painted before the event counts again
-/// only when a write event committed nothing. The record names the page, the
-/// event and why; never what was posted.
+/// the host got an error, a contract call was refused, or the reply carries an
+/// error notice or flash. The record names the page, the event and why.
 pub async fn record(
     db: &mut Db,
     scope: &Scope,
-    handled: Handled<'_>,
+    service: &str,
+    event: &str,
     answer: &bilibi_database::Result<LiveBody>,
-    watched: Watched,
+    contracts: ContractRefusals,
 ) {
-    let mut refusals = watched.refusals;
+    let mut refusals = contracts.0;
     match answer {
         Err(error) => {
             if let Some(why) = crate::refusal::database(error) {
@@ -128,32 +108,14 @@ pub async fn record(
             }
         }
         Ok(body) => {
-            let again = handled.writes && !watched.committed;
-            let mut shown: Vec<String> = [&body.notice, &body.flash]
+            let shown = [&body.notice, &body.flash]
                 .into_iter()
                 .flatten()
-                .filter(|(kind, message)| *kind == StatusKind::Error && !message.is_empty())
-                .map(|(_, message)| message.clone())
-                .collect();
-            shown.extend(
-                bilibi_ui::painted_errors(&body.html)
-                    .into_iter()
-                    .filter(|message| again || !handled.painted.contains(message)),
-            );
-            let mut messages: Vec<String> = Vec::new();
-            for message in shown {
-                if !messages.contains(&message) {
-                    messages.push(message);
+                .find(|(kind, message)| *kind == StatusKind::Error && !message.is_empty());
+            if let Some((_, message)) = shown {
+                if refusals.is_empty() {
+                    refusals.push(crate::refusal::class("rejected"));
                 }
-            }
-            if refusals.is_empty() {
-                refusals = messages
-                    .iter()
-                    .map(|message| {
-                        crate::refusal::reason(crate::refusal::class("rejected"), message)
-                    })
-                    .collect();
-            } else if let Some(message) = messages.first() {
                 for why in &mut refusals {
                     if !why.contains_key("reason") {
                         *why = crate::refusal::reason(std::mem::take(why), message);
@@ -163,13 +125,12 @@ pub async fn record(
         }
     }
     // The browser names the event: keep only what a declared one looks like.
-    let event = handled.event;
     let named = (1..=64).contains(&event.len())
         && event
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-/".contains(&byte));
     for mut payload in refusals {
-        payload.insert("page".into(), handled.service.into());
+        payload.insert("page".into(), service.into());
         payload.insert("event".into(), if named { event } else { "unknown" }.into());
         crate::refusal::write(db, scope, REFUSED, payload).await;
     }

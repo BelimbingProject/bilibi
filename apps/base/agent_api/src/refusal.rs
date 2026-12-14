@@ -17,7 +17,7 @@ pub(crate) const KEPT: usize = 20;
 /// Records `outcome` when the call was refused or failed: an error, or a dry
 /// run that answered `valid: false`. Anything else writes nothing.
 /// `operations` are the keys the caller named. The record holds the error
-/// class, the owner's refusal sentence and field names, never an input.
+/// class, the owner's refusal sentence and field names, never the input itself.
 pub async fn record(
     db: &mut Db,
     scope: &Scope,
@@ -79,11 +79,15 @@ fn field_name(name: &str) -> &str {
     }
 }
 
-/// A door's refusal body or a plan step's error: its code, its sentence and
-/// the capability it names as missing.
+/// A door's refusal body or a plan step's error: its code, its sentence
+/// (`reason`, else `message`) and the capability it names as missing.
 fn described(code: &Value, body: &Value) -> Map<String, Value> {
     let why = class(code.as_str().unwrap_or("refused"));
-    match (body["reason"].as_str(), body["capability"].as_str()) {
+    let text = body["reason"]
+        .as_str()
+        .or_else(|| body["message"].as_str())
+        .or_else(|| body["fields"][0]["message"].as_str());
+    match (text, body["capability"].as_str()) {
         (Some(text), Some(capability)) => reason(why, &format!("{text}: {capability}")),
         (Some(text), None) => reason(why, text),
         (None, Some(capability)) => reason(why, &format!("missing_capability: {capability}")),

@@ -213,9 +213,8 @@ fn run<'a>(
     payload: &'a Value,
 ) -> impl Future<Output = Result<LiveBody>> + 'a {
     let (service, name) = (event.service, event.name.clone());
-    let writes = event.permit.writes();
     async move {
-        let (answer, watched) = page::watching(page_write::during(event, async {
+        let (answer, refusal) = page::watching(page_write::during(event, async {
             state
                 .update(LiveRequest {
                     db: &mut *db,
@@ -226,13 +225,7 @@ fn run<'a>(
                 .await
         }))
         .await;
-        let handled = page::Handled {
-            service,
-            event: &name,
-            writes,
-            painted: &[],
-        };
-        page::record(db, scope, handled, &answer, watched).await;
+        page::record(db, scope, service, &name, &answer, refusal).await;
         answer
     }
 }

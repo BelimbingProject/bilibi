@@ -819,24 +819,15 @@ async fn update_state<S: Side>(
 ) -> Result<LiveBody> {
     // A refresh or params change is not an action.
     let LiveInput::Event(payload) = input else {
-        let answer = dispatch::<S>(db, app, state, scope, token, input).await;
-        state.note_painted(&answer);
-        return answer;
+        return dispatch::<S>(db, app, state, scope, token, input).await;
     };
-    let writes = page_event(app, state.service, &input)?.is_some_and(|event| event.permit.writes());
-    let (answer, watched) =
+    let (answer, refusal) =
         page::watching(event_state::<S>(db, app, state, scope, token, payload)).await;
-    let handled = page::Handled {
-        service: state.service,
-        event: payload
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-        writes,
-        painted: &state.painted,
-    };
-    page::record(db, S::scope(scope), handled, &answer, watched).await;
-    state.note_painted(&answer);
+    let event = payload
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    page::record(db, S::scope(scope), state.service, event, &answer, refusal).await;
     answer
 }
 
@@ -952,8 +943,6 @@ struct Mounted<C: 'static> {
     /// The page or panel service, whose page writes declaration permits
     /// this state's event writes.
     service: &'static str,
-    /// The errors the last rendered reply painted.
-    painted: Vec<String>,
     jobs: JoinSet<()>,
     generation: u64,
 }
@@ -999,16 +988,8 @@ impl<C: 'static> Mounted<C> {
             state,
             access,
             service,
-            painted: Vec::new(),
             jobs,
             generation,
-        }
-    }
-    fn note_painted(&mut self, answer: &Result<LiveBody>) {
-        if let Ok(body) = answer {
-            if !body.html.is_empty() {
-                self.painted = bilibi_ui::painted_errors(&body.html);
-            }
         }
     }
 }
@@ -1017,7 +998,6 @@ struct SavedMounted<C: 'static> {
     state: State<C>,
     access: Access,
     service: &'static str,
-    painted: Vec<String>,
     generation: u64,
 }
 impl<C: 'static> Mounted<C> {
@@ -1028,7 +1008,6 @@ impl<C: 'static> Mounted<C> {
             state: self.state,
             access: self.access,
             service: self.service,
-            painted: self.painted,
             generation: self.generation,
         }
     }
@@ -1039,7 +1018,7 @@ impl<C: 'static> Mounted<C> {
         sender: &mpsc::Sender<Wake>,
         audience: Audience,
     ) -> Self {
-        let mut mounted = Mounted::new(
+        Mounted::new(
             saved.state,
             saved.access,
             saved.service,
@@ -1047,9 +1026,7 @@ impl<C: 'static> Mounted<C> {
             target,
             sender,
             audience,
-        );
-        mounted.painted = saved.painted;
-        mounted
+        )
     }
 }
 /// The page a dropped socket left behind, keyed to the browser instance and
@@ -2056,7 +2033,7 @@ impl<S: Side> Session<S> {
                 } else {
                     LiveInput::Refresh
                 };
-                let body = crate::render_fields(db, Some(S::scope(scope)), async |db| {
+                crate::render_fields(db, Some(S::scope(scope)), async |db| {
                     panel
                         .mounted
                         .state
@@ -2068,9 +2045,7 @@ impl<S: Side> Session<S> {
                         })
                         .await
                 })
-                .await;
-                panel.mounted.note_painted(&body);
-                body
+                .await
             }
             .await;
             let result = result.and_then(|body| {
