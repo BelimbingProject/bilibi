@@ -41,7 +41,7 @@ mod web;
 pub use chat::{
     chat_app_listening, AddressableApp, ChatMessage, ConversationDetail, ConversationSummary,
     CHAT_LISTENING, CHAT_MAX_CONVERSATIONS, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE,
-    CHAT_RETENTION_DAYS, REASON_SESSION_ENDED,
+    CHAT_RETENTION_DAYS,
 };
 pub use connections_ops::{LIST_CONNECTIONS, REVOKE_CONNECTION, SWITCH_OFF_CONNECTION};
 pub use contributions::MANAGE;
@@ -315,7 +315,6 @@ pub(crate) fn end_reason_status(reason: Option<&str>) -> String {
 pub(crate) fn refusal_reason(code: &str) -> &'static str {
     match code {
         "ai_switched_off" => "app is switched off",
-        "ai_session_ended" => "the browser session ended",
         "ai_tenant_off" => "AI Connect is turned off for this tenant",
         "tenant_unavailable" => "working tenant is unavailable",
         "forbidden" => "permission denied",

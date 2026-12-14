@@ -288,7 +288,7 @@ impl BrowserReviewPage {
                 match review.status.as_str() {
                     "open" => (
                         "Review cancelled",
-                        "This review ended when its AI connection or browser session ended. Start a new review from the AI bot if the changes are still needed.",
+                        "This review ended when its AI connection was switched off, moved or ended. Start a new review from the AI bot if the changes are still needed.",
                     ),
                     "saved" | "edited_and_saved" => (
                         "Review complete",
@@ -299,7 +299,7 @@ impl BrowserReviewPage {
                         if review.cancelled_by_tenant_switch {
                             crate::tenant_switch::TENANT_OFF_REVIEW_REASON
                         } else {
-                            "This review ended when its AI connection or browser session ended. Start a new review from the AI bot if the changes are still needed."
+                            "This review ended when its AI connection was switched off, moved or ended. Start a new review from the AI bot if the changes are still needed."
                         },
                     ),
                     "replaced" => (

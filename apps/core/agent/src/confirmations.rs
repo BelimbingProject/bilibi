@@ -1,5 +1,6 @@
-//! Short-lived browser 2FA confirmations for an AI connection:
-//! - Raising a connection permission requested by the AI
+//! Short-lived browser confirmations for an AI connection:
+//! - Raising a connection permission, with a 2FA code only where the tenant
+//!   turned Step-up on for it (ADR 43)
 //! - Any Base Step-up check the AI hits during work
 //!
 //! No credential enters the URL (`/ai/confirm/{32-char hex}`). Opening or
@@ -18,7 +19,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_postgres::Transaction;
 
-/// How long a browser 2FA confirmation link stays open.
+/// How long a browser confirmation link stays open.
 const CONFIRM_LIFETIME_SECONDS: f64 = 600.0;
 
 #[derive(Clone, Debug)]
@@ -62,6 +63,10 @@ pub(crate) fn utc_rfc3339(ts: SystemTime) -> Option<String> {
     let whole = jiff::Timestamp::from_second(ts.as_second()).ok()?;
     Some(whole.to_string())
 }
+
+/// `reason` of a permission raise confirmed while Step-up was off for it, so
+/// the AI is not told that a 2FA window opened.
+const CONFIRMED_WITHOUT_CODE: &str = "confirmed_without_code";
 
 /// Cancels all pending confirmations whose working or target tenant is `tenant`
 /// inside the caller's open transaction, returning the cancelled confirmation
@@ -404,7 +409,7 @@ impl AgentAccess {
             let client = db.get().await?;
             let row = client
                 .query_opt(
-                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,conn.tenant_id,conn.user_id,conn.identity_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id,c.target_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR c.kind='permission') AND c.connection_id=$4",
+                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,conn.tenant_id,conn.user_id,conn.identity_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id,c.target_id,c.reason FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR c.kind='permission') AND c.connection_id=$4",
                     &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
                 )
                 .await?
@@ -519,7 +524,9 @@ impl AgentAccess {
                     Err(error) => return Err(error),
                 };
                 let effective = stored.min(cap);
-                body["step_up_window_opened"] = json!(target_id.is_none());
+                body["step_up_window_opened"] = json!(
+                    target_id.is_none() && row.get::<_, String>(17) != CONFIRMED_WITHOUT_CODE
+                );
                 body["permission"] = json!(effective.code());
                 body["permission_cap"] = json!(cap.code());
             } else if kind == "permission" {
@@ -714,8 +721,9 @@ impl AgentAccess {
     }
 
     /// Confirms a pending `/ai/confirm/{id}` request after locking its
-    /// connection and confirmation rows and verifying a fresh 2FA code. A
-    /// permission raise is rechecked before it is applied.
+    /// connection and confirmation rows. A permission raise is rechecked
+    /// before it is applied. A fresh 2FA code is spent for a Step-up check the
+    /// AI hit, and for a raise only where the tenant turned Step-up on for it.
     pub async fn submit_confirmation(
         &self,
         db: &mut Db,
@@ -935,28 +943,36 @@ impl AgentAccess {
             || format!("agent_connection:{connection_id}"),
             |id| id.to_string(),
         );
-        let step_up_result = if kind == "permission" {
-            self.step_up
-                .require_code_for_connection(
-                    &presenting,
-                    connection_id,
-                    STEP_UP_PERMISSION,
-                    &target,
-                )
-                .await
+        let is_permission = kind == "permission";
+        let code_step = if is_permission {
+            match self.step_up.required(&presenting, STEP_UP_PERMISSION).await {
+                Ok(required) => required,
+                Err(error) => {
+                    let _ = tx.rollback().await;
+                    return Err(error.into());
+                }
+            }
         } else {
-            self.step_up
-                .confirm_for_connection(tx.sql(), &presenting, connection_id, &operation, &target)
-                .await
+            true
         };
-        if let Err(error) = step_up_result {
-            let _ = tx.rollback().await;
-            return Err(error.into());
+        if code_step {
+            let checked = if is_permission {
+                STEP_UP_PERMISSION
+            } else {
+                &operation
+            };
+            if let Err(error) = self
+                .step_up
+                .confirm_for_connection(tx.sql(), &presenting, connection_id, checked, &target)
+                .await
+            {
+                let _ = tx.rollback().await;
+                return Err(error.into());
+            }
         }
 
         let old_permission = connection.permission.code().to_owned();
         let confirm_id = id.to_owned();
-        let is_permission = kind == "permission";
         let requested_code = requested.map(AgentPermission::code).map(str::to_owned);
         let cancelled = tx
             .mutate(move |sql| {
@@ -985,8 +1001,8 @@ impl AgentAccess {
                         .await?;
                     }
                     sql.execute(
-                        "UPDATE core_agent_confirmations SET status='confirmed',ended_at=now() WHERE id=$1",
-                        &[&confirm_id],
+                        "UPDATE core_agent_confirmations SET status='confirmed',ended_at=now(),reason=COALESCE($2,reason) WHERE id=$1",
+                        &[&confirm_id, &(!code_step).then_some(CONFIRMED_WITHOUT_CODE)],
                     )
                     .await?;
                     if !is_permission {

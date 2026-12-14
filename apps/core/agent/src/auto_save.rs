@@ -193,10 +193,15 @@ impl WriteHandler for SetPermission {
                 "permission_label": requested.label(),
                 "permission_cap": cap.code(),
                 "permission_cap_label": cap.label(),
-                "requires_2fa": requested > connection.permission,
+                "requires_2fa": requested > connection.permission
+                    && access
+                        .step_up
+                        .required(scope, STEP_UP_PERMISSION)
+                        .await
+                        .map_err(AgentError::Backend)?,
                 "effects": [
-                    "Raising the level returns a Bilibi link where the person enters 2FA; wait on core.agent.confirm.status.",
-                    "Lowering the level takes effect immediately and needs no 2FA."
+                    "Raising the level returns a Bilibi link where the person confirms it; wait on core.agent.confirm.status.",
+                    "Lowering the level takes effect immediately."
                 ]
             })))
         })
@@ -269,7 +274,7 @@ impl WriteHandler for SetPermission {
                 "status_operation": CONFIRM_STATUS,
                 "expires_at": utc_rfc3339(created.expires_at),
                 "message": format!(
-                    "Ask the person to open {confirm_url} in Bilibi and enter their 2FA code, then call read `{CONFIRM_STATUS}` with confirm_id and wait_seconds: 25."
+                    "Ask the person to open {confirm_url} in Bilibi and confirm it there, then call read `{CONFIRM_STATUS}` with confirm_id and wait_seconds: 25."
                 )
             })))
         })
@@ -368,7 +373,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.permissions", Pr
         Operation {
             key: SET_PERMISSION,
             title: "Set AI Connect permission",
-            summary: "Set Ask before saving, Save without asking, or Full access on this connection. Raising the level returns a Bilibi 2FA confirmation link; lowering takes effect immediately. Actions that always need 2FA still ask for it.",
+            summary: "Set Ask before saving, Save without asking, or Full access on this connection. Raising the level returns a Bilibi confirmation link for the person; lowering takes effect immediately. Actions that always need 2FA still ask for it.",
             keywords: &["permissions", "skip review", "extra 2fa", "trusted writes"],
             capability: SIGNED_IN,
             input: permission_input_schema,
@@ -391,8 +396,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.permissions", Pr
         },
         Operation {
             key: CONFIRM_STATUS,
-            title: "Check a browser 2FA confirmation",
-            summary: "Wait up to 25 seconds for the person to enter their 2FA code at a /ai/confirm/{id} link (from core.agent.permission.set or a step_up_required refusal). Call again while status is pending.",
+            title: "Check a browser confirmation",
+            summary: "Wait up to 25 seconds for the person to confirm at a /ai/confirm/{id} link (from core.agent.permission.set or a step_up_required refusal). Call again while status is pending.",
             keywords: &["confirm", "2fa", "step up", "permissions", "status", "wait"],
             capability: SIGNED_IN,
             input: status_input_schema,

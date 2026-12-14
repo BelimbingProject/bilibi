@@ -4,8 +4,8 @@
 //! turned off (ADR 40). The transport is `chat_transport.rs`, the staff facade
 //! `chat.rs`.
 use crate::chat::{
-    CHAT_NOTIFY_CHANNEL, REASON_REVOKED, REASON_SESSION_ENDED, REASON_SWITCHED_OFF,
-    REASON_TENANT_MOVED,
+    CHAT_NOTIFY_CHANNEL, REASON_REVOKED, REASON_SWITCHED_OFF, REASON_TENANT_MOVED,
+    REASON_TENANT_UNAVAILABLE,
 };
 use bilibi_database::{Change, Result};
 use serde_json::json;
@@ -273,7 +273,7 @@ async fn fail_orphaned_owner(
                 .await?
                 .is_none()
                 {
-                    to_fail.push((c.conn_id, REASON_SESSION_ENDED));
+                    to_fail.push((c.conn_id, REASON_TENANT_UNAVAILABLE));
                 }
             } else {
                 to_fail.push((c.conn_id, REASON_SWITCHED_OFF));

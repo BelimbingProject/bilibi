@@ -163,7 +163,6 @@ impl Reviews {
         if scope.impersonator().is_some() {
             return Ok(Vec::new());
         }
-        self.end_orphaned(db, scope.tenant(), scope.user()).await?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client
             .query(
@@ -262,7 +261,6 @@ impl Reviews {
         let session = scope
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
-        self.end_orphaned(db, scope.tenant(), scope.user()).await?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
             "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false) FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
@@ -383,20 +381,6 @@ impl Reviews {
         Ok(())
     }
 
-    /// Session termination may arrive without an account scope. `session` is
-    /// the ended stored id (`bilibi_session::Terminated::id`).
-    pub async fn cancel_session(&self, db: &Db, session: &str) -> Result<()> {
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let rows = client.query(
-            "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE browser_session_hash=sha256(convert_to($1,'UTF8')) AND status IN ('open','refused') RETURNING id",
-            &[&session],
-        ).await.map_err(bilibi_database::Error::from)?;
-        for row in rows {
-            let _ = self.changed.send(row.get(0));
-        }
-        Ok(())
-    }
-
     /// Cancels every open or refused review in `tenant` inside the caller's
     /// transaction, returning the cancelled review IDs to broadcast after commit.
     pub async fn cancel_tenant_in(
@@ -422,29 +406,6 @@ impl Reviews {
         }
     }
 
-    /// Ends the account's pending reviews whose browser session no longer
-    /// lives. A termination event reaches `cancel_session` only while this
-    /// program listens, so one lost to a restart would leave its review `open`
-    /// for ever, in the bell's To do list and as the card an agent waits on.
-    /// Level-triggered, run wherever pending reviews are read. The holder
-    /// session is matched by its digest alone: a connection working in
-    /// another membership of the same person (`core.agent.tenant.switch`)
-    /// keeps its holder session in its own tenant.
-    async fn end_orphaned(&self, db: &Db, tenant: i64, user: i64) -> Result<()> {
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let rows = client.query(
-            "UPDATE base_agent_api_reviews r SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.status IN ('open','refused') AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.expires_at>now() AND sha256(convert_to(s.id,'UTF8'))=r.browser_session_hash) RETURNING r.id",
-            &[&tenant, &user],
-        ).await.map_err(bilibi_database::Error::from)?;
-        if !rows.is_empty() {
-            self.wake_page(tenant, user);
-        }
-        for row in rows {
-            let _ = self.changed.send(row.get(0));
-        }
-        Ok(())
-    }
-
     pub async fn status(
         &self,
         db: &mut Db,
@@ -456,7 +417,6 @@ impl Reviews {
         let session = agent
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
-        self.end_orphaned(db, scope.tenant(), scope.user()).await?;
         async fn read(
             db: &Db,
             scope: &bilibi_tenancy::Scope,
@@ -508,9 +468,6 @@ impl bilibi_notifications::TodoSource for Reviews {
         scope: &'a bilibi_tenancy::Scope,
     ) -> bilibi_notifications::TodoFuture<'a> {
         Box::pin(async move {
-            self.end_orphaned(db, scope.tenant(), scope.user())
-                .await
-                .map_err(|_| bilibi_database::Error::Internal)?;
             let client = db.get().await?;
             let rows = client
                 .query(
