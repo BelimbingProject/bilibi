@@ -5,50 +5,10 @@
     month grid's arrow keys. Positions are row-start-*/col-start-* classes on
     a grid of five-minute rows (no style attribute: the Content Security
     Policy forbids it). Below md the week, day, shared and month grids become
-    an agenda list with the same items and the same Move action. -#}
+    an agenda list with the same items and the same Move action. Each view
+    renders from its own template under calendar/; see src/section.rs. -#}
 {% import "components.html" as c %}
 {% import "feedback.html" as f %}
-{% import "tabs.html" as t %}
-
-{#- One item. place is the grid classes of a time-column segment; chip is the
-    month cell and all-day strip form. The title is the link (or plain text
-    when the item has no page); the Move action is reachable by keyboard and
-    shown on focus, and only a movable item has it or a drag handle. -#}
-{% macro item(it, id_suffix="", class="", resize=false) %}
-<div id="{{ it.dom_id }}" data-cal-item data-item-id="{{ it.id }}" data-version="{{ it.version }}" data-start-date="{{ it.start_date }}" data-start-minute="{{ it.start_minute }}" data-length="{{ it.length }}" data-lane="{{ it.lane }}"{% if it.all_day %} data-all-day{% endif %}{% if it.movable && it.leads %} data-movable draggable="true"{% endif %} class="group relative min-w-0 overflow-hidden rounded-sm border border-l-4 {{ it.surface }} {{ it.tone }} px-1 py-0.5 text-xs text-ink focus-within:ring-2 focus-within:ring-brand-strong/40{% if it.movable && it.leads %} cursor-grab{% endif %}{% if !class.is_empty() %} {{ class }}{% endif %}">
-{%- if it.href.is_empty() -%}
-<span class="block truncate font-medium text-ink-strong" title="{{ it.name }}"><span class="sr-only">{{ it.name }}</span><span aria-hidden="true">{{ it.title }}</span></span>
-{%- else -%}
-<a href="{{ it.href }}" aria-label="{{ it.name }}" title="{{ it.name }}" class="block truncate font-medium text-ink-strong hover:underline focus-visible:outline-none">{{ it.title }}</a>
-{%- endif -%}
-{%- if !it.dense -%}
-<span aria-hidden="true" class="block truncate text-ink-muted">{{ it.time }}{% if !it.kind.is_empty() %} · {{ it.kind }}{% endif %}{% if !it.urgency.is_empty() %} · <span class="font-medium">{{ it.urgency }}</span>{% endif %}</span>
-{%- endif -%}
-{%- if it.movable && it.leads -%}
-{% call c::button(button_type="button", event="calendar_move_open", name="id", value=it.id, class="sr-only focus:not-sr-only focus:absolute focus:right-0 focus:top-0 focus:z-10", aria_label="Move {}"|format(it.title)) %}Move…{% endcall %}
-{%- endif -%}
-{%- if resize && it.resizable -%}
-<div data-cal-resize aria-hidden="true" class="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize hover:bg-line max-md:hidden"></div>
-{%- endif -%}
-</div>
-{% endmacro %}
-
-{#- One agenda entry: the phone form of an item, with a visible Move. -#}
-{% macro agenda_item(it) %}
-<li id="{{ it.dom_id }}" data-cal-item data-item-id="{{ it.id }}" class="flex items-center gap-2 border-l-4 {{ it.tone }} px-2 py-1.5{% if !it.urgency.is_empty() %} {{ it.surface }}{% endif %}">
-<div class="min-w-0 flex-1">
-{%- if it.href.is_empty() -%}
-<span class="block truncate font-medium text-ink-strong">{{ it.title }}</span>
-{%- else -%}
-<a href="{{ it.href }}" aria-label="{{ it.name }}" class="block truncate font-medium text-ink-strong hover:underline">{{ it.title }}</a>
-{%- endif -%}
-<span class="block truncate text-xs text-ink-muted">{{ it.time }}{% if !it.kind.is_empty() %} · {{ it.kind }}{% endif %}{% if !it.urgency.is_empty() %} · <span class="font-medium">{{ it.urgency }}</span>{% endif %}</span>
-</div>
-{%- if it.movable -%}
-{% call c::button(button_type="button", event="calendar_move_open", name="id", value=it.id, aria_label="Move {}"|format(it.title)) %}Move…{% endcall %}
-{%- endif -%}
-</li>
-{% endmacro %}
 
 <section id="{{ id }}" data-hook="Calendar" data-timezone="{{ timezone }}" data-view="{{ view }}" data-snap="{{ snap }}"{% if creatable %} data-creatable{% endif %} aria-label="Calendar, {{ title }}" class="space-y-2">
 <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -88,35 +48,7 @@
 </div>
 <div class="flex items-start gap-3">
 {%- if view != "year" -%}
-{%- match mini -%}
-{%- when Some with (month) -%}
-<nav id="{{ month.dom_id }}" aria-label="Mini month" class="shrink-0 self-start rounded-md border border-line bg-surface p-2 max-md:hidden md:w-56">
-<div class="flex items-center justify-between gap-1 pb-1">
-<a href="{{ month.previous }}" data-patch aria-label="Previous month" title="Previous month" class="ui-icon-button grid size-6 place-items-center rounded-sm text-ink-muted hover:bg-surface-sunken hover:text-ink">{% call c::icon(name="chevron-left", class="size-3.5") %}{% endcall %}</a>
-<span class="text-xs font-semibold text-ink-strong">{{ month.title }}</span>
-<a href="{{ month.next }}" data-patch aria-label="Next month" title="Next month" class="ui-icon-button grid size-6 place-items-center rounded-sm text-ink-muted hover:bg-surface-sunken hover:text-ink">{% call c::icon(name="chevron-right", class="size-3.5") %}{% endcall %}</a>
-</div>
-<table aria-label="{{ month.title }}" class="w-full table-fixed border-separate border-spacing-0.5">
-<thead><tr>{% for name in weekdays %}<th scope="col" class="text-center text-[10px] font-medium text-ink-muted">{{ name }}</th>{% endfor %}</tr></thead>
-<tbody>
-{%- for week in month.weeks -%}
-<tr>
-{%- for day in week -%}
-<td class="p-0">
-{%- if day.href.is_empty() -%}
-<span aria-hidden="true"></span>
-{%- else -%}
-<a href="{{ day.href }}" data-patch aria-label="{{ day.label }}" title="{{ day.label }}" class="relative grid h-7 place-items-center rounded-sm text-[11px] tabular-nums hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40{% if day.outside %} text-ink-faint{% else %} text-ink{% endif %}{% if day.today %} font-semibold ring-1 ring-brand-strong{% endif %}">{{ day.day }}{% if day.busy %}<span aria-hidden="true" class="absolute bottom-0.5 size-1 rounded-full bg-brand-strong"></span>{% endif %}</a>
-{%- endif -%}
-</td>
-{%- endfor -%}
-</tr>
-{%- endfor -%}
-</tbody>
-</table>
-</nav>
-{%- when None -%}
-{%- endmatch -%}
+{{ self.mini_month()? }}
 {%- endif -%}
 <div class="min-w-0 flex-1">
 {%- if too_many -%}
@@ -124,116 +56,14 @@
 {%- else if shared_empty -%}
 <div id="{{ id }}-no-lanes" class="rounded-md border border-line bg-surface px-3 py-6 text-center text-sm text-ink-muted">No people or resources to show side by side.</div>
 {%- else -%}
-
 {%- if view == "year" -%}
-<div id="{{ id }}-year" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-{%- for month in months -%}
-<section id="{{ month.dom_id }}" aria-label="{{ month.title }}" class="rounded-md border border-line bg-surface p-2">
-<h3 class="pb-1 text-sm font-semibold text-ink-strong"><a href="{{ month.href }}" data-patch class="hover:underline">{{ month.title }}</a></h3>
-<table role="grid" aria-label="{{ month.title }}" class="w-full table-fixed border-separate border-spacing-0.5">
-<thead><tr role="row">{% for name in weekdays %}<th role="columnheader" scope="col" class="text-center text-[10px] font-medium text-ink-muted">{{ name }}</th>{% endfor %}</tr></thead>
-<tbody>
-{%- for week in month.weeks -%}
-<tr role="row">
-{%- for slot in week -%}
-{%- match slot -%}
-{%- when Some with (day) -%}
-<td id="{{ day.dom_id }}" role="gridcell" data-cal-year-day data-date="{{ day.date }}"{% if day.today %} aria-current="date"{% endif %} class="p-0">
-<a href="{{ day.href }}" data-patch aria-label="{{ day.label }}" title="{{ day.label }}" class="grid h-9 place-items-center rounded-sm text-xs tabular-nums hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40 {{ day.mark_class }}{% if day.today %} font-semibold ring-1 ring-brand-strong{% endif %}"><span>{{ day.day }}</span>{% if day.count > 0 %}<span aria-hidden="true" class="-mt-1 text-[10px] font-medium leading-none {% if day.late > 0 %}text-danger-ink{% else %}text-ink-muted{% endif %}">{{ day.count }}{% if day.late > 0 %}!{% endif %}</span>{% endif %}</a>
-</td>
-{%- when None -%}
-<td role="gridcell" aria-hidden="true"></td>
-{%- endmatch -%}
-{%- endfor -%}
-</tr>
-{%- endfor -%}
-</tbody>
-</table>
-</section>
-{%- endfor -%}
-</div>
+{{ self.year_view()? }}
 {%- else if view == "month" -%}
-<div class="max-md:hidden">
-<table id="{{ id }}-grid" role="grid" aria-label="{{ title }}" class="w-full table-fixed border-separate border-spacing-1">
-<thead><tr role="row">{% for name in weekdays %}<th role="columnheader" scope="col" class="px-1 text-left text-xs font-medium text-ink-muted">{{ name }}</th>{% endfor %}</tr></thead>
-<tbody>
-{%- for week in cells.chunks(7) -%}
-<tr role="row">
-{%- for cell in week -%}
-<td id="{{ cell.dom_id }}" role="gridcell" tabindex="{{ cell.tab }}" data-cal-cell data-date="{{ cell.date }}" aria-label="{{ cell.description }}"{% if cell.today %} aria-current="date"{% endif %} class="h-28 overflow-hidden rounded-sm border border-low-contrast-line align-top focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40 {% if cell.outside && cell.mark.is_empty() %}bg-canvas{% else %}{{ cell.mark_class }}{% endif %}">
-<div class="flex items-baseline justify-between gap-1 px-1 pt-0.5"><span class="text-xs font-medium tabular-nums{% if cell.outside %} text-ink-muted{% endif %}{% if cell.today %} rounded-full bg-action px-1.5 text-action-ink{% endif %}">{{ cell.day }}</span>{% if !cell.mark.is_empty() %}<span class="truncate text-[11px] font-medium">{{ cell.mark }}</span>{% endif %}</div>
-<div class="space-y-0.5 px-0.5 pb-0.5">
-{%- for it in cell.items -%}
-{% call item(it=it) %}{% endcall %}
-{%- endfor -%}
-{%- if cell.more > 0 -%}
-<a href="{{ cell.more_href }}" data-patch class="block px-1 text-xs text-link hover:underline">+{{ cell.more }} more<span class="sr-only"> on {{ cell.description }}</span></a>
-{%- endif -%}
-</div>
-</td>
-{%- endfor -%}
-</tr>
-{%- endfor -%}
-</tbody>
-</table>
-</div>
+{{ self.month_view()? }}
 {%- else if view != "agenda" -%}
-<div class="overflow-x-auto rounded-md border border-line bg-surface max-md:hidden{% if focus_hour.is_some() %} max-h-[60dvh] overflow-y-auto{% endif %}"{% if let Some(hour) = focus_hour %} data-hook="CalendarHours" data-hour="{{ hour }}" data-range="{{ range_key }}" tabindex="0" role="region" aria-label="Calendar hours"{% endif %}>
-<div class="min-w-min">
-<div{% if focus_hour.is_some() %} class="sticky top-0 z-10 bg-surface"{% endif %}>
-<div class="flex border-b border-line">
-<div class="w-12 shrink-0"></div>
-{%- for col in columns -%}
-<div class="min-w-28 flex-1 border-l border-low-contrast-line px-1 py-1 text-center text-xs {{ col.mark_class }}"><span class="font-medium {% if col.today %}rounded-full bg-action px-1.5 text-action-ink{% else %}text-ink-strong{% endif %}">{{ col.heading }}</span> <span class="text-ink-muted">{{ col.sub }}</span>{% if !col.mark.is_empty() %}<span class="block truncate text-[11px] font-medium">{{ col.mark }}</span>{% endif %}</div>
-{%- endfor -%}
-</div>
-<div class="flex border-b border-line">
-<div class="w-12 shrink-0 px-1 py-1 text-right text-[11px] text-ink-muted">All day</div>
-{%- for col in columns -%}
-<div id="{{ col.dom_id }}-allday" data-cal-cell data-date="{{ col.date }}" data-lane="{{ col.lane }}" class="min-h-7 min-w-28 flex-1 space-y-0.5 border-l border-low-contrast-line p-0.5">
-{%- for it in col.all_day -%}
-{% call item(it=it) %}{% endcall %}
-{%- endfor -%}
-</div>
-{%- endfor -%}
-</div>
-</div>
-<div class="flex">
-<div data-cal-hours class="w-12 shrink-0" aria-hidden="true">
-{%- for hour in 0..24 -%}
-<div class="h-12 pr-1 text-right text-[11px] text-ink-muted"><span class="relative -top-1.5 bg-surface px-0.5">{% if hour > 0 %}{{ "{:02}:00"|format(hour) }}{% endif %}</span></div>
-{%- endfor -%}
-</div>
-{%- for col in columns -%}
-<div id="{{ col.dom_id }}" data-cal-column data-date="{{ col.date }}" data-lane="{{ col.lane }}" class="relative grid h-[72rem] min-w-28 flex-1 grid-rows-288 gap-x-0.5 border-l border-low-contrast-line grid-cols-{{ col.columns }}">
-{%- for hour in 0..24 -%}
-<div aria-hidden="true" class="pointer-events-none col-span-full row-span-12 row-start-{{ hour * 12 + 1 }} border-t border-low-contrast-line"></div>
-{%- endfor -%}
-{%- for it in col.segments -%}
-{% call item(it=it, class=it.place, resize=!it.runs_on) %}{% endcall %}
-{%- endfor -%}
-</div>
-{%- endfor -%}
-</div>
-</div>
-</div>
+{{ self.time_grid()? }}
 {%- endif -%}
-<div id="{{ id }}-agenda" class="space-y-3{% if view != "agenda" %} md:hidden{% endif %}">
-{%- for group in agenda -%}
-<section aria-label="{{ group.heading }}" class="rounded-md border border-line bg-surface">
-<h3 class="border-b border-line px-2 py-1 text-xs font-medium text-ink-muted">{{ group.heading }}{% if group.today %} <span class="ml-1 rounded-full bg-action px-1.5 text-action-ink">Today</span>{% endif %}</h3>
-{%- if group.items.is_empty() -%}
-<p class="px-2 py-1.5 text-xs text-ink-muted">Nothing scheduled.</p>
-{%- else -%}
-<ul class="divide-y divide-low-contrast-line">
-{%- for it in group.items -%}
-{% call agenda_item(it=it) %}{% endcall %}
-{%- endfor -%}
-</ul>
-{%- endif -%}
-</section>
-{%- endfor -%}
-</div>
+{{ self.agenda_view()? }}
 {%- if empty -%}
 <p id="{{ id }}-empty" class="text-xs text-ink-muted">Nothing is scheduled in this range.</p>
 {%- endif -%}

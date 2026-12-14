@@ -1,0 +1,30 @@
+{%- import "components.html" as c -%}
+{%- match mini -%}
+{%- when Some with (month) -%}
+<nav id="{{ month.dom_id }}" aria-label="Mini month" class="shrink-0 self-start rounded-md border border-line bg-surface p-2 max-md:hidden md:w-56">
+<div class="flex items-center justify-between gap-1 pb-1">
+<a href="{{ month.previous }}" data-patch aria-label="Previous month" title="Previous month" class="ui-icon-button grid size-6 place-items-center rounded-sm text-ink-muted hover:bg-surface-sunken hover:text-ink">{% call c::icon(name="chevron-left", class="size-3.5") %}{% endcall %}</a>
+<span class="text-xs font-semibold text-ink-strong">{{ month.title }}</span>
+<a href="{{ month.next }}" data-patch aria-label="Next month" title="Next month" class="ui-icon-button grid size-6 place-items-center rounded-sm text-ink-muted hover:bg-surface-sunken hover:text-ink">{% call c::icon(name="chevron-right", class="size-3.5") %}{% endcall %}</a>
+</div>
+<table aria-label="{{ month.title }}" class="w-full table-fixed border-separate border-spacing-0.5">
+<thead><tr>{% for name in weekdays %}<th scope="col" class="text-center text-[10px] font-medium text-ink-muted">{{ name }}</th>{% endfor %}</tr></thead>
+<tbody>
+{%- for week in month.weeks -%}
+<tr>
+{%- for day in week -%}
+<td class="p-0">
+{%- if day.href.is_empty() -%}
+<span aria-hidden="true"></span>
+{%- else -%}
+<a href="{{ day.href }}" data-patch aria-label="{{ day.label }}" title="{{ day.label }}" class="relative grid h-7 place-items-center rounded-sm text-[11px] tabular-nums hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40{% if day.outside %} text-ink-faint{% else %} text-ink{% endif %}{% if day.today %} font-semibold ring-1 ring-brand-strong{% endif %}">{{ day.day }}{% if day.busy %}<span aria-hidden="true" class="absolute bottom-0.5 size-1 rounded-full bg-brand-strong"></span>{% endif %}</a>
+{%- endif -%}
+</td>
+{%- endfor -%}
+</tr>
+{%- endfor -%}
+</tbody>
+</table>
+</nav>
+{%- when None -%}
+{%- endmatch -%}

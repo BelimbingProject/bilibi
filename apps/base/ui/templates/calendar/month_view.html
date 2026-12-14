@@ -1,0 +1,25 @@
+{%- import "calendar/item.html" as cal -%}
+<div class="max-md:hidden">
+<table id="{{ id }}-grid" role="grid" aria-label="{{ title }}" class="w-full table-fixed border-separate border-spacing-1">
+<thead><tr role="row">{% for name in weekdays %}<th role="columnheader" scope="col" class="px-1 text-left text-xs font-medium text-ink-muted">{{ name }}</th>{% endfor %}</tr></thead>
+<tbody>
+{%- for week in cells.chunks(7) -%}
+<tr role="row">
+{%- for cell in week -%}
+<td id="{{ cell.dom_id }}" role="gridcell" tabindex="{{ cell.tab }}" data-cal-cell data-date="{{ cell.date }}" aria-label="{{ cell.description }}"{% if cell.today %} aria-current="date"{% endif %} class="h-28 overflow-hidden rounded-sm border border-low-contrast-line align-top focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40 {% if cell.outside && cell.mark.is_empty() %}bg-canvas{% else %}{{ cell.mark_class }}{% endif %}">
+<div class="flex items-baseline justify-between gap-1 px-1 pt-0.5"><span class="text-xs font-medium tabular-nums{% if cell.outside %} text-ink-muted{% endif %}{% if cell.today %} rounded-full bg-action px-1.5 text-action-ink{% endif %}">{{ cell.day }}</span>{% if !cell.mark.is_empty() %}<span class="truncate text-[11px] font-medium">{{ cell.mark }}</span>{% endif %}</div>
+<div class="space-y-0.5 px-0.5 pb-0.5">
+{%- for it in cell.items -%}
+{% call cal::item(it=it) %}{% endcall %}
+{%- endfor -%}
+{%- if cell.more > 0 -%}
+<a href="{{ cell.more_href }}" data-patch class="block px-1 text-xs text-link hover:underline">+{{ cell.more }} more<span class="sr-only"> on {{ cell.description }}</span></a>
+{%- endif -%}
+</div>
+</td>
+{%- endfor -%}
+</tr>
+{%- endfor -%}
+</tbody>
+</table>
+</div>
