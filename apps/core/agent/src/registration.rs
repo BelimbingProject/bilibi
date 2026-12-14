@@ -97,6 +97,9 @@ impl AgentAccess {
         // The fetch may take its whole timeout: the unit's connection goes
         // back to the pool meanwhile (ADR 38).
         db.release();
+        // A fetch can fail for a moment, so this one says to try again.
+        let unreadable =
+            || OAuthError::ClientDocument("could not be read. Start sign-in again from the app");
         let reply = self
             .integration
             .send(
@@ -113,7 +116,7 @@ impl AgentAccess {
                     .max_body_bytes(16 * 1024),
             )
             .await
-            .map_err(|_| OAuthError::InvalidClient)?;
+            .map_err(|_| unreadable())?;
         if reply.status != 200
             || !reply
                 .headers
@@ -126,35 +129,10 @@ impl AgentAccess {
                     })
                 })
         {
-            return Err(OAuthError::InvalidClient);
+            return Err(unreadable());
         }
-        let mut document = reply.json().ok_or(OAuthError::InvalidClient)?;
-        if document.get("client_id").and_then(Value::as_str) != Some(id)
-            || document
-                .get("client_name")
-                .and_then(Value::as_str)
-                .is_none()
-            || document.get("client_secret").is_some()
-            || document.get("client_secret_expires_at").is_some()
-        {
-            return Err(OAuthError::InvalidClient);
-        }
-        // Current ChatGPT metadata publishes supported methods plus a legacy
-        // preference. Select our sole supported method from the intersection.
-        if let Some(methods) = document.get("token_endpoint_auth_methods_supported") {
-            if !methods
-                .as_array()
-                .is_some_and(|methods| methods.iter().any(|method| method.as_str() == Some("none")))
-            {
-                return Err(OAuthError::InvalidClient);
-            }
-            document["token_endpoint_auth_method"] = json!("none");
-        }
-        let registration: ClientRegistration =
-            serde_json::from_value(document).map_err(|_| OAuthError::InvalidClient)?;
-        let metadata = registration
-            .metadata()
-            .map_err(|_| OAuthError::InvalidClient)?;
+        let document = reply.json().ok_or_else(unreadable)?;
+        let metadata = ClientRegistration::from_document(id, document)?;
         let cache = reply
             .headers
             .get("cache-control")

@@ -33,6 +33,7 @@ use bilibi_ui::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
     time::SystemTime,
@@ -780,7 +781,7 @@ struct AuthorizePage {
     params: AuthorizeParams,
     request: Option<AuthorizationRequest>,
     duplicates: Vec<ConnectionSummary>,
-    error: Option<&'static str>,
+    error: Option<Cow<'static, str>>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -798,22 +799,26 @@ struct AuthorizeView<'a> {
     origin: &'a str,
     connections: Html,
     actions: Html,
-    error: Option<&'static str>,
+    error: Option<&'a str>,
     tenant_ai_enabled: bool,
     request: Option<&'a AuthorizationRequest>,
     duplicates: Vec<DuplicateView>,
     replacement: RadioGroup,
 }
-fn authorize_message(error: &OAuthError) -> &'static str {
+fn authorize_message(error: &OAuthError) -> Cow<'static, str> {
     match error {
+        OAuthError::ClientDocument(why) => {
+            format!("Bilibi cannot connect this app. The app's client metadata document {why}.")
+                .into()
+        }
         OAuthError::PersonRequired => {
-            "Connect from your own account. Agents and people viewing as someone else cannot approve connections."
+            "Connect from your own account. Agents and people viewing as someone else cannot approve connections.".into()
         }
         OAuthError::InvalidClient => {
-            "This app has not registered a connection. Return to the app and start sign-in again."
+            "This app has not registered a connection. Return to the app and start sign-in again.".into()
         }
         _ => {
-            "This connection request is invalid. Return to your client and start a new connection."
+            "This connection request is invalid. Return to your client and start a new connection.".into()
         }
     }
 }
@@ -916,7 +921,7 @@ impl AuthorizePage {
                 );
                 actions
             },
-            error: self.error,
+            error: self.error.as_deref(),
             tenant_ai_enabled,
             request: self.request.as_ref(),
             replacement: replacement_choice(&duplicates),
