@@ -35,6 +35,7 @@ mod relationships;
 mod setup;
 mod web;
 mod work_access;
+pub use operating::sole_writable_operating_company;
 pub use work_access::{
     authorize_work_target, bind_work_access, reaches_work, work_companies, work_keys, WorkAccess,
 };

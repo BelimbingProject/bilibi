@@ -25,6 +25,7 @@ mod plan_prepare;
 pub const INLINE_FILE_BYTES: usize = 8 << 20;
 pub const INLINE_FILE_BASE64: usize = INLINE_FILE_BYTES.div_ceil(3) * 4;
 mod plan_references;
+mod plan_work_company;
 pub mod plans;
 /// The door argument (MCP `read`, `plan`, `commit`; the HTTP body of
 /// `/operations/{key}/call`, `/plans` and `/plans/commit`) that runs the call
@@ -1785,7 +1786,7 @@ inventory::submit! { bilibi_module_registry::Module {
         let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
         Ok(Arc::new(Registry::from_catalog(&catalog, services.get("base/settings.store")?)?))
     }},
-    bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?,services.get("base/session.sessions")?)))},
+    bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?,services.get("base/tenancy.parties")?,services.get("base/session.sessions")?)))},
     bilibi_module_registry::Service {id:"base/agent_api.reviews",factory:|services|{
         let reviews = Arc::new(Reviews::new());
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(reviews.clone())?;

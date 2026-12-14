@@ -3,8 +3,69 @@
 //! A role reaches the tenant's operating companies. A trading partner, another
 //! tenant's company, a soft-deleted company and company 0 do not. A browser
 //! session still has to satisfy a company that enforces SSO.
+use bilibi_agent_api::{
+    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    Registry,
+};
+use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::Error;
+use bilibi_tenancy::{ProofFuture, Scope};
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_postgres::Transaction;
+
+struct AgentPlan<'a> {
+    grants: &'a AgentAccess,
+    claims: &'a AgentClaims,
+}
+impl PlanAuthority for AgentPlan<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self
+                .grants
+                .prove(tx, self.claims, true, "operating-company-walkthrough", None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => Error::Unauthorized,
+                })?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
+            })
+        })
+    }
+}
+
+async fn connect_full_access(
+    db: &mut bilibi_database::Db,
+    grants: &AgentAccess,
+    browser_scope: &Scope,
+    label: &str,
+) -> Result<(AgentClaims, Scope)> {
+    let device = grants
+        .start_device(db, CLIENT_ID, label)
+        .await
+        .map_err(|error| format!("start_device failed: {error:?}"))?;
+    grants
+        .decide(db, browser_scope, &device.user_code, Decision::Approve)
+        .await
+        .map_err(|error| format!("decide failed: {error:?}"))?;
+    tokio::time::sleep(std::time::Duration::from_secs(device.interval.try_into()?)).await;
+    let tokens = grants
+        .exchange(db, CLIENT_ID, &device.device_code)
+        .await
+        .map_err(|error| format!("exchange failed: {error:?}"))?;
+    let claims = grants
+        .authenticate(db, &tokens.access_token, None)
+        .await
+        .map_err(|error| format!("authenticate failed: {error:?}"))?;
+    let scope = grants
+        .seal(db, &claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    Ok((claims, scope))
+}
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -236,6 +297,219 @@ async fn main() -> Result<()> {
         .await?;
     let allowed = bilibi_tenancy::enforce_sso(&**client, &wide_scope, company, &hash).await?;
     require(allowed, "enforce_sso allows the provider's session")?;
+    // Tenant 2 has one primary operating company (100); add a customer trading
+    // partner (9003) and a deskless tenant-wide admin (93) to prove that
+    // trading partners do not break sole-operating-company resolution,
+    // core.company.reachable, or plan work_company_id.
+    client
+        .execute(
+            "INSERT INTO companies(id,tenant_id,name,code,status) VALUES(9003,2,'Tenant 2 partner','t2_partner','active')",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO company_relationship_roles(tenant_id,code,name,inverse_name) VALUES(2,'customer','Customer','Supplier') ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id) \
+             SELECT 2, 100, 9003, id FROM company_relationship_roles WHERE tenant_id = 2 AND code = 'customer'",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+             SELECT 93, kind, 'tenant2-wide@example.test', password_hash, 2 FROM user_identities WHERE id = 4",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO users(id,tenant_id,identity_id,name) VALUES(93,2,93,'Tenant 2 wide')",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description) VALUES(2,'Tenant 2 Admin','t2_admin',false,true,'')",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) \
+             SELECT 2, 93, id FROM roles WHERE tenant_id = 2 AND code = 't2_admin'",
+            &[],
+        )
+        .await?;
+    require(
+        bilibi_company::sole_writable_operating_company(&**client, 1)
+            .await?
+            .is_none(),
+        "tenant 1 has two operating companies so sole_writable_operating_company must be None",
+    )?;
+    require(
+        bilibi_company::sole_writable_operating_company(&**client, 2).await? == Some(100),
+        "tenant 2 has one operating company plus a customer so sole_writable_operating_company must be 100",
+    )?;
+    db.release();
+
+    // Full access AI connections without desks (ADR 19 + ADR 43):
+    let grants = app.services.get::<AgentAccess>("core/agent.grants")?;
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+
+    let (t1_claims, t1_agent) =
+        connect_full_access(db, &grants, &wide_scope, "Deskless Tenant 1").await?;
+    require(
+        t1_agent.current_company().is_none(),
+        "deskless tenant-1 agent scope keeps no explicit desk",
+    )?;
+    let t1_reachable = registry
+        .read(db, &t1_agent, "core.company.reachable", &json!({}))
+        .await?;
+    let t1_ids: Vec<i64> = t1_reachable["result"]
+        .as_array()
+        .ok_or("core.company.reachable did not return an array")?
+        .iter()
+        .filter_map(|entry| entry["id"].as_i64())
+        .collect();
+    require(
+        t1_ids.contains(&1)
+            && t1_ids.contains(&2)
+            && !t1_ids.contains(&9001)
+            && !t1_ids.contains(&9002)
+            && !t1_ids.contains(&100),
+        format!("tenant-1 core.company.reachable returned unexpected companies: {t1_ids:?}"),
+    )?;
+    let t1_authority = AgentPlan {
+        grants: &grants,
+        claims: &t1_claims,
+    };
+    let named_plan = plans
+        .preview(
+            db,
+            &t1_authority,
+            &[PlannedOperation {
+                key: "core.team.create".into(),
+                input: json!({"name": "Operating Team", "company_id": 1, "leads": [92]}),
+            }],
+        )
+        .await?;
+    require(
+        named_plan["work_company_id"] == 1,
+        format!("named operating company plan expected work_company_id 1, got {named_plan}"),
+    )?;
+    let multi_company_plan = plans
+        .preview(
+            db,
+            &t1_authority,
+            &[
+                PlannedOperation {
+                    key: "core.team.create".into(),
+                    input: json!({"name": "Team One", "company_id": 1, "leads": [92]}),
+                },
+                PlannedOperation {
+                    key: "core.team.create".into(),
+                    input: json!({"name": "Team Two", "company_id": 2, "leads": [92]}),
+                },
+            ],
+        )
+        .await?;
+    require(
+        multi_company_plan["work_company_id"].is_null(),
+        format!("multi-company plan must keep work_company_id null, got {multi_company_plan}"),
+    )?;
+    let partner_plan = plans
+        .preview(
+            db,
+            &t1_authority,
+            &[PlannedOperation {
+                key: "core.team.create".into(),
+                input: json!({"name": "Partner Team", "company_id": 9001, "leads": [92]}),
+            }],
+        )
+        .await?;
+    require(
+        partner_plan["work_company_id"].is_null(),
+        format!("trading partner plan must keep work_company_id null, got {partner_plan}"),
+    )?;
+    let ambiguous_plan = plans
+        .preview(
+            db,
+            &t1_authority,
+            &[PlannedOperation {
+                key: "core.person.create".into(),
+                input: json!({"name": "Multi-company Contact", "kind": "human"}),
+            }],
+        )
+        .await?;
+    require(
+        ambiguous_plan["valid"] == true && ambiguous_plan["work_company_id"].is_null(),
+        format!("multi-operating-company plan without company_id must keep work_company_id null, got {ambiguous_plan}"),
+    )?;
+
+    let t2_token = app
+        .user
+        .login(db, "tenant2-wide@example.test", password)
+        .await?
+        .token;
+    let t2_browser = {
+        let client = db.get().await?;
+        app.security.sessions.check(&**client, &t2_token).await?
+    };
+    db.release();
+    let (t2_claims, t2_agent) =
+        connect_full_access(db, &grants, &t2_browser, "Deskless Tenant 2").await?;
+    let t2_reachable = registry
+        .read(db, &t2_agent, "core.company.reachable", &json!({}))
+        .await?;
+    let t2_ids: Vec<i64> = t2_reachable["result"]
+        .as_array()
+        .ok_or("tenant-2 core.company.reachable did not return an array")?
+        .iter()
+        .filter_map(|entry| entry["id"].as_i64())
+        .collect();
+    require(
+        t2_ids == vec![100],
+        format!("tenant-2 core.company.reachable expected [100], got {t2_ids:?}"),
+    )?;
+    let t2_authority = AgentPlan {
+        grants: &grants,
+        claims: &t2_claims,
+    };
+    let sole_plan = plans
+        .preview(
+            db,
+            &t2_authority,
+            &[PlannedOperation {
+                key: "core.person.create".into(),
+                input: json!({"name": "Sole-company Contact", "kind": "human"}),
+            }],
+        )
+        .await?;
+    require(
+        sole_plan["valid"] == true && sole_plan["work_company_id"] == 100,
+        format!("single-operating-company plan expected work_company_id 100, got {sole_plan}"),
+    )?;
+    let switch_plan = plans
+        .preview(
+            db,
+            &t2_authority,
+            &[PlannedOperation {
+                key: "core.agent.company.switch".into(),
+                input: json!({"company_id": 100}),
+            }],
+        )
+        .await?;
+    require(
+        switch_plan["work_company_id"].is_null(),
+        format!("permission-reducing plan without desk must keep work_company_id null, got {switch_plan}"),
+    )?;
     db.release();
     tokio::spawn(async move {
         let _ = axum::serve(
