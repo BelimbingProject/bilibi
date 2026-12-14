@@ -4,7 +4,8 @@
 Loads the real `worksheet.js` in headless Chromium, forces the Intl default
 locale to de-DE (comma decimal, period thousands), and checks that a price
 the server would render as 1,234.50 is still 1234.50 after another cell is
-edited and saved. Also checks focus, a computed total, and a TSV paste.
+edited and saved. A typed or pasted comma decimal (12,50) stays 12,50, and
+a grouped formula (1,234) still evaluates. Also checks focus and a TSV paste.
 
 Run from a Platform checkout:
 
@@ -133,7 +134,7 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
   const fails = [];
   const check = (label, ok, saw) => {{ if (!ok) fails.push(label + '=' + saw); }};
   const finish = () => {{
-    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged';
+    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept';
   }};
   try {{
     const sample = new Intl.NumberFormat(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}).format(1234.5);
@@ -169,10 +170,57 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
         check('pasted line', (line.textContent || '').trim() === '39,506.00', (line.textContent || '').trim());
         const pasted = JSON.parse(document.getElementById('saved').textContent || '[]');
         check('pasted save', pasted[0] && pasted[0].price === '9876.50', pasted[0] && pasted[0].price);
+        const commitCell = (field, value, next) => {{
+          field.value = value;
+          field.dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+          field.dispatchEvent(new Event('input', {{bubbles: true}}));
+          setTimeout(() => {{
+            field.dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
+            setTimeout(next, 200);
+          }}, 0);
+        }};
+        commitCell(price, '12,50', () => {{
+          try {{
+            check('typed 12,50', price.value === '12,50', price.value);
+            check('typed line', (line.textContent || '').trim() === '0.00', (line.textContent || '').trim());
+            check('typed total', (total.textContent || '').trim() === 'RM 0.00', (total.textContent || '').trim());
+            const typed = JSON.parse(document.getElementById('saved').textContent || '[]');
+            check('typed save', typed[0] && typed[0].price === '12,50', typed[0] && typed[0].price);
+            commitCell(price, '=1,234*2', () => {{
+              try {{
+                check('grouped formula', price.value === '2,468.00', price.value);
+                commitCell(price, '=12,50*2', () => {{
+                  try {{
+                    check('comma formula shown', price.value === '=12,50*2', price.value);
+                    check('comma formula line', (line.textContent || '').trim() === '0.00', (line.textContent || '').trim());
+                    const formula = JSON.parse(document.getElementById('saved').textContent || '[]');
+                    check('comma formula save', formula[0] && formula[0].price === '=12,50*2', formula[0] && formula[0].price);
+                    const commaPaste = new DataTransfer();
+                    commaPaste.setData('text/plain', 'Nut\\t12,50\\t2');
+                    item.dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: commaPaste}}));
+                    check('pasted 12,50', price.value === '12,50', price.value);
+                    check('pasted 12,50 line', (line.textContent || '').trim() === '0.00', (line.textContent || '').trim());
+                    const kept = JSON.parse(document.getElementById('saved').textContent || '[]');
+                    check('pasted 12,50 save', kept[0] && kept[0].price === '12,50', kept[0] && kept[0].price);
+                  }} catch (error) {{
+                    fails.push('drive=' + error.message);
+                  }}
+                  finish();
+                }});
+              }} catch (error) {{
+                fails.push('drive=' + error.message);
+                finish();
+              }}
+            }});
+          }} catch (error) {{
+            fails.push('drive=' + error.message);
+            finish();
+          }}
+        }});
       }} catch (error) {{
         fails.push('drive=' + error.message);
+        finish();
       }}
-      finish();
     }}, 400);
   }} catch (error) {{
     fails.push('drive=' + error.message);

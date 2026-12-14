@@ -79,16 +79,36 @@
 
   // Same convention as `bilibi_locale::money` (apps/base/locale/src/money.rs):
   // comma thousands groups, a period decimal point, ASCII digits. The browser
-  // locale is never consulted. Formatting with `Intl.NumberFormat(undefined)`
-  // turned 1234.50 into "1.234,50" in a comma-decimal locale, and stripping
-  // commas then sent 1.23450 to the server.
-  function ungroupFixed(text) {
-    return String(text).replace(/,/g, '').trim();
+  // locale is never consulted. A comma counts as grouping only inside groups
+  // of three (1,234 or 1,234.50). A comma decimal such as 12,50 is left as
+  // typed so the server can refuse it, and it is not turned into 1250.
+  function ungroupValidCommas(text) {
+    const trimmed = String(text).trim();
+    if (!trimmed.includes(',')) return {ok: true, value: trimmed};
+    let out = '';
+    for (let i = 0; i < trimmed.length;) {
+      const match = /^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?/.exec(trimmed.slice(i));
+      const token = match ? match[0] : '';
+      const after = i + token.length;
+      const boundaryBefore = i === 0 || !/[\d.]/.test(trimmed[i - 1]);
+      const boundaryAfter = after >= trimmed.length || !/[\d.]/.test(trimmed[after]);
+      if (token && boundaryBefore && boundaryAfter) {
+        out += token.replace(/,/g, '');
+        i = after;
+        continue;
+      }
+      if (trimmed[i] === ',') return {ok: false, value: trimmed};
+      out += trimmed[i];
+      i += 1;
+    }
+    return {ok: true, value: out};
   }
 
   function parseNumber(text) {
     if (typeof text !== 'string') return 0;
-    const cleaned = ungroupFixed(text);
+    const grouped = ungroupValidCommas(text);
+    if (!grouped.ok) return NaN;
+    const cleaned = grouped.value;
     if (!cleaned) return 0;
     if (/^[=+\-*/().0-9\s]+$/.test(cleaned)) {
       const evaluated = evalExpr(cleaned, null);
@@ -986,7 +1006,8 @@
       const field = event.target.closest?.(CELL_SELECTOR);
       if (!field) return;
       if (field.dataset.cellKind === 'number' && field.value.includes(',')) {
-        field.value = ungroupFixed(field.value);
+        const grouped = ungroupValidCommas(field.value);
+        if (grouped.ok) field.value = grouped.value;
       }
       field.dataset.prevValue = field.value;
       this.activeRow = field.closest('tr[data-grid-row]');
@@ -1244,12 +1265,15 @@
           const field = tr.querySelector(`[data-grid-cell="${col.key}"]`);
           let val = field ? field.value.trim() : '';
           if (col.kind === 'number') {
-            val = ungroupFixed(val);
-            if (val && (val.startsWith('=') || /[+\-*/()]/.test(val.slice(1)))) {
-              const evaluated = evalExpr(val, null);
-              if (Number.isFinite(evaluated)) {
-                const decimals = col.decimals ?? 2;
-                val = Number.isInteger(evaluated) && decimals === 0 ? String(evaluated) : formatRawFixed(evaluated, decimals);
+            const grouped = ungroupValidCommas(val);
+            if (grouped.ok) {
+              val = grouped.value;
+              if (val && (val.startsWith('=') || /[+\-*/()]/.test(val.slice(1)))) {
+                const evaluated = evalExpr(val, null);
+                if (Number.isFinite(evaluated)) {
+                  const decimals = col.decimals ?? 2;
+                  val = Number.isInteger(evaluated) && decimals === 0 ? String(evaluated) : formatRawFixed(evaluated, decimals);
+                }
               }
             }
           }

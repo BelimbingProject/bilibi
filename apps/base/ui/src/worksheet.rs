@@ -4,7 +4,8 @@
 //! `assets/worksheet.js`.
 //!
 //! Number cells follow `bilibi_locale::money`: comma thousands groups and a
-//! period decimal point, never the browser locale.
+//! period decimal point, never the browser locale. A comma is grouping only
+//! in groups of three (`1,234.50`); `12,50` is left as typed.
 //! `examples/worksheet-locale-walkthrough.py` loads that script in Chromium
 //! with a comma-decimal locale and checks a price is unchanged after another
 //! cell is edited and saved.
