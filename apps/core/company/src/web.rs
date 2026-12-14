@@ -136,10 +136,12 @@ impl Pages {
             "legal_entity_types" => Box::new(reference_types::ReferenceTypes::new(
                 self.contracts.clone(),
                 &reference_types::LEGAL_ENTITY_TYPES,
+                request.query,
             )?),
             "department_types" => Box::new(reference_types::ReferenceTypes::new(
                 self.contracts.clone(),
                 &reference_types::DEPARTMENT_TYPES,
+                request.query,
             )?),
             "platform_operator_setup" => Box::new(setup::Setup::new(self.contracts.clone())),
             "dashboard_companies" => Box::new(dashboard::Stats::new(request)?),

@@ -238,6 +238,7 @@ pub(super) struct ReferenceTypes {
     restricted: HashSet<String>,
     flash: Flash,
     draft: Option<Draft>,
+    open_new_on_load: bool,
     pending_delete: Option<TypeRow>,
 }
 
@@ -275,7 +276,11 @@ fn category_options() -> Vec<Choice> {
 }
 
 impl ReferenceTypes {
-    pub fn new(contracts: Arc<PageContracts>, spec: &'static Spec) -> Result<Self> {
+    pub fn new(
+        contracts: Arc<PageContracts>,
+        spec: &'static Spec,
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
         Ok(Self {
             contracts,
             spec,
@@ -286,6 +291,7 @@ impl ReferenceTypes {
             restricted: HashSet::new(),
             flash: Flash::default(),
             draft: None,
+            open_new_on_load: query.get("new").map(String::as_str) == Some("1"),
             pending_delete: None,
         })
     }
@@ -597,19 +603,76 @@ impl ReferenceTypes {
         Ok(())
     }
 
-    /// Deleting confirms through the shared dialog: the request holds the
-    /// type whose consequence the dialog states, and `delete` acts on that
-    /// held type rather than on a client-supplied id.
-    async fn request_delete(&mut self, db: &Db, id: Option<&str>) -> Result<()> {
+    fn delete_refused(&mut self, name: &str, err: ContractError) -> Result<()> {
+        match err {
+            ContractError::InvalidInput(fields)
+                if fields.values().flatten().any(|message| {
+                    message == crate::agent_operations::administration::REFERENCE_IN_USE
+                }) =>
+            {
+                self.flash
+                    .put(StatusKind::Error, format!("{name}{}", self.spec.in_use));
+            }
+            ContractError::Backend(Error::Conflict | Error::Stale { .. }) => self.flash.put(
+                StatusKind::Error,
+                "The record changed before deletion. Review the current values and try again.",
+            ),
+            ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
+                self.flash.put(StatusKind::Error, self.spec.not_found);
+            }
+            ContractError::Backend(Error::Unauthorized) => return Err(Error::Unauthorized),
+            ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
+                self.write_forbidden();
+            }
+            _ => self
+                .flash
+                .put(StatusKind::Error, "The type was not deleted."),
+        }
+        Ok(())
+    }
+
+    /// Deleting confirms through the shared dialog only when the delete preview
+    /// succeeds: in-use, stale, missing or forbidden deletes are refused first.
+    async fn request_delete(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        id: Option<&str>,
+    ) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
             return Ok(());
         };
-        match self.fetch(db, id).await? {
-            Some(row) => {
+        let Some(row) = self.fetch(db, id).await? else {
+            self.flash.put(StatusKind::Error, self.spec.not_found);
+            return Ok(());
+        };
+        let call = Call {
+            scope,
+            credential,
+            service: "core/company.pages",
+            event: "request_delete",
+            contract: crate::agent_operations::administration::REFERENCE_DELETE,
+        };
+        let kind = if self.spec.kind == Kind::LegalEntityType {
+            "legal_entity_type"
+        } else {
+            "department_type"
+        };
+        match self
+            .contracts
+            .preview(
+                db,
+                &call,
+                serde_json::json!({"kind": kind, "id": row.id, "version": row.version}),
+            )
+            .await
+        {
+            Ok(_) => {
                 self.flash.clear();
                 self.pending_delete = Some(row);
             }
-            None => self.flash.put(StatusKind::Error, self.spec.not_found),
+            Err(err) => self.delete_refused(&row.name, err)?,
         }
         Ok(())
     }
@@ -627,30 +690,7 @@ impl ReferenceTypes {
         let result = self.contracts.submit(db, &call, serde_json::json!({"kind":if self.spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },"id":row.id,"version":row.version})).await;
         match result {
             Ok(_) => self.flash.put(StatusKind::Success, self.spec.deleted),
-            Err(ContractError::InvalidInput(fields))
-                if fields.values().flatten().any(|message| {
-                    message == crate::agent_operations::administration::REFERENCE_IN_USE
-                }) =>
-            {
-                self.flash.put(
-                    StatusKind::Error,
-                    format!("{}{}", row.name, self.spec.in_use),
-                )
-            }
-            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => self.flash.put(
-                StatusKind::Error,
-                "The record changed before deletion. Review the current values and try again.",
-            ),
-            Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
-                self.flash.put(StatusKind::Error, self.spec.not_found)
-            }
-            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.write_forbidden()
-            }
-            Err(_) => self
-                .flash
-                .put(StatusKind::Error, "The type was not deleted."),
+            Err(err) => self.delete_refused(&row.name, err)?,
         }
         Ok(())
     }
@@ -767,6 +807,9 @@ impl ReferenceTypes {
         })?;
         // A new type always sets its code, which a restricted reader may not.
         let can_add = can_create && !self.restricted.contains("code");
+        if std::mem::take(&mut self.open_new_on_load) && can_add && self.draft.is_none() {
+            self.open_new();
+        }
         if can_add {
             actions.push(&render(&CreateButton {
                 noun: spec.add_label,
@@ -994,7 +1037,12 @@ impl LiveState<Scope, Error> for ReferenceTypes {
         Box::pin(async move {
             let mut requery = true;
             match request.input {
-                LiveInput::Refresh | LiveInput::Params(_) => {}
+                LiveInput::Refresh => {}
+                LiveInput::Params(query) => {
+                    if query.get("new").map(String::as_str) == Some("1") {
+                        self.open_new_on_load = true;
+                    }
+                }
                 LiveInput::Event(event) => {
                     let get = |key: &str| event.get(key).and_then(Value::as_str);
                     match get("type") {
@@ -1054,8 +1102,14 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                                 .await?
                         }
                         Some("request_delete") => {
-                            self.request_delete(request.db, get("id")).await?;
-                            requery = false;
+                            self.request_delete(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                get("id"),
+                            )
+                            .await?;
+                            requery = self.pending_delete.is_none();
                         }
                         Some("cancel_delete") => {
                             self.pending_delete = None;
