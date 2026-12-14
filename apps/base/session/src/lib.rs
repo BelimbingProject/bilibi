@@ -968,6 +968,27 @@ impl Sessions {
         }
         Ok(())
     }
+    /// Pins an unset `sessions.company_id` to the company the session is
+    /// already working in (`Scope::current_company`), so adding a higher-ranked
+    /// desk (for example the primary company, or an active one while working in
+    /// an archived one) does not silently switch the session's workplace or
+    /// trip the reviewed write's identity binding.
+    pub async fn pin_default_company(
+        &self,
+        sql: &impl GenericClient,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<()> {
+        if company <= 0 {
+            return Err(Error::Invalid);
+        }
+        sql.execute(
+            "UPDATE sessions SET company_id=$4 WHERE tenant_id=$1 AND user_id=$2 AND csrf=$3 AND company_id IS NULL AND expires_at>now()",
+            &[&scope.tenant(), &scope.user(), &scope.csrf, &company],
+        )
+        .await?;
+        Ok(())
+    }
     /// Records that the signed-in session just passed a step-up check,
     /// inside the caller's transaction (the verification that proved it).
     /// The session is named by the proof Tenancy sealed, never a token; an

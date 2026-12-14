@@ -64,7 +64,7 @@ pub(super) async fn add_dialog(
     let noun = if company { "Staff" } else { "Companies" };
     // The search is the shared combobox, in a form of its own so its debounced
     // query posts as the picker's search event without submitting the add form.
-    let search_combo = Combobox::new(format!("{anchor}-picker"), "query")
+    let mut search_combo = Combobox::new(format!("{anchor}-picker"), "query")
         .label(noun)
         .placeholder(if company {
             "Search staff by name or email…"
@@ -81,6 +81,9 @@ pub(super) async fn add_dialog(
             autofocus: true,
             ..Attrs::default()
         });
+    if company {
+        search_combo = search_combo.hint("Only contacts linked to a staff account appear here.");
+    }
     let search_id = format!("{anchor}-picker-search");
     let search = Form {
         id: &search_id,
