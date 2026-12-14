@@ -491,6 +491,8 @@ impl Index {
                     .map(|value| {
                         if field.id == "admin1_code" {
                             self.names.get(value).map_or(value, String::as_str)
+                        } else if field.id == "source" {
+                            super::source_label(value)
                         } else {
                             value
                         }

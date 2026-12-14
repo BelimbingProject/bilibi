@@ -274,6 +274,15 @@ fn address_name(label: Option<&str>) -> String {
         None => "This address".into(),
     }
 }
+/// Human label for known stored address source codes; free-text values pass through unchanged.
+fn source_label(source: &str) -> &str {
+    match source.trim() {
+        "manual" => "Manual",
+        "import" => "Import",
+        "api" => "API",
+        other => other,
+    }
+}
 /// A refusal that ends the live page: an expired session. Everything else is
 /// an outcome the page names.
 fn fatal(error: &WriteError) -> bool {
