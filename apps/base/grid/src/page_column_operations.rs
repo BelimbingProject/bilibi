@@ -179,12 +179,12 @@ impl WriteHandler for Write {
 }
 
 fn read_schema() -> Value {
-    json!({"type":"object","required":["page"],"properties":{"page":{"type":"string","minLength":1,"maxLength":90,"description":"List page key from base.grid.view.pages, such as companies or users."}}})
+    json!({"type":"object","required":["page"],"properties":{"page":{"type":"string","maxLength":90,"description":"List page key from base.grid.view.pages, such as companies or users. An empty page is refused."}}})
 }
 fn remember_schema() -> Value {
     json!({"type":"object","required":["page","columns"],"properties":{
-        "page":{"type":"string","minLength":1,"maxLength":90,"description":"List page key from base.grid.view.pages."},
-        "columns":{"type":"array","maxItems":400,"description":"Column specs in display order. An empty list with the normal row height and no date restores the page's own columns.","items":{"type":"string","minLength":1,"maxLength":200}},
+        "page":{"type":"string","maxLength":90,"description":"List page key from base.grid.view.pages. An empty page is refused."},
+        "columns":{"type":"array","description":"Column specs in display order, at most 400. An empty list with the normal row height and no date restores the page's own columns. A blank spec is refused.","items":{"type":"string","maxLength":200}},
         "lenses":{"type":"object","description":"Lens name for a column that is in columns. A lens for any other column is ignored. value is the ordinary lens and is not stored."},
         "zoom":{"type":"integer","description":"Row height in pixels. The nearest offered height is kept: 18, 22, 26, 32, 36 or 40. Omit for 32."},
         "since":{"type":"string","nullable":true,"description":"Date a change-since lens compares against, as YYYY-MM-DD. Omit or null to clear it."}
