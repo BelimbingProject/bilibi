@@ -508,20 +508,32 @@ impl Panel {
         }
         rows
     }
-    fn inline(&self, entry: &Entry, column: &str, label: &str, editable: bool) -> InlineField {
+    fn inline(
+        &self,
+        entry: &Entry,
+        column: &str,
+        label: &str,
+        editable: bool,
+        display: &DisplayContext,
+    ) -> InlineField {
         let key = entry.key();
+        let text = entry.text(column);
         let mut field = InlineField::new(
             self.dom(&format!("{key}-{}", column.replace('_', "-"))),
             column,
             label,
-            entry.text(column),
+            text,
         )
         .version(entry.affiliation.version)
         .status(self.statuses.get(&format!("{key}-{column}")))
         .allow_empty();
         field.id_value = key;
         if matches!(column, "from" | "to") {
+            field = field.input_type("date");
             field.class = "tabular-nums".into();
+            if let Ok(date) = text.parse::<jiff::civil::Date>() {
+                field = field.display_value(display.render_date(date));
+            }
         }
         if !editable {
             field = field.readonly();
@@ -711,6 +723,7 @@ impl Panel {
         let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
         let today = self.today(db, scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let editable = self.pages.allowed(db, scope, UPDATE).await?;
         let can_unlink = self.pages.allowed(db, scope, UNLINK).await?;
         let can_create =
@@ -762,7 +775,7 @@ impl Panel {
                 let value = if entry.affiliation.masked.iter().any(|m| m == column) {
                     // A partial value is read-only: it is not the stored value.
                     render(InlineEdit {
-                        field: self.inline(entry, column, label, false),
+                        field: self.inline(entry, column, label, false, &display),
                     })?
                 } else if entry.affiliation.restricted.iter().any(|r| r == column) {
                     render(Restricted::new(self.dom(&format!(
@@ -771,7 +784,7 @@ impl Panel {
                     ))))?
                 } else {
                     render(InlineEdit {
-                        field: self.inline(entry, column, label, editable && linked),
+                        field: self.inline(entry, column, label, editable && linked, &display),
                     })?
                 };
                 row = row.slot(column, value);
@@ -827,10 +840,15 @@ impl Panel {
         table.framed = false;
         table.actions = editable || can_unlink;
         if counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(match self.host {
-                Host::Person(_) => "No affiliations found for this person.",
-                Host::Organisation(_) => "No contacts yet.",
-            })));
+            let searched = !self.list.search.is_empty();
+            table.empty = Some(TableEmpty::Content(Html::text(
+                match (self.host, searched) {
+                    (Host::Person(_), true) => "No affiliations match your search.",
+                    (Host::Person(_), false) => "No affiliations yet.",
+                    (Host::Organisation(_), true) => "No contacts match your search.",
+                    (Host::Organisation(_), false) => "No contacts yet.",
+                },
+            )));
         }
         let mut actions = Html::EMPTY;
         if can_create {

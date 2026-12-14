@@ -613,7 +613,7 @@ impl Detail {
                             .flat_map(|(_, messages)| messages.iter().map(String::as_str))
                             .collect();
                         CommitStatus::refusal(
-                            field,
+                            super::create::label_for(field),
                             if masked { "" } else { submitted },
                             if messages.is_empty() {
                                 &["is not valid"]
@@ -624,7 +624,7 @@ impl Detail {
                     }
                     Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                         CommitStatus::refusal(
-                            field,
+                            super::create::label_for(field),
                             if masked { "" } else { submitted },
                             &["has changed since this edit began; reload before trying again"],
                         )
@@ -783,10 +783,13 @@ impl Detail {
                         )
                         .await;
                     self.notice = Some(match result {
-                        Ok(_) => (
-                            bilibi_ui::StatusKind::Success,
-                            "Contact retired; history preserved.".into(),
-                        ),
+                        Ok(_) => {
+                            self.statuses.clear();
+                            (
+                                bilibi_ui::StatusKind::Success,
+                                "Contact retired; history preserved.".into(),
+                            )
+                        }
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
                         Err(
                             ContractError::Backend(Error::Conflict | Error::Stale { .. })

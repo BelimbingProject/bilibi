@@ -177,11 +177,13 @@ pub fn validate_keeping(
                 && !domain.contains('@')
                 && !email.chars().any(|c| c.is_whitespace() || c.is_control())
         });
-        if email.len() > 254 || !shaped {
+        if !shaped {
             errors.push(error(
                 "email",
-                "must be a valid email address of at most 254 bytes",
+                "must be an email address, like ada@example.com",
             ));
+        } else if email.len() > 254 {
+            errors.push(error("email", "must be 254 characters or fewer"));
         }
     }
     if input.phone.as_ref().is_some_and(|v| v.chars().count() > 64) {
