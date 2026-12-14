@@ -335,6 +335,7 @@ dependencies = [
  "bilibi-company",
  "bilibi-database",
  "bilibi-database-pool",
+ "bilibi-datetime",
  "bilibi-geonames",
  "bilibi-grid",
  "bilibi-locale",

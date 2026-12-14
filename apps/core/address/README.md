@@ -119,9 +119,10 @@ proof; the shell does so on the first operator page that finds these facts
 `src/web/` holds the address pages and owner panels; the Addresses menu entry sits under Core.
 
 - `/addresses`: search, sort (label, country, status) and 25/50/100-row pages
-  in the URL under `search`/`sortBy`/`sortDir`/`perPage`, built-in
-  `ListColumns` on the shared FlexTable, and delete confirmed on the listed
-  record and its version. An attached address is refused (`InUse`).
+  in the URL under `search`/`sortBy`/`sortDir`/`perPage`, Grid `PageColumns`
+  on the shared FlexTable (remembered per account and carried in `cols`/`z`),
+  and delete confirmed on the listed record and its version. An attached
+  address is refused (`InUse`).
 - `/addresses/create`: the shared location fields (`src/web/location.rs`,
   which only draws what `suggest`/`options` decide) and provenance. Country
   comes first and postcode second, so the state and locality it suggests land
@@ -170,7 +171,7 @@ operator's address, archived-company and retired-Person freezes, refused and
 soft delete, and audit counts. It marks tenant 1 as the platform operator when
 none exists, so use it only on a disposable database.
 
-The directory shares its detail-field vocabulary through `web::fields` and `ListColumns::with_record_fields`. Street lines, phone, location names and provenance scalars are optional columns; raw input remains long text on the record. The original five default columns stay in place. Phone restrictions refresh even when a search returns no rows.
+The directory shares its detail-field vocabulary through `web::fields` and `PageColumns::with_record_slots`. Street lines, phone, location names and provenance scalars are optional columns; raw input remains long text on the record. The original five default columns stay in place. Phone restrictions refresh even when a search returns no rows.
 
 ## Linked agent steps
 

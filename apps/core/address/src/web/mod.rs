@@ -14,6 +14,9 @@ use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
+use bilibi_datetime::{DisplayContext, DisplayPolicy};
+use bilibi_grid::PageViews;
+use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, FlashMap, Html, StatusKind, NO_FLASH};
 use serde_json::Value;
@@ -28,6 +31,9 @@ const AUDIT_LIST: &str = "admin.audit.log.list";
 pub struct Pages {
     pub addresses: Arc<AddressService>,
     pub contracts: Arc<PageContracts>,
+    pub views: Arc<PageViews>,
+    pub display: Arc<DisplayPolicy>,
+    pub locales: Arc<Locales>,
 }
 impl Pages {
     fn call<'a>(
@@ -125,6 +131,11 @@ impl Pages {
             .await?
             .contains(capability))
     }
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
+        let locale = self.locales.resolve(&**client, scope, None).await?.locale;
+        self.display.display(&**client, scope, None, locale).await
+    }
     /// Country choices for the location fields (`"Name (ISO)"`, iso).
     async fn countries(&self, db: &Db) -> Result<Vec<bilibi_ui::Choice>> {
         Ok(self
@@ -144,11 +155,10 @@ impl Pages {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
         let (state, watch): (Box<dyn LiveState<Scope, Error>>, Watch) = match request.operation {
             "list" => (
-                Box::new(index::Index::new(
-                    self.clone(),
-                    request.query,
-                    request.framed,
-                )?),
+                Box::new(
+                    index::Index::new(db, self.clone(), scope, request.query, request.framed)
+                        .await?,
+                ),
                 Watch::Tenant,
             ),
             "create" => (
