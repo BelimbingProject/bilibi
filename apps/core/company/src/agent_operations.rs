@@ -738,7 +738,7 @@ impl WriteHandler for Update {
             let details = take_details(&mut fields)?;
             let current_version = authorize_update_target(client, scope, company_id).await?;
             if current_version != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(current_version));
             }
             validate_update_fields(&fields)?;
             let restricted =
@@ -942,7 +942,7 @@ impl WriteHandler for Parent {
             let (company_id, version, parent) = parse_parent(input)?;
             let current_version = authorize_update_target(client, scope, company_id).await?;
             if current_version != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(current_version));
             }
             let revision_key = company_id.to_string();
             if client.preview_value_reserved(EDITED, &revision_key)

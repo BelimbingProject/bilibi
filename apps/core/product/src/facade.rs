@@ -490,7 +490,7 @@ impl Products {
         authorize_key(client, scope, MANAGE).await?;
         let product = self.load(client, scope, id, false).await?;
         if product.version != version {
-            return Err(Error::Conflict);
+            return Err(Error::stale(product.version));
         }
         self.records
             .check_deletion(client, scope, "product", &id.to_string())
@@ -509,7 +509,7 @@ impl Products {
         authorize_key(tx.sql(), scope, MANAGE).await?;
         let old = self.load(tx.sql(), scope, id, true).await?;
         if old.version != version {
-            return Err(Error::Conflict);
+            return Err(Error::stale(old.version));
         }
         self.records
             .guard_deletion(tx.sql(), scope, "product", &id.to_string())

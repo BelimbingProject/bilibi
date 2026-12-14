@@ -210,7 +210,7 @@ grant row locked inside the write transaction. A revocation that commits mid-req
 
 `GET /.well-known/bilibi` names what an app needs before it holds a credential: `api_base`, `mcp_endpoint`, `server_name` (`Instance::server_name`), `client_id` (the built-in device-grant client), `device_authorization_endpoint`, `verification_uri` (the `/oauth/device` page) and `instance`.
 
-At `/api/v1`, retryable lock contention during bearer sealing or plan reproof returns `422 {"error":"rejected","reason":"record_changed"}`. The caller can retry after the competing change finishes.
+At `/api/v1`, retryable lock contention during bearer sealing or plan reproof and optimistic-concurrency conflicts on commit return `422 {"error":"rejected","reason":"record_changed"}` (and plan previews or `422 plan_rejected` rejections carry the same `record_changed` error per operation). When an authorized owner rejects a stale revision (`bilibi_agent_api::record_changed` or `bilibi_database::Error::stale`), the `record_changed` error object also includes `"current_revision"` with the live revision so callers can re-read or retry without guessing; non-revision conflicts and lock contention omit it.
 
 An unrecovered agent transaction returns `{"error":"transaction_unrecovered","message":…}`. The HTTP API sends status 503, and MCP returns an `isError` tool result.
 
@@ -280,7 +280,7 @@ row with operation `mcp.<tool>` or `mcp.<method>`, except an idle chat poll
 
 `review_entries` always returns its MCP App resource metadata and a same-origin browser link. The public `initialize` response explains the inline path only when the client advertises the MCP Apps MIME type, but no authorization decision relies on that public metadata. The browser route belongs to `core/agent`; it proves the review's owning account and the switch on its originating connection, then bridges the shared card back to these same tools. `review_status` provides a bounded wait for text-only clients. See [Agent API](../base/agent_api/README.md#editable-write-reviews) for the security and outcome contract.
 
-MCP uses the same retryable lock-contention body as `/api/v1`. Authentication returns it as an HTTP 422 refusal, while `plan` or `commit` returns it as an `isError` tool result.
+MCP uses the same `record_changed` error shape as `/api/v1`, including `"current_revision"` when an authorized owner reports a stale revision. Lock contention during authentication returns it as an HTTP 422 refusal (without `current_revision`), while `plan` reports it in the step's error object and `commit` returns it as an `isError` tool result.
 
 # Versions (`bilibi-web status`)
 

@@ -152,7 +152,7 @@ impl Pages {
         Ok(Err(match error {
             ContractError::InvalidInput(fields) => Refusal::Invalid(fields),
             ContractError::Backend(Error::Unauthorized) => return Err(Error::Unauthorized),
-            ContractError::Backend(Error::Conflict) => Refusal::Stale,
+            ContractError::Backend(Error::Conflict | Error::Stale { .. }) => Refusal::Stale,
             ContractError::Backend(Error::StepUpRequired { reason, .. }) => Refusal::StepUp(reason),
             ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
                 Refusal::Message("You do not have permission to do that. Nothing was changed.")

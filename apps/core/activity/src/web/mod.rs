@@ -356,7 +356,9 @@ pub(crate) fn refusal(
             return Err(error)
         }
         E::Forbidden | E::Backend(Error::Forbidden) => Refusal::Message(forbidden.into()),
-        E::Backend(Error::Conflict) | E::PlanRejected(_) => Refusal::Message(STALE.into()),
+        E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_) => {
+            Refusal::Message(STALE.into())
+        }
         E::NotFound => Refusal::Message("The activity could not be found.".into()),
         E::InvalidInput(fields) => match fields.get("already_closed") {
             Some(_) => Refusal::Message("This activity is already done.".into()),

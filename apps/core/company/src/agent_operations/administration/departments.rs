@@ -250,7 +250,7 @@ impl WriteHandler for DepartmentStatus {
                 .await
                 .map_err(write_error)?;
             if current.version != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(current.version));
             }
             if !client.reserve_preview_value("core.company.department", &department_id.to_string())
             {
@@ -323,7 +323,7 @@ impl WriteHandler for DepartmentHead {
                 .await
                 .map_err(write_error)?;
             if current.version != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(current.version));
             }
             let label = if let Some(head) = head {
                 departments::head_candidates(sql, scope, company_id)
@@ -410,7 +410,7 @@ impl WriteHandler for DepartmentDelete {
                     .await
                     .map_err(write_error)?;
             if current.version != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(current.version));
             }
             if !client.reserve_preview_value("core.company.department", &department_id.to_string())
             {

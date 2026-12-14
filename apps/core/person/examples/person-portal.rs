@@ -581,7 +581,7 @@ async fn main() -> Result<(), Failure> {
     );
     proof.check(
         "a stale version is a conflict",
-        matches!(stale, Err(WriteError::Backend(Error::Conflict))),
+        matches!(stale, Err(WriteError::Backend(ref error)) if error.is_conflict()),
     );
 
     println!("-- another person");

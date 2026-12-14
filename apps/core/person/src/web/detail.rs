@@ -511,17 +511,19 @@ impl Detail {
                     )
                 }
             }
-            Err(ContractError::Backend(Error::Conflict)) if record => {
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) if record => {
                 CommitStatus::Error(bilibi_ui::error_sentence(
                     label,
                     "has changed since this edit began; reload before trying again",
                 ))
             }
-            Err(ContractError::Backend(Error::Conflict)) => CommitStatus::refusal(
-                label,
-                submitted,
-                &["has changed since this edit began; reload before trying again"],
-            ),
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
+                CommitStatus::refusal(
+                    label,
+                    submitted,
+                    &["has changed since this edit began; reload before trying again"],
+                )
+            }
             Err(_) => CommitStatus::failure(),
         };
         let saved = status == CommitStatus::Saved;
@@ -620,11 +622,13 @@ impl Detail {
                             },
                         )
                     }
-                    Err(ContractError::Backend(Error::Conflict)) => CommitStatus::refusal(
-                        field,
-                        if masked { "" } else { submitted },
-                        &["has changed since this edit began; reload before trying again"],
-                    ),
+                    Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
+                        CommitStatus::refusal(
+                            field,
+                            if masked { "" } else { submitted },
+                            &["has changed since this edit began; reload before trying again"],
+                        )
+                    }
                     Err(_) => CommitStatus::failure(),
                 };
                 self.statuses.put(field, status);
@@ -784,7 +788,10 @@ impl Detail {
                             "Contact retired; history preserved.".into(),
                         ),
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                        Err(ContractError::Backend(Error::Conflict) | ContractError::PlanRejected(_)) => (
+                        Err(
+                            ContractError::Backend(Error::Conflict | Error::Stale { .. })
+                            | ContractError::PlanRejected(_),
+                        ) => (
                             bilibi_ui::StatusKind::Error,
                             "The contact changed while confirmation was open. Review it before trying again.".into(),
                         ),

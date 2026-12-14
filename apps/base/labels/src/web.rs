@@ -106,7 +106,7 @@ fn outcome(
         Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
             Err(DENIED.into())
         }
-        Err(ContractError::Backend(Error::Conflict)) => {
+        Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
             Err("This label changed since you opened it; reload the page.".into())
         }
         Err(ContractError::InvalidInput(fields)) => Err(fields

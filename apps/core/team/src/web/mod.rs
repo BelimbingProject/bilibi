@@ -482,7 +482,7 @@ impl State {
                 bilibi_agent_api::Error::NotFound
                 | bilibi_agent_api::Error::Backend(Error::NotFound),
             ) => "This team or person no longer exists. Reload the page.".to_owned(),
-            Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
                 "Someone else changed this team at the same moment. Try again.".to_owned()
             }
             Err(e) => e.to_string(),

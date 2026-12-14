@@ -540,7 +540,7 @@ impl ReferenceTypes {
                         self.flash.put(StatusKind::Error, spec.not_found);
                         Ok(true)
                     }
-                    Err(ContractError::Backend(Error::Conflict)) => {
+                    Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                         self.draft = None;
                         self.flash.put(
                             StatusKind::Error,
@@ -637,7 +637,7 @@ impl ReferenceTypes {
                     format!("{}{}", row.name, self.spec.in_use),
                 )
             }
-            Err(ContractError::Backend(Error::Conflict)) => self.flash.put(
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => self.flash.put(
                 StatusKind::Error,
                 "The record changed before deletion. Review the current values and try again.",
             ),

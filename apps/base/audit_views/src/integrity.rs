@@ -202,7 +202,7 @@ impl Integrity {
             ),
             // Only a running verification is reported as one; any other
             // conflict (a change that raced this press) asks for another try.
-            Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
                 if bilibi_audit::verification_running(&**db.get().await?).await? {
                     (StatusKind::Error, "A verification is already running.")
                 } else {

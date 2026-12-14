@@ -103,7 +103,7 @@ async fn preview_update_on(
     let account = current(sql, scope).await?;
     let current_version = profile_version(scope, &account);
     if current_version != version(input)? {
-        return Err(Error::Conflict.into());
+        return Err(bilibi_agent_api::record_changed(current_version));
     }
     let email_changed = account.email != email;
     if email_changed {

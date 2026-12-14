@@ -206,7 +206,7 @@ fn hold_target(input: &Value) -> bilibi_agent_api::Result<HoldTarget> {
 }
 fn refusal(error: Error) -> AgentError {
     match error {
-        Error::Conflict => {
+        error if error.is_conflict() => {
             bilibi_agent_api::invalid("version", "the request or hold changed; read it again")
         }
         error => error.into(),

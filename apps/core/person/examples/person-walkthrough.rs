@@ -4,7 +4,7 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
-use bilibi_database::{Error, MutationBoundary, MutationTransaction};
+use bilibi_database::{MutationBoundary, MutationTransaction};
 use bilibi_person::{
     create_person, lock_for_account_binding, update_person, DuplicateQuery, Person, PersonId,
     PersonInput, PersonKind, PersonService, Search, Update, WriteError, SERVICE,
@@ -382,8 +382,8 @@ async fn main() -> Result<(), Failure> {
     let (first, second_save) = (first?, second_save?);
     assert!(matches!(
         (&first, &second_save),
-        (Ok(_), Err(WriteError::Backend(Error::Conflict)))
-            | (Err(WriteError::Backend(Error::Conflict)), Ok(_))
+        (Ok(_), Err(WriteError::Backend(error))) | (Err(WriteError::Backend(error)), Ok(_))
+            if error.is_conflict()
     ));
     show("concurrent version writes", (&first, &second_save));
     let current = people.read(db, &manager, alice.id).await?;

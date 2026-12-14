@@ -159,7 +159,7 @@ fn outcome(result: bilibi_agent_api::Result<Value>) -> Result<Outcome> {
         Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
             Err(Refusal::Denied)
         }
-        Err(ContractError::Backend(Error::Conflict)) => Err(Refusal::Stale),
+        Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => Err(Refusal::Stale),
         // The commit's own preview refused: say why it did.
         Err(ContractError::PlanRejected(results)) => Err(rejected(&results[0]["error"])?),
         Err(ContractError::InvalidInput(fields)) => Err(Refusal::Invalid(fields)),

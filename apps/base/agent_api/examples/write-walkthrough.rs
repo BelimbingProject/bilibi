@@ -140,7 +140,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("two operations: second stale-version write rolls back the first and its audit:");
     let ops = [operation(22, version), operation(33, version)];
     preview(db, &plans, &browser, &ops).await?;
-    attempt(db, &plans, &admin, &browser, &ops).await;
+    let two_step = plans.commit(db, &admin, &browser, &ops).await;
+    println!("write: {two_step:?}");
+    assert!(
+        matches!(two_step, Err(ref error) if error.is_conflict() && error.current_revision() == Some(&json!(version + 1))),
+        "expected stale-version conflict carrying current_revision={} from commit, got {two_step:?}",
+        version + 1
+    );
+    let expected_mcp_error =
+        json!({"error":"rejected","reason":"record_changed","current_revision":version + 1});
+    let mcp_args = json!({
+        "operations": [
+            {"key": "base.agent_api.reference.write", "input": {"value": 22, "expected_version": version}},
+            {"key": "base.agent_api.reference.write", "input": {"value": 33, "expected_version": version}}
+        ]
+    });
+    let mcp_request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "commit",
+            "arguments": mcp_args
+        }
+    });
+    let mcp_session = || Session {
+        scope: &admin,
+        authority: &browser,
+        step_up: &step_up,
+        reviews: &reviews,
+        chat: None,
+    };
+    let mcp_outcome = mcp::dispatch(db, &registry, &plans, Some(mcp_session()), &mcp_request).await;
+    match mcp_outcome {
+        Outcome::Reply(reply) => {
+            println!("mcp tools/call save-time stale: {reply}");
+            assert_eq!(reply["result"]["isError"], true);
+            assert_eq!(reply["result"]["structuredContent"], expected_mcp_error);
+        }
+        Outcome::Unavailable(error) => {
+            panic!(
+                "MCP save-time Backend(Stale) must not be treated as storage fault 503: {error:?}"
+            );
+        }
+        Outcome::Unauthorized => panic!("unexpected MCP Unauthorized"),
+        Outcome::Accepted => panic!("unexpected MCP Accepted"),
+    }
+    let card_outcome = mcp::card_call(db, &registry, &plans, mcp_session(), "commit", mcp_args)
+        .await
+        .expect("MCP card_call save-time Backend(Stale) must return tool error, not Err");
+    println!("mcp card_call save-time stale: {card_outcome}");
+    assert_eq!(card_outcome["isError"], true);
+    assert_eq!(card_outcome["structuredContent"], expected_mcp_error);
     let version = state(db).await?;
 
     println!("refused previews preserve sanitized submitted input:");
@@ -319,15 +370,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     preview(db, &plans, &browser, &ops).await?;
     let fresh = [operation(55, version)];
     attempt(db, &plans, &admin, &browser, &fresh).await;
-    let stale_review = preview(db, &plans, &browser, &ops).await?;
-    if stale_review["valid"] != false
-        || stale_review["results"][0]["error"]["reason"] != "record_changed"
-        || stale_review["operations"][0]["input"] != json!({"value":44,"expected_version":version})
-    {
+    let stale_preview = preview(db, &plans, &browser, &ops).await?;
+    assert_eq!(stale_preview["valid"], false);
+    assert_eq!(
+        stale_preview["results"][0]["error"],
+        json!({"code":"rejected","reason":"record_changed","current_revision":version + 1})
+    );
+    if stale_preview["operations"][0]["input"] != json!({"value":44,"expected_version":version}) {
         return Err("stale-version preview must preserve sanitized submitted input".into());
     }
-    attempt(db, &plans, &admin, &browser, &ops).await;
+    let stale_commit = plans.commit(db, &admin, &browser, &ops).await;
+    println!("write: {stale_commit:?}");
+    assert!(matches!(
+        stale_commit,
+        Err(bilibi_agent_api::Error::PlanRejected(ref results))
+            if results[0]["error"] == json!({"code":"rejected","reason":"record_changed","current_revision":version + 1})
+    ));
     let version = state(db).await?;
+
+    println!("core.company.update stale version carries current_revision only when authorized:");
+    let company_row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id, version FROM companies WHERE tenant_id = 1 AND deleted_at IS NULL AND status = 'active' ORDER BY id LIMIT 1",
+            &[],
+        )
+        .await?;
+    let company_id: i64 = company_row.get(0);
+    let company_version: i64 = company_row.get(1);
+    let stale_company = [PlannedOperation {
+        key: "core.company.update".into(),
+        input: json!({
+            "company_id": company_id,
+            "version": company_version + 99,
+            "fields": { "name": "Stale Rename" }
+        }),
+    }];
+    let company_review = preview(db, &plans, &browser, &stale_company).await?;
+    assert_eq!(company_review["valid"], false);
+    assert_eq!(
+        company_review["results"][0]["error"],
+        json!({"code":"rejected","reason":"record_changed","current_revision":company_version})
+    );
+    let viewer_login = app
+        .user
+        .login(
+            db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let viewer_browser = Browser {
+        app: &app,
+        token: &viewer_login.token,
+    };
+    let unauthorized_review = preview(db, &plans, &viewer_browser, &stale_company).await?;
+    assert_eq!(unauthorized_review["valid"], false);
+    assert_eq!(
+        unauthorized_review["results"][0]["error"]["code"],
+        "missing_capability"
+    );
+    assert!(
+        unauthorized_review["results"][0]["error"]
+            .get("current_revision")
+            .is_none(),
+        "unauthorized caller must never learn current_revision"
+    );
+    app.user
+        .logout(db, &viewer_login.token, &viewer_login.csrf)
+        .await?;
 
     println!("audit action failure rolls back owner write and mutation:");
     let ops = [operation(66, version)];

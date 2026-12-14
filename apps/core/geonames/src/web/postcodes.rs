@@ -287,7 +287,7 @@ fn postcode_refusal(error: ContractError) -> PostcodeWriteError {
         ),
         ContractError::NotFound => PostcodeWriteError::NotFound,
         ContractError::Forbidden => Error::Forbidden.into(),
-        ContractError::Backend(Error::Conflict) => PostcodeWriteError::Stale,
+        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => PostcodeWriteError::Stale,
         ContractError::Backend(error) => error.into(),
         _ => Error::Internal.into(),
     }

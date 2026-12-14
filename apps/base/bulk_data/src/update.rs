@@ -1196,7 +1196,7 @@ impl BulkData {
                     Ok(_) => (Outcome::Update, None),
                     Err(error) => {
                         let message = match &error {
-                            ContractError::Backend(Error::Conflict) => {
+                            ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
                                 "The record changed after the update started, so it was not overwritten.".to_owned()
                             }
                             _ => match refusal(&error, fields) {

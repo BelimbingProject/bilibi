@@ -71,7 +71,7 @@ fn code(error: &Error) -> &'static str {
         Error::Forbidden | Error::Unauthorized => "forbidden",
         Error::NotFound => "not_found",
         Error::Invalid => "invalid",
-        Error::Conflict => "conflict",
+        error if error.is_conflict() => "conflict",
         Error::StepUpRequired { .. } => "step_up_required",
         _ => "store_failed",
     }

@@ -144,7 +144,7 @@ impl From<Error> for WriteError {
         match error {
             Error::NotFound => Self::NotFound,
             Error::Forbidden => Self::Access,
-            Error::Conflict => Self::Stale,
+            error if error.is_conflict() => Self::Stale,
             error => Self::Backend(error),
         }
     }

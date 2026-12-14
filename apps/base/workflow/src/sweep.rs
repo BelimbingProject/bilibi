@@ -29,6 +29,7 @@ impl Engine {
                 Err(
                     Error::Invalid
                     | Error::Conflict
+                    | Error::Stale { .. }
                     | Error::NotFound
                     | Error::Forbidden
                     | Error::Unauthorized,

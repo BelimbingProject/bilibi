@@ -989,7 +989,7 @@ fn refusal_reason(error: &Error) -> &'static str {
         Error::Unauthorized => "invalid_or_expired_identity",
         Error::Forbidden => "account_or_company_policy",
         Error::Invalid => "invalid_configuration_or_claims",
-        Error::Conflict => "concurrent_identity_change",
+        error if error.is_conflict() => "concurrent_identity_change",
         Error::NotFound => "identity_connection_unavailable",
         _ => "service_unavailable",
     }

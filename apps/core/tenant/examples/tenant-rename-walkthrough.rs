@@ -155,7 +155,10 @@ async fn main() -> Result<(), Error> {
             assert_eq!(error["scope_reason"], scope_reason);
             assert!(error["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
         } else {
-            assert_eq!(error, &json!({"code":"rejected","reason":"record_changed"}));
+            assert_eq!(
+                error,
+                &json!({"code":"rejected","reason":"record_changed","current_revision":3})
+            );
         }
         println!("Rename refused with {error}");
     }

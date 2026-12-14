@@ -260,7 +260,7 @@ async fn preview_update_on(
         ));
     }
     if account.version != wanted_version {
-        return Err(Error::Conflict.into());
+        return Err(bilibi_agent_api::record_changed(account.version));
     }
     if let Change::Person(Some(person)) = &change {
         crate::identity::authorize_person_link(sql, &scope).await?;

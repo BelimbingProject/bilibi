@@ -274,6 +274,10 @@ async fn main() -> Result<()> {
         .await?;
     assert_eq!(stale["valid"], false);
     assert_eq!(stale["results"][0]["error"]["reason"], "record_changed");
+    assert_eq!(
+        stale["results"][0]["error"]["current_revision"],
+        initial["fingerprint"]
+    );
     op.write(
         db,
         bilibi_schedule_agent::TASK_ENABLE,
@@ -333,6 +337,10 @@ async fn main() -> Result<()> {
         .read(db, bilibi_schedule_agent::TASK_LIST, json!({}))
         .await?;
     let updated = find_task(&updated_tasks, SCHEDULE_TASK)?.clone();
+    assert_eq!(
+        stale_version["results"][0]["error"]["current_revision"],
+        updated["timing_version"]
+    );
     assert_eq!(updated["time_overridden"], true);
     assert_eq!(updated["timezone"], "Asia/Kuala_Lumpur");
     assert_eq!(updated["expression"], "30 9 * * *");

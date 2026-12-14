@@ -639,7 +639,7 @@ impl CompanyPage {
             Err(bilibi_agent_api::Error::Forbidden) => CommitStatus::Error(
                 "You may not set that parent, or this company is archived.".into(),
             ),
-            Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
                 CommitStatus::Error("The record changed. Reload before changing its parent.".into())
             }
             Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
@@ -805,7 +805,7 @@ impl CompanyPage {
             Err(bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound)) => {
                 self.set_edit_denied()
             }
-            Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
                 CommitStatus::stale("The record changed. Your draft is kept; reload before saving.")
             }
             Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
@@ -1377,7 +1377,9 @@ impl CompanyPage {
                         bilibi_agent_api::Error::Forbidden
                         | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
                     ) => self.set_edit_denied(),
-                    Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => CommitStatus::stale(
+                    Err(bilibi_agent_api::Error::Backend(
+                        Error::Conflict | Error::Stale { .. },
+                    )) => CommitStatus::stale(
                         "The record changed. Your draft is kept; reload before saving.",
                     ),
                     Err(bilibi_agent_api::Error::InvalidInput(errors)) => CommitStatus::Error(
@@ -1570,7 +1572,9 @@ impl CompanyPage {
                         bilibi_agent_api::Error::Forbidden
                         | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
                     ) => self.set_edit_denied(),
-                    Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => CommitStatus::stale(
+                    Err(bilibi_agent_api::Error::Backend(
+                        Error::Conflict | Error::Stale { .. },
+                    )) => CommitStatus::stale(
                         "The record changed. Your draft is kept; reload before saving.",
                     ),
                     Err(bilibi_agent_api::Error::Backend(Error::Invalid)) => CommitStatus::Error(
@@ -1662,11 +1666,11 @@ impl CompanyPage {
                         Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                             return Err(Error::Unauthorized);
                         }
-                        Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
-                            CommitStatus::stale(
-                                "The record changed. Reload before changing its activities.",
-                            )
-                        }
+                        Err(bilibi_agent_api::Error::Backend(
+                            Error::Conflict | Error::Stale { .. },
+                        )) => CommitStatus::stale(
+                            "The record changed. Reload before changing its activities.",
+                        ),
                         Err(
                             bilibi_agent_api::Error::Forbidden
                             | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),

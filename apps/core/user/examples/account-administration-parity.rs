@@ -1257,7 +1257,7 @@ async fn main() -> Result<(), Error> {
     blocker.await??;
     let (res_a, res_b) = (batch_a.await?, batch_b.await?);
     let is_conflict = |res: &Result<Value, ContractError>| {
-        matches!(res, Err(ContractError::Backend(DbError::Conflict)))
+        matches!(res, Err(error) if error.is_conflict())
             || matches!(res, Err(ContractError::PlanRejected(r)) if r[0]["error"]["reason"] == "record_changed")
     };
     let one_won = (res_a.is_ok() && is_conflict(&res_b)) || (res_b.is_ok() && is_conflict(&res_a));

@@ -64,8 +64,9 @@ fn check(input: &Value, scope: &Scope, value: &Value) -> bilibi_agent_api::Resul
     if scope.impersonator().is_some() {
         return Err(Error::Forbidden.into());
     }
-    if input["version"] != version(scope, value) {
-        return Err(Error::Conflict.into());
+    let current_version = version(scope, value);
+    if input["version"] != current_version {
+        return Err(bilibi_agent_api::record_changed(current_version));
     }
     Ok(())
 }

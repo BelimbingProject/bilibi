@@ -337,6 +337,29 @@ pub enum Error {
     Backend(#[from] bilibi_database::Error),
 }
 
+impl Error {
+    /// Whether this error is a conflict (`Conflict` or `Stale`).
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Backend(error) if error.is_conflict())
+    }
+    /// The authorized record's live revision when this is a stale-revision
+    /// conflict.
+    pub fn current_revision(&self) -> Option<&Value> {
+        match self {
+            Self::Backend(error) => error.current_revision(),
+            _ => None,
+        }
+    }
+}
+
+/// Optimistic-concurrency conflict carrying the authorized record's live
+/// revision for `record_changed` refusals. Call only after tenant scoping and
+/// authorization have succeeded, so callers never learn revisions of records
+/// they cannot see.
+pub fn record_changed(current_revision: impl Into<Value>) -> Error {
+    Error::Backend(bilibi_database::Error::stale(current_revision))
+}
+
 /// Wire description returned with every `403 ai_tenant_off` refusal.
 pub const TENANT_OFF_MESSAGE: &str = "An administrator turned AI Connect off in this tenant. Nothing was done. Ask a tenant administrator to turn AI Connect back on.";
 
@@ -1661,6 +1684,7 @@ async fn finish_read_transaction<T>(
                         | bilibi_database::Error::Invalid
                         | bilibi_database::Error::Refused(_)
                         | bilibi_database::Error::Conflict
+                        | bilibi_database::Error::Stale { .. }
                         | bilibi_database::Error::StepUpRequired { .. }
                 ))
     ) {

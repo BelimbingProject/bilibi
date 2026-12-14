@@ -630,7 +630,7 @@ impl View {
                     first_message(&fields)
                 });
             }
-            Err(ContractError::Backend(Error::Conflict)) => {
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                 review.step_up_error.clear();
                 review.error = Some(if kind == Kind::Go {
                     "The job changed; it may have been stopped or already approved. Close the dialog and review its status.".into()

@@ -250,7 +250,7 @@ impl WriteHandler for ReferenceUpdate {
             reference_types::authorize_write(sql, scope, crate::UPDATE).await?;
             let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"].as_i64() != Some(update.version) {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(before["version"].clone()));
             }
             let update = reference_types::normalize_update(
                 &update,
@@ -344,7 +344,7 @@ impl WriteHandler for ReferenceToggle {
             .map_err(write_error)?;
             let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"] != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(before["version"].clone()));
             }
             let current = before["is_active"]
                 .as_bool()
@@ -424,7 +424,7 @@ impl WriteHandler for ReferenceDelete {
             reference_types::authorize_write(sql, scope, crate::DELETE).await?;
             let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"] != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(before["version"].clone()));
             }
             reference_types::require_unused(sql, id, matches!(kind, ReferenceKind::Department))
                 .await
