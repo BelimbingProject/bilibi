@@ -378,7 +378,20 @@ impl Dialog {
         dialog.shared = draft.shared;
         dialog.guests = draft.guests.clone();
         dialog.tags = draft.tags.clone();
+        dialog.tag_vocabulary(db, pages, scope).await?;
         Ok(dialog)
+    }
+    /// Reads the tenant's tag vocabulary once, so each chip shows the label
+    /// the Tag filter shows ("Note"), not its stored code ("note").
+    async fn tag_vocabulary(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) -> Result<()> {
+        if self.tag_choices.is_empty() {
+            let connection = db.get().await?;
+            self.tag_choices = pages
+                .picklists
+                .choices(&**connection, scope, crate::TAGS, None)
+                .await?;
+        }
+        Ok(())
     }
     /// The one event every event form submits: the kind chosen in it decides
     /// which create contract the page calls.
@@ -429,6 +442,7 @@ impl Dialog {
         name: &str,
         value: &Value,
     ) -> Result<bool> {
+        self.tag_vocabulary(db, pages, scope).await?;
         match name {
             "activity_change" => self.read(db, pages, scope, value).await?,
             "tag_search" => {
@@ -1050,8 +1064,8 @@ impl Dialog {
         cancel_event: &str,
         framed: bool,
     ) -> Result<Html> {
-        // The tag vocabulary for the chips already chosen; a caller that did
-        // not pass it still shows the codes.
+        // The tag vocabulary for the chips already chosen (read by the
+        // dialog's first event); a code it lacks shows as itself.
         let tag_choices = &self.tag_choices;
         let mut fields = vec![self
             .field(words, prefix, "title", "Subject")
