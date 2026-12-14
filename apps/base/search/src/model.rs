@@ -8,7 +8,7 @@ use bilibi_module_registry::{
 };
 use std::{collections::BTreeSet, sync::OnceLock};
 
-const MAX_SUBTITLE: usize = 2;
+pub(crate) const MAX_SUBTITLE: usize = 2;
 const MAX_PREFIX: usize = 4;
 const MAX_DIGITS: usize = 4;
 const MAX_KINDS: usize = 64;
@@ -181,6 +181,8 @@ pub struct Kind {
     pub(crate) decl: &'static Searchable,
     /// Who the record page admits; a hit is offered only to them.
     pub(crate) access: Access,
+    /// Extra subline contributors attached to this kind, in deterministic id order.
+    pub(crate) sublines: Vec<&'static crate::Subline>,
 }
 
 impl Kind {
@@ -343,7 +345,23 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
             owner: at.module,
             decl,
             access,
+            sublines: Vec::new(),
         });
+    }
+    let mut sublines = catalog.entries::<crate::Subline>(crate::SUBLINES)?.to_vec();
+    sublines.sort_by_key(|entry| entry.id);
+    for entry in sublines {
+        let decl = entry.get::<crate::Subline>()?;
+        let Some(kind) = kinds.iter_mut().find(|kind| kind.id == decl.table) else {
+            return Err(RegistryError::Contribution(format!(
+                "search subline from {} ({}:{}): names table {}, which no module declared searchable",
+                entry.provenance.module,
+                entry.provenance.source,
+                entry.provenance.line,
+                decl.table
+            )));
+        };
+        kind.sublines.push(decl);
     }
     kinds.sort_by_key(|kind| kind.label);
     Ok(INSTALLED.get_or_init(|| kinds))
