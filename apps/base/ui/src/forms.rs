@@ -340,6 +340,9 @@ pub struct Choice {
     /// italic by a combobox in the box and in the list, and searched like
     /// the name. A native select ignores it.
     pub detail: String,
+    /// The heading a combobox shows above this option and the ones after it
+    /// that share it, such as "Already used". A native select ignores it.
+    pub group: String,
     /// An instant displayed alongside a combobox option.
     pub(crate) instant: Option<crate::flex_table::Instant>,
 }
@@ -350,6 +353,7 @@ impl Choice {
             label: label.into(),
             value: value.into(),
             detail: String::new(),
+            group: String::new(),
             instant: None,
         }
     }
@@ -366,6 +370,12 @@ impl Choice {
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
+        self
+    }
+
+    /// Puts the option under a combobox heading; see [`Choice::group`].
+    pub fn group(mut self, group: impl Into<String>) -> Self {
+        self.group = group.into();
         self
     }
 
@@ -1444,6 +1454,28 @@ impl Combobox {
         } else {
             "mb-1.5 block text-sm font-medium text-ink"
         }
+    }
+
+    /// The heading drawn above option `index`: its group, when it starts a
+    /// new group and the options fall into more than one, so a list of one
+    /// group shows no heading.
+    pub fn group_heading(&self, index: &usize) -> Option<&str> {
+        let group = self.options.get(*index)?.group.as_str();
+        let first = self.options.first()?.group.as_str();
+        let grouped = self.options.iter().any(|option| option.group != first);
+        let starts = *index == 0 || self.options[*index - 1].group != group;
+        (grouped && starts && !group.is_empty()).then_some(group)
+    }
+
+    /// The index of the option whose heading names option `index`'s group,
+    /// for its `aria-describedby`: a screen reader hears the group too.
+    pub fn group_start(&self, index: &usize) -> Option<usize> {
+        let group = self.options.get(*index)?.group.as_str();
+        (0..=*index)
+            .rev()
+            .take_while(|at| self.options[*at].group == group)
+            .last()
+            .filter(|start| self.group_heading(start).is_some())
     }
 
     pub fn selected(&self) -> Option<&Choice> {
