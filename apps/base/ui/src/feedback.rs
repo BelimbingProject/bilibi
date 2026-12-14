@@ -233,6 +233,8 @@ pub struct Alert<'a> {
 pub struct ErrorSummary {
     pub id: String,
     pub items: Vec<SummaryItem>,
+    /// What the problems stop, when it is not saving.
+    before: &'static str,
 }
 
 /// One problem: the id of the field it is about and its error sentence.
@@ -247,6 +249,7 @@ impl ErrorSummary {
         Self {
             id: id.into(),
             items: Vec::new(),
+            before: "",
         }
     }
 
@@ -261,10 +264,21 @@ impl ErrorSummary {
         self.items.is_empty()
     }
 
+    /// Names the action the problems stop in the heading ("publishing"),
+    /// where the record itself can already be saved.
+    pub fn before(mut self, action: &'static str) -> Self {
+        self.before = action;
+        self
+    }
+
     pub fn heading(&self) -> String {
+        let action = match self.before {
+            "" => "saving",
+            action => action,
+        };
         match self.items.len() {
-            1 => "1 thing to fix before saving".to_owned(),
-            count => format!("{count} things to fix before saving"),
+            1 => format!("1 thing to fix before {action}"),
+            count => format!("{count} things to fix before {action}"),
         }
     }
 }

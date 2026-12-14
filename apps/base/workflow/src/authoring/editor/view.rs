@@ -248,7 +248,7 @@ impl Editor {
     }
 
     fn error_summary(&self) -> Result<Html> {
-        let mut summary = ErrorSummary::new("workflow-problems");
+        let mut summary = ErrorSummary::new("workflow-problems").before("publishing");
         for problem in &self.problems {
             let step = problem
                 .step
