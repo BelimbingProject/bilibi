@@ -65,6 +65,8 @@ CREATE INDEX companies_name_trgm
 
 Discovery refuses a malformed declaration and a second one for the same table. Boot refuses an unknown table, a table of another module, a field the table does not declare or of the wrong kind, and a link that is no page route or is public.
 
+Another module that owns extra context for a searchable table it does not own (such as `core/affiliation` contributing a contact's current company and role to `persons`) submits a `bilibi_search::Subline` with `bilibi_search::contribute_subline!`. Its `SublineProvider` resolves per-hit `SublinePart`s (plain text the provider authorized, or `base/records` references that Search names through `Records::resolve_on`) inside the same `REPEATABLE READ` snapshot. When any contributed part resolves for a hit, those parts replace its fallback `subtitle` (up to two items); otherwise the hit keeps its own `subtitle`. Boot refuses a subline naming a table no module declared searchable.
+
 ## What a search does
 
 - **Who may search.** Capability `base.search.records.list`, which Authz's built-in roles hold, Staff included (Core Administrator holds everything). A tenant grants it to its own roles. The search box shows records only to a person holding it; it searches pages for everyone.
@@ -76,7 +78,7 @@ Discovery refuses a malformed declaration and a second one for the same table. B
 - **Ranking.** An exact title comes first, followed by full-text and field-prefix matches, then title substrings and close spellings. Within each tier, current records come first. Full-text matches use `ts_rank_cd` and the owner's field weights, and close spellings use trigram similarity. The kind's boost multiplies the score, then newer records break ties. Results keep each kind's hits together and order the kinds by their best hit. On a results page a kind's group can continue on the next page.
 - **Fresh.** The vector is a generated column of the owner's row, so a record is findable as soon as its write commits. There is no index to keep in step.
 - **Bounded.** A query that matches too many records to rank within the bounds returns no hits and asks for another word. Results pages count up to 500 matches per kind ("500+").
-- **Private.** Query text is not stored or logged, and audit records no search event. Each search logs two capability decisions, the contract's and the owner's own, plus those of owners asked to name related records.
+- **Private.** Query text is not stored or logged, and audit records no search event. Each search logs two capability decisions, the contract's and the owner's own, plus those of owners asked to name related records or enrich sublines.
 
 ## Callers
 

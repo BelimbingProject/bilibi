@@ -14,10 +14,12 @@
 mod contributions;
 mod model;
 mod query;
+mod subline;
 mod web;
 
 pub use model::{Kind, Searchable, State};
 pub use query::{normalized_terms, terms, Terms, MAX_KIND_HITS, MAX_TEXT, MAX_WORDS};
+pub use subline::{Subline, SublineFuture, SublinePart, SublineProvider, SUBLINES};
 
 use bilibi_authz::authorize_key;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
@@ -74,6 +76,23 @@ macro_rules! contribute {
         $crate::inventory::submit! {
             $crate::Contribution::new(
                 $crate::SOURCES,
+                $id,
+                $crate::Provenance { module: $module, source: file!(), line: line!() },
+                $payload,
+            )
+        }
+    };
+}
+
+/// Contribute extra subline facts for a searchable Grid table another module
+/// owns: `bilibi_search::contribute_subline!("core/x", "x.search.subline", &SUBLINE)`
+/// with `static SUBLINE: Subline`.
+#[macro_export]
+macro_rules! contribute_subline {
+    ($module:literal, $id:literal, $payload:expr) => {
+        $crate::inventory::submit! {
+            $crate::Contribution::new(
+                $crate::SUBLINES,
                 $id,
                 $crate::Provenance { module: $module, source: file!(), line: line!() },
                 $payload,
@@ -682,15 +701,9 @@ impl Search {
                 updated: row.try_get(8)?,
             });
         }
-        // Named as this reader may see them now; one they may not view
-        // stays unnamed.
-        let references: Vec<Reference> = related.iter().map(|(_, record)| record.clone()).collect();
-        let resolved = self.records.resolve_on(tx, scope, &references).await?;
-        for ((hit, _), record) in related.into_iter().zip(resolved) {
-            if let Some(label) = record.label {
-                found.hits[hit].detail.insert(0, label);
-            }
-        }
+        // Enrich hits with contributed sublines and related record names in the
+        // same snapshot; anything the reader may not view stays unnamed.
+        subline::apply(tx, scope, &self.records, &mut found.hits, related).await?;
         Ok(found)
     }
 }
@@ -702,6 +715,7 @@ fn bound() -> Result<&'static Arc<Search>> {
 }
 
 inventory::submit! { bilibi_module_registry::Consumer::new::<Searchable>(SOURCES, "base/search", model::validate) }
+inventory::submit! { bilibi_module_registry::Consumer::new::<Subline>(SUBLINES, "base/search", subline::validate) }
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/search", layer: bilibi_module_registry::Layer::Base,

@@ -188,6 +188,7 @@ WALKTHROUGHS=(
   'core|affiliation-contact-matching|apps/core/affiliation|contact-matching-walkthrough|none|BILIBI_CONTACT_MATCHING=disposable BILIBI_INSTANCE_DIR=@/instance|seed;-'
   'core|affiliation-operations|apps/core/affiliation|k19-operations-walkthrough|migrate|BILIBI_AFFILIATION_DEMO=disposable|-'
   'core|affiliation-exact-lookup|apps/core/affiliation|exact-contact-lookup-walkthrough|migrate|BILIBI_AFFILIATION_DEMO=disposable|-'
+  'core|affiliation-contact-search-sublines|apps/core/affiliation|contact-search-sublines-walkthrough|migrate|BILIBI_CONTACT_SUBLINES=disposable|-'
   'core|agent-access|apps/core/agent|agent-access-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_ACCESS_DEMO=yes|-'
   'core|agent-chat|apps/core/agent|agent-chat-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_CHAT_DEMO=yes|-'
   'core|agent-chat-show|apps/core/agent|agent-chat-show-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_SHOW_DEMO=yes|-'

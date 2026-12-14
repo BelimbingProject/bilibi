@@ -378,6 +378,7 @@ dependencies = [
  "bilibi-person",
  "bilibi-personal-data",
  "bilibi-principal-directory",
+ "bilibi-search",
  "bilibi-tenancy",
  "bilibi-ui",
  "bilibi-walkthrough-fixture",
