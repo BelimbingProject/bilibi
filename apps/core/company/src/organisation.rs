@@ -72,10 +72,13 @@ pub async fn identity(
 }
 
 pub fn display_name(legal_name: Option<&str>, name: &str) -> String {
-    match legal_name {
-        Some(legal) if !legal.trim().is_empty() => legal.to_owned(),
-        _ => name.to_owned(),
+    if !name.trim().is_empty() {
+        return name.to_owned();
     }
+    legal_name
+        .filter(|legal| !legal.trim().is_empty())
+        .unwrap_or(name)
+        .to_owned()
 }
 
 /// Confirms one company is live in this tenant, for a caller that only needs

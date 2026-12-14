@@ -251,7 +251,7 @@ impl Company {
     pub fn organisation_id(&self) -> Result<bilibi_party_ids::OrganisationId> {
         bilibi_party_ids::OrganisationId::new(self.id).map_err(|_| Error::Invalid)
     }
-    /// The name a header shows: the legal name when there is one.
+    /// The name a header shows: the trading name, falling back to the legal name if blank.
     pub fn display_name(&self) -> String {
         organisation::display_name(self.legal_name.as_deref(), &self.name)
     }

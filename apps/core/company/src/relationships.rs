@@ -199,7 +199,7 @@ fn page_of(filter: &str, outgoing: &str) -> String {
         format!("({c}.name ILIKE $7 OR COALESCE({c}.legal_name,'') ILIKE $7 OR COALESCE({c}.code,'') ILIKE $7)")
     };
     format!(
-        "{} AND ($7::text IS NULL OR CASE WHEN {outgoing} THEN (r.target_person_id=ANY($6::bigint[]) OR {}) ELSE {} END) ORDER BY lower(CASE WHEN {outgoing} THEN COALESCE(NULLIF(btrim(o.legal_name),''),o.name) ELSE COALESCE(NULLIF(btrim(s.legal_name),''),s.name) END) NULLS LAST,array_position($6::bigint[],r.target_person_id),lower(CASE WHEN {outgoing} THEN t.name ELSE t.inverse_name END),r.id LIMIT $4 OFFSET $5",
+        "{} AND ($7::text IS NULL OR CASE WHEN {outgoing} THEN (r.target_person_id=ANY($6::bigint[]) OR {}) ELSE {} END) ORDER BY lower(CASE WHEN {outgoing} THEN COALESCE(NULLIF(btrim(o.name),''),COALESCE(o.legal_name,'')) ELSE COALESCE(NULLIF(btrim(s.name),''),COALESCE(s.legal_name,'')) END) NULLS LAST,array_position($6::bigint[],r.target_person_id),lower(CASE WHEN {outgoing} THEN t.name ELSE t.inverse_name END),r.id LIMIT $4 OFFSET $5",
         select(filter),
         matches("o"),
         matches("s")

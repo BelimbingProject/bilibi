@@ -87,7 +87,7 @@ async fn named_matching(
             "SELECT COALESCE(json_agg(json_build_object('id',id,'name',name,'legal_name',legal_name,'status',status) ORDER BY id),'[]'::json) FROM (\
              SELECT id,name,legal_name,status FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND ($2::bigint[] IS NULL OR id=ANY($2)) AND NOT ($3 AND status=$4) \
              AND ($5::text IS NULL OR name ILIKE $5 OR legal_name ILIKE $5 OR code ILIKE $5) \
-             ORDER BY lower(CASE WHEN btrim(coalesce(legal_name,''))<>'' THEN legal_name ELSE name END),id LIMIT $6) c",
+             ORDER BY lower(CASE WHEN btrim(name)<>'' THEN name ELSE coalesce(legal_name,'') END),id LIMIT $6) c",
             &[&scope.tenant(), &ids, &unarchived, &ARCHIVED, &pattern, &limit],
         )
         .await?
