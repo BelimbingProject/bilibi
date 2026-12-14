@@ -27,7 +27,7 @@
 {%- endif %}
 {%- for tile in tiles %}
 <div id="tile-{{ tile.id }}" class="workspace-tile group absolute p-0.5" data-place="{{ tile.place }}" data-tile="{{ tile.id }}" data-title="{{ tile.title }}" data-focused="{{ tile.focused }}"{% if let Some(follow) = tile.follow %} data-follow="{{ follow }}"{% endif %}{% if tile.hidden %} hidden{% endif %}>
-<div class="relative flex h-full min-h-0 flex-col overflow-hidden rounded-md border bg-surface group-data-[drop-target=true]:ring-2 group-data-[drop-target=true]:ring-brand-strong group-data-[dragging=true]:opacity-60 {% if tile.focused %}border-brand-strong ring-1 ring-brand-strong{% else %}border-line{% endif %}">
+<div class="relative flex h-full min-h-0 flex-col overflow-hidden border bg-surface group-data-[drop-target=true]:ring-2 group-data-[drop-target=true]:ring-brand-strong group-data-[dragging=true]:opacity-60 {% if tile.focused %}border-brand-strong/45{% else %}border-line{% endif %}">
 {% call tiling::tile_controls(id="tile-{}-controls"|format(tile.id), tile_id=tile.id, title=tile.title, focused=tile.focused, following=tile.following) %}{% endcall %}
 {%- if tile.open() %}
 {#- The frame's `src` is written once: a frame navigates itself afterwards,
