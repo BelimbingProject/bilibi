@@ -146,6 +146,29 @@ Each app supplies its own name and redirect URIs; Bilibi checks safety and match
 - Registration receipts are stored in `core_agent_oauth_clients`. Every DCR request prunes at most 100 registrations that were last used over 30 days ago and have no connection that is live or ended in the last 30 days, so an app that still holds its client ID for a current or recent grant can renew. The 30 days is fixed, not a setting. Receipt writes and pruning are pre-authentication lifecycle housekeeping, like device receipts. They assert no tenant or person. Consent and grant actions remain audited business mutations.
 - Migration `004-client-registration` deletes the retired setting. Existing access and refresh tokens retain their consented client binding until expiry or revocation. Their use never admits a new authorization for an unregistered ID. Migration `008-pending-authorization` removes old pending codes because development databases are disposable, then stores consent on the code until exchange creates the connection.
 
+## Audit of AI Connect
+
+Each sign-in step leaves one action in the [audit log](../../base/audit/README.md) (**Audit → Actions**, source **AI Connect**), so a connection that fails can be read back with its reason. `src/connect_log.rs` owns the records.
+
+| Step | Event (`agent_access.…`) |
+| --- | --- |
+| App registers itself | `client.register` |
+| Bilibi fetches an app's metadata document | `client.fetch` |
+| Consent page opens, or refuses the request | `consent.show` |
+| Person refuses the app, or that refusal cannot be returned to it | `consent.deny` |
+| Person approves an app | `connection.authorize` |
+| Person approves or refuses a device code (a refusal there also leaves `consent.deny`) | `device.decide` |
+| Device code issued | `device.start` |
+| Tokens issued or renewed | `code.exchange`, `device.exchange`, `token.refresh` |
+| Connection ended because a used code or refresh token came back | `connection.end` |
+| Token request no step can read | `token.request` |
+
+- A refusal is the same event with `result` `refused`, the OAuth `error` code and a plain `reason`.
+- No record holds a code, verifier or token.
+- A record made before any person or connection is known belongs to the platform operator's tenant.
+- The log cannot be flooded by callers who are not signed in: a request over `agent_access.oauth_requests_per_minute` is refused without a record, and a device waiting for approval records nothing while it polls.
+- Connection changes after sign-in (permission, rename, revoke) are recorded by their own writes.
+
 ## Agent plugins
 
 `src/plugin/` builds the downloadable package that connects an agent harness to this installation's `/mcp` edge. The settings page remains AI Connect and does not name a harness. Its prompt is how an agent connects itself; the ZIP is only for a ChatGPT administrator.

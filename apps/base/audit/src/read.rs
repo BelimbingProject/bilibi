@@ -310,6 +310,7 @@ pub async fn list_actions(
               OR (a.event='http.request' AND {STATUS}>=400) \
               OR (a.event='console.command' AND {EXIT_CODE}<>0) \
               OR a.event IN ('database_query.refused','database_query.failed') \
+              OR (a.event LIKE 'agent\\_access.%' AND a.payload->>'result'='refused') \
               OR a.payload::text ILIKE '%failed%')"
         )),
         _ => {}

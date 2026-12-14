@@ -3,6 +3,7 @@
 //! code in the address (the app's own link) opens the approval; nothing is
 //! approved until the person submits it, and `AgentAccess` decides.
 use crate::{
+    connect_log::{self, Trail, Who},
     web::{
         duplicate_views, duplicates, html, only, refusal, replacement, replacement_choice,
         DuplicateView, Pages,
@@ -38,6 +39,8 @@ pub(crate) struct DevicePage {
     duplicates: Vec<ConnectionSummary>,
     completed: Option<Completed>,
     error: Option<&'static str>,
+    /// Why the typed code was not offered for approval, for its record.
+    refused: Option<OAuthError>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -106,6 +109,7 @@ impl DevicePage {
             duplicates: Vec::new(),
             completed: None,
             error: None,
+            refused: None,
         })
     }
     /// The page as its address opens it: a complete code goes straight to
@@ -224,11 +228,29 @@ impl DevicePage {
                 self.duplicates = duplicates(db, &self.pages, scope, &device.agent_id).await?;
                 self.device = Some(device);
                 self.error = None;
+                self.refused = None;
             }
             Err(error) => {
+                let error = refusal(error)?;
                 self.device = None;
-                self.error = Some(device_message(&refusal(error)?));
+                self.error = Some(device_message(&error));
+                self.refused = Some(error);
             }
+        }
+        Ok(())
+    }
+    /// The app a looked-up code showed the person, or why it showed none.
+    pub(crate) async fn record_shown(&self, db: &Db, scope: &Scope) -> Result<()> {
+        let (access, who) = (&self.pages.access, Who::Person(scope));
+        if let Some(device) = &self.device {
+            access
+                .record_step(db, connect_log::CONSENT_SHOW, who, "", &device.agent_id)
+                .await?;
+        } else if let Some(error) = &self.refused {
+            let trail = Trail::default();
+            access
+                .record_refused(db, connect_log::CONSENT_SHOW, who, "", trail, error)
+                .await;
         }
         Ok(())
     }
@@ -288,6 +310,7 @@ impl DevicePage {
         self.completed = None;
         self.code = String::new();
         self.error = None;
+        self.refused = None;
     }
 }
 impl LiveState<Scope, Error> for DevicePage {
@@ -304,6 +327,7 @@ impl LiveState<Scope, Error> for DevicePage {
                         self.reset();
                         self.code = code;
                         self.lookup_complete(request.db, request.scope).await?;
+                        self.record_shown(request.db, request.scope).await?;
                     }
                 }
                 LiveInput::Event(value) => {
@@ -311,7 +335,8 @@ impl LiveState<Scope, Error> for DevicePage {
                         .map_err(|_| Error::Invalid)?
                     {
                         DeviceEvent::Lookup { user_code } => {
-                            self.lookup(request.db, request.scope, &user_code).await?
+                            self.lookup(request.db, request.scope, &user_code).await?;
+                            self.record_shown(request.db, request.scope).await?
                         }
                         DeviceEvent::Approve { fields } => {
                             if let Some(replace) = replacement(&fields, !self.duplicates.is_empty())

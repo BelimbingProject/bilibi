@@ -5,6 +5,7 @@
 //! approval records a non-expiring connection. The host proves the session before any adapter call and
 //! `AgentAccess` keeps the self-service gate; this file owns only page state.
 use crate::{
+    connect_log::{self, Trail, Who},
     device_page::{DevicePage, DEVICE_TITLE},
     setup_prompt, AgentAccess, AuthorizationRequest, AuthorizeParams, ConnectionSummary,
     OAuthError,
@@ -107,16 +108,16 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let html = match request.operation {
                 "device" => {
-                    DevicePage::open(request.db, self.clone(), request.query, scope)
-                        .await?
-                        .view(request.db, scope)
-                        .await?
+                    let page =
+                        DevicePage::open(request.db, self.clone(), request.query, scope).await?;
+                    page.record_shown(request.db, scope).await?;
+                    page.view(request.db, scope).await?
                 }
                 "authorize" => {
-                    AuthorizePage::new(request.db, self.clone(), request.query, scope)
-                        .await?
-                        .view(request.db, scope)
-                        .await?
+                    let page =
+                        AuthorizePage::new(request.db, self.clone(), request.query, scope).await?;
+                    page.record_shown(request.db, scope).await?;
+                    page.view(request.db, scope).await?
                 }
                 "connections" => {
                     ConnectionsPage::new(self.clone(), None)?
@@ -782,6 +783,8 @@ struct AuthorizePage {
     request: Option<AuthorizationRequest>,
     duplicates: Vec<ConnectionSummary>,
     error: Option<Cow<'static, str>>,
+    /// Why the request could not be offered for consent, for its record.
+    refused: Option<OAuthError>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -856,6 +859,7 @@ impl AuthorizePage {
             request: None,
             duplicates: Vec::new(),
             error: None,
+            refused: None,
             pages,
         };
         page.validate(db).await?;
@@ -874,11 +878,35 @@ impl AuthorizePage {
             Ok(request) => {
                 self.request = Some(request);
                 self.error = None;
+                self.refused = None;
             }
             Err(error) => {
+                let error = refusal(error)?;
                 self.request = None;
-                self.error = Some(authorize_message(&refusal(error)?));
+                self.error = Some(authorize_message(&error));
+                self.refused = Some(error);
             }
+        }
+        Ok(())
+    }
+    /// What the person saw when the address opened: the app asking, or why not.
+    async fn record_shown(&self, db: &Db, scope: &Scope) -> Result<()> {
+        let (access, who) = (&self.pages.access, Who::Person(scope));
+        if let Some(request) = &self.request {
+            access
+                .record_step(
+                    db,
+                    connect_log::CONSENT_SHOW,
+                    who,
+                    &request.client_id,
+                    &request.client_name,
+                )
+                .await?;
+        } else if let Some(error) = &self.refused {
+            let (client_id, trail) = (&self.params.client_id, Trail::default());
+            access
+                .record_refused(db, connect_log::CONSENT_SHOW, who, client_id, trail, error)
+                .await;
         }
         Ok(())
     }
@@ -989,11 +1017,31 @@ impl AuthorizePage {
         }
     }
     /// Refusal revalidates the registered callback too.
-    async fn deny(&mut self, db: &mut Db) -> Result<Option<String>> {
+    async fn deny(&mut self, db: &mut Db, scope: &Scope) -> Result<Option<String>> {
         if self.request.is_none() {
             return Ok(None);
         }
         self.validate(db).await?;
+        if let Some(request) = &self.request {
+            let who = Who::Person(scope);
+            self.pages
+                .access
+                .record_step(
+                    db,
+                    connect_log::CONSENT_DENY,
+                    who,
+                    &request.client_id,
+                    &request.client_name,
+                )
+                .await?;
+        } else if let Some(error) = &self.refused {
+            let (who, trail) = (Who::Person(scope), Trail::default());
+            let client_id = &self.params.client_id;
+            self.pages
+                .access
+                .record_refused(db, connect_log::CONSENT_DENY, who, client_id, trail, error)
+                .await;
+        }
         Ok(self
             .request
             .as_ref()
@@ -1019,7 +1067,9 @@ impl LiveState<Scope, Error> for AuthorizePage {
                                 self.error = Some(authorize_message(&OAuthError::InvalidRequest));
                             }
                         }
-                        AuthorizeEvent::Deny => redirect = self.deny(request.db).await?,
+                        AuthorizeEvent::Deny => {
+                            redirect = self.deny(request.db, request.scope).await?
+                        }
                         AuthorizeEvent::Dismiss => self.error = None,
                     }
                 }

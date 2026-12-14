@@ -131,11 +131,8 @@ impl ClientRegistration {
             .checked()
             .map_err(|(_, why)| OAuthError::ClientDocument(why))
     }
-    pub(crate) fn metadata(&self) -> Result<Value, OAuthError> {
-        self.checked().map_err(|(error, _)| error)
-    }
     /// The metadata in force, or the registration refusal and what was wrong.
-    fn checked(&self) -> Result<Value, (OAuthError, &'static str)> {
+    pub(crate) fn checked(&self) -> Result<Value, (OAuthError, &'static str)> {
         let mut grants = self
             .grant_types
             .clone()

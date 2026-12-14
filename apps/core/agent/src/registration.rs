@@ -2,6 +2,7 @@
 //! registry. Registrations are pre-authentication lifecycle receipts, like
 //! devices; they assert no tenant, person, permission or verified app identity.
 use crate::{
+    connect_log::{self, Trail, Who},
     AgentAccess, ClientRegistration, OAuthError, OAUTH_REQUESTS_PER_MINUTE, UNUSED_CLIENT_DAYS,
 };
 use bilibi_database::Db;
@@ -17,7 +18,16 @@ impl AgentAccess {
         db: &Db,
         registration: &ClientRegistration,
     ) -> Result<Value, OAuthError> {
-        let metadata = registration.metadata()?;
+        let metadata = match registration.checked() {
+            Ok(metadata) => metadata,
+            Err((error, why)) => {
+                let mut trail = Trail::default();
+                let error = trail.refuse(error, format!("the registration {why}"));
+                self.record_refused(db, connect_log::REGISTER, Who::Nobody, "", trail, &error)
+                    .await;
+                return Err(error);
+            }
+        };
         let client = db.get().await?;
         // An app may still hold its client ID for a live grant or for 30 days
         // after the last one ended, so keep those. Bound each cleanup batch; no
@@ -25,6 +35,9 @@ impl AgentAccess {
         client.execute("DELETE FROM core_agent_oauth_clients WHERE client_id IN (SELECT r.client_id FROM core_agent_oauth_clients r WHERE last_used_at < now()-make_interval(days => $1) AND NOT EXISTS (SELECT 1 FROM core_agent_connections c WHERE c.client_id=r.client_id AND least(c.expires_at, coalesce(c.revoked_at, c.expires_at)) > now()-make_interval(days => $1)) ORDER BY last_used_at LIMIT 100)", &[&UNUSED_CLIENT_DAYS]).await?;
         let id = crate::secrets::secret()?;
         let issued: i64 = client.query_one("INSERT INTO core_agent_oauth_clients(client_id,metadata) VALUES($1,$2) RETURNING extract(epoch FROM created_at)::bigint", &[&id, &metadata]).await?.get(0);
+        let name = metadata["client_name"].as_str().unwrap_or_default();
+        self.record_step(db, connect_log::REGISTER, Who::Nobody, &id, name)
+            .await?;
         let mut reply = metadata;
         reply["client_id"] = json!(id);
         reply["client_id_issued_at"] = json!(issued);
@@ -97,6 +110,28 @@ impl AgentAccess {
         // The fetch may take its whole timeout: the unit's connection goes
         // back to the pool meanwhile (ADR 38).
         db.release();
+        let (metadata, seconds) = match self.fetch_document(id).await {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                let trail = Trail::default();
+                self.record_refused(db, connect_log::FETCH, Who::Nobody, id, trail, &error)
+                    .await;
+                return Err(error);
+            }
+        };
+        let name = metadata["client_name"].as_str().unwrap_or_default();
+        self.record_step(db, connect_log::FETCH, Who::Nobody, id, name)
+            .await?;
+        if seconds > 0 {
+            let client = db.get().await?;
+            client.execute("INSERT INTO core_agent_oauth_clients(client_id,metadata,metadata_expires_at) VALUES($1,$2,now()+make_interval(secs => $3::double precision)) ON CONFLICT(client_id) DO UPDATE SET metadata=$2,last_used_at=now(),metadata_expires_at=excluded.metadata_expires_at", &[&id, &metadata, &(seconds as f64)]).await?;
+        }
+        Ok(metadata)
+    }
+
+    /// The metadata a client ID document holds now, and how long it may be
+    /// cached.
+    async fn fetch_document(&self, id: &str) -> Result<(Value, i32), OAuthError> {
         // A fetch can fail for a moment, so this one says to try again.
         let unreadable =
             || OAuthError::ClientDocument("could not be read. Start sign-in again from the app");
@@ -162,10 +197,6 @@ impl AgentAccess {
         {
             seconds = seconds.saturating_sub(age.max(0)).max(0);
         }
-        if seconds > 0 {
-            let client = db.get().await?;
-            client.execute("INSERT INTO core_agent_oauth_clients(client_id,metadata,metadata_expires_at) VALUES($1,$2,now()+make_interval(secs => $3::double precision)) ON CONFLICT(client_id) DO UPDATE SET metadata=$2,last_used_at=now(),metadata_expires_at=excluded.metadata_expires_at", &[&id, &metadata, &(seconds as f64)]).await?;
-        }
-        Ok(metadata)
+        Ok((metadata, seconds))
     }
 }
