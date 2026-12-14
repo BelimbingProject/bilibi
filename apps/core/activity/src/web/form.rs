@@ -1046,8 +1046,8 @@ impl Dialog {
             Field::in_form(FORM, "repeat_working")
                 .id(format!("{prefix}-repeat-working"))
                 .label("Working days only")
-                .kind(InputKind::Checkbox)
-                .checked(self.value("repeat_working") == "true")
+                .kind(InputKind::Switch)
+                .value(if self.value("repeat_working") == "true" { "true" } else { "false" })
                 .hint("Leaves out the days your company's work calendar marks as rest, off or holiday."),
         );
         fields
@@ -1067,10 +1067,12 @@ impl Dialog {
         // The tag vocabulary for the chips already chosen (read by the
         // dialog's first event); a code it lacks shows as itself.
         let tag_choices = &self.tag_choices;
-        let mut fields = vec![self
+        let mut subject = self
             .field(words, prefix, "title", "Subject")
             .required()
-            .attr("maxlength", "160")];
+            .attr("maxlength", "160");
+        subject.attrs.autofocus = true;
+        let mut fields = vec![subject];
         let zone = self.clock.hint();
         // One field order for every event, whatever it is: what it is, when
         // it is, and the rest behind Details. The kind only decides which
@@ -1265,15 +1267,23 @@ impl Dialog {
         for field in fields {
             body.push(&render(field)?);
         }
-        {
+        if !details.is_empty() {
             let mut folded = Html::EMPTY;
             for field in details {
                 folded.push(&render(field)?);
             }
+            let summary = match self.kind {
+                Shape::Task => "Priority, repeats, reminders and assignee.",
+                Shape::Call => "Status, direction, outcome, repeats, reminders and assignee.",
+                Shape::Meeting => {
+                    "Location, join link, meeting type, repeats, reminders and assignee."
+                }
+                Shape::Note => "",
+            };
             body.push(&render(Fold {
                 id: &format!("{prefix}-details"),
                 title: "Details",
-                summary: "Place, guests, repeat, reminders and tags.",
+                summary,
                 open: !self.errors.is_empty(),
                 body: folded,
             })?);
@@ -1356,8 +1366,8 @@ impl Dialog {
         let mut sharing = Field::in_form(FORM, "shared")
             .id(format!("{prefix}-shared"))
             .label(words.field("shared", &audience))
-            .kind(InputKind::Checkbox)
-            .checked(self.shared)
+            .kind(InputKind::Switch)
+            .value(if self.shared { "true" } else { "false" })
             .errors(self.sentences(words, "shared"));
         if self.related.is_none() {
             sharing = sharing.disabled();
