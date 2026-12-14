@@ -5,7 +5,7 @@
 use super::{
     customers::{self, Sharing},
     dialog::{self, NewRevision},
-    event, file_path, path, render, size, store_refusal, Clock, Pages, Refusal, Region, INDEX,
+    event, file_path, path, render, size, Clock, Pages, Refusal, Region, INDEX,
 };
 use crate::{
     AccessGrant, Document, Duplicate, Link, Marks, Reference, Revision, Source, LIST_CATEGORY,
@@ -517,18 +517,7 @@ impl Detail {
                     self.flash = Some((StatusKind::Error, refusal.text()));
                 }
             }
-            "copy_file" => {
-                let document = self.pages.documents.get(db, scope, self.id).await?;
-                let mut input = json!({"id": self.id});
-                if document.source == Source::Internal {
-                    match self.pages.documents.copy_file(db, scope, self.id).await {
-                        Ok(stored) => input["artifact_id"] = json!(stored.artifact_id),
-                        Err(error) => {
-                            self.flash = Some((StatusKind::Error, store_refusal(error)?));
-                            return Ok(None);
-                        }
-                    }
-                }
+            "copy" => {
                 match self
                     .pages
                     .submit(
@@ -537,7 +526,7 @@ impl Detail {
                         credential,
                         "copy",
                         "core.document.copy",
-                        input,
+                        json!({"id": self.id}),
                         "The document was not copied. Try again.",
                     )
                     .await?
@@ -1814,7 +1803,7 @@ impl Detail {
         if self.pages.documents.may_manage(db, scope).await? {
             actions.push(&render(IconButton {
                 id: "document-copy",
-                event: "copy_file",
+                event: "copy",
                 ..IconButton::new("duplicate", "Copy document")
             })?);
         }

@@ -1,8 +1,10 @@
 //! Operation contracts for documents. The pages and panels call the write
 //! contracts too, so every door shares one rule set. Records are
-//! `{kind, id}` in input; reads add `label` and `path`. Every file is stored
+//! `{kind, id}` in input; reads add `label` and `path`. A new file is stored
 //! by `store_file`: an agent names it by its `artifact_id`, sends it inline
-//! as base64 `content`, or keeps an external document's link.
+//! as base64 `content`, or keeps an external document's link. Copying a file
+//! document duplicates its clean latest file on the server; the caller does
+//! not send one.
 use crate::{
     AccessGrant, Document, Documents, Draft, Duplicate, Filter, Link, MarkFilter, MarkPatch, Marks,
     MergeSource, Patch, PlannedRevision, Reference, Revision, RevisionInput, Sort, Source,
@@ -1161,10 +1163,69 @@ impl WriteHandler for Mark {
     }
 }
 
+/// Duplicates a file document's clean latest file before the write's
+/// transaction. A link has nothing to store. The same checks as the page:
+/// manage, the download grant, a clean scan, and the actor's company.
+async fn stage_copy(
+    db: &mut Db,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Option<Value>> {
+    let source = {
+        let client = db.get().await.map_err(Error::from)?;
+        owner()?
+            .get_on(&**client, scope, id(input)?)
+            .await
+            .map_err(bilibi_agent_api::Error::from)?
+    };
+    db.release();
+    if source.source != Source::Internal {
+        return Ok(None);
+    }
+    match owner()?.copy_file(db, scope, source.id).await {
+        Ok(file) => Ok(Some(json!({
+            "artifact_id": file.artifact_id,
+            "file": {
+                "file_name": file.file_name,
+                "byte_size": file.byte_size,
+                "sha256": file.sha256,
+            },
+        }))),
+        Err(error) => match invalid(error, "", "file") {
+            bilibi_agent_api::Error::InvalidInput(fields) => Ok(Some(json!({"fields": fields}))),
+            error => Err(error),
+        },
+    }
+}
+
+/// The duplicate `stage_copy` stored, or a field refusal from that store.
+fn staged_copy(stored: Option<&Value>) -> bilibi_agent_api::Result<Option<&str>> {
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    if let Some(artifact) = stored.get("artifact_id").and_then(Value::as_str) {
+        return Ok(Some(artifact));
+    }
+    Err(bilibi_agent_api::Error::InvalidInput(
+        serde_json::from_value(stored["fields"].clone()).map_err(|_| Error::Internal)?,
+    ))
+}
+
 struct Copy;
 impl WriteHandler for Copy {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn prepares_preview(&self) -> bool {
+        true
+    }
+    fn prepare_preview<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> PrepareFuture<'a> {
+        Box::pin(stage_copy(db, scope, input))
     }
     fn preview<'a>(
         &'a self,
@@ -1172,12 +1233,29 @@ impl WriteHandler for Copy {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        self.preview_prepared(client, scope, input, None)
+    }
+    fn preview_prepared<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        stored: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let artifact = staged_copy(stored)?;
             let draft = owner()?
-                .preview_copy(client, scope, id(input)?, input["artifact_id"].as_str())
+                .preview_copy(client, scope, id(input)?, artifact)
                 .await
-                .map_err(|e| invalid(e, "", "artifact_id"))?;
-            Ok(json!({"creates": draft_record(&draft)}).into())
+                .map_err(|e| invalid(e, "", "file"))?;
+            let mut creates = draft_record(&draft);
+            if let Some(file) = stored.and_then(|stored| stored.get("file")) {
+                if let Some(fields) = creates.as_object_mut() {
+                    fields.remove("artifact_id");
+                }
+                creates["file"] = file.clone();
+            }
+            Ok(json!({"creates": creates}).into())
         })
     }
     fn commit<'a>(
@@ -1186,11 +1264,20 @@ impl WriteHandler for Copy {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        self.commit_prepared(tx, scope, input, None)
+    }
+    fn commit_prepared<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+        stored: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
             let document = owner()?
-                .copy(tx, scope, id(input)?, input["artifact_id"].as_str())
+                .copy(tx, scope, id(input)?, staged_copy(stored)?)
                 .await
-                .map_err(|e| invalid(e, "", "artifact_id"))?;
+                .map_err(|e| invalid(e, "", "file"))?;
             Ok(record(&document).into())
         })
     }
@@ -1378,8 +1465,7 @@ fn mark_schema() -> Value {
 }
 fn copy_schema() -> Value {
     json!({"type":"object","required":["id"],"properties":{
-        "id":{"type":"integer","minimum":1,"description":"The document to copy."},
-        "artifact_id":{"type":"string","maxLength":64,"description":"A file document's copy needs its own file: the Documents page's Copy action stores it. A link needs none."}
+        "id":{"type":"integer","minimum":1,"description":"The document to copy. A file document copies its own latest file when that file is clean. Do not send a file."}
     }})
 }
 fn merge_schema() -> Value {
@@ -1524,7 +1610,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/document.operations", 
         Operation { key: "core.document.unlink", title: "Remove a document's link to a record", summary: "The document stays; only its link to the record goes.", keywords: KEYWORDS, capability: MANAGE, input: link_schema, output: review_output, handler: Handler::SafeWrite(&UNLINK), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.duplicates", title: "Find duplicate documents", summary: "Other documents you may see with the same file, link or name as this one.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: list_output, handler: Handler::Read(&DUPLICATES), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.mark", title: "Favourite or follow a document", summary: "Set your own favourite and follow marks. Followers are notified of new revisions.", keywords: KEYWORDS, capability: VIEW, input: mark_schema, output: review_output, handler: Handler::SafeWrite(&MARK), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.document.copy", title: "Copy a document", summary: "A new document with the latest revision only; only you can see it until you share it.", keywords: KEYWORDS, capability: MANAGE, input: copy_schema, output: review_output, handler: Handler::SafeWrite(&COPY), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.document.copy", title: "Copy a document", summary: "A new document with the latest revision only. A clean file is duplicated for you. Only you can see the copy until you share it.", keywords: KEYWORDS, capability: MANAGE, input: copy_schema, output: review_output, handler: Handler::SafeWrite(&COPY), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.merge", title: "Merge duplicate documents", summary: "Merge duplicates into one survivor: revisions, links, access of active accounts and marks are combined and the duplicates are removed.", keywords: KEYWORDS, capability: MERGE, input: merge_schema, output: review_output, handler: Handler::SafeWrite(&MERGE_HANDLER), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.delete", title: "Delete a document", summary: "Remove a document with every revision and file, using the stored version.", keywords: KEYWORDS, capability: MANAGE, input: version_schema, output: review_output, handler: Handler::SafeWrite(&DELETE), channels: Channels::Every, step_up: &[] },
     ],
