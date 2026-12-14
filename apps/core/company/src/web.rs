@@ -287,11 +287,11 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut state = self.state(request.db, &request).await?;
             let body = state.draw(request.db, scope).await?;
-            // The detail page is titled by the company it shows, using its display name.
+            // The detail page is titled by the company it shows, using its trading name.
             let title = if request.operation == "detail" {
                 let client = request.db.get().await?;
                 let (company, _) = crate::detail(&**client, scope, record_id(&request)?).await?;
-                Some(company.display_name())
+                Some(company.trading_name())
             } else {
                 None
             };

@@ -190,7 +190,7 @@ impl Departments {
         self.columns
             .load(&departments, |department| department.id.to_string());
         self.shown = Some(Shown {
-            name: company.display_name(),
+            name: company.trading_name(),
             archived: company.archived(),
             code: company.code,
             can_update,
