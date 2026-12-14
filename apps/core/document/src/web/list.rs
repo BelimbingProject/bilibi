@@ -3,7 +3,8 @@
 //! document and New document dialogs, and Export CSV of the filtered metadata.
 use super::{
     dialog::{self, NewDocument, QuickDocument},
-    event, file_path, filter_of, path, related_of, render, Clock, Pages, Region, INDEX,
+    event, file_path, filter_of, no_desk_alert, no_desk_empty, path, related_of, render, Clock,
+    Pages, Region, INDEX,
 };
 use crate::{
     Document, Filter, Marks, Reference, Sort, Source, LIST_CATEGORY, LIST_STATUS, LIST_TYPE,
@@ -187,6 +188,7 @@ impl Index {
     ) -> Result<()> {
         if query.get("new").map(String::as_str) == Some("1")
             && self.dialog.is_none()
+            && scope.current_company().is_some()
             && self.pages.documents.may_manage(db, scope).await?
         {
             let fixed = self.related_record(db, scope).await?;
@@ -301,14 +303,16 @@ impl Index {
                 self.uploads.clear(dialog::UPLOAD);
             }
             "quick" => {
-                if self.pages.documents.may_manage(db, scope).await? {
-                    let fixed = self.related_record(db, scope).await?;
-                    self.quick = Some(QuickDocument::new(db, &self.pages, scope, fixed).await?);
-                } else {
+                if !self.pages.documents.may_manage(db, scope).await? {
                     self.flash = Some((
                         StatusKind::Error,
                         "You do not have permission to create documents.".into(),
                     ));
+                } else if scope.current_company().is_none() {
+                    self.flash = Some((StatusKind::Error, crate::model::NO_DESK.into()));
+                } else {
+                    let fixed = self.related_record(db, scope).await?;
+                    self.quick = Some(QuickDocument::new(db, &self.pages, scope, fixed).await?);
                 }
             }
             "close_quick" => {
@@ -522,6 +526,12 @@ impl Index {
         let ids: Vec<i64> = page.entries.iter().map(|d| d.id).collect();
         let marks = self.pages.documents.marks(db, scope, &ids).await?;
         let may_manage = self.pages.documents.may_manage(db, scope).await?;
+        let has_desk = scope.current_company().is_some();
+        let can_open_tenant = if may_manage && !has_desk {
+            self.pages.can_open_tenant(db, scope).await?
+        } else {
+            false
+        };
         let changeable = if may_manage {
             self.pages
                 .documents
@@ -569,7 +579,7 @@ impl Index {
             body: Html::text("Export CSV"),
             ..Button::default()
         })?;
-        if may_manage {
+        if may_manage && has_desk {
             actions.push(&render(Button {
                 id: "documents-quick",
                 button_type: "button",
@@ -602,12 +612,17 @@ impl Index {
                 None => DESCRIPTION,
             }
         };
+        let filtered = self.list.has_filters() || self.related.is_some();
+        let empty_unfiltered = page.entries.is_empty() && !filtered;
         body.push(&render(Header {
             title: Html::text("Documents"),
             subtitle,
             actions,
             ..Header::default()
         })?);
+        if may_manage && !has_desk && !empty_unfiltered {
+            body.push(&no_desk_alert("documents-no-desk", can_open_tenant)?);
+        }
         let form = self.list.filters_form();
         let mut show_choices = vec![
             Choice::new("All documents", "all"),
@@ -705,7 +720,6 @@ impl Index {
         }
         table.actions = may_manage || !downloadable.is_empty();
         if page.entries.is_empty() {
-            let filtered = self.list.has_filters() || self.related.is_some();
             table.empty = Some(TableEmpty::State(if filtered {
                 let clear = render(Button {
                     id: "documents-clear",
@@ -730,6 +744,8 @@ impl Index {
                     )
                 };
                 EmptyState::missing(title, detail).action(clear)
+            } else if may_manage && !has_desk {
+                no_desk_empty(can_open_tenant)?
             } else {
                 let empty = EmptyState::missing(
                     "No documents yet",

@@ -721,7 +721,9 @@ impl Detail {
             }
             "new_revision" => {
                 let document = self.pages.documents.get(db, scope, self.id).await?;
-                if self
+                if document.source == Source::Internal && scope.current_company().is_none() {
+                    self.flash = Some((StatusKind::Error, crate::model::NO_DESK.into()));
+                } else if self
                     .pages
                     .documents
                     .may_change(db, scope, &document)
@@ -1511,18 +1513,19 @@ impl Detail {
             row.dom_id = Some(format!("document-revision-{number}"));
             rows.push(row);
         }
-        let actions = if editable {
-            render(Button {
-                id: "document-new-revision",
-                button_type: "button",
-                event: "new_revision",
-                variant: ButtonVariant::Primary,
-                body: Html::text("New revision"),
-                ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
+        let actions =
+            if editable && (d.source == Source::External || scope.current_company().is_some()) {
+                render(Button {
+                    id: "document-new-revision",
+                    button_type: "button",
+                    event: "new_revision",
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("New revision"),
+                    ..Button::default()
+                })?
+            } else {
+                Html::EMPTY
+            };
         let mut body = render(SectionHeading {
             id: "document-revisions-heading",
             title: "Revisions",
@@ -1800,7 +1803,7 @@ impl Detail {
                 ..Button::default()
             })?);
         }
-        if self.pages.documents.may_manage(db, scope).await? {
+        if self.pages.documents.may_manage(db, scope).await? && scope.current_company().is_some() {
             actions.push(&render(IconButton {
                 id: "document-copy",
                 event: "copy",
