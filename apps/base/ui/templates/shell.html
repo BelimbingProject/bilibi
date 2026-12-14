@@ -77,12 +77,29 @@
 {{ context.ai|safe }}
 <div id="app-versions" class="flex min-w-0 items-center justify-end sm:flex-1">
 {% if let Some(version) = context.version %}
-<span class="group min-w-0 tabular-nums">
+<span class="group relative min-w-0 tabular-nums">
 {% if context.can_view_software %}<a id="app-version" href="/system/software" aria-describedby="app-version-tooltip" class="block truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{% call version_text(version) %}{% endcall %}</a>{% else %}<span id="app-version" tabindex="0" aria-describedby="app-version-tooltip" class="block truncate">{% call version_text(version) %}{% endcall %}</span>{% endif %}
-<span id="app-version-tooltip" role="tooltip" class="invisible absolute right-2 bottom-full z-50 rounded-md border border-line bg-surface px-2 py-1 text-ink shadow-lg group-hover:visible group-focus-within:visible">{{ version.title }}{% if let Some(built) = version.built %}{% call flex::instant(id="app-version-built-at", i=built.instant) %}{% endcall %}{% endif %}</span>
+<span id="app-version-tooltip" role="tooltip" class="invisible absolute right-0 bottom-full z-50 pb-1 group-hover:visible group-focus-within:visible"><span class="block w-max min-w-56 max-w-xs rounded-md border border-line bg-surface px-3 py-2 text-ink shadow-lg"><span class="block font-medium text-ink">{{ version.title }}</span>{% if let Some(built) = version.built %}<span class="mt-0.5 block text-ink-muted">Built {% call flex::instant(id="app-version-built-at", i=built.instant) %}{% endcall %}</span>{% endif %}{% if !version.components.is_empty() %}<dl class="mt-2 space-y-1 border-t border-line pt-2">{% for item in version.components %}<div class="flex items-baseline justify-between gap-4"><dt class="text-ink-muted">{{ item.name }}</dt><dd class="font-mono text-[11px] tabular-nums text-ink">{{ item.commit }}</dd></div>{% endfor %}</dl>{% endif %}<span class="mt-2 flex items-center justify-end border-t border-line pt-1.5"><button type="button" data-feedback-open class="inline-flex cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-medium text-action hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">Send feedback</button></span></span></span>
 </span>
 {% endif %}
 </div></footer>
+<dialog id="app-feedback-modal" aria-modal="true" aria-labelledby="app-feedback-title" class="mx-auto mt-16 mb-4 max-h-[calc(100%-5rem)] w-[calc(100%-2rem)] max-w-md flex-col overflow-hidden rounded-xl border border-line bg-surface p-0 text-sm text-ink shadow-lg open:flex backdrop:bg-ink/40">
+<form id="app-feedback-form" class="flex min-h-0 flex-col">
+<div class="flex items-center justify-between border-b border-line px-panel py-2.5">
+<h2 id="app-feedback-title" class="text-base font-semibold tracking-tight text-ink-strong">Send feedback</h2>
+<span id="app-feedback-area-label" class="max-w-48 truncate text-xs text-ink-subtle"></span>
+</div>
+<div class="space-y-3 overflow-y-auto px-panel py-3">
+{% call forms::input(field=context.feedback_kind()) %}{% endcall %}
+{% call forms::input(field=context.feedback_summary()) %}{% endcall %}
+{% call forms::input(field=context.feedback_details()) %}{% endcall %}
+</div>
+<div class="flex items-center justify-end gap-2 border-t border-line px-panel py-2.5">
+{% call ui::button(id="app-feedback-cancel", button_type="button") %}Cancel{% endcall %}
+{% call ui::button(id="app-feedback-submit", button_type="submit", variant=bilibi_ui::ButtonVariant::Primary) %}Send{% endcall %}
+</div>
+</form>
+</dialog>
 <dialog id="app-ai-leave" aria-modal="true" aria-labelledby="app-ai-leave-title" role="alertdialog" class="mx-auto mt-16 mb-4 max-h-[calc(100%-5rem)] w-[calc(100%-2rem)] flex-col overflow-hidden open:flex rounded-xl border border-line bg-surface py-2 text-sm text-ink shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/30 backdrop:bg-ink/40 max-w-md">
 <div id="app-ai-leave-body" class="min-h-0 overflow-y-auto px-panel py-2">
 <h2 id="app-ai-leave-title" class="text-base font-semibold tracking-tight text-ink-strong">Discard changes</h2>

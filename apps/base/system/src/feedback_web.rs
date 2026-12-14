@@ -1,0 +1,327 @@
+//! Operator-only Feedback inbox (`/system/feedback`). Lists submissions from
+//! both human users (status-bar quick modal) and connected AI bots
+//! (`platform.feedback.submit`), with triage controls and 1-click copy for
+//! scrubbed GitHub issue promotion.
+use super::{feedback, render, SystemPages, INFO_VIEW};
+use askama::Template;
+use bilibi_database::{Db, Error, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    forms::Choice,
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    params, BadgeKind, BuiltinColumn, Button, Card, CopyButton, EmptyState, Filter, FilterToolbar,
+    FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, ListColumns, ListSpec, ListState,
+    PageCounts, Pagination, StatusKind, TableEmpty, ToolbarControl,
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, LazyLock},
+};
+
+pub(super) const DESCRIPTION: &str =
+    "Review bug reports, friction notes and ideas from users and AI bots.";
+const SIZES: [u64; 3] = [25, 50, 100];
+
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        page_sizes: SIZES.to_vec(),
+        page_size_aliases: vec!["perPage".into()],
+        filters: BTreeMap::from([
+            ("status".into(), Filter::string("")),
+            ("source".into(), Filter::string("")),
+        ]),
+        omit_blank: vec!["search".into(), "status".into(), "source".into()],
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("feedback list spec")
+});
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="space-y-0.5"><p class="font-medium text-ink">{{ summary }}</p>{% if !details.is_empty() %}<p class="whitespace-pre-wrap text-xs text-ink-muted">{{ details }}</p>{% endif %}</div>"#,
+    ext = "html"
+)]
+struct SummaryCell<'a> {
+    summary: &'a str,
+    details: &'a str,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="flex flex-wrap items-center gap-1">{{ actions|safe }}</div>"#,
+    ext = "html"
+)]
+struct ActionCell {
+    actions: Html,
+}
+
+pub(super) struct Inbox {
+    pages: SystemPages,
+    list: ListState,
+    columns: ListColumns,
+    flash: Option<(StatusKind, String)>,
+}
+
+impl Inbox {
+    pub(super) fn new(pages: SystemPages, query: &HashMap<String, String>) -> Result<Self> {
+        Ok(Self {
+            pages,
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            columns: ListColumns::mount(
+                "system-feedback",
+                [
+                    ("source", "Source"),
+                    ("kind", "Kind"),
+                    ("summary", "Feedback"),
+                    ("area", "Page / Area"),
+                    ("version", "Version"),
+                    ("created_at", "Submitted (UTC)"),
+                    ("status", "Status"),
+                    ("actions", "Actions"),
+                ]
+                .into_iter()
+                .map(|(id, label)| BuiltinColumn::new(id, label))
+                .collect(),
+            )
+            .map_err(|_| Error::Internal)?,
+            flash: None,
+        })
+    }
+
+    pub(super) async fn body(&mut self, db: &mut Db, _scope: &Scope) -> Result<String> {
+        let status_filter = self.list.filters.get("status").map_or("", String::as_str);
+        let source_filter = self.list.filters.get("source").map_or("", String::as_str);
+        let (entries, total) = feedback::list(
+            db,
+            status_filter,
+            source_filter,
+            &self.list.search,
+            self.list.page_size as i64,
+            self.list.offset().min(i64::MAX as u64) as i64,
+        )
+        .await?;
+        let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+
+        let mut rows = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let source_label = if entry.source == "agent" {
+                if entry.actor_name.is_empty() {
+                    "AI".to_owned()
+                } else {
+                    format!("AI · {}", entry.actor_name)
+                }
+            } else if entry.actor_name.is_empty() {
+                "Human".to_owned()
+            } else {
+                entry.actor_name.clone()
+            };
+            let kind_badge = match entry.kind.as_str() {
+                "bug" => bilibi_ui::status_badge(BadgeKind::Danger, "Bug"),
+                "friction" => bilibi_ui::status_badge(BadgeKind::Warning, "Friction"),
+                _ => bilibi_ui::status_badge(BadgeKind::Neutral, "Idea"),
+            };
+            let status_badge = match entry.status.as_str() {
+                "new" => bilibi_ui::status_badge(BadgeKind::Warning, "New"),
+                "triaged" => bilibi_ui::status_badge(BadgeKind::Neutral, "Triaged"),
+                "promoted" => bilibi_ui::status_badge(BadgeKind::Success, "GitHub"),
+                _ => bilibi_ui::status_badge(BadgeKind::Neutral, "Dismissed"),
+            };
+            let issue_md = format!(
+                "### {}\n\n- **Kind:** {}\n- **Source:** {}\n- **Area:** {}\n- **Version:** {}\n\n{}\n",
+                entry.summary,
+                entry.kind,
+                entry.source,
+                if entry.area.is_empty() { "—" } else { &entry.area },
+                if entry.app_version.is_empty() { "—" } else { &entry.app_version },
+                entry.details,
+            );
+            let mut action_html = Html::EMPTY;
+            action_html.push(&render(&CopyButton {
+                id: &format!("feedback-copy-{}", entry.id),
+                text: &issue_md,
+                label: "Copy as GitHub issue markdown",
+            })?);
+            if entry.status != "triaged" {
+                action_html.push(&render(&Button {
+                    id: &format!("feedback-triage-{}", entry.id),
+                    event: "triage",
+                    value: &entry.id.to_string(),
+                    body: Html::text("Triage"),
+                    ..Button::default()
+                })?);
+            }
+            if entry.status != "promoted" {
+                action_html.push(&render(&Button {
+                    id: &format!("feedback-promote-{}", entry.id),
+                    event: "promote",
+                    value: &entry.id.to_string(),
+                    body: Html::text("GitHub"),
+                    ..Button::default()
+                })?);
+            }
+            if entry.status != "dismissed" {
+                action_html.push(&render(&Button {
+                    id: &format!("feedback-dismiss-{}", entry.id),
+                    event: "dismiss",
+                    value: &entry.id.to_string(),
+                    body: Html::text("Dismiss"),
+                    ..Button::default()
+                })?);
+            }
+            rows.push(
+                FlexRow::new(entry.id.to_string())
+                    .slot("source", Html::text(&source_label))
+                    .slot("kind", kind_badge)
+                    .slot(
+                        "summary",
+                        render(&SummaryCell {
+                            summary: &entry.summary,
+                            details: &entry.details,
+                        })?,
+                    )
+                    .slot("area", Html::text(&entry.area))
+                    .slot("version", Html::text(&entry.app_version))
+                    .slot("created_at", Html::text(&entry.created_at))
+                    .slot("status", status_badge)
+                    .slot(
+                        "actions",
+                        render(&ActionCell {
+                            actions: action_html,
+                        })?,
+                    ),
+            );
+        }
+
+        let toolbar = render(&FilterToolbar::new(
+            "feedback-filters",
+            vec![
+                ToolbarControl::search(
+                    "feedback-search",
+                    "search",
+                    "Search",
+                    &self.list.search,
+                    "Search summary, details, area…",
+                ),
+                ToolbarControl::select(
+                    "feedback-status",
+                    "status",
+                    "Status",
+                    status_filter,
+                    vec![
+                        Choice::new("All statuses", ""),
+                        Choice::new("New", "new"),
+                        Choice::new("Triaged", "triaged"),
+                        Choice::new("GitHub", "promoted"),
+                        Choice::new("Dismissed", "dismissed"),
+                    ],
+                ),
+                ToolbarControl::select(
+                    "feedback-source",
+                    "source",
+                    "Source",
+                    source_filter,
+                    vec![
+                        Choice::new("All sources", ""),
+                        Choice::new("Human", "human"),
+                        Choice::new("AI", "agent"),
+                    ],
+                ),
+            ],
+        ))?;
+
+        let mut table =
+            FlexTable::new("feedback-table", self.columns.flex_columns(), rows).counts(counts);
+        table.caption = "Feedback";
+        table.framed = false;
+        if table.rows.is_empty() {
+            table.empty = Some(TableEmpty::State(EmptyState::missing(
+                "No feedback yet",
+                "Submissions from users (hover the version badge) and AI bots appear here.",
+            )));
+        }
+
+        let pagination = render(&Pagination::new("feedback-pages", counts, &SIZES))?;
+        let mut flash = FlashMap::default();
+        if let Some((kind, ref msg)) = self.flash {
+            match kind {
+                StatusKind::Success => flash.success = msg,
+                StatusKind::Error => flash.error = msg,
+                _ => flash.info = msg,
+            }
+        }
+        let mut content = render(&FlashGroup {
+            id: "flash-group",
+            flash,
+        })?;
+        content.push(&render(&Header {
+            title: Html::text("Feedback"),
+            subtitle: DESCRIPTION,
+            ..Header::default()
+        })?);
+        let mut card_body = toolbar;
+        card_body.push(&render(&table)?);
+        card_body.push(&pagination);
+        content.push(&render(&Card {
+            id: "system-feedback-card",
+            body: card_body,
+            ..Card::default()
+        })?);
+        Ok(content.to_string())
+    }
+}
+
+impl LiveState<Scope, Error> for Inbox {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            self.pages
+                .authorize(request.db, request.scope, INFO_VIEW)
+                .await?;
+            match &request.input {
+                LiveInput::Params(q) => {
+                    self.list = ListState::parse(q, SPEC.clone()).map_err(|_| Error::Internal)?;
+                }
+                LiveInput::Event(v) => {
+                    let event = v.get("event").and_then(Value::as_str).unwrap_or("");
+                    match event {
+                        "clear-flash" => self.flash = None,
+                        "filters" => {
+                            let values =
+                                params::form_values_checked(v, "filters", params::FIELD_LIMIT)
+                                    .map_err(Error::refused)?;
+                            self.list.apply_filters(&values);
+                        }
+                        "page" => self.list.put_page(v.get("page").and_then(Value::as_str)),
+                        "triage" | "promote" | "dismiss" => {
+                            let id = params::positive_id(v.get("value").and_then(Value::as_str))
+                                .ok_or(Error::Invalid)?;
+                            let next = match event {
+                                "triage" => "triaged",
+                                "promote" => "promoted",
+                                _ => "dismissed",
+                            };
+                            feedback::set_status(
+                                request.db,
+                                &self.pages.instances.boundary,
+                                request.scope,
+                                id,
+                                next,
+                            )
+                            .await?;
+                            self.flash = Some((StatusKind::Success, format!("Marked as {next}.")));
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            let html = self.body(request.db, request.scope).await?;
+            Ok(LiveBody {
+                html,
+                query: self.list.to_params(),
+                ..LiveBody::default()
+            })
+        })
+    }
+}

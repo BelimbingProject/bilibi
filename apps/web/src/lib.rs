@@ -452,6 +452,7 @@ pub fn staff_router(app: App) -> Router {
         .route("/api/pins", get(shell::pins))
         .route("/api/pins/toggle", post(shell::toggle_pin))
         .route("/api/pins/reorder", post(shell::reorder_pins))
+        .route("/api/feedback", post(shell::submit_feedback))
         .route("/live", get(upgrade))
         .route(media::STREAM, get(media::stream))
         .route(media::ATTACHMENT, get(media::attachment))

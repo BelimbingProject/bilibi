@@ -16,6 +16,7 @@ pub(crate) enum Write {
     Instance,
     InstallationMode,
     DiagnosticsClear,
+    Feedback,
 }
 
 impl WriteHandler for Write {
@@ -187,7 +188,33 @@ async fn preview(
                 "already_clear": groups == 0,
             }))
         }
+        Write::Feedback => {
+            let (kind, area, summary, _details) = parse_feedback(input)?;
+            Ok(json!({
+                "kind": kind,
+                "area": area,
+                "summary": summary,
+            }))
+        }
     }
+}
+
+fn parse_feedback(input: &Value) -> bilibi_agent_api::Result<(String, String, String, String)> {
+    let kind = text_field(input, "kind").trim().to_ascii_lowercase();
+    if !bilibi_system::feedback::KINDS.contains(&kind.as_str()) {
+        return Err(invalid("kind", "must be 'bug', 'friction', or 'idea'"));
+    }
+    let summary = text_field(input, "summary").trim().to_owned();
+    if summary.is_empty() || summary.chars().count() > 200 {
+        return Err(invalid("summary", "must be 1 to 200 characters"));
+    }
+    let area = text_field(input, "area").trim().chars().take(200).collect();
+    let details = text_field(input, "details")
+        .trim()
+        .chars()
+        .take(4000)
+        .collect();
+    Ok((kind, area, summary, details))
 }
 
 async fn commit(
@@ -236,6 +263,43 @@ async fn commit(
                 "cleared_groups": cleared.groups,
                 "cleared_errors": cleared.errors,
                 "cleared_warnings": cleared.warnings,
+            }))
+        }
+        Write::Feedback => {
+            let (kind, area, summary, details) = parse_feedback(input)?;
+            let tenant_id = scope.tenant();
+            let user_id = scope.user();
+            let actor_name = scope.user_name.chars().take(120).collect::<String>();
+            let kind_out = kind.clone();
+            let summary_out = summary.clone();
+            let id = tx
+                .mutate(move |sql| {
+                    Box::pin(async move {
+                        let row = sql
+                            .query_one(
+                                "INSERT INTO base_feedback (tenant_id, user_id, source, actor_name, kind, area, summary, details, app_version) \
+                                 VALUES ($1, $2, 'agent', $3, $4, $5, $6, $7, '') RETURNING id",
+                                &[&tenant_id, &user_id, &actor_name, &kind, &area, &summary, &details],
+                            )
+                            .await?;
+                        let id: i64 = row.get(0);
+                        Ok((
+                            id,
+                            vec![bilibi_database::Change {
+                                kind: "platform_feedback".into(),
+                                id,
+                                old: Value::Null,
+                                new: json!({"source": "agent", "kind": kind, "area": area, "summary": summary}),
+                            }],
+                        ))
+                    })
+                })
+                .await?;
+            Ok(json!({
+                "id": id,
+                "kind": kind_out,
+                "summary": summary_out,
+                "status": "new",
             }))
         }
     }
