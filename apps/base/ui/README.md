@@ -260,7 +260,7 @@ Below `md` the grids become an agenda list with the same items and the same Move
 
 **Agenda** (`CalendarView::Agenda`) is that same chronological list at every width: the month's days, each with its items, for a reader who wants the sequence rather than the grid. **The mini month** (`nav aria-label="Mini month"`) sits beside every grid view except Year: one month of days, each linking to its date in the current view, with the previous and next month arrows, a dot on a day that holds something (from `items`, or `day_totals` when the owner gives them), and the today ring. It is hidden below `md`.
 
-**Keyboard shortcuts** are scoped to the calendar: when no text field or open dialog holds the focus, `D`/`W`/`M`/`A` choose the view, `T` goes to today, the left and right arrows step the range and `?` toggles the legend. They activate the same links the toolbar draws, so every shortcut has its visible control. The grid keeps its own keys (arrows between month days, Enter to create), and a text field or dialog keeps every key.
+**Keyboard shortcuts** are scoped to the calendar: when the focus is in the calendar, or nowhere in particular (after a click on an empty part of a page that has one calendar), and no text field or open dialog holds it, `D`/`W`/`M`/`A` choose the view, `T` goes to today, the left and right arrows step the range and `?` toggles the legend. The legend stays open across the calendar's live updates until it is closed. They activate the same links the toolbar draws, so every shortcut has its visible control. The grid keeps its own keys (arrows between month days, Enter to create), and a text field or dialog keeps every key.
 
 ## Board
 
