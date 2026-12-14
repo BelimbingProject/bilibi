@@ -194,7 +194,7 @@ impl Inbox {
             );
         }
 
-        let toolbar = render(&FilterToolbar::new(
+        let toolbar = render(FilterToolbar::new(
             "feedback-filters",
             vec![
                 ToolbarControl::search(
@@ -242,7 +242,7 @@ impl Inbox {
             )));
         }
 
-        let pagination = render(&Pagination::new("feedback-pages", counts, &SIZES))?;
+        let pagination = render(Pagination::new("feedback-pages", counts, &SIZES))?;
         let mut flash = FlashMap::default();
         if let Some((kind, ref msg)) = self.flash {
             match kind {
