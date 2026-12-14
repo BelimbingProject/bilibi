@@ -93,6 +93,65 @@ pub fn timezones() -> Vec<String> {
     names
 }
 
+/// Show a zone's offset from UTC at an instant, such as `UTC+08:00`.
+///
+/// Read beside a zone name: "UTC+08:00", "UTC-03:30", "UTC+00:00". `None` for
+/// a zone the bundled database does not know.
+///
+/// Shared helper: `let offset = bilibi_datetime::utc_offset_label(zone, Timestamp::now());`
+pub fn utc_offset_label(zone: &str, at: Timestamp) -> Option<String> {
+    let minutes = TimeZone::get(zone).ok()?.to_offset(at).seconds() / 60;
+    Some(format!(
+        "UTC{}{:02}:{:02}",
+        if minutes < 0 { '-' } else { '+' },
+        minutes.abs() / 60,
+        minutes.abs() % 60
+    ))
+}
+
+/// The most zones one search offers.
+const ZONE_HITS: usize = 20;
+
+/// The zones a `bilibi_ui::TimeZoneField` offers for what was typed, each
+/// raising its bare IANA name and showing its UTC offset now. A zone matches
+/// when its name contains the text, spaces standing for underscores ("new
+/// york" finds America/New_York), and those whose city starts with it come
+/// first. With no text, the first page of zones with `current` first, so the
+/// list opens ready to pick without the page carrying all ~600 zones. At most
+/// 20. A pick is still checked with [`valid_timezone`] on save.
+pub fn timezone_hits(query: &str, current: Option<&str>) -> Vec<bilibi_ui::PickerHit> {
+    let wanted = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+        .to_lowercase();
+    let mut found: Vec<(bool, String)> = timezones()
+        .into_iter()
+        .filter_map(|name| {
+            if wanted.is_empty() {
+                return Some((current != Some(name.as_str()), name));
+            }
+            let lower = name.to_lowercase();
+            let city = lower.rsplit('/').next().unwrap_or(&lower);
+            lower
+                .contains(&wanted)
+                .then(|| (!city.starts_with(&wanted), name))
+        })
+        .collect();
+    found.sort();
+    found.truncate(ZONE_HITS);
+    let now = Timestamp::now();
+    found
+        .into_iter()
+        .map(|(_, name)| bilibi_ui::PickerHit {
+            kind_label: utc_offset_label(&name, now).unwrap_or_default(),
+            value: name.clone(),
+            label: name,
+            instant: None,
+        })
+        .collect()
+}
+
 /// Server-authorized display metadata for one request or page process. It is
 /// the only input presentation needs, so a browser can enhance on top of it
 /// but never decides company or UTC text itself.

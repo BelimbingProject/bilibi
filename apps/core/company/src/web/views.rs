@@ -848,8 +848,9 @@ pub(super) fn choice(
         editor,
     })
 }
-/// The company's time zone: what is in force now, and a picker that searches
-/// the zones as the person types instead of carrying all of them.
+/// The company's time zone: what is in force now, and the shared time zone
+/// field that searches the zones as the person types instead of carrying all
+/// of them.
 pub(super) struct ZonePicker<'a> {
     pub zone: &'a crate::time_zone::TimeZone,
     pub query: &'a str,
@@ -864,35 +865,33 @@ pub(super) fn time_zone_fact(
     status: CommitStatus,
 ) -> Result<Html> {
     let text = picker.zone.text();
-    render(&InlinePicker {
-        id: "company-time-zone".into(),
-        label: "Time zone".into(),
-        form_id: "company-time-zone-form".into(),
-        search_name: format!("{ZONE_FORM}[zone_search]"),
-        display: Html::text(&text),
-        editable,
-        editing: picker.changing,
-        query: picker.query.into(),
-        placeholder: text,
-        selected: if picker.zone.effective.is_empty() {
-            String::new()
-        } else {
-            format!("zone:{}", picker.zone.effective)
-        },
-        hits: picker.hits.to_vec(),
-        open_event: "change_time_zone".into(),
-        search_event: "time_zone_search".into(),
-        pick_event: "pick_time_zone".into(),
-        clear_event: if picker.zone.own.is_empty() {
-            String::new()
-        } else {
-            "clear_time_zone".into()
-        },
-        clear_label: "Use default time zone".into(),
-        cancel_event: "keep_time_zone".into(),
-        key: String::new(),
-        status,
-    })
+    render(
+        &TimeZoneField::new(
+            "company-time-zone",
+            ZONE_FORM,
+            "zone",
+            "Time zone",
+            picker.query,
+            picker.hits.to_vec(),
+        )
+        .chosen(&picker.zone.effective, "")
+        .fact(TimeZoneFact {
+            display: &text,
+            editable,
+            editing: picker.changing,
+            open_event: "change_time_zone",
+            search_event: "time_zone_search",
+            pick_event: "pick_time_zone",
+            cancel_event: "keep_time_zone",
+            clear_event: if picker.zone.own.is_empty() {
+                ""
+            } else {
+                "clear_time_zone"
+            },
+            clear_label: "Use default time zone",
+            status,
+        }),
+    )
 }
 
 #[derive(Template)]
