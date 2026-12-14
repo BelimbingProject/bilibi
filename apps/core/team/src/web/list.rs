@@ -5,7 +5,9 @@ use bilibi_database::Result;
 use bilibi_grid::PageColumns;
 use bilibi_ui::*;
 
-pub(super) fn columns() -> Vec<BuiltinColumn> {
+/// The teams table's columns. Only the Teams list sorts; a team's
+/// sub-teams table is a short fixed list, so its headers do not sort.
+pub(super) fn columns(sortable: bool) -> Vec<BuiltinColumn> {
     [
         ("name", "Label"),
         ("kind", "Kind"),
@@ -16,19 +18,22 @@ pub(super) fn columns() -> Vec<BuiltinColumn> {
     ]
     .into_iter()
     .map(|(k, v)| {
-        if k == "members" {
-            BuiltinColumn::new(k, v).right().sortable(k)
+        let column = if k == "members" {
+            BuiltinColumn::new(k, v).right()
         } else {
-            BuiltinColumn::new(k, v)
-                .grid_field(format!(
-                    "teams.{}",
-                    match k {
-                        "parent" => "parent_id",
-                        "company" => "company_id",
-                        _ => k,
-                    }
-                ))
-                .sortable(k)
+            BuiltinColumn::new(k, v).grid_field(format!(
+                "teams.{}",
+                match k {
+                    "parent" => "parent_id",
+                    "company" => "company_id",
+                    _ => k,
+                }
+            ))
+        };
+        if sortable {
+            column.sortable(k)
+        } else {
+            column
         }
     })
     .collect()

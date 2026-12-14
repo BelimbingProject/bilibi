@@ -4,6 +4,7 @@ use crate::access::{load_visible, reach, seen};
 use crate::facade::{invalid, FieldErrors, MAX_DEPTH};
 use bilibi_database::{MutationTransaction, Result};
 use bilibi_tenancy::Scope;
+use std::collections::BTreeSet;
 use tokio_postgres::GenericClient;
 
 /// Serializes changes to the tree of one tenant's teams.
@@ -69,6 +70,25 @@ pub(crate) async fn parent_refusal(
             &format!("Teams nest at most {MAX_DEPTH} levels deep."),
         )
     }))
+}
+/// `team` and every team below it: the parents [`parent_refusal`] always
+/// refuses for it, left out of its Parent team choices.
+pub(crate) async fn self_and_below(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    team: i64,
+) -> Result<BTreeSet<i64>> {
+    Ok(client
+        .query(
+            "WITH RECURSIVE down(id,depth) AS (SELECT id,1 FROM core_teams WHERE tenant_id=$1 AND id=$2 \
+               UNION ALL SELECT t.id,down.depth+1 FROM down JOIN core_teams t ON t.tenant_id=$1 AND t.parent_id=down.id WHERE down.depth<=$3) \
+             SELECT id FROM down",
+            &[&scope.tenant(), &team, &(MAX_DEPTH + 1)],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 pub(crate) async fn sibling_taken(
     client: &(impl GenericClient + Sync),

@@ -3,9 +3,10 @@
 //! take-away confirmation, and the record's write events. Each write calls
 //! its operation contract.
 use super::{
-    form_values, render, summary, text, AddDraft, CreateDraft, Picker, Record, RoleDraft, State,
+    form_values, render, summary, summary_named, text, AddDraft, CreateDraft, Picker, Record,
+    RoleDraft, State,
 };
-use crate::{operations, MANAGE};
+use crate::{operations, MemberChange, MANAGE};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -29,8 +30,14 @@ fn submit(label: &str, working: &str) -> Result<Html> {
         ..Button::default()
     })
 }
-fn errors(errors: &BTreeMap<String, Vec<String>>, key: &str) -> Vec<String> {
-    errors.get(key).cloned().unwrap_or_default()
+/// A field's errors, each a sentence that names the field.
+fn errors(errors: &BTreeMap<String, Vec<String>>, key: &str, label: &str) -> Vec<String> {
+    errors
+        .get(key)
+        .into_iter()
+        .flatten()
+        .map(|message| error_sentence(label, message))
+        .collect()
 }
 /// The shared staff picker of both dialogs.
 fn picker(id: &str, name: &str, label: &str, picker: &Picker, required: bool) -> Result<Html> {
@@ -74,7 +81,7 @@ pub(super) fn create(
             .id(format!("team-new-{}", k.replace('_', "-")))
             .label(words.field(k, label))
             .value(value(k))
-            .errors(errors(&d.errors, k))
+            .errors(errors(&d.errors, k, words.field(k, label)))
     };
     let mut parents = vec![Choice::new("No parent team", "")];
     parents.extend(
@@ -83,7 +90,9 @@ pub(super) fn create(
             .iter()
             .map(|(id, name)| Choice::new(name, id.to_string())),
     );
-    let mut body = summary("team-new", &d.errors)?;
+    let mut body = summary_named("team-new", &d.errors, |k| {
+        words.field(k, &super::label_of(k)).to_owned()
+    })?;
     body.push(&render(
         field("name", "Label")
             .hint("Example: Sales team")
@@ -102,7 +111,11 @@ pub(super) fn create(
             .value(value("parent_id"))
             .options(parents)
             .placeholder("No parent team")
-            .errors(errors(&d.errors, "parent_id")),
+            .errors(errors(
+                &d.errors,
+                "parent_id",
+                words.field("parent_id", "Parent team"),
+            )),
     )?);
     body.push(&render(
         field("company_id", "Company")
@@ -148,7 +161,7 @@ pub(super) fn add(state: &State, d: &AddDraft) -> Result<Html> {
                         .collect(),
                 )
                 .placeholder("Choose a team")
-                .errors(errors(&d.errors, "team_id")),
+                .errors(errors(&d.errors, "team_id", "Team")),
         )?);
     }
     body.push(&picker(
@@ -239,7 +252,7 @@ pub(super) fn add_role(record: &Record, d: &RoleDraft) -> Result<Html> {
                 )
                 .placeholder("Choose a role")
                 .hint(hint)
-                .errors(errors(&d.errors, "role_id")),
+                .errors(errors(&d.errors, "role_id", "Role")),
         )?);
         actions.push(&submit("Give role", "Giving…")?);
     }
@@ -321,6 +334,40 @@ impl State {
     }
     fn refuse(&mut self, message: &str) {
         self.flash = Some((StatusKind::Error, message.into()));
+    }
+    /// Opens the remove confirmation, unless the removal would be refused
+    /// (the last lead leaving): then the reason shows now, not after the
+    /// person has confirmed. The write checks again.
+    async fn ask_remove(&mut self, db: &Db, scope: &Scope, users: Vec<i64>) -> Result<()> {
+        let id = self.id.ok_or(Error::Invalid)?;
+        let plan = {
+            let client = db.get().await?;
+            self.pages
+                .teams
+                .plan_members(
+                    &**client,
+                    scope,
+                    id,
+                    &MemberChange::Remove(users.clone()),
+                    false,
+                )
+                .await
+        };
+        match plan {
+            // Gone or no longer permitted: the write says so after the confirm.
+            Ok(Ok(_)) | Err(Error::Forbidden | Error::NotFound) => self.removing = users,
+            Err(e) => return Err(e),
+            Ok(Err(fields)) => {
+                let message = fields
+                    .values()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.refuse(&message);
+            }
+        }
+        Ok(())
     }
     pub(super) async fn dialog_event(
         &mut self,
@@ -438,6 +485,8 @@ impl State {
                         }
                     }
                     Err(fields) => {
+                        // The dialog's summary says it once; no flash too.
+                        self.flash = None;
                         draft.errors = fields;
                         self.create = Some(draft);
                     }
@@ -481,6 +530,7 @@ impl State {
                         }
                     }
                     Err(fields) => {
+                        self.flash = None;
                         draft.errors = fields;
                         self.add = Some(draft);
                     }
@@ -518,7 +568,13 @@ impl State {
                     Err(fields) => {
                         // The reason shows on the fact itself, once.
                         self.flash = None;
-                        let messages: Vec<String> = fields.values().flatten().cloned().collect();
+                        let messages: Vec<String> = fields
+                            .iter()
+                            .flat_map(|(k, vs)| {
+                                vs.iter()
+                                    .map(move |v| error_sentence(&super::label_of(k), v))
+                            })
+                            .collect();
                         CommitStatus::Error(messages.join(" "))
                     }
                 };
@@ -552,21 +608,23 @@ impl State {
             }
             "remove_one" => {
                 if let Ok(user) = text(v, "user").parse::<i64>() {
-                    self.removing = vec![user];
+                    self.ask_remove(db, scope, vec![user]).await?;
                 }
             }
             "remove_selected" => {
                 if self.selection.all_matching {
                     self.refuse("Tick the members to remove on this page; removing every member at once is not offered.");
                 } else {
-                    self.removing = self
+                    let users: Vec<i64> = self
                         .selection
                         .selected
                         .iter()
                         .filter_map(|k| k.parse().ok())
                         .collect();
-                    if self.removing.is_empty() {
+                    if users.is_empty() {
                         self.refuse("Tick the members to remove first.");
+                    } else {
+                        self.ask_remove(db, scope, users).await?;
                     }
                 }
             }
@@ -603,6 +661,7 @@ impl State {
                 {
                     Ok(result) => self.flash = Some((StatusKind::Success, done(&result["result"]))),
                     Err(fields) => {
+                        self.flash = None;
                         draft.errors = fields;
                         self.role_add = Some(draft);
                     }
