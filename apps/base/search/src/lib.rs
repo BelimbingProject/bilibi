@@ -524,9 +524,33 @@ impl Search {
         if planned.is_empty() {
             return Ok(found);
         }
+        let has_related_holder = planned.iter().any(|plan| plan.kind.decl.related.is_some());
+        let related_targets: Vec<query::RelatedTarget<'_>> = if has_related_holder {
+            self.kinds
+                .iter()
+                .filter_map(|kind| {
+                    let record_kind = kind.record_kind?;
+                    if !standing.admits(kind.access) {
+                        return None;
+                    }
+                    let table = catalog.table(kind.id)?;
+                    table.field(kind.decl.title)?;
+                    Some(query::RelatedTarget {
+                        record_kind,
+                        kind,
+                        table,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let title_words = query::title_words(&terms);
-        let trigrams =
-            !title_words.is_empty() && planned.iter().any(|plan| plan.kind.decl.title_trigrams);
+        let trigrams = !title_words.is_empty()
+            && (planned.iter().any(|plan| plan.kind.decl.title_trigrams)
+                || related_targets
+                    .iter()
+                    .any(|target| target.kind.decl.title_trigrams));
         if trigrams {
             // Transaction-local so other trigram reads retain their own threshold.
             tx.batch_execute("SET LOCAL pg_trgm.word_similarity_threshold = 0.5")
@@ -539,14 +563,22 @@ impl Search {
             prefix: prefix.is_some(),
             digits: !terms.digits.is_empty(),
             trigrams,
+            negated: words.contains('!'),
         };
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = scope.current_company().map(|company| company.get());
         let pattern = prefix.unwrap_or_default();
         let plain = terms.plain.as_deref().unwrap_or_default();
+        let survivors_sql = self.records.survivors_sql();
         let (sql, filter, limit, offset) = match mode {
             Mode::Suggest => (
-                query::suggestions(&planned, tuning.suggestions, lookup),
+                query::suggestions(
+                    &planned,
+                    tuning.suggestions,
+                    lookup,
+                    &related_targets,
+                    survivors_sql,
+                ),
                 String::new(),
                 0i64,
                 0i64,
@@ -556,7 +588,7 @@ impl Search {
                 page,
                 page_size,
             } => (
-                query::page(&planned, lookup),
+                query::page(&planned, lookup, &related_targets, survivors_sql),
                 kind.unwrap_or_default().to_owned(),
                 i64::try_from(page_size).map_err(|_| Error::Invalid)?,
                 i64::try_from((page - 1).saturating_mul(page_size)).map_err(|_| Error::Invalid)?,
@@ -617,8 +649,9 @@ impl Search {
         };
         let mut labels: HashMap<(&'static str, String), String> = HashMap::new();
         // Columns: counts, kind, id, title, sub0, sub1, state, inactive,
-        // updated, related_kind, related_id.
+        // updated, related_kind, related_id, own_matched.
         let mut related = Vec::new();
+        let mut own_matched = Vec::new();
         for row in &rows {
             if let (true, Some(Value::Object(counts))) =
                 (found.counts.is_empty(), row.try_get::<_, Option<Value>>(0)?)
@@ -691,6 +724,7 @@ impl Search {
             ) {
                 related.push((found.hits.len(), Reference::new(kind, record)));
             }
+            own_matched.push(row.try_get::<_, bool>(11)?);
             found.hits.push(Hit {
                 kind,
                 href: kind.href(&id),
@@ -702,8 +736,18 @@ impl Search {
             });
         }
         // Enrich hits with contributed sublines and related record names in the
-        // same snapshot; anything the reader may not view stays unnamed.
-        subline::apply(tx, scope, &self.records, &mut found.hits, related).await?;
+        // same snapshot; anything the reader may not view stays unnamed, and a
+        // related-only hit whose target is refused by its owner is dropped.
+        subline::apply(
+            tx,
+            scope,
+            &self.records,
+            &mut found.hits,
+            &mut found.counts,
+            &own_matched,
+            related,
+        )
+        .await?;
         Ok(found)
     }
 }

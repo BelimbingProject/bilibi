@@ -53,7 +53,7 @@ CREATE INDEX companies_name_trgm
 | `.title_trigrams()` | Matches the protected text title by substring and close spelling. Requires a GIN index using `lower(title)` (`lower(bilibi_searchable(title))` with `.normalized()`) and `gin_trgm_ops` |
 | `subtitle` | Up to two fields; one the reader's role restricts is left out, one it masks shows only its partial value; a date or date-time shows as a date in the reader's display format and zone, and a pick-list field shows its label in the reader's language |
 | `.normalized()` | The vectors and title index are built with `bilibi_searchable`, so matching ignores accents and `.` and `&`. Without it the typed text and the title are compared as they are |
-| `.related(kind, id)` | Two protected text fields holding a `base/records` reference. The record's name leads the line under the title for a reader who may view it; it is never matched or stored |
+| `.related(kind, id)` | Two protected text fields holding a `base/records` reference. The referenced record's live title is matched at query time (honouring that target's visibility, search normalization, title trigrams and merge redirects, with no stored name copy) and resolved per reader at render to lead the line under the title; when the reader may not view the related record, it neither matches nor appears |
 | `vector` | The hidden Grid field holding the `tsvector` |
 | `prefix` | Up to four text fields that also match when they start with the query (a personal email or phone). A restrictable one takes part only for a reader no held role restricts or masks, as the Contacts search does |
 | `digits` | Up to four text fields that also match a plain phone-like query (digits and phone punctuation, at least six digits after leading zeros): one number's digits must end the other's, so spaces, dashes, trunk zeros and a country prefix do not matter. A stored value under six digits never matches, and a masked or restricted field takes no part |
@@ -115,7 +115,7 @@ No unit tests. On a disposable database with the walkthrough fixture, signed in 
 | Type `muller` or `bb plastics` | Jürgen Müller, B.B. Plastics: accents and dots inside names are ignored |
 | Type a company's phone as the caller display shows it, `03-7722 1900` | The company whose `+60 3-7722 1900` ends in those digits |
 | Type a company's email, `accounts@tansons.example` | The company with that email |
-| Type a word of an activity's subject, `quotation` | The call or task, under Activities, with its related record (when you may view it) and date |
+| Type a word of an activity's subject, `quotation`, or of its related company or contact's name, `muller` | The call or task, under Activities, with its related record (when you may view it) and date; for an assignee or guest who cannot view that related record, searching the related name returns nothing and the subline omits it |
 | A contact's email start, as a reader whose role restricts email | No contact by email; with the restriction lifted, the contact |
 | The same, as a reader whose role masks email | No contact by email; by name, the contact |
 | Revoke a kind's list capability, type again | The kind's group and count are gone without signing in again |

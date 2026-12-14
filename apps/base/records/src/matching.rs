@@ -45,6 +45,14 @@ impl ReferenceMatch {
 }
 
 impl Records {
+    /// Owner-built read-only relation of `(tenant_id, kind, from_id, to_id)`
+    /// for merged record redirects, so Base callers such as Search can map
+    /// stored references to survivors in SQL without naming `base/records`
+    /// storage directly. Apply the tenant and kind predicates in the query.
+    pub fn survivors_sql(&self) -> &'static str {
+        SURVIVORS_SQL
+    }
+
     /// Match existing references to a readable survivor, including references
     /// stored before any transitive merge. Unknown/unmounted kinds, malformed
     /// ids, missing/removed/other-tenant records and unreadable survivors all
