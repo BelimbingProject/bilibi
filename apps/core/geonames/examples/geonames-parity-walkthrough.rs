@@ -255,12 +255,26 @@ async fn main() -> Result<()> {
         .browser(db, "postcodes", &[json!({"type":"new-postcode"})])
         .await?;
     assert!(
-        dialog.contains("Zabul"),
-        "initial country divisions are missing"
+        !dialog.contains("Zabul"),
+        "new postcode dialog should not pre-select an arbitrary default country"
+    );
+    let selected = doors
+        .browser(
+            db,
+            "postcodes",
+            &[
+                json!({"type":"new-postcode"}),
+                json!({"type":"validate-postcode","postcode[country_iso]":"AF"}),
+            ],
+        )
+        .await?;
+    assert!(
+        selected.contains("Zabul"),
+        "selected country divisions are missing"
     );
     let html = doors.browser(db, "postcodes", &[
         json!({"type":"new-postcode"}),
-        json!({"type":"save-postcode","postcode[postcode]":"10479","postcode[place_name]":"Default country","postcode[admin1_code]":"AF.28","postcode[expected_admin1_name]":"Zabul"}),
+        json!({"type":"save-postcode","postcode[country_iso]":"AF","postcode[postcode]":"10479","postcode[place_name]":"Selected country","postcode[admin1_code]":"AF.28","postcode[expected_admin1_name]":"Zabul"}),
     ]).await?;
     assert!(html.contains("Postcode 10479 created."));
     let default_postcode = geo
@@ -412,6 +426,7 @@ async fn main() -> Result<()> {
         summaries
     );
     for (field, text) in [
+        ("postcode", "abc!!"),
         ("postcode", "104\r75"),
         ("postcode", "104\0"),
         ("place_name", "North\nHarbor"),
