@@ -1026,17 +1026,46 @@ pub async fn pins(
     let mut unit = app.pool.open();
     let db = &mut unit;
     let scope = app.security.guard(db, &token(&headers)?).await?;
-    let client = db.get().await.map_err(Error::from)?;
+    let pins = {
+        let client = db.get().await.map_err(Error::from)?;
+        app.user.list_portable_pins(&**client, &scope).await?
+    };
+    let pins = visible_api_pins(db, &app, &scope, pins).await?;
+    Ok(json_response(StatusCode::OK, json!({"pins": pins})))
+}
+
+async fn visible_api_pins(
+    db: &Db,
+    app: &App,
+    scope: &Scope,
+    pins: Vec<bilibi_user::Pin>,
+) -> Result<Vec<bilibi_user::Pin>> {
     let served = app.user.pin_routes();
-    let mut pins: Vec<_> = app
-        .user
-        .list_portable_pins(&**client, &scope)
-        .await?
+    let local_pin_urls: std::collections::HashSet<String> = {
+        let client = db.get().await?;
+        bilibi_user::list_pins(&**client, scope)
+            .await?
+            .into_iter()
+            .map(|pin| pin.url)
+            .collect()
+    };
+    let carried: Vec<&str> = pins
+        .iter()
+        .filter(|pin| {
+            bilibi_user::pin_route_is_served(served, &pin.url) && !local_pin_urls.contains(&pin.url)
+        })
+        .map(|pin| pin.url.as_str())
+        .collect();
+    let allowed = crate::page_search::permitted_static_routes(db, app, scope, &carried).await?;
+    let mut pins: Vec<_> = pins
         .into_iter()
-        .filter(|pin| bilibi_user::pin_route_is_served(served, &pin.url))
+        .filter(|pin| {
+            bilibi_user::pin_route_is_served(served, &pin.url)
+                && (local_pin_urls.contains(&pin.url) || allowed.contains(&pin.url))
+        })
         .collect();
     fill_pin_icons(&app.menu, &mut pins);
-    Ok(json_response(StatusCode::OK, json!({"pins": pins})))
+    Ok(pins)
 }
 
 fn fallback_pin_icon(menu: &menu::Menu, url: &str) -> Option<String> {
@@ -1144,6 +1173,12 @@ pub async fn toggle_pin(
             json!({"error": "invalid_parameters"}),
         ));
     };
+    let icon = toggle
+        .icon
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| fallback_pin_icon(&app.menu, &toggle.url));
     match app
         .user
         .toggle_pin(
@@ -1152,16 +1187,12 @@ pub async fn toggle_pin(
             &scope.csrf,
             &toggle.label,
             &toggle.url,
-            toggle.icon.as_deref(),
+            icon.as_deref(),
         )
         .await
     {
         Ok((pinned, pins)) => {
-            let served = app.user.pin_routes();
-            let pins: Vec<_> = pins
-                .into_iter()
-                .filter(|pin| bilibi_user::pin_route_is_served(served, &pin.url))
-                .collect();
+            let pins = visible_api_pins(db, &app, &scope, pins).await?;
             Ok(json_response(
                 StatusCode::OK,
                 json!({"pinned": pinned, "pins": pins}),
@@ -1216,11 +1247,7 @@ pub async fn reorder_pins(
         .await
     {
         Ok(pins) => {
-            let served = app.user.pin_routes();
-            let pins: Vec<_> = pins
-                .into_iter()
-                .filter(|pin| bilibi_user::pin_route_is_served(served, &pin.url))
-                .collect();
+            let pins = visible_api_pins(db, &app, &scope, pins).await?;
             Ok(json_response(StatusCode::OK, json!({"pins": pins})))
         }
         Err(error) => refusal(error, "invalid_parameters"),
