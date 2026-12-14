@@ -21,7 +21,9 @@ fn identity(value: &Value) -> Result<PartyIdentity> {
         status: text("status")?,
     })
 }
-const FACTS: &str = "json_build_object('id',id,'code',code,'name',COALESCE(NULLIF(btrim(name),''),COALESCE(legal_name,'')),'status',status)";
+// Party identity feeds business documents and ledgers (delivery orders, returns, payables),
+// so prefer the registered legal name over the trading name.
+const FACTS: &str = "json_build_object('id',id,'code',code,'name',COALESCE(NULLIF(btrim(legal_name),''),name),'status',status)";
 impl PartyIdentityProvider for Provider {
     fn by_id<'a>(
         &'a self,

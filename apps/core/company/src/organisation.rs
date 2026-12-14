@@ -35,7 +35,7 @@ pub const INITIAL_STATUSES: [&str; 2] = ["active", "pending"];
 pub const STATUSES: [&str; 4] = ["active", "suspended", "pending", "archived"];
 pub(crate) const ARCHIVED: &str = "archived";
 
-/// Id, code and the name a header shows: the legal name when there is one.
+/// Id, code and the name a header shows: the trading name, falling back to the legal name if blank.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub id: OrganisationId,
@@ -72,13 +72,10 @@ pub async fn identity(
 }
 
 pub fn display_name(legal_name: Option<&str>, name: &str) -> String {
-    if !name.trim().is_empty() {
-        return name.to_owned();
+    match (name.trim().is_empty(), legal_name) {
+        (true, Some(legal)) if !legal.trim().is_empty() => legal.to_owned(),
+        _ => name.to_owned(),
     }
-    legal_name
-        .filter(|legal| !legal.trim().is_empty())
-        .unwrap_or(name)
-        .to_owned()
 }
 
 /// Confirms one company is live in this tenant, for a caller that only needs

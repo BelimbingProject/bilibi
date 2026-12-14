@@ -118,6 +118,16 @@ async fn main() -> Result<(), Error> {
             .await
             .map(|p| p.id()),
     );
+    show(
+        "party_identity(tenant 1, company 1)",
+        parties
+            .party_identity(
+                client,
+                &manager,
+                bilibi_party_ids::PartyId::Organisation(one),
+            )
+            .await?,
+    );
 
     println!("== create a company");
     show(
