@@ -77,9 +77,18 @@
     return i === len && Number.isFinite(result) ? result : NaN;
   }
 
+  // Same convention as `bilibi_locale::money` (apps/base/locale/src/money.rs):
+  // comma thousands groups, a period decimal point, ASCII digits. The browser
+  // locale is never consulted. Formatting with `Intl.NumberFormat(undefined)`
+  // turned 1234.50 into "1.234,50" in a comma-decimal locale, and stripping
+  // commas then sent 1.23450 to the server.
+  function ungroupFixed(text) {
+    return String(text).replace(/,/g, '').trim();
+  }
+
   function parseNumber(text) {
     if (typeof text !== 'string') return 0;
-    const cleaned = text.replace(/,/g, '').trim();
+    const cleaned = ungroupFixed(text);
     if (!cleaned) return 0;
     if (/^[=+\-*/().0-9\s]+$/.test(cleaned)) {
       const evaluated = evalExpr(cleaned, null);
@@ -91,16 +100,23 @@
 
   function formatNumber(value, decimals, grouping = true) {
     const num = Number.isFinite(value) ? value : 0;
-    const dp = Math.max(0, Math.min(6, Number.isFinite(decimals) ? decimals : 2));
-    try {
-      return new Intl.NumberFormat(undefined, {
-        useGrouping: grouping,
-        minimumFractionDigits: dp,
-        maximumFractionDigits: dp,
-      }).format(num);
-    } catch {
-      return num.toFixed(dp);
+    const dp = Math.max(0, Math.min(6, Number.isFinite(decimals) ? Math.trunc(decimals) : 2));
+    const fixed = Math.abs(num).toFixed(dp);
+    const dot = fixed.indexOf('.');
+    const whole = dot === -1 ? fixed : fixed.slice(0, dot);
+    const fraction = dot === -1 ? '' : fixed.slice(dot + 1);
+    let grouped = '';
+    if (grouping) {
+      for (let i = 0; i < whole.length; i += 1) {
+        if (i > 0 && (whole.length - i) % 3 === 0) grouped += ',';
+        grouped += whole[i];
+      }
+    } else {
+      grouped = whole;
     }
+    let out = fraction ? `${grouped}.${fraction}` : grouped;
+    if (num < 0 && !/^0(?:\.0+)?$/.test(fixed)) out = `-${out}`;
+    return out;
   }
 
   function formatRawFixed(value, decimals) {
@@ -970,7 +986,7 @@
       const field = event.target.closest?.(CELL_SELECTOR);
       if (!field) return;
       if (field.dataset.cellKind === 'number' && field.value.includes(',')) {
-        field.value = field.value.replace(/,/g, '');
+        field.value = ungroupFixed(field.value);
       }
       field.dataset.prevValue = field.value;
       this.activeRow = field.closest('tr[data-grid-row]');
@@ -1228,7 +1244,7 @@
           const field = tr.querySelector(`[data-grid-cell="${col.key}"]`);
           let val = field ? field.value.trim() : '';
           if (col.kind === 'number') {
-            val = val.replace(/,/g, '');
+            val = ungroupFixed(val);
             if (val && (val.startsWith('=') || /[+\-*/()]/.test(val.slice(1)))) {
               const evaluated = evalExpr(val, null);
               if (Number.isFinite(evaluated)) {

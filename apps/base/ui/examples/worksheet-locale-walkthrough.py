@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Worksheet prices stay on the money convention in a comma-decimal browser.
+
+Loads the real `worksheet.js` in headless Chromium, forces the Intl default
+locale to de-DE (comma decimal, period thousands), and checks that a price
+the server would render as 1,234.50 is still 1234.50 after another cell is
+edited and saved. Also checks focus, a computed total, and a TSV paste.
+
+Run from a Platform checkout:
+
+    python3 apps/base/ui/examples/worksheet-locale-walkthrough.py
+
+Chromium must be on PATH. The script starts and stops only the browser it
+launched.
+"""
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / "assets"
+PROFILE = Path(f"/tmp/bilibi-ws-locale-{os.getpid()}")
+
+COLUMNS = [
+    {
+        "key": "item",
+        "label": "Item",
+        "kind": "text",
+        "align_right": False,
+        "width_class": "",
+        "placeholder": "",
+        "default_value": "",
+        "formula": "",
+        "decimals": 2,
+        "multiline": False,
+    },
+    {
+        "key": "price",
+        "label": "Price",
+        "kind": "number",
+        "align_right": True,
+        "width_class": "w-28",
+        "placeholder": "0",
+        "default_value": "0",
+        "formula": "",
+        "decimals": 2,
+        "multiline": False,
+    },
+    {
+        "key": "qty",
+        "label": "Qty",
+        "kind": "number",
+        "align_right": True,
+        "width_class": "w-28",
+        "placeholder": "0",
+        "default_value": "0",
+        "formula": "",
+        "decimals": 2,
+        "multiline": False,
+    },
+    {
+        "key": "line",
+        "label": "Line",
+        "kind": "computed",
+        "align_right": True,
+        "width_class": "w-28",
+        "placeholder": "",
+        "default_value": "0.00",
+        "formula": "qty * price",
+        "decimals": 2,
+        "multiline": False,
+    },
+]
+SUMMARY = [
+    {
+        "id": "total",
+        "label": "Total",
+        "value": "2,469.00",
+        "row_formula": "qty * price",
+        "emphasize": True,
+    }
+]
+
+
+def page():
+    columns = json.dumps(COLUMNS, separators=(",", ":")).replace("&", "&amp;").replace('"', "&quot;")
+    summary = json.dumps(SUMMARY, separators=(",", ":")).replace("&", "&amp;").replace('"', "&quot;")
+    return f"""<!doctype html>
+<meta charset="utf-8">
+<title>Worksheet money locale</title>
+<div id="sheet" data-hook="Worksheet" data-save-event="save-lines" data-columns="{columns}" data-summary="{summary}" data-currency="RM" data-readonly="false" data-min-rows="0" data-max-rows="100">
+<div data-grid-toolbar><span data-grid-status></span></div>
+<table><tbody data-grid-body>
+<tr data-grid-row>
+<td data-grid-index>1</td>
+<td data-grid-col-idx="0"><input type="text" data-grid-cell="item" data-cell-kind="text" value="Bolt" aria-label="Item, row 1"></td>
+<td data-grid-col-idx="1"><input type="text" data-grid-cell="price" data-cell-kind="number" value="1,234.50" aria-label="Price, row 1"></td>
+<td data-grid-col-idx="2"><input type="text" data-grid-cell="qty" data-cell-kind="number" value="2" aria-label="Qty, row 1"></td>
+<td data-grid-col-idx="3"><span data-grid-computed="line">2,469.00</span></td>
+</tr>
+<tr data-grid-row data-grid-ghost>
+<td data-grid-index>+</td>
+<td data-grid-col-idx="0"><input type="text" data-grid-cell="item" data-cell-kind="text" value="" aria-label="New row Item"></td>
+<td data-grid-col-idx="1"><input type="text" data-grid-cell="price" data-cell-kind="number" value="" aria-label="New row Price"></td>
+<td data-grid-col-idx="2"><input type="text" data-grid-cell="qty" data-cell-kind="number" value="" aria-label="New row Qty"></td>
+<td data-grid-col-idx="3"><span data-grid-computed="line"></span></td>
+</tr>
+</tbody></table>
+<dl data-grid-summary><dd data-grid-total="total">RM 2,469.00</dd></dl>
+</div>
+<pre id="saved"></pre>
+<output id="result">waiting</output>
+<script src="/assets/ui.js"></script>
+<script src="/assets/worksheet.js"></script>
+<script>
+document.getElementById('sheet').addEventListener('bilibi:event', (event) => {{
+  const detail = event.detail || {{}};
+  if (detail.event !== 'save-lines') return;
+  document.getElementById('saved').textContent = detail.rows || '';
+  if (typeof detail.onReply === 'function') detail.onReply();
+}});
+</script>
+<script>
+if (new URLSearchParams(location.search).get('drive') === '1') {{
+  const out = document.getElementById('result');
+  const fails = [];
+  const check = (label, ok, saw) => {{ if (!ok) fails.push(label + '=' + saw); }};
+  const finish = () => {{
+    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged';
+  }};
+  try {{
+    const sample = new Intl.NumberFormat(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}).format(1234.5);
+    check('comma-decimal locale', sample === '1.234,50', sample + ' ' + new Intl.NumberFormat().resolvedOptions().locale);
+    const price = document.querySelector('tr[data-grid-row]:not([data-grid-ghost]) [data-grid-cell="price"]');
+    const qty = document.querySelector('tr[data-grid-row]:not([data-grid-ghost]) [data-grid-cell="qty"]');
+    const item = document.querySelector('tr[data-grid-row]:not([data-grid-ghost]) [data-grid-cell="item"]');
+    const line = document.querySelector('tr[data-grid-row]:not([data-grid-ghost]) [data-grid-computed="line"]');
+    const total = document.querySelector('[data-grid-total="total"]');
+    check('shown price', price.value === '1,234.50', price.value);
+    check('shown qty', qty.value === '2.00', qty.value);
+    check('line', (line.textContent || '').trim() === '2,469.00', (line.textContent || '').trim());
+    check('total', (total.textContent || '').trim() === 'RM 2,469.00', (total.textContent || '').trim());
+    item.value = 'Bolt edited';
+    item.dispatchEvent(new Event('input', {{bubbles: true}}));
+    item.dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
+    setTimeout(() => {{
+      try {{
+        const saved = JSON.parse(document.getElementById('saved').textContent || '[]');
+        const row = saved[0] || {{}};
+        check('saved price', row.price === '1234.50', row.price);
+        check('saved qty', row.qty === '2.00', row.qty);
+        check('saved item', row.item === 'Bolt edited', row.item);
+        check('price after save', price.value === '1,234.50', price.value);
+        price.dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+        check('focused price', price.value === '1234.50', price.value);
+        price.dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
+        check('blurred price', price.value === '1,234.50', price.value);
+        const data = new DataTransfer();
+        data.setData('text/plain', 'Washer\\t9,876.50\\t4');
+        item.dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: data}}));
+        check('pasted price', price.value === '9,876.50', price.value);
+        check('pasted line', (line.textContent || '').trim() === '39,506.00', (line.textContent || '').trim());
+        const pasted = JSON.parse(document.getElementById('saved').textContent || '[]');
+        check('pasted save', pasted[0] && pasted[0].price === '9876.50', pasted[0] && pasted[0].price);
+      }} catch (error) {{
+        fails.push('drive=' + error.message);
+      }}
+      finish();
+    }}, 400);
+  }} catch (error) {{
+    fails.push('drive=' + error.message);
+    finish();
+  }}
+}}
+</script>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            body, kind = page().encode(), "text/html; charset=utf-8"
+        elif path == "/assets/ui.js":
+            body, kind = (ASSETS / "ui.js").read_bytes(), "text/javascript; charset=utf-8"
+        elif path == "/assets/worksheet.js":
+            body, kind = (ASSETS / "worksheet.js").read_bytes(), "text/javascript; charset=utf-8"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+def serve():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    import threading
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def ws_connect(url):
+    host_port, path = url.split("://", 1)[1].split("/", 1)
+    host, port = host_port.split(":")
+    key = __import__("base64").b64encode(os.urandom(16)).decode()
+    sock = socket.create_connection((host, int(port)))
+    sock.sendall(
+        f"GET /{path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\n"
+        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode()
+    )
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        buf += sock.recv(4096)
+    if b" 101 " not in buf.split(b"\r\n", 1)[0]:
+        raise SystemExit(f"devtools handshake failed: {buf[:200]!r}")
+    return sock
+
+
+def ws_send(sock, payload):
+    data = json.dumps(payload).encode()
+    mask = os.urandom(4)
+    frame = bytearray([0x81])
+    n = len(data)
+    if n < 126:
+        frame.append(0x80 | n)
+    else:
+        frame.append(0x80 | 126)
+        frame += n.to_bytes(2, "big")
+    frame += mask
+    frame += bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+    sock.sendall(frame)
+
+
+def ws_recv(sock):
+    def read(n):
+        data = b""
+        while len(data) < n:
+            chunk = sock.recv(n - len(data))
+            if not chunk:
+                raise SystemExit("devtools closed the socket")
+            data += chunk
+        return data
+
+    hdr = read(2)
+    n = hdr[1] & 0x7F
+    if n == 126:
+        n = int.from_bytes(read(2), "big")
+    elif n == 127:
+        n = int.from_bytes(read(8), "big")
+    return json.loads(read(n))
+
+
+class Browser:
+    def __init__(self, proc, sock):
+        self.proc = proc
+        self.sock = sock
+        self.next_id = 0
+
+    def call(self, method, params=None, session=None):
+        self.next_id += 1
+        message = {"id": self.next_id, "method": method}
+        if params is not None:
+            message["params"] = params
+        if session:
+            message["sessionId"] = session
+        ws_send(self.sock, message)
+        while True:
+            reply = ws_recv(self.sock)
+            if reply.get("id") == self.next_id:
+                if "error" in reply:
+                    raise SystemExit(f"{method} failed: {reply['error']}")
+                return reply.get("result", {})
+
+
+def launch():
+    if PROFILE.exists():
+        shutil.rmtree(PROFILE)
+    PROFILE.mkdir()
+    proc = subprocess.Popen(
+        [
+            "chromium",
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-extensions",
+            "--no-first-run",
+            "--lang=de-DE",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={PROFILE}",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    port_file = PROFILE / "DevToolsActivePort"
+    deadline = time.time() + 15
+    while time.time() < deadline and not port_file.exists():
+        if proc.poll() is not None:
+            raise SystemExit(f"chromium exited {proc.returncode} before opening a debugging port")
+        time.sleep(0.05)
+    if not port_file.exists():
+        proc.terminate()
+        raise SystemExit("chromium did not open a debugging port")
+    port = port_file.read_text().splitlines()[0]
+    version = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version"))
+    browser = Browser(proc, ws_connect(version["webSocketDebuggerUrl"]))
+    page = next(t for t in browser.call("Target.getTargets")["targetInfos"] if t["type"] == "page")
+    session = browser.call("Target.attachToTarget", {"targetId": page["targetId"], "flatten": True})["sessionId"]
+    browser.call("Emulation.setLocaleOverride", {"locale": "de-DE"}, session)
+    return browser, session
+
+
+def stop(browser):
+    if browser is None:
+        return
+    try:
+        browser.proc.terminate()
+        browser.proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        browser.proc.kill()
+    shutil.rmtree(PROFILE, ignore_errors=True)
+
+
+def main():
+    server = serve()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    browser = None
+    try:
+        browser, session = launch()
+        browser.call("Page.enable", {}, session)
+        browser.call("Page.navigate", {"url": f"{origin}/?drive=1"}, session)
+        deadline = time.time() + 15
+        result = "waiting"
+        while time.time() < deadline:
+            time.sleep(0.2)
+            value = browser.call(
+                "Runtime.evaluate",
+                {"expression": "document.getElementById('result').textContent", "returnByValue": True},
+                session,
+            )
+            result = value.get("result", {}).get("value") or ""
+            if result.startswith("PASS") or result.startswith("FAIL"):
+                break
+        print(result)
+        if not result.startswith("PASS"):
+            raise SystemExit(1)
+    finally:
+        stop(browser)
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -2,6 +2,12 @@
 //! orders, invoices, bills, journals, claims). The Askama template is
 //! `templates/worksheet.html` and the browser half is
 //! `assets/worksheet.js`.
+//!
+//! Number cells follow `bilibi_locale::money`: comma thousands groups and a
+//! period decimal point, never the browser locale.
+//! `examples/worksheet-locale-walkthrough.py` loads that script in Chromium
+//! with a comma-decimal locale and checks a price is unchanged after another
+//! cell is edited and saved.
 use askama::Template;
 use serde::Serialize;
 use std::collections::HashMap;
