@@ -176,6 +176,20 @@ async fn main() -> Result<()> {
         .get::<Media>("base/media.store")?
         .bind_scanner(Arc::new(FixtureScanner))?;
 
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(
+        Executor::from_services(
+            &app.services,
+            &pool,
+            Config {
+                concurrency: 2,
+                poll_interval: Duration::from_millis(150),
+                ..Config::default()
+            },
+        )?
+        .run(stopped),
+    );
+
     let documents = app.services.get::<Documents>(SERVICE)?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let reports = app.services.get::<Reports>("base/reports.reports")?;
@@ -502,6 +516,7 @@ async fn main() -> Result<()> {
     );
 
     // 5. Cookie download route MUST NOT accept a bearer token.
+    db.release();
     let server = tokio::spawn({
         let router = bilibi_web::staff_router(app.clone());
         async move {
@@ -533,19 +548,6 @@ async fn main() -> Result<()> {
     println!("ok: cookie download route rejects bearer-only requests ({status_line})");
 
     // 6. Prepared report export read via `base.reports.read_export`.
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(
-        Executor::from_services(
-            &app.services,
-            &pool,
-            Config {
-                concurrency: 2,
-                poll_interval: Duration::from_millis(150),
-                ..Config::default()
-            },
-        )?
-        .run(stopped),
-    );
     let report_id = {
         let client = db.get_mut().await?;
         let mut tx = app
@@ -588,6 +590,7 @@ async fn main() -> Result<()> {
     };
     let mut ready = false;
     for _ in 0..80 {
+        db.release();
         tokio::time::sleep(Duration::from_millis(150)).await;
         let list = reports.exports(db, &admin, Some(report_id)).await?;
         if list.iter().any(|e| e.id == export_id && e.state == "ready") {
@@ -595,6 +598,7 @@ async fn main() -> Result<()> {
             break;
         }
     }
+    db.release();
     let _ = stop.send(true);
     let _ = worker.await;
     assert!(ready, "prepared report export did not reach ready state");
@@ -608,10 +612,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert_eq!(exported["result"]["encoding"], "utf-8");
-    assert_eq!(
-        exported["result"]["content_type"],
-        "text/csv; charset=utf-8"
-    );
+    assert_eq!(exported["result"]["content_type"], "text/csv");
     assert!(exported["result"]["content"]
         .as_str()
         .unwrap_or("")

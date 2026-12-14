@@ -347,9 +347,13 @@ fn refuse_review_content(input: &Value) -> bilibi_agent_api::Result<()> {
 /// `field`.
 pub(crate) fn invalid(error: WriteError, prefix: &str, field: &str) -> bilibi_agent_api::Error {
     match error {
+        WriteError::Access(Error::NotFound) | WriteError::NotFound => {
+            bilibi_agent_api::Error::NotFound
+        }
+        WriteError::Access(Error::Forbidden) | WriteError::Forbidden => {
+            bilibi_agent_api::Error::Forbidden
+        }
         WriteError::Access(error) => error.into(),
-        WriteError::NotFound => bilibi_agent_api::Error::NotFound,
-        WriteError::Forbidden => bilibi_agent_api::Error::Forbidden,
         WriteError::Stale => Error::Conflict.into(),
         WriteError::RelatedRefused(message) => bilibi_agent_api::invalid(field, message),
         error @ WriteError::MergeRefused(_) => {
