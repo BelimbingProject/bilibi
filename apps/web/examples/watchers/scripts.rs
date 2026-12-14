@@ -155,8 +155,7 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
     let switched_off_target = proof
         .open(db, one, 1, "Switched-off person run", "urgent", "10")
         .await?;
-    let switched_off_input =
-        json!({"watcher_id":lookup_id,"version":lookup_version,"script":1,"subject":switched_off_target.to_string()});
+    let switched_off_input = json!({"watcher_id":lookup_id,"version":lookup_version,"script":1,"subject":switched_off_target.to_string()});
     let switched_off_preview = proof
         .review(
             db,
@@ -166,12 +165,7 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
         )
         .await;
     let switched_off_commit = proof
-        .write(
-            db,
-            one,
-            "base.watchers.script.run",
-            switched_off_input,
-        )
+        .write(db, one, "base.watchers.script.run", switched_off_input)
         .await;
     check(
         switched_off_preview.to_string().contains("watcher_off")
@@ -199,8 +193,7 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
     let superseded_target = proof
         .open(db, one, 1, "Superseded person run", "urgent", "10")
         .await?;
-    let superseded_input =
-        json!({"watcher_id":lookup_id,"version":lookup_version,"script":1,"subject":superseded_target.to_string()});
+    let superseded_input = json!({"watcher_id":lookup_id,"version":lookup_version,"script":1,"subject":superseded_target.to_string()});
     let superseded_preview = proof
         .review(
             db,
@@ -221,7 +214,7 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
         "preview and commit refuse a direct script run from a superseded version",
     );
     let refused_target = proof
-        .open(db, one, 1, "Person permission revoked", "urgent", "10")
+        .open(db, one, 1, "Person permission revoked", "normal", "10")
         .await?;
     let client = db.get().await?;
     client
@@ -245,6 +238,10 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
             && proof.case(db, refused_target).await?.1 == 0,
         "revoking this script's person permit refuses every person-initiated door before effects",
     );
+    proof
+        .switch(db, one, lookup_id, false)
+        .await
+        .map_err(|_| Error::Invalid)?;
     let approved = format!("return [{call}];");
     for (name, body, expected) in [
         ("Route an urgent case", approved.as_str(), None),

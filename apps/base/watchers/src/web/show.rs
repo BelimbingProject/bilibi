@@ -322,6 +322,18 @@ impl Show {
                     format!("Nothing changed: {}.", problems.join("; ")),
                 ))
             }
+            Err(ContractError::Backend(Error::Refused(code))) if code == "watcher_off" => {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "Nothing changed. The watcher is switched off.".into(),
+                ))
+            }
+            Err(ContractError::Backend(Error::Refused(code))) if code == "stale_version" => {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "Nothing changed. That version is not the one running now.".into(),
+                ))
+            }
             // A script refusal names its reason, as the run receipts do.
             Err(ContractError::Backend(Error::Refused(code))) if code.starts_with("script_") => {
                 self.flash = Some((
@@ -486,7 +498,8 @@ impl Show {
             id: &format!("{dom}-facts"),
             items,
         })?);
-        if can_run && version.approved_at.is_some() {
+        // Only the running version of a switched-on watcher can be run by hand.
+        if can_run && running && view.summary.state != WatcherState::Off {
             let mut problems = Vec::new();
             if let Some(definition) =
                 crate::definition::Definition::parse(&version.definition, &mut problems)
