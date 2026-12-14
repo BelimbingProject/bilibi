@@ -955,24 +955,20 @@ impl AgentAccess {
         } else {
             true
         };
-        let proof = if code_step {
+        if code_step {
             let checked = if is_permission {
                 STEP_UP_PERMISSION
             } else {
                 &operation
             };
-            self.step_up
+            if let Err(error) = self
+                .step_up
                 .confirm_for_connection(tx.sql(), &presenting, connection_id, checked, &target)
                 .await
-        } else {
-            // Off for this raise, so this passes; the gate still has the last word.
-            self.step_up
-                .require(&presenting, STEP_UP_PERMISSION, &target)
-                .await
-        };
-        if let Err(error) = proof {
-            let _ = tx.rollback().await;
-            return Err(error.into());
+            {
+                let _ = tx.rollback().await;
+                return Err(error.into());
+            }
         }
 
         let old_permission = connection.permission.code().to_owned();
