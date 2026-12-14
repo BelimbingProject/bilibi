@@ -528,6 +528,11 @@ async fn outbound(db: &mut Db, proof: &Proof) -> Result<()> {
     )
     .await?;
     let person_wide = open(db, "Person wide payload", "low", "desk@partner.example").await?;
+    // A direct run needs the watcher on; events saved while it was off stay unqueued.
+    proof
+        .switch(db, one, id, true)
+        .await
+        .map_err(|_| Error::Invalid)?;
     let run = async |db: &mut Db, case: i64| {
         proof
             .write(
