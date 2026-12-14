@@ -110,6 +110,10 @@
       this.onSubmit = (event) => {
         if (event.target.matches('#app-company-form')) this.submitCompany(event.target);
         else if (event.target.matches('#app-tenant')) this.updateTenantReturn(event.target);
+        else if (event.target.matches('#app-feedback-form')) {
+          event.preventDefault();
+          this.submitFeedbackForm(event.target);
+        }
       };
       document.addEventListener('click', this.onClick);
       document.addEventListener('keydown', this.onKey);
@@ -190,6 +194,16 @@
         this.answerLeave(leave.id === 'app-ai-leave-confirm');
         return;
       }
+      if (event.target.closest?.('[data-feedback-open]')) {
+        event.preventDefault();
+        this.openFeedbackModal();
+        return;
+      }
+      if (event.target.closest?.('#app-feedback-cancel')) {
+        const dialog = document.getElementById('app-feedback-modal');
+        if (dialog?.open) dialog.close();
+        return;
+      }
       const button = event.target.closest('button');
       if (button && this.root.contains(button)) {
         if (button.matches('[data-account-toggle], [data-timezone-toggle], [data-company-toggle], [data-notifications-toggle], [data-statusbar-toggle]')) {
@@ -250,26 +264,34 @@
       const open = this.openPanel();
       const restore = (open && open.contains(origin) && this.trigger(open)) || origin;
       if (kind === 'theme' && !THEMES.includes(value)) return;
+      const name = kind === 'theme' ? 'data-theme-choice' : 'data-display-mode';
+      const previous = this.root.getAttribute(name);
+      // Apply the new preference immediately so the UI responds at 0ms, then
+      // persist in the background and roll back only if the save fails.
+      this.root.setAttribute(name, value);
+      if (kind === 'timezone') window.dispatchEvent(new CustomEvent('bilibi:display-mode', {detail: {mode: value}}));
+      this.apply();
+      this.closeAll();
       this.pending = true;
-      this.feedback(kind === 'theme' ? 'Saving theme…' : 'Saving display preference…', 'info');
       this.abort = new AbortController();
       this.timer = setTimeout(() => {
         this.abort.abort();
+        if (previous !== null) this.root.setAttribute(name, previous);
+        if (kind === 'timezone' && previous !== null) window.dispatchEvent(new CustomEvent('bilibi:display-mode', {detail: {mode: previous}}));
         this.feedback('Save could not be confirmed. Reload to check your saved preference.', 'error');
       }, 12000);
       accountRequest('/preferences', {method: 'POST', signal: this.abort.signal, body: JSON.stringify({kind, value})})
         .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
         .then((reply) => {
-          const name = kind === 'theme' ? 'data-theme-choice' : 'data-display-mode';
           const saved = kind === 'theme' ? reply.theme : reply.mode;
           window.BilibiLive?.preferenceSaved(this.root, name);
           this.root.setAttribute(name, saved);
           if (kind === 'timezone') window.dispatchEvent(new CustomEvent('bilibi:display-mode', {detail: {mode: reply.mode}}));
-          this.feedback(kind === 'theme' ? 'Theme saved.' : 'Time display saved.');
-          this.closeAll();
         })
         .catch(() => {
           if (!this.abort.signal.aborted) {
+            if (previous !== null) this.root.setAttribute(name, previous);
+            if (kind === 'timezone' && previous !== null) window.dispatchEvent(new CustomEvent('bilibi:display-mode', {detail: {mode: previous}}));
             this.feedback(`Could not save ${kind === 'theme' ? 'theme' : 'display preference'}. Your previous choice is still selected. Try again.`, 'error');
           }
         })
@@ -381,6 +403,41 @@
       if (dialog?.open) dialog.close();
       if (discard && chat) this.openChatWorkspace(chat);
     }
+    openFeedbackModal() {
+      const dialog = document.getElementById('app-feedback-modal');
+      const form = document.getElementById('app-feedback-form');
+      if (!dialog || !form) return;
+      const area = window.location.pathname;
+      const label = document.getElementById('app-feedback-area-label');
+      if (label) label.textContent = area;
+      form.dataset.area = area;
+      if (!dialog.open) dialog.showModal();
+      document.getElementById('app-feedback-summary')?.focus();
+    }
+
+    submitFeedbackForm(form) {
+      const dialog = document.getElementById('app-feedback-modal');
+      const data = new FormData(form);
+      const summary = String(data.get('summary') || '').trim();
+      if (!summary) return;
+      const payload = {
+        kind: String(data.get('kind') || 'friction'),
+        area: form.dataset.area || window.location.pathname,
+        summary,
+        details: String(data.get('details') || '').trim(),
+      };
+      if (dialog?.open) dialog.close();
+      form.reset();
+      accountRequest('/api/feedback', {method: 'POST', body: JSON.stringify(payload)})
+        .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
+        .then(() => {
+          this.feedback('Feedback sent — thank you.', 'success');
+        })
+        .catch(() => {
+          this.feedback('Could not send feedback. Please try again.', 'error');
+        });
+    }
+
     openChatWorkspace(chat) {
       const {pathname, search} = window.location;
       const workspace = pathname === WORKSPACE || pathname.startsWith(`${WORKSPACE}/`);
@@ -861,6 +918,7 @@
       this.onPinnedDragOver = (event) => this.overPinnedDrag(event);
       this.onPinnedDrop = (event) => this.dropPinnedDrag(event);
       this.onPinnedDragEnd = () => this.endPinnedDrag();
+      this.onPinnedHover = (event) => this.positionPinnedActions(event);
 
       this.toggle?.addEventListener('click', this.onToggle);
       this.backdrop?.addEventListener('click', this.onBackdrop);
@@ -871,6 +929,8 @@
       this.pinnedItems?.addEventListener('dragover', this.onPinnedDragOver);
       this.pinnedItems?.addEventListener('drop', this.onPinnedDrop);
       this.pinnedItems?.addEventListener('dragend', this.onPinnedDragEnd);
+      this.pinnedItems?.addEventListener('mouseover', this.onPinnedHover);
+      this.pinnedItems?.addEventListener('focusin', this.onPinnedHover);
       window.addEventListener('keydown', this.onKey);
       this.mq.addEventListener('change', this.onMq);
       this.pagePins = new PagePins(this.root, this);
@@ -917,6 +977,8 @@
       this.pinnedItems?.removeEventListener('dragover', this.onPinnedDragOver);
       this.pinnedItems?.removeEventListener('drop', this.onPinnedDrop);
       this.pinnedItems?.removeEventListener('dragend', this.onPinnedDragEnd);
+      this.pinnedItems?.removeEventListener('mouseover', this.onPinnedHover);
+      this.pinnedItems?.removeEventListener('focusin', this.onPinnedHover);
       window.removeEventListener('mousemove', this.onDragMove);
       window.removeEventListener('mouseup', this.onDragEnd);
       window.removeEventListener('keydown', this.onKey);
@@ -1144,6 +1206,11 @@
       }
       const tile = event.target.closest('[data-nav-tile]');
       if (tile && this.root.contains(tile)) this.retargetTileLink(tile, event);
+      const navLink = event.target.closest('a[href]');
+      if (navLink && !tile && this.navMainTileIfAiOpen(navLink, event)) {
+        if (!this.desktop() && this.sidebar?.contains(navLink)) this.closeDrawer();
+        return;
+      }
       if (!this.sidebar?.contains(event.target)) return;
       const toggle = event.target.closest('[data-nav-toggle]');
       if (toggle && this.sidebar.contains(toggle)) {
@@ -1153,6 +1220,49 @@
       }
       if (this.desktop() || !event.target.closest('a[href]')) return;
       this.closeDrawer();
+    },
+
+    // While the AI Chat tile is open in the workspace, clicking a menu item,
+    // pinned page, or page-search result navigates the main tile instead of
+    // leaving the workspace and closing the AI tile.
+    navMainTileIfAiOpen(link, event) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+      const fromNav = this.sidebar?.contains(link)
+        || link.classList.contains('app-pinned-link')
+        || link.hasAttribute('data-page-search-option');
+      if (!fromNav) return false;
+      if (link.target && link.target !== '_self') return false;
+      const {pathname} = window.location;
+      if (pathname !== WORKSPACE && !pathname.startsWith(`${WORKSPACE}/`)) return false;
+      const workspaceEl = document.getElementById('workspace');
+      if (!workspaceEl) return false;
+      const hasAiTile = [...workspaceEl.querySelectorAll('iframe[data-tile-frame]')].some((frame) => {
+        try {
+          const src = new URL(frame.getAttribute('src') || '', window.location.origin);
+          return src.pathname === '/ai/chat' || src.pathname.startsWith('/ai/chat/');
+        } catch {
+          return false;
+        }
+      });
+      if (!hasAiTile) return false;
+      let target;
+      try {
+        target = new URL(link.href, window.location.origin);
+      } catch {
+        return false;
+      }
+      if (target.origin !== window.location.origin) return false;
+      if (target.pathname === WORKSPACE || target.pathname.startsWith(`${WORKSPACE}/`)) return false;
+      if (target.pathname === '/ai/chat' || target.pathname.startsWith('/ai/chat/')) return false;
+      const show = new CustomEvent('bilibi:show_page', {
+        cancelable: true,
+        detail: {path: target.pathname + target.search, place: 'main', anchor: '/ai/chat'},
+      });
+      if (!window.dispatchEvent(show)) {
+        event.preventDefault();
+        return true;
+      }
+      return false;
     },
 
     // "Open in a tile": a plain link to the page, retargeted on a wide screen
@@ -1399,6 +1509,17 @@
       return this.pinnedItems?.contains(row) ? row : null;
     },
 
+    positionPinnedActions(event) {
+      if (!this.desktop()) return;
+      const row = this.pinnedRow(event);
+      const actions = row?.querySelector('.app-pinned-actions');
+      if (!actions) return;
+      const rect = row.getBoundingClientRect();
+      const maxLeft = Math.max(8, window.innerWidth - 96);
+      actions.style.top = `${Math.round(rect.bottom - 1)}px`;
+      actions.style.left = `${Math.round(Math.min(rect.left, maxLeft))}px`;
+    },
+
     setPinAnnouncement(message) {
       if (this.pinnedAnnouncement) this.pinnedAnnouncement.textContent = message;
     },
@@ -1515,7 +1636,7 @@
         unpin.disabled = this.impersonating;
         unpin.title = `Unpin ${pinLabel}`;
         unpin.setAttribute('aria-label', `Unpin ${pinLabel}`);
-        unpin.className = 'app-pinned-unpin grid size-4 shrink-0 place-items-center rounded-sm text-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong lg:hidden lg:group-focus-within:grid lg:group-hover:grid';
+        unpin.className = 'app-pinned-unpin grid size-4 shrink-0 place-items-center rounded-sm text-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong';
         const pinIcon = this.sidebar?.querySelector('[data-nav-pin] svg')?.cloneNode(true);
         if (pinIcon) unpin.append(pinIcon);
 
@@ -1551,7 +1672,10 @@
           return move;
         });
 
-        row.append(link, tile, ...moves, unpin);
+        const actions = document.createElement('div');
+        actions.className = 'app-pinned-actions flex items-center lg:fixed lg:z-50 lg:hidden lg:gap-0.5 lg:rounded-md lg:border lg:border-line lg:bg-surface lg:p-0.5 lg:shadow-md lg:group-focus-within:flex lg:group-hover:flex';
+        actions.append(tile, ...moves, unpin);
+        row.append(link, actions);
         this.pinnedItems.append(row);
       }
     },

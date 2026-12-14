@@ -1,6 +1,8 @@
 //! Operator-only System pages, and the owner-only Database Tables. Locale and Menu remain the policy owners;
 //! these adapters compose their public APIs and the shared UI components.
 mod database_tables;
+pub mod feedback;
+mod feedback_web;
 mod info;
 mod inspector;
 mod installation_editor;
@@ -143,6 +145,7 @@ impl Page<Scope, Error> for SystemPages {
             "installation" => installation_editor::DESCRIPTION,
             "localization" => localization::DESCRIPTION,
             "inspector" => inspector::DESCRIPTION,
+            "feedback" => feedback_web::DESCRIPTION,
             "tables" => database_tables::DESCRIPTION,
             _ => return None,
         })
@@ -152,6 +155,7 @@ impl Page<Scope, Error> for SystemPages {
             "instance" => "Server Instance",
             "installation" => "Installation policy",
             "info" => "System Info",
+            "feedback" => "Feedback",
             "localization" => "Language & Region",
             "inspector" => "Menu Inspector",
             "tables" | "table" => "Database Tables",
@@ -196,6 +200,12 @@ impl Page<Scope, Error> for SystemPages {
                 "info" => {
                     self.authorize(request.db, scope, INFO_VIEW).await?;
                     info::page(request.db, self, scope).await?
+                }
+                "feedback" => {
+                    self.authorize(request.db, scope, INFO_VIEW).await?;
+                    feedback_web::Inbox::new(self.clone(), request.query)?
+                        .body(request.db, scope)
+                        .await?
                 }
                 "localization" => {
                     self.authorize(request.db, scope, LOCALIZATION_MANAGE)
@@ -244,6 +254,10 @@ impl Page<Scope, Error> for SystemPages {
                 "info" => {
                     self.authorize(request.db, scope, INFO_VIEW).await?;
                     Box::new(info::Snapshot::new(self.clone()))
+                }
+                "feedback" => {
+                    self.authorize(request.db, scope, INFO_VIEW).await?;
+                    Box::new(feedback_web::Inbox::new(self.clone(), request.query)?)
                 }
                 _ => return Err(Error::NotFound),
             };
@@ -309,6 +323,14 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "base/system",
+    bilibi_menu::MenuItem::page("admin.system.feedback", "Feedback", "/system/feedback")
+        .under("admin.system")
+        .icon("chat-bubble-left-right")
+        .requires(bilibi_menu::Requirement::Capability(INFO_VIEW))
+        .order(6)
+);
+bilibi_menu::contribute!(
+    "base/system",
     bilibi_menu::MenuItem::page(
         "admin.system.localization",
         "Localization",
@@ -334,7 +356,7 @@ bilibi_menu::contribute!(
 inventory::submit! {
     Module { id: "base/system", layer: bilibi_module_registry::Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/authz", "base/locale", "base/mail", "base/menu", "base/perf", "base/settings", "base/tenancy", "base/ui", "base/audit", "base/step_up", "base/queue", "base/residents"],
-        migrations: &[], services: &[
+        migrations: &[("base-system-001-feedback", include_str!("../migrations/001-feedback.sql"))], services: &[
         Service { id: "base/system.install-role", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(instance::InstallRole)))) },
         Service { id: SERVICE, factory: |services| {
             let instances = Arc::new(Instances {
