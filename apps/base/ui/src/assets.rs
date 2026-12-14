@@ -356,6 +356,7 @@ fn hooks_js() -> Cow<'static, str> {
         source!("tiling.js", include_str!("../assets/tiling.js")),
         source!("drops.js", include_str!("../assets/drops.js")),
         source!("flex_table.js", include_str!("../assets/flex_table.js")),
+        source!("worksheet.js", include_str!("../assets/worksheet.js")),
         source!("datetime.js", include_str!("../assets/datetime.js")),
         source!("calendar.js", include_str!("../assets/calendar.js")),
         source!("board.js", include_str!("../assets/board.js")),

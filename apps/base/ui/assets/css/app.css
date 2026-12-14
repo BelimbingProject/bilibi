@@ -2028,3 +2028,60 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   outline-offset: 2px;
   --tw-ring-shadow: 0 0 #0000;
 }
+
+/* Worksheet cell/row/column selection highlight (calm tint, zero visual noise) */
+[data-hook="Worksheet"] td[data-selected="true"] {
+  background-color: color-mix(in srgb, var(--color-brand-strong) 12%, transparent);
+}
+[data-hook="Worksheet"] th[data-selected="true"],
+[data-hook="Worksheet"] td[data-grid-index][data-selected="true"] {
+  background-color: color-mix(in srgb, var(--color-brand-strong) 22%, transparent);
+  color: var(--color-ink);
+}
+[data-grid-action][data-active="true"] {
+  background-color: color-mix(in srgb, var(--color-brand-strong) 18%, transparent);
+  color: var(--color-ink);
+}
+
+/* Paper-white print preview sheet (always crisp dark ink on white paper, even in dark mode) */
+[data-print-sheet] {
+  background-color: #ffffff;
+  color: #171717;
+  border-color: #d4d4d4;
+}
+[data-print-sheet] :is(h2, p, td, dd) {
+  color: #171717;
+}
+[data-print-sheet] :is(th, dt, .italic) {
+  color: #525252;
+}
+[data-print-sheet] :is(div, tr, thead, tbody, dl) {
+  border-color: #e5e5e5;
+}
+
+/* Clean document printing when a [data-print-sheet] preview is open */
+@media print {
+  #app-topbar,
+  #app-sidebar,
+  #app-sidebar-drag,
+  #app-statusbar,
+  [data-page-header],
+  [data-print-hide] {
+    display: none !important;
+  }
+  #app-shell,
+  #app-content {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+  [data-print-sheet] {
+    border: 0 !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+  }
+}
