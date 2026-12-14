@@ -1246,10 +1246,13 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
         ),
         // The grant stopped proving live between the edge and the commit.
         E::Backend(Error::Unauthorized) => refused(),
-        E::Backend(Error::Conflict) => refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({"error":"rejected","reason":"record_changed"}),
-        ),
+        E::Backend(error) if error.is_conflict() => {
+            let mut body = json!({"error":"rejected","reason":"record_changed"});
+            if let Some(current_revision) = error.current_revision() {
+                body["current_revision"] = current_revision.clone();
+            }
+            refusal(StatusCode::UNPROCESSABLE_ENTITY, body)
+        }
         E::Backend(Error::Refused(why)) => refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error":"rejected","reason":why}),

@@ -166,7 +166,7 @@ impl Schedule {
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
         let current = self.timing(client, key).await?;
         if current.version != version {
-            return Err(Error::Conflict);
+            return Err(Error::stale(current.version));
         }
         let (expression, zone, changed) =
             resolve_change(item, &current, Some((parsed, timezone)), now)?;
@@ -189,7 +189,7 @@ impl Schedule {
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
         let current = self.timing(client, key).await?;
         if current.version != version {
-            return Err(Error::Conflict);
+            return Err(Error::stale(current.version));
         }
         let (_, _, changed) = resolve_change(item, &current, None, Timestamp::now())?;
         Ok(TimeResetPreview {
@@ -298,7 +298,7 @@ impl Schedule {
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
         let current = self.timing(tx.sql(), key).await?;
         if current.version != version {
-            return Err(Error::Conflict);
+            return Err(Error::stale(current.version));
         }
         let (expression, timezone, changed) =
             resolve_change(item, &current, chosen, Timestamp::now())?;

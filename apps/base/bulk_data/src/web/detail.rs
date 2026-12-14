@@ -438,7 +438,7 @@ impl Detail {
                 );
                 Ok(false)
             }
-            Err(ContractError::Backend(Error::Conflict)) => {
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                 self.say(StatusKind::Error, "This import changed since you opened it. Its current state is shown; try again.");
                 Ok(false)
             }

@@ -776,6 +776,7 @@ pub(crate) fn server_fault(error: &Error) -> bool {
             | Error::Invalid
             | Error::Refused(_)
             | Error::Conflict
+            | Error::Stale { .. }
             | Error::Busy
             | Error::StepUpRequired { .. }
     )

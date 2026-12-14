@@ -1612,7 +1612,7 @@ fn facts_json(input: &AffiliationInput) -> serde_json::Map<String, Value> {
 /// The owner's stale-version refusal, as its contract words it.
 fn changed(error: &ContractError) -> bool {
     match error {
-        ContractError::Backend(Error::Conflict) => true,
+        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => true,
         ContractError::InvalidInput(fields) => fields.contains_key("version"),
         _ => false,
     }

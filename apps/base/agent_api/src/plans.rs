@@ -583,6 +583,7 @@ impl Plans {
                         error,
                         bilibi_database::Error::Forbidden
                             | bilibi_database::Error::Conflict
+                            | bilibi_database::Error::Stale { .. }
                             | bilibi_database::Error::Invalid
                             | bilibi_database::Error::NotFound
                             | bilibi_database::Error::Refused(_)
@@ -602,8 +603,12 @@ impl Plans {
                         Error::InvalidInput(fields) => {
                             json!({"code":"invalid_input","fields":fields})
                         }
-                        Error::Backend(bilibi_database::Error::Conflict) => {
-                            json!({"code":"rejected","reason":"record_changed"})
+                        Error::Backend(error) if error.is_conflict() => {
+                            let mut body = json!({"code":"rejected","reason":"record_changed"});
+                            if let Some(current_revision) = error.current_revision() {
+                                body["current_revision"] = current_revision.clone();
+                            }
+                            body
                         }
                         Error::Backend(bilibi_database::Error::Forbidden) | Error::Forbidden => {
                             json!({"code":"missing_capability"})

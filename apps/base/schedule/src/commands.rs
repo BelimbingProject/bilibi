@@ -31,7 +31,7 @@ impl Schedule {
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
         let fingerprint = item.fingerprint.clone();
         if expected_fingerprint.is_some_and(|expected| expected != fingerprint) {
-            return Err(Error::Conflict);
+            return Err(Error::stale(fingerprint));
         }
         lock(tx.sql(), key).await?;
         let key = key.to_owned();

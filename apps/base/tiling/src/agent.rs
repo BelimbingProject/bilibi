@@ -223,8 +223,9 @@ impl Write {
 }
 
 fn check_version(input: &Value, current: Option<&Entry>) -> bilibi_agent_api::Result<()> {
-    if input["version"] != version(current) {
-        return Err(Error::Conflict.into());
+    let current_version = version(current);
+    if input["version"] != current_version {
+        return Err(bilibi_agent_api::record_changed(current_version));
     }
     Ok(())
 }

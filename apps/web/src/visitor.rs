@@ -340,7 +340,7 @@ impl From<Error> for Refusal {
                 code: "refused",
                 busy: false,
             },
-            Error::Invalid | Error::Refused(_) | Error::Conflict => Self {
+            Error::Invalid | Error::Refused(_) | Error::Conflict | Error::Stale { .. } => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "invalid",
                 busy: false,

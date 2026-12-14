@@ -191,7 +191,7 @@ fn refusal(error: ContractError, denied: &str, failed: &str) -> Result<(StatusKi
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
             Ok((StatusKind::Error, denied.into()))
         }
-        ContractError::Backend(Error::Conflict) => Ok((
+        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => Ok((
             StatusKind::Error,
             "The record changed while you were looking at it. It now shows its latest state."
                 .into(),

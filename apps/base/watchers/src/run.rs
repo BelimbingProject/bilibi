@@ -1124,7 +1124,7 @@ pub(crate) fn refusal(error: bilibi_agent_api::Error) -> Result<(&'static str, V
         E::Backend(Error::Invalid) => ("invalid", Value::Null),
         E::Backend(Error::Refused(why)) => ("refused", json!({"refusal": why})),
         E::NotFound | E::Backend(Error::NotFound) => ("not_found", Value::Null),
-        E::Backend(Error::Conflict) => ("record_changed", Value::Null),
+        E::Backend(error) if error.is_conflict() => ("record_changed", Value::Null),
         E::WritesNotEnabled | E::ChannelNotAllowed | E::UnknownOperation => {
             ("not_callable", Value::Null)
         }

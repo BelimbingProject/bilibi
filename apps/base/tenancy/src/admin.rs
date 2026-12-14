@@ -566,7 +566,7 @@ impl Tenants {
             .map(TenantIdentity::from_row)
             .ok_or(bilibi_database::Error::NotFound)?;
         if tenant.name_version != version {
-            return Err(bilibi_database::Error::Conflict);
+            return Err(bilibi_database::Error::stale(tenant.name_version));
         }
         let (draft, errors) = validate(&NewTenant {
             name: name.to_owned(),

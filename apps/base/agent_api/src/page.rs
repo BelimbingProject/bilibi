@@ -330,10 +330,7 @@ impl PageContracts {
             self.plans.submit(db, call.scope, authority.as_ref(), &op),
         )
         .await;
-        if matches!(
-            result,
-            Err(crate::Error::Backend(bilibi_database::Error::Conflict))
-        ) {
+        if result.as_ref().is_err_and(crate::Error::is_conflict) {
             bilibi_ui::inline::InlineRead::mark_stale();
         }
         result
@@ -358,10 +355,7 @@ impl PageContracts {
                 .commit(db, call.scope, authority.as_ref(), &operations),
         )
         .await;
-        if matches!(
-            result,
-            Err(crate::Error::Backend(bilibi_database::Error::Conflict))
-        ) {
+        if result.as_ref().is_err_and(crate::Error::is_conflict) {
             bilibi_ui::inline::InlineRead::mark_stale();
         }
         result

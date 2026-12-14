@@ -425,7 +425,9 @@ fn outcome<T>(result: bilibi_agent_api::Result<T>) -> Result<crate::WriteResult<
         Err(E::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => {
             return Err(error)
         }
-        Err(E::Backend(Error::Conflict) | E::PlanRejected(_)) => Err(WriteError::Stale),
+        Err(E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_)) => {
+            Err(WriteError::Stale)
+        }
         Err(E::Backend(error)) => Err(WriteError::Access(error)),
         Err(E::Forbidden) => Err(WriteError::Access(Error::Forbidden)),
         Err(E::NotFound) => Err(WriteError::NotFound),

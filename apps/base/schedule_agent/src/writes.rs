@@ -145,8 +145,9 @@ async fn preview(
             authorize_operator(client, scope, MANAGE).await?;
             let key = required_key(input)?;
             let item = definition(bound, &key)?;
-            if required_fingerprint(input)? != item.fingerprint() {
-                return Err(Error::Conflict.into());
+            let current_fingerprint = item.fingerprint();
+            if required_fingerprint(input)? != current_fingerprint {
+                return Err(bilibi_agent_api::record_changed(current_fingerprint));
             }
             let task = find_task(bound, client, scope, &key).await?;
             let mut facts = json!({

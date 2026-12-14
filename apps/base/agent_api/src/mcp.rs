@@ -699,8 +699,12 @@ fn failure(error: Error) -> Value {
         Error::Backend(Backend::StepUpRequired { operation, reason }) => {
             bilibi_step_up::refusal(operation, reason)
         }
-        Error::Backend(Backend::Conflict) => {
-            json!({"error": "rejected", "reason": "record_changed"})
+        Error::Backend(error) if error.is_conflict() => {
+            let mut body = json!({"error": "rejected", "reason": "record_changed"});
+            if let Some(current_revision) = error.current_revision() {
+                body["current_revision"] = current_revision.clone();
+            }
+            body
         }
         Error::Backend(Backend::Refused(why)) => {
             json!({"error": "rejected", "reason": why})

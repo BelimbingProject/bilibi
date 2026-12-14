@@ -132,7 +132,7 @@ pub(crate) fn refusal(
             return Err(error)
         }
         E::Forbidden | E::Backend(Error::Forbidden) => Refusal::Message(forbidden.into()),
-        E::Backend(Error::Conflict) | E::PlanRejected(_) => Refusal::Message(
+        E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_) => Refusal::Message(
             "This changed since the page loaded. Reload before trying again.".into(),
         ),
         E::NotFound => Refusal::Message(WriteError::NotFound.to_string()),
