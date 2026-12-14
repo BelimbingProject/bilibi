@@ -64,12 +64,12 @@ The committed action row carries `event = Context::action`, so name actions as
 
 ## Refused actions
 
-**A refused or failed action is recorded once, by the door that answered it, so owners add nothing.** A committed write already has its rows; a refusal rolls them back.
+**A refused or failed action is recorded by the door that answered it, so owners add nothing.** A committed write already has its rows; a refusal rolls them back.
 
 | Door | Event | Payload |
 | --- | --- | --- |
 | `/mcp` tools and the review card; every signed-in `/api/v1` call | `agent_api.refused` | `operations`, `result` (`refused` or `failed`), `error`, `channel`; `reason` (with the missing capability, when the door names it), `fields` or `steps` when there are any |
-| A live page event or form post | `page.refused` | `page`, `event`, `result`, `error`, `channel`; `reason` or `fields` when there are any |
+| A live page event or form post | `page.refused` | `page`, `event`, `result`, `error`, `channel`; `reason`, `fields` or `steps` when there are any |
 
 - Neither records the input or the posted fields. `reason` is the owner's sentence, cut at the audit text limit, and may name a file or field. An owner never puts a password, token or code in it.
 - A page records a refusal it returns as an error, gets from a contract call, or sends as an `Error` `notice` or `flash`. A form the page rejects by its own field checks, before asking the system to do anything, is not recorded. A page that only paints its refusal is not recorded yet ([#1514](https://github.com/BelimbingProject/bilibi/issues/1514)).
