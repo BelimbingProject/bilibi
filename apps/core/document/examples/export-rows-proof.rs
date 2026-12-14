@@ -19,9 +19,12 @@
 //! than one list page (300). Set it above 5,000 to see the export's own limit
 //! and its closing line.
 use bilibi_database::Error;
-use bilibi_document::{Documents, Draft, Filter, Source, SERVICE};
+use bilibi_document::{Documents, Draft, Filter, Source, WriteError, SERVICE};
 use bilibi_tenancy::Scope;
-use bilibi_ui::download::{DownloadRequest, DownloadService};
+use bilibi_ui::{
+    download::{DownloadRequest, DownloadService},
+    page::{PageRequest, PageService},
+};
 use std::collections::{HashMap, HashSet};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -29,6 +32,8 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// The module's page service, which serves `/documents`.
+const PAGES: &str = "core/document.pages";
 /// The module's download service, which serves the export route.
 const FILES: &str = "core/document.files";
 /// The most rows one export writes (`EXPORT_ROWS` in the module).
@@ -61,15 +66,56 @@ async fn main() -> Result<()> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35585")?;
+    let documents = app.services.get::<Documents>(SERVICE)?;
+    let pages = app.services.get::<PageService<Scope, Error>>(PAGES)?;
+    let files = app.services.get::<DownloadService<Scope, Error>>(FILES)?;
+
+    // Before giving the administrator a workplace, prove Add document
+    // (Source = "A link") collects every missing required field alongside a
+    // missing company in one pass (issue 1475).
+    let no_desk_login = app
+        .user
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let no_desk: Scope = app.security.guard(db, &no_desk_login.token).await?;
+    let empty_link = Draft {
+        source: Source::External,
+        ..Draft::default()
+    };
+    let refused = {
+        let client = db.get().await?;
+        documents
+            .preview_create(&**client, &no_desk, &empty_link)
+            .await
+    };
+    match refused {
+        Err(WriteError::Invalid(errors)) => {
+            let fields: HashSet<&str> = errors.iter().map(|e| e.field.as_str()).collect();
+            ensure(
+                fields.contains("external_url") && fields.contains("name"),
+                "empty link draft reports both external_url and name together",
+            )?;
+            if no_desk.current_company().is_none() {
+                ensure(
+                    fields.contains("company"),
+                    "empty link draft without a company also reports company",
+                )?;
+            }
+        }
+        other => return Err(format!("expected invalid draft errors, got {other:?}").into()),
+    }
+
     // The administrator files every document, so needs a workplace.
     db.get().await?.batch_execute(
         "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) SELECT 1,'export_proof_admin','Export Proof Admin','human' WHERE NOT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND i.email='admin@example.test' AND u.person_id IS NOT NULL) RETURNING id),
               u AS (UPDATE users SET person_id=p.id FROM p, user_identities i WHERE users.identity_id=i.id AND users.tenant_id=1 AND i.email='admin@example.test' RETURNING users.person_id)
          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM u ON CONFLICT DO NOTHING",
     ).await?;
-    let app = bilibi_web::App::new(&pool, "http://localhost:35585")?;
-    let documents = app.services.get::<Documents>(SERVICE)?;
-    let files = app.services.get::<DownloadService<Scope, Error>>(FILES)?;
     let login = app
         .user
         .login(
@@ -79,6 +125,27 @@ async fn main() -> Result<()> {
         )
         .await?;
     let admin: Scope = app.security.guard(db, &login.token).await?;
+
+    // Check /documents renders Export CSV as a secondary button link (issue 1475).
+    let nothing = HashMap::new();
+    let list_page = pages
+        .0
+        .render(PageRequest {
+            operation: "list",
+            scope: Some(&admin),
+            path: &nothing,
+            query: &nothing,
+            body: &[],
+            framed: false,
+            db,
+        })
+        .await?;
+    ensure(
+        list_page
+            .html
+            .contains(r#"<a href="/documents/export.csv" id="documents-export" class="ui-button "#),
+        "Documents header renders Export CSV as a secondary button link",
+    )?;
 
     println!("== filing {size} link documents");
     let mut filed = 0;
@@ -115,7 +182,6 @@ async fn main() -> Result<()> {
         "the administrator lists every filed document",
     )?;
 
-    let nothing = HashMap::new();
     let file = files
         .0
         .serve(DownloadRequest {
