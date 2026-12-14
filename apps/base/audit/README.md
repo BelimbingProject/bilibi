@@ -73,7 +73,7 @@ The committed action row carries `event = Context::action`, so name actions as
 
 - Neither records the input or the posted fields. `reason` is the owner's sentence, cut at the audit text limit, and may name a file or field. An owner never puts a password, token or code in it.
 - A page records a refusal it returns as an error, gets from a contract call, or sends as an `Error` `notice` or `flash`. A form the page rejects by its own field checks, before asking the system to do anything, is not recorded. A page that only paints its refusal is not recorded yet ([#1514](https://github.com/BelimbingProject/bilibi/issues/1514)).
-- A caller with no proved session writes neither: the agent edge counts those (`apps/web/README.md`).
+- A caller with no proved session writes neither: the agent edge counts those (`apps/web/README.md`). A refusal made while `/api/v1` is still authenticating, including an `X-Bilibi-Chat-Message-Id` check, writes no `agent_api.refused`.
 - A record that cannot be written is logged; the caller still gets its refusal.
 - The writer is `bilibi_agent_api::refusal`.
 

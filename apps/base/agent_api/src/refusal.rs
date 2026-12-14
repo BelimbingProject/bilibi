@@ -206,7 +206,7 @@ pub(crate) async fn write(
 ) {
     let failed = matches!(
         payload.get("error").and_then(Value::as_str),
-        Some("busy" | "transaction_unrecovered" | "unavailable")
+        Some("busy" | "transaction_unrecovered" | "unavailable" | "temporarily_unavailable")
     );
     payload.insert(
         "result".into(),
