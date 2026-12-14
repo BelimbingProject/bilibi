@@ -573,6 +573,12 @@ pub trait WriteHandler: Send + Sync {
     /// as a plan or review card is built, so the person approves, and commit
     /// saves, those exact values.
     fn bind_defaults(&self, _input: &mut Value) {}
+    /// Removes owner-specific secret fields from `input` before it is returned
+    /// in a dry-run review or stored in a review record. Schema-marked
+    /// `writeOnly` fields are already removed by the platform; override this
+    /// only when sensitivity depends on another field (such as an encrypted
+    /// setting key).
+    fn scrub_input(&self, _input: &mut Value) {}
     /// The characters of an inline base64 file in `input`, which a plan admits
     /// on top of its own size bound, up to [`INLINE_FILE_BASE64`].
     fn inline_file_len(&self, _input: &Value) -> usize {

@@ -856,16 +856,20 @@ impl Plans {
         let instance = Instance::resolve(&self.settings, &tx).await?;
         let mut shown_operations = json!(operations);
         if let Some(items) = shown_operations.as_array_mut() {
-            for (index, operation) in items.iter_mut().enumerate() {
-                if results[index]["valid"] != true {
-                    operation["input"] = json!({});
-                    continue;
-                }
-                if let Some(registered) = operation["key"]
+            for operation in items.iter_mut() {
+                match operation["key"]
                     .as_str()
                     .and_then(|key| self.registry.operations.get(key))
                 {
-                    crate::schema::scrub_write_only(&registered.input, &mut operation["input"]);
+                    Some(registered) => {
+                        crate::schema::scrub_input(&registered.input, &mut operation["input"]);
+                        if let Handler::SafeWrite(owner) = registered.definition.handler {
+                            owner.scrub_input(&mut operation["input"]);
+                        }
+                    }
+                    None => {
+                        operation["input"] = json!({});
+                    }
                 }
             }
         }

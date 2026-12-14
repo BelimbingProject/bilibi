@@ -285,6 +285,7 @@ pub(crate) async fn record_batch(
         if let Some(registered) = registry.operations.get(op.key.as_str()) {
             crate::schema::scrub_write_only(&registered.input, &mut op.input);
             if let Handler::SafeWrite(owner) = registered.definition.handler {
+                owner.scrub_input(&mut op.input);
                 if let Some(created) = owner.creates() {
                     if let Some(id) = entry["result"]["result"]
                         .pointer(created.id_pointer)

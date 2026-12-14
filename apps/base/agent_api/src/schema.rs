@@ -34,6 +34,43 @@ pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value) {
     }
 }
 
+/// Sanitizes an operation input for dry-run responses: removes schema-marked
+/// `writeOnly` fields and any undeclared fields outside open objects
+/// (`additionalProperties: true`), while preserving declared fields (including
+/// `$ref` objects on scalar fields and invalid values) so reviewers and agents
+/// can inspect what caused a refusal.
+pub(crate) fn scrub_input(schema: &Value, value: &mut Value) {
+    match schema["type"].as_str() {
+        Some("array") => {
+            if let Some(items) = value.as_array_mut() {
+                for item in items {
+                    scrub_input(&schema["items"], item);
+                }
+            }
+        }
+        Some("object") => {
+            let Some(object) = value.as_object_mut() else {
+                return;
+            };
+            let open = schema["additionalProperties"] == true;
+            let properties = schema["properties"].as_object();
+            if !open {
+                object.retain(|key, _| properties.is_some_and(|props| props.contains_key(key)));
+            }
+            if let Some(properties) = properties {
+                for (key, child) in properties {
+                    if child["writeOnly"] == true {
+                        object.remove(key);
+                    } else if let Some(value) = object.get_mut(key) {
+                        scrub_input(child, value);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn check(schema: &Value) -> Result<(), String> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return Err("input must be an object schema".into());
