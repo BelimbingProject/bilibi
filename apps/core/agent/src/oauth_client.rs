@@ -94,14 +94,64 @@ pub struct ClientRegistration {
     pub scope: Option<String>,
 }
 impl ClientRegistration {
+    /// Reads the client ID metadata document published at `id`: the metadata
+    /// in force, or `ClientDocument` saying what was wrong with it.
+    pub fn from_document(id: &str, mut document: Value) -> Result<Value, OAuthError> {
+        let refused = |why| Err(OAuthError::ClientDocument(why));
+        if document.get("client_id").and_then(Value::as_str) != Some(id) {
+            return refused("has a client_id that is not its own address");
+        }
+        if document
+            .get("client_name")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            return refused("has no client_name");
+        }
+        if document.get("client_secret").is_some()
+            || document.get("client_secret_expires_at").is_some()
+        {
+            return refused("contains a client secret");
+        }
+        // Current ChatGPT metadata publishes supported methods plus a legacy
+        // preference. Select our sole supported method from the intersection.
+        if let Some(methods) = document.get("token_endpoint_auth_methods_supported") {
+            if !methods
+                .as_array()
+                .is_some_and(|methods| methods.iter().any(|method| method.as_str() == Some("none")))
+            {
+                return refused("does not allow sign-in without a client secret");
+            }
+            document["token_endpoint_auth_method"] = serde_json::json!("none");
+        }
+        let Ok(registration) = serde_json::from_value::<Self>(document) else {
+            return refused("has a field of the wrong type");
+        };
+        registration
+            .checked()
+            .map_err(|(_, why)| OAuthError::ClientDocument(why))
+    }
     pub(crate) fn metadata(&self) -> Result<Value, OAuthError> {
+        self.checked().map_err(|(error, _)| error)
+    }
+    /// The metadata in force, or the registration refusal and what was wrong.
+    fn checked(&self) -> Result<Value, (OAuthError, &'static str)> {
         let mut grants = self
             .grant_types
             .clone()
             .unwrap_or_else(|| vec!["authorization_code".into(), "refresh_token".into()]);
+        // Apps publish one registration for every server, so they also list
+        // grants Bilibi does not offer (Claude lists `jwt-bearer`). Drop those
+        // (RFC 7591 lets the server replace requested values): refusing the
+        // whole app for one of them locks it out.
+        grants.retain(|kind| {
+            matches!(
+                kind.as_str(),
+                "authorization_code" | "refresh_token" | DEVICE_GRANT
+            )
+        });
         // Every connection is issued a refresh token, so the registration
-        // says so whatever the app listed: the metadata returned is the
-        // grant set in force, not a narrower one the server would not honour.
+        // says so whatever the app listed.
         if !grants.iter().any(|kind| kind == "refresh_token") {
             grants.push("refresh_token".into());
         }
@@ -116,29 +166,36 @@ impl ClientRegistration {
                 .iter()
                 .any(|uri| uri.len() > 2048 || !valid_redirect_uri(uri))
         {
-            return Err(OAuthError::InvalidRedirectUri);
+            return Err((
+                OAuthError::InvalidRedirectUri,
+                "has a missing or unsafe redirect_uris list",
+            ));
         }
+        let refused = |why| Err((OAuthError::InvalidClientMetadata, why));
         let name = self.client_name.as_deref().unwrap_or(crate::DEFAULT_APP);
         let responses: &[&str] = if code { &["code"] } else { &[] };
-        if !printable_label(name)
-            || self.token_endpoint_auth_method.as_deref().unwrap_or("none") != "none"
-            || !(code || device)
-            || !grants.iter().all(|kind| {
-                matches!(
-                    kind.as_str(),
-                    "authorization_code" | "refresh_token" | DEVICE_GRANT
-                )
-            })
-            || self
-                .response_types
-                .as_ref()
-                .is_some_and(|types| types.as_slice() != responses)
-            || self
-                .scope
-                .as_deref()
-                .is_some_and(|scope| scope != OAUTH_SCOPE)
+        if !printable_label(name) {
+            return refused("has a client_name that cannot be shown");
+        }
+        if self.token_endpoint_auth_method.as_deref().unwrap_or("none") != "none" {
+            return refused("does not allow sign-in without a client secret");
+        }
+        if !(code || device) {
+            return refused("lists no grant_types that Bilibi supports");
+        }
+        if self
+            .response_types
+            .as_ref()
+            .is_some_and(|types| types.as_slice() != responses)
         {
-            return Err(OAuthError::InvalidClientMetadata);
+            return refused("has response_types that do not match its grant_types");
+        }
+        if self
+            .scope
+            .as_deref()
+            .is_some_and(|scope| scope != OAUTH_SCOPE)
+        {
+            return refused("asks for a scope other than bilibi");
         }
         Ok(serde_json::json!({
             "client_name": name, "redirect_uris": self.redirect_uris,

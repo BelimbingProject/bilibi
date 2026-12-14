@@ -134,6 +134,10 @@ pub enum OAuthError {
     InvalidRequest,
     #[error("invalid_client")]
     InvalidClient,
+    /// A client ID metadata document that Bilibi cannot use. The words finish
+    /// "The app's client metadata document ..." on the consent page.
+    #[error("invalid_client")]
+    ClientDocument(&'static str),
     #[error("unauthorized_client")]
     UnauthorizedClient,
     #[error("invalid_client_metadata")]

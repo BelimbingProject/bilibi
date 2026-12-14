@@ -2979,6 +2979,49 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err("the device grant did not hold a registered client to its own code".into());
     }
 
+    println!("\n== Claude's published client metadata ==");
+    // Claude lists a jwt-bearer grant Bilibi does not offer. Both ways in keep
+    // the grants Bilibi supports and drop that one (#1513).
+    let claude_id = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+    let claude: serde_json::Value =
+        serde_json::from_str(include_str!("agent-access/claude-client-metadata.json"))?;
+    let fetched = ClientRegistration::from_document(claude_id, claude.clone())?;
+    println!(
+        "metadata document:    grant_types={}",
+        fetched["grant_types"]
+    );
+    let registered = grants
+        .register_client(db, &serde_json::from_value(claude.clone())?)
+        .await?;
+    println!(
+        "dynamic registration: grant_types={}",
+        registered["grant_types"]
+    );
+    let mut unsupported = claude.clone();
+    unsupported["grant_types"] = json!(["urn:ietf:params:oauth:grant-type:jwt-bearer"]);
+    let unsupported_document = ClientRegistration::from_document(claude_id, unsupported.clone());
+    let unsupported_registration = grants
+        .register_client(db, &serde_json::from_value(unsupported)?)
+        .await;
+    let Err(OAuthError::ClientDocument(why)) = unsupported_document else {
+        return Err("a document with no supported grant was not refused".into());
+    };
+    println!("no supported grant:   document {why}");
+    println!(
+        "no supported grant:   registration {}",
+        outcome(&unsupported_registration)
+    );
+    let supported = json!(["authorization_code", "refresh_token"]);
+    if fetched["grant_types"] != supported
+        || registered["grant_types"] != supported
+        || !matches!(
+            unsupported_registration,
+            Err(OAuthError::InvalidClientMetadata)
+        )
+    {
+        return Err("Claude's metadata was not reduced to the supported grants".into());
+    }
+
     println!("\n== user-code guessing ==");
     // One account's lookups in a minute are bounded, so a signed-in person
     // cannot search for someone else's pending code.
