@@ -1041,23 +1041,11 @@ pub async fn pins(
 
 fn fallback_pin_icon(menu: &menu::Menu, url: &str) -> Option<String> {
     let path = url.split('?').next().unwrap_or(url);
-    menu.items()
-        .iter()
-        .filter_map(|entry| {
-            let route = entry.item.route?;
-            let icon = entry.item.icon?;
-            if path == route
-                || path
-                    .strip_prefix(route)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            {
-                Some((route.len(), icon))
-            } else {
-                None
-            }
-        })
-        .max_by_key(|(len, _)| *len)
-        .map(|(_, icon)| icon.to_owned())
+    menu.items().iter().find_map(|entry| {
+        let route = entry.item.route?;
+        let icon = entry.item.icon?;
+        (path == route).then(|| icon.to_owned())
+    })
 }
 
 fn fill_pin_icons(menu: &menu::Menu, pins: &mut [bilibi_user::Pin]) {
