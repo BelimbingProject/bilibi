@@ -205,7 +205,7 @@ impl WriteHandler for Write {
         "core/team"
     }
     fn uses_selected_work_company(&self) -> bool {
-        !matches!(self, Self::Create)
+        false
     }
     fn preview<'a>(
         &'a self,

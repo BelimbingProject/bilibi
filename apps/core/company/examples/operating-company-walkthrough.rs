@@ -432,6 +432,104 @@ async fn main() -> Result<()> {
             "named operating company plan expected valid with work_company_id 1, got {named_plan}"
         ),
     )?;
+    // A multi-step team plan (create in company 1 + add member) must pass
+    // without a workplace conflict for a deskless connection and for a
+    // seated connection working at another desk.
+    let existing_team_id: i64 = {
+        let client = db.get().await?;
+        let id: i64 = client
+            .query_one(
+                "INSERT INTO core_teams(tenant_id,name,kind) VALUES(1,'Existing Team','team') RETURNING id",
+                &[],
+            )
+            .await?
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO core_team_members(tenant_id,team_id,user_id,lead) VALUES(1,$1,92,true)",
+                &[&id],
+            )
+            .await?;
+        id
+    };
+    db.release();
+    let create_then_add = plans
+        .preview(
+            db,
+            &t1_authority,
+            &[
+                PlannedOperation {
+                    key: "core.team.create".into(),
+                    input: json!({"name": "Operating Team Two", "kind": "team", "company_id": 1, "leads": [92]}),
+                },
+                PlannedOperation {
+                    key: "core.team.add_members".into(),
+                    input: json!({"team_id": existing_team_id, "user_ids": [91]}),
+                },
+            ],
+        )
+        .await?;
+    require(
+        create_then_add["valid"] == true && create_then_add["work_company_id"] == 1,
+        format!("deskless create-then-add team plan expected valid with work_company_id 1, got {create_then_add}"),
+    )?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'teams.manage',true) ON CONFLICT DO NOTHING",
+                &[],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,2) ON CONFLICT DO NOTHING",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
+    let seated_token = app
+        .user
+        .login(db, "manager@example.test", password)
+        .await?
+        .token;
+    let seated_browser = {
+        let client = db.get().await?;
+        app.security
+            .sessions
+            .check(&**client, &seated_token)
+            .await?
+    };
+    db.release();
+    let (seated_claims, seated_agent) =
+        connect_full_access(db, &grants, &seated_browser, "Seated Company 1").await?;
+    let seated_authority = AgentPlan {
+        grants: &grants,
+        claims: &seated_claims,
+    };
+    let seated_create_then_add = plans
+        .preview(
+            db,
+            &seated_authority,
+            &[
+                PlannedOperation {
+                    key: "core.team.create".into(),
+                    input: json!({"name": "Cross-desk Team", "kind": "team", "company_id": 2, "leads": [92]}),
+                },
+                PlannedOperation {
+                    key: "core.team.add_members".into(),
+                    input: json!({"team_id": existing_team_id, "user_ids": [91]}),
+                },
+            ],
+        )
+        .await?;
+    require(
+        seated_agent.current_company().map(|id| id.get()) == Some(1)
+            && seated_create_then_add["valid"] == true
+            && seated_create_then_add["work_company_id"] == 2,
+        format!("seated create-then-add team plan across desks expected valid with work_company_id 2, got {seated_create_then_add}"),
+    )?;
     // `core.company.update` uses the selected desk (`uses_selected_work_company`):
     // its `company_id` names the target record, not a workplace.
     let company1_version: i64 = {
