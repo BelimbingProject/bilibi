@@ -341,7 +341,7 @@ impl AddressService {
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/address", layer: bilibi_module_registry::Layer::Core,
-        dependencies: &["base/audit", "base/agent_api", "base/bulk_data", "base/database", "base/tenancy", "base/authz", "base/grid", "base/locale", "base/ui", "base/menu", "base/records", "base/personal_data", "core/party", "core/company", "core/person", "core/geonames"],
+        dependencies: &["base/audit", "base/agent_api", "base/bulk_data", "base/database", "base/datetime", "base/tenancy", "base/authz", "base/grid", "base/locale", "base/ui", "base/menu", "base/records", "base/personal_data", "core/party", "core/company", "core/person", "core/geonames"],
         migrations: &[MIGRATION, PERSONAL_DATA_MIGRATION, SUBJECT_LINEAGE_MIGRATION],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             CHANGES.set(broadcast::channel(128).0).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate address change sender".into()))?;
@@ -361,6 +361,9 @@ inventory::submit! {
             Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
                 addresses: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+                views: services.get(bilibi_grid::PAGE_VIEWS)?,
+                display: services.get("base/datetime.display")?,
+                locales: services.get("base/locale.locales")?,
             }))))
         }}],
     }
@@ -369,6 +372,6 @@ inventory::submit! {
 // Address page and panel events share the contracts agent doors use.
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/address.pages", bilibi_module_registry::Provenance { module: "core/address", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/address.pages",
-    contracts: &[("create","core.address.create"),("save_field","core.address.update"),("save_location","core.address.update"),("request_delete","core.address.delete"),("delete","core.address.delete"),("attach_address","core.address.company.attach"),("attach_address","core.address.person.attach"),("save_create_address","core.address.company.create_and_attach"),("save_create_address","core.address.person.create_and_attach"),("save_address_kinds","core.address.company.update_attachment"),("save_address_kinds","core.address.person.update_attachment"),("toggle_address_primary","core.address.company.update_attachment"),("toggle_address_primary","core.address.person.update_attachment"),("save_address_priority","core.address.company.update_attachment"),("save_address_priority","core.address.person.update_attachment"),("request_detach","core.address.company.detach"),("request_detach","core.address.person.detach"),("detach_address","core.address.company.detach"),("detach_address","core.address.person.detach")],
+    contracts: &[("grid","base.grid.view.save"),("grid","base.grid.view.delete"),("create","core.address.create"),("save_field","core.address.update"),("save_location","core.address.update"),("request_delete","core.address.delete"),("delete","core.address.delete"),("attach_address","core.address.company.attach"),("attach_address","core.address.person.attach"),("save_create_address","core.address.company.create_and_attach"),("save_create_address","core.address.person.create_and_attach"),("save_address_kinds","core.address.company.update_attachment"),("save_address_kinds","core.address.person.update_attachment"),("toggle_address_primary","core.address.company.update_attachment"),("toggle_address_primary","core.address.person.update_attachment"),("save_address_priority","core.address.company.update_attachment"),("save_address_priority","core.address.person.update_attachment"),("request_detach","core.address.company.detach"),("request_detach","core.address.person.detach"),("detach_address","core.address.company.detach"),("detach_address","core.address.person.detach")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
