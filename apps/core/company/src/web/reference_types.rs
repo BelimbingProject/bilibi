@@ -727,6 +727,7 @@ impl ReferenceTypes {
             let mut code = field("code")
                 .label("Code")
                 .placeholder(spec.code_placeholder)
+                .hint("Letters, digits, '_', '-' and '.'; fixed once created.")
                 .required();
             if let ModalAction::Edit { code: loaded, .. } = &draft.action {
                 code = code.value(loaded.clone()).disabled();
