@@ -676,42 +676,7 @@ impl ComponentsSpecimen {
             )
             .required(),
         )?);
-        let zones = [
-            ("Asia/Kuala_Lumpur", "UTC+08:00"),
-            ("Australia/Adelaide", "UTC+10:30"),
-        ]
-        .map(|(zone, offset)| crate::PickerHit {
-            value: zone.into(),
-            label: zone.into(),
-            kind_label: offset.into(),
-            instant: None,
-        })
-        .to_vec();
-        related.push(&Html::render(
-            &crate::TimeZoneField::new(
-                "specimen-time-zone-hits",
-                "specimen",
-                "time_zone",
-                "Time zone",
-                "a",
-                zones,
-            )
-            .in_form(Vec::new())
-            .required(),
-        )?);
-        related.push(&Html::render(
-            &crate::TimeZoneField::new(
-                "specimen-time-zone-chosen",
-                "specimen",
-                "time_zone_chosen",
-                "Time zone",
-                "",
-                Vec::new(),
-            )
-            .chosen("Asia/Kuala_Lumpur", "UTC+08:00")
-            .in_form(Vec::new())
-            .required(),
-        )?);
+        related.push(&crate::time_zone::specimen()?);
         let markdown_source = "# Reading notes\n\nA **strong** point with *emphasis* and `literal <code>`.\n\n## Steps\n\n1. Open the record\n2. Read the [linked page](/assets/ui-components.html#specimen-markdown)\n\n- First item\n  - Nested item\n- Second item\n\n> Keep the original source.\n\n```text\n<script>alert(1)</script> & literal code\n```\n";
         let live_panels = Html::render(&crate::LivePanelStack {
             parts: &[

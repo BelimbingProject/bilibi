@@ -134,3 +134,45 @@ impl TimeZoneField {
         }
     }
 }
+
+/// The Design Library's rows (`src/specimen.rs`, Record references): the
+/// field in a form with hits, then with a zone chosen.
+pub(crate) fn specimen() -> askama::Result<Html> {
+    let zones = [
+        ("Asia/Kuala_Lumpur", "UTC+08:00"),
+        ("Australia/Adelaide", "UTC+10:30"),
+    ]
+    .map(|(zone, offset)| PickerHit {
+        value: zone.into(),
+        label: zone.into(),
+        kind_label: offset.into(),
+        instant: None,
+    })
+    .to_vec();
+    let mut html = Html::render(
+        &TimeZoneField::new(
+            "specimen-time-zone-hits",
+            "specimen",
+            "time_zone",
+            "Time zone",
+            "a",
+            zones,
+        )
+        .in_form(Vec::new())
+        .required(),
+    )?;
+    html.push(&Html::render(
+        &TimeZoneField::new(
+            "specimen-time-zone-chosen",
+            "specimen",
+            "time_zone_chosen",
+            "Time zone",
+            "",
+            Vec::new(),
+        )
+        .chosen("Asia/Kuala_Lumpur", "UTC+08:00")
+        .in_form(Vec::new())
+        .required(),
+    )?);
+    Ok(html)
+}
