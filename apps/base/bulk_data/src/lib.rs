@@ -485,21 +485,6 @@ impl BulkData {
     ) -> Result<Vec<TypeInfo>> {
         self.authorize_view(client, scope).await?;
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
-        let mut reachable = Vec::new();
-        if self.any_company_scoped() {
-            for company in files::companies(client, scope).await? {
-                if scope.current_company() == Some(company.id) {
-                    continue;
-                }
-                if !bilibi_tenancy::reaches_work_company(client, scope, company.id).await? {
-                    continue;
-                }
-                if let Some(at) = self.reprove_scope(client, scope, company.id).await? {
-                    let caps = bilibi_authz::effective_capabilities(client, &at).await?;
-                    reachable.push((at, caps));
-                }
-            }
-        }
         let allows = |registered: &Registered, caps: &std::collections::BTreeSet<&'static str>| {
             registered
                 .import()
@@ -508,6 +493,29 @@ impl BulkData {
                     .create_capability
                     .is_none_or(|key| caps.contains(key))
         };
+        let mut company_keys: Vec<&'static str> = self
+            .types
+            .values()
+            .filter(|registered| {
+                registered.company_scoped
+                    && (scope.current_company().is_none() || !allows(registered, &held))
+            })
+            .filter_map(|registered| registered.import().ok().map(|import| import.capability))
+            .collect();
+        company_keys.sort_unstable();
+        company_keys.dedup();
+        let mut reachable = Vec::new();
+        if !company_keys.is_empty() {
+            for company in files::operating_named(client, scope, &company_keys).await? {
+                if company.archived || scope.current_company() == Some(company.id) {
+                    continue;
+                }
+                if let Some(at) = self.reprove_scope(client, scope, company.id).await? {
+                    let caps = bilibi_authz::effective_capabilities(client, &at).await?;
+                    reachable.push((at, caps));
+                }
+            }
+        }
         let scope_for = |registered: &Registered| -> Option<&Scope> {
             if !registered.company_scoped {
                 return allows(registered, &held).then_some(scope);
@@ -599,8 +607,8 @@ impl BulkData {
         }
     }
 
-    /// The tenant's companies the person may import `record_type` into: the
-    /// companies their role reaches for it (ADR 19).
+    /// The tenant's operating companies the person may import `record_type`
+    /// into: the companies their role reaches for it (ADR 19).
     pub(crate) async fn import_companies(
         &self,
         client: &(impl GenericClient + Sync),
@@ -610,16 +618,16 @@ impl BulkData {
         let Some(registered) = self.types.get(record_type) else {
             return Ok(Vec::new());
         };
+        let Ok(import) = registered.import() else {
+            return Ok(Vec::new());
+        };
         let mut reached = Vec::new();
-        for company in files::companies(client, scope).await? {
-            let id = company.id.get();
-            if access::outside_company(scope, registered.company_scoped, id)
-                && !bilibi_tenancy::reaches_work_company(client, scope, company.id).await?
-            {
+        for company in files::operating_named(client, scope, &[import.capability]).await? {
+            if company.archived {
                 continue;
             }
             if self
-                .import_scope(client, scope, registered, id)
+                .import_scope(client, scope, registered, company.id.get())
                 .await?
                 .is_some()
             {

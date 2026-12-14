@@ -172,11 +172,8 @@ impl BulkData {
             registered.authorize_import(client, scope).await?;
             return Ok(scope.clone());
         }
-        for company in crate::files::companies(client, scope).await? {
-            if scope.current_company() == Some(company.id) {
-                continue;
-            }
-            if !bilibi_tenancy::reaches_work_company(client, scope, company.id).await? {
+        for company in crate::files::operating_named(client, scope, &[import.capability]).await? {
+            if company.archived || scope.current_company() == Some(company.id) {
                 continue;
             }
             let Some(at) = self.reprove_scope(client, scope, company.id).await? else {
@@ -244,8 +241,8 @@ impl BulkData {
         }
     }
 
-    /// The tenant's live companies (archived included, since export is read-only)
-    /// that the person may export `registered` from (ADR 19).
+    /// The tenant's operating companies (archived included, since export is
+    /// read-only) that the person may export `registered` from (ADR 19).
     pub(crate) async fn export_companies(
         &self,
         client: &(impl GenericClient + Sync),
@@ -254,13 +251,8 @@ impl BulkData {
         export: &crate::Export,
     ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
         let mut reached = Vec::new();
-        for company in crate::files::live_companies(client, scope).await? {
+        for company in crate::files::operating_named(client, scope, &[export.capability]).await? {
             let id = company.id.get();
-            if outside_company(scope, registered.company_scoped, id)
-                && !bilibi_tenancy::reaches_work_company(client, scope, company.id).await?
-            {
-                continue;
-            }
             let at = if outside_company(scope, registered.company_scoped, id) {
                 let Some(at) = self.reprove_scope(client, scope, company.id).await? else {
                     continue;
@@ -310,21 +302,21 @@ impl BulkData {
         if let Some(desk) = scope.current_company() {
             return Ok(desk);
         }
-        if crate::files::live_companies(client, scope)
-            .await?
-            .is_empty()
-        {
-            return Err(crate::refused(
-                "company",
-                "This tenant has no company yet. Add the tenant's own company first.",
-            ));
-        }
         match self
             .export_companies(client, scope, registered, export)
             .await?
             .as_slice()
         {
             [only] => Ok(only.id),
+            [] if crate::files::live_companies(client, scope)
+                .await?
+                .is_empty() =>
+            {
+                Err(crate::refused(
+                    "company",
+                    "This tenant has no company yet. Add the tenant's own company first.",
+                ))
+            }
             [] => Err(crate::refused(
                 "company_id",
                 &format!(
@@ -368,15 +360,15 @@ impl BulkData {
         named: Option<i64>,
     ) -> std::result::Result<OrganisationId, WriteError> {
         let chosen = named.is_some() || scope.current_company().is_some();
-        if !registered.company_scoped
-            || chosen
-            || crate::files::companies(client, scope).await?.is_empty()
-        {
+        if !registered.company_scoped || chosen {
             return crate::files::filing_company(client, scope, registered.company_scoped, named)
                 .await;
         }
         match self.import_companies(client, scope, registered.key).await?.as_slice() {
             [only] => Ok(only.id),
+            [] if crate::files::companies(client, scope).await?.is_empty() => {
+                crate::files::filing_company(client, scope, registered.company_scoped, named).await
+            }
             [] => Err(crate::refused(
                 "company_id",
                 &format!(
