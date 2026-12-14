@@ -459,7 +459,7 @@ async fn context<'a>(
                 "Dev",
             )),
             bilibi_base::system::Role::Staging => Some(bilibi_ui::status_badge(
-                bilibi_ui::BadgeKind::Neutral,
+                bilibi_ui::BadgeKind::Warning,
                 "Staging",
             )),
             bilibi_base::system::Role::Production => None,
