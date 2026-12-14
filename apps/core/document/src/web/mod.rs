@@ -28,7 +28,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     download::{Download, DownloadFuture, DownloadRequest, FileBody},
     page::*,
-    Choice, Html,
+    ActionLink, Alert, Button, ButtonVariant, Choice, EmptyState, Html, StatusKind,
 };
 use jiff::{civil::Date, Timestamp};
 use serde_json::Value;
@@ -185,6 +185,11 @@ impl Pages {
         let client = db.get().await?;
         self.picklists.choices(&**client, scope, list, parent).await
     }
+    /// Whether the signed-in reader can open `/tenant` to assign a desk.
+    pub(crate) async fn can_open_tenant(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
+        bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await
+    }
     /// How a stored code shows: its label, marked when retired.
     async fn label(
         &self,
@@ -296,6 +301,52 @@ pub(crate) fn refusal(error: bilibi_agent_api::Error, failed: &str) -> Result<Re
         E::InvalidInput(fields) => Refusal::Fields(fields),
         _ => Refusal::Message(failed.into()),
     })
+}
+
+/// Upfront notice when a manager has no desk and cannot file documents yet.
+pub(crate) fn no_desk_alert(id: &str, can_open_tenant: bool) -> Result<Html> {
+    let mut body = Html::text(if can_open_tenant {
+        "Documents cannot be added yet because your account has no desk. "
+    } else {
+        crate::model::NO_DESK
+    });
+    if can_open_tenant {
+        body.push(&render(ActionLink {
+            id: &format!("{id}-tenant"),
+            href: "/tenant",
+            body: Html::text("Open Tenant"),
+            ..ActionLink::default()
+        })?);
+        body.push(&Html::text(" to assign a desk in a company."));
+    }
+    render(Alert {
+        id,
+        kind: StatusKind::Info,
+        body,
+        ..Alert::default()
+    })
+}
+
+/// Unfiltered empty state on `/documents` when a manager has no desk yet.
+pub(crate) fn no_desk_empty(can_open_tenant: bool) -> Result<EmptyState> {
+    if can_open_tenant {
+        Ok(EmptyState::missing(
+            "No documents yet",
+            "Documents cannot be added yet because your account has no desk. Open Tenant to assign a desk in a company.",
+        )
+        .action(render(Button {
+            id: "documents-setup-desk",
+            href: "/tenant",
+            variant: ButtonVariant::Primary,
+            body: Html::text("Open Tenant"),
+            ..Button::default()
+        })?))
+    } else {
+        Ok(EmptyState::missing(
+            "No documents yet",
+            crate::model::NO_DESK,
+        ))
+    }
 }
 
 /// The flash text for a facade refusal while receiving a file.

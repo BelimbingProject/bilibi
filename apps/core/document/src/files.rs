@@ -610,10 +610,9 @@ pub(crate) async fn store(
     let (company, file_name, max_bytes, content_type, sha256, byte_size, reserved, subject) = {
         let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
         authorize_proof(&*client, scope, MANAGE).await?;
-        let company = scope.current_company().ok_or(WriteError::field(
-            "file",
-            "can only be stored by someone signed in to a company",
-        ))?;
+        let company = scope
+            .current_company()
+            .ok_or(WriteError::field("company", model::NO_DESK))?;
         let mut errors = Vec::new();
         let file_name = model::file_name(&mut errors, upload.file_name);
         if upload.bytes.is_empty() {
@@ -730,10 +729,9 @@ pub(crate) async fn store_stream<R: AsyncRead + Unpin + Send>(
     let (company, file_name, max_bytes, content_type, types) = {
         let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
         authorize_proof(&*client, scope, MANAGE).await?;
-        let company = scope.current_company().ok_or(WriteError::field(
-            "file",
-            "can only be stored by someone signed in to a company",
-        ))?;
+        let company = scope
+            .current_company()
+            .ok_or(WriteError::field("company", model::NO_DESK))?;
         let mut errors = Vec::new();
         let file_name = model::file_name(&mut errors, &file_name);
         if !errors.is_empty() {
@@ -1211,10 +1209,9 @@ async fn upload_link_terms<C: tokio_postgres::GenericClient + Sync>(
             "an upload link can only be made by an AI connection",
         )
     })?;
-    let company = scope.current_company().ok_or(WriteError::field(
-        "file",
-        "can only be uploaded by someone signed in to a company",
-    ))?;
+    let company = scope
+        .current_company()
+        .ok_or(WriteError::field("company", model::NO_DESK))?;
     let mut errors = Vec::new();
     let file_name = model::file_name(&mut errors, file_name);
     if !errors.is_empty() {
