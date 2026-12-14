@@ -105,6 +105,8 @@ The dashboard's Companies strip and Current company card follow `current_company
 
 All the naming directory methods (`in_scope`, `named`, `selectable`, `target`, `lookup`) carry the status. They retain their existing tenant, capability and reach rules. `selectable` excludes archived companies but still includes pending and suspended companies when otherwise permitted. Status grants no authority and does not change account eligibility.
 
+Base Records picker search uses `CompanyRecords::select_many`, which leaves archived companies out and still includes pending and suspended ones. `select` and `authorize` still accept an archived company, so a reference already stored stays named and a save that keeps it still passes. Global search still finds archived companies.
+
 Domains that need an active-company chooser can carry `summary.status` through their own summary and filter with `summary.status == "active"`. Keep authorization at the existing directory or owner boundary; do not query Company's tables. This Platform change supplies the status only; each Domain owns its chooser policy.
 
 Existing readers can keep using `archived`. A custom `OrganisationDirectory` implementation that constructs `NamedOrganisation` must also set `status` from its company lifecycle state and keep `archived` consistent. Exhaustive destructuring must include `status` or `..`.

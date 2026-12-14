@@ -2,7 +2,7 @@
 //! record page (Mark done and create new) and the record panels. Changes keep the
 //! server's draft; Enter or Save submits it to the kind's create contract.
 use super::{refusal, reminder_choices, render, Clock, Pages, Refusal};
-use crate::{Draft, Guest, Priority, Reference, Shape, RECORD};
+use crate::{Draft, Guest, Priority, Reference, Shape};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -708,14 +708,15 @@ impl Dialog {
             self.hits = if self.query.trim().is_empty() {
                 Vec::new()
             } else {
-                let kinds: Vec<&str> = pages
+                pages
                     .records
-                    .kinds()
-                    .map(|kind| kind.key)
-                    .filter(|key| *key != RECORD)
-                    .take(bilibi_records::MAX_SEARCH_KINDS)
-                    .collect();
-                pages.records.search(db, scope, &kinds, &self.query).await?
+                    .search(
+                        db,
+                        scope,
+                        &super::related_kinds(&pages.records),
+                        &self.query,
+                    )
+                    .await?
             };
         }
         if self.submitted {

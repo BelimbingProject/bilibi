@@ -130,7 +130,7 @@ fn audit_values(a: &Activity) -> Value {
 
 /// The company an activity is filed under: the desk the creator works at,
 /// else their own company. It grants no access.
-fn filing_company(scope: &Scope) -> Option<i64> {
+pub(crate) fn filing_company(scope: &Scope) -> Option<i64> {
     scope
         .current_company()
         .or(scope.actor().organisation())

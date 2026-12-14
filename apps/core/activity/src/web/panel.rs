@@ -141,6 +141,10 @@ impl Panel {
                     ));
                     return Ok(());
                 }
+                if !super::has_filing_company(scope) {
+                    self.notice = Some((NoticeKind::Error, super::NO_DESK.into()));
+                    return Ok(());
+                }
                 let kind = match value["kind"].as_str() {
                     Some("call") => Shape::Call,
                     Some("meeting") => Shape::Meeting,
@@ -317,8 +321,10 @@ impl Panel {
             rows.push(self.row(db, scope, &clock, activity, &names, soon).await?);
         }
         let anchor = self.anchor.clone();
+        let may_create = self.pages.activities.may_create(db, scope).await?;
+        let can_file = may_create && super::has_filing_company(scope);
         let mut actions = Html::EMPTY;
-        if self.pages.activities.may_create(db, scope).await? {
+        if can_file {
             for (kind, label) in [
                 ("call", "Log call"),
                 ("meeting", "New meeting"),
@@ -348,6 +354,10 @@ impl Panel {
             actions,
             ..SectionHeading::default()
         })?;
+        if may_create && !can_file {
+            let notice = format!("{anchor}-no-desk");
+            content.push(&super::no_desk_alert(db, scope, &notice).await?);
+        }
         if let Some((kind, message)) = &self.notice {
             content.push(&render(PanelNotice {
                 id: &format!("{anchor}-notice"),
