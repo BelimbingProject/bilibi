@@ -148,7 +148,7 @@ pub fn validate(input: &PersonInput) -> std::result::Result<PersonInput, Vec<Fie
     validate_keeping(input, None)
 }
 /// A phone is digits with `+ - ( ) .` and spaces, and at least one digit.
-fn phone_shaped(phone: &str) -> bool {
+pub fn phone_shaped(phone: &str) -> bool {
     phone.chars().any(|c| c.is_ascii_digit())
         && phone
             .chars()
