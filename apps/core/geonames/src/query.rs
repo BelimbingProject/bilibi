@@ -83,7 +83,7 @@ sorts!(PostcodeSort, default CountryName, desc [UpdatedAt], {
     CountryName => "country_name", "c.country";
     Postcode => "postcode", "p.postcode";
     PlaceName => "place_name", "p.place_name";
-    Admin1Code => "admin1_code", "p.admin1_code";
+    Admin1Code => "admin1_code", "COALESCE(a.name, p.admin_name1, p.admin1_code)";
     UpdatedAt => "updated_at", "p.updated_at";
 });
 sorts!(SummarySort, default CountryName, desc [RecordCount], {

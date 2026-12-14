@@ -274,28 +274,39 @@ impl Update {
     }
 }
 
+/// Human-readable count summary that explains why any lines were skipped.
+fn counts_summary(report: &DatasetReport) -> String {
+    let imported = format_integer(report.imported as i64);
+    let comments = report.skipped_comments;
+    let invalid = report.skipped_invalid;
+    let comment_word = if comments == 1 { "line" } else { "lines" };
+    let invalid_word = if invalid == 1 { "row" } else { "rows" };
+    match (comments, invalid) {
+        (0, 0) => format!("{imported} imported"),
+        (c, 0) => format!("{imported} imported ({c} header/comment {comment_word} ignored)"),
+        (0, i) => format!("{imported} imported ({i} invalid {invalid_word} skipped)"),
+        (c, i) => format!(
+            "{imported} imported ({c} header/comment {comment_word} ignored, {i} invalid {invalid_word} skipped)"
+        ),
+    }
+}
+
 /// A fallback is NOT an update: the download failed and the existing
 /// local file was reused, so the operator must not read "updated"
 fn dataset_message(noun: &str, report: &DatasetReport) -> (StatusKind, String) {
+    let counts = counts_summary(report);
     match &report.download {
         DownloadStatus::Fallback(cause) => (
             StatusKind::Warning,
             format!(
-                "{noun} were not updated: {}{}. Kept the existing local data ({} imported, {} skipped). Try Update again later.",
+                "{noun} were not updated: {}{}. Kept the existing local data ({counts}). Try Update again later.",
                 fallback_cause(cause),
                 as_of(report.cached_at),
-                report.imported,
-                report.skipped
             ),
         ),
         _ => (
             StatusKind::Success,
-            format!(
-                "{noun} updated from {}: {} imported, {} skipped.",
-                source(report),
-                report.imported,
-                report.skipped
-            ),
+            format!("{noun} updated from {}: {counts}.", source(report)),
         ),
     }
 }

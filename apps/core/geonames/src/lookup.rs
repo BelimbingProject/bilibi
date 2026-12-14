@@ -207,7 +207,7 @@ impl Geonames {
             .get(0);
         let sql = format!(
             "SELECT a.id,a.country_iso,c.country AS country_name,a.code,a.name,a.alt_name,a.updated_at {from} \
-             ORDER BY {} {}, a.id DESC LIMIT $3 OFFSET $4",
+             ORDER BY {} {}, a.name ASC, a.code ASC, a.id ASC LIMIT $3 OFFSET $4",
             n.sort.sql(),
             n.dir.sql()
         );
@@ -363,7 +363,7 @@ impl Geonames {
             .await?
             .get(0);
         let sql = format!(
-            "SELECT {} {from} ORDER BY {} {}, p.id DESC LIMIT $2 OFFSET $3",
+            "SELECT {} {from} ORDER BY {} {}, p.postcode ASC, p.place_name ASC, p.id ASC LIMIT $2 OFFSET $3",
             PostcodeIndex::COLUMNS,
             n.sort.sql(),
             n.dir.sql()

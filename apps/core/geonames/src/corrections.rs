@@ -664,6 +664,14 @@ async fn validated(
             refuse(field, "must be on one line".into());
         } else if let Some(message) = too_long(slot, max) {
             refuse(field, message);
+        } else if field == "postcode"
+            && (base.is_none() || draft.postcode.is_some())
+            && !crate::is_valid_postcode(slot)
+        {
+            refuse(
+                field,
+                "must use only letters, numbers, spaces or hyphens".into(),
+            );
         }
     }
     let mut admin1_touched = country_changed;
