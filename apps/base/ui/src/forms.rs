@@ -156,24 +156,15 @@ pub enum LabelPlacement {
     Pinned,
 }
 
-/// A field error as one sentence that names its field: the rule's message
-/// ("must be at most 255 characters") after the field's label, capitalised,
-/// with a full stop. A message that is already a sentence keeps its own
-/// words, after "Label: " unless it already names the field, so a summary
-/// line ("Base unit: Use 1 to 80 characters.") says which field it is about.
+/// A field error as one sentence: the rule's message ("must be at most 255
+/// characters") after the field's label, capitalised, with a full stop. A
+/// message that is already a sentence keeps its own words.
 pub fn error_sentence(label: &str, message: &str) -> String {
     let message = message.trim();
-    let label = label.trim();
-    let mut sentence = if label.is_empty() {
+    let mut sentence = if message.starts_with(char::is_uppercase) || label.is_empty() {
         message.to_owned()
-    } else if message.starts_with(char::is_uppercase) {
-        if message.to_lowercase().contains(&label.to_lowercase()) {
-            message.to_owned()
-        } else {
-            format!("{label}: {message}")
-        }
     } else {
-        format!("{label} {message}")
+        format!("{} {message}", label.trim())
     };
     if sentence.starts_with(char::is_lowercase) {
         let mut chars = sentence.chars();
@@ -188,6 +179,21 @@ pub fn error_sentence(label: &str, message: &str) -> String {
         sentence.push('.');
     }
     sentence
+}
+
+/// A summary line for a field error: "Label: Message." for a message that is
+/// already a sentence, unless it starts with the label; a rule message
+/// ("must be at most 255 characters") reads as in `error_sentence`.
+pub fn summary_sentence(label: &str, message: &str) -> String {
+    let message = message.trim();
+    let label = label.trim();
+    if label.is_empty()
+        || !message.starts_with(char::is_uppercase)
+        || message.to_lowercase().starts_with(&label.to_lowercase())
+    {
+        return error_sentence(label, message);
+    }
+    error_sentence("", &format!("{label}: {message}"))
 }
 
 /// The space-separated id list for `aria-describedby`: the hint, then each

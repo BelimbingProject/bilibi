@@ -483,7 +483,7 @@ impl State {
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
                 self.flash = fields
                     .iter()
-                    .flat_map(|(k, vs)| vs.iter().map(move |v| error_sentence(&label(k), v)))
+                    .flat_map(|(k, vs)| vs.iter().map(move |v| summary_sentence(&label(k), v)))
                     .collect::<Vec<_>>()
                     .join(" ");
                 self.success = false;
@@ -1227,7 +1227,10 @@ fn summary(
         let default = label(field);
         let label = words.map_or(default.as_str(), |w| w.field(field, &default));
         for message in messages {
-            summary.push(format!("{prefix}-{field}"), error_sentence(label, message));
+            summary.push(
+                format!("{prefix}-{field}"),
+                summary_sentence(label, message),
+            );
         }
     }
     render(summary)

@@ -13,8 +13,8 @@ use super::{
 };
 use crate::{contributions::CREATE, model, AddressInput, FieldError, Location};
 use bilibi_ui::{
-    error_sentence, AddMore, BackLink, Button, ButtonVariant, Choice, ErrorSummary, Field, Header,
-    InputKind, RestrictedField,
+    error_sentence, summary_sentence, AddMore, BackLink, Button, ButtonVariant, Choice,
+    ErrorSummary, Field, Header, InputKind, RestrictedField,
 };
 
 const IDS: Ids = Ids {
@@ -211,7 +211,7 @@ impl Create {
         if self.attempted {
             for (key, id, _) in FIELDS {
                 for error in self.errors.iter().filter(|e| e.field == *key) {
-                    summary.push(*id, error_sentence(label_of(key), &error.message));
+                    summary.push(*id, summary_sentence(label_of(key), &error.message));
                 }
             }
         }
