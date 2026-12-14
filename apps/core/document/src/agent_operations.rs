@@ -6,12 +6,13 @@
 use crate::{
     AccessGrant, Document, Documents, Draft, Duplicate, Filter, Link, MarkFilter, MarkPatch, Marks,
     MergeSource, Patch, PlannedRevision, Reference, Revision, RevisionInput, Sort, Source,
-    WriteError, MANAGE, MERGE, VIEW,
+    WriteError, DOWNLOAD, MANAGE, MERGE, VIEW,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_agent_api::{
-    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
-    PrepareFuture, ReadHandler, WriteHandler, DEFINITIONS, INLINE_FILE_BASE64, INLINE_FILE_BYTES,
+    inline_file as encode_inline_file, inline_file_output, Channels, Definitions, Guide, Handler,
+    InlineFile, Operation, OperationClient, OperationFuture, PrepareFuture, ReadHandler,
+    WriteHandler, DEFINITIONS, INLINE_FILE_BASE64, INLINE_FILE_BYTES, INLINE_READ_BYTES,
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -354,6 +355,10 @@ pub(crate) fn invalid(error: WriteError, prefix: &str, field: &str) -> bilibi_ag
         error @ WriteError::MergeRefused(_) => {
             bilibi_agent_api::invalid("merge", error.to_string())
         }
+        WriteError::ReadTooLarge {
+            max_bytes,
+            byte_size,
+        } => bilibi_agent_api::file_too_large(max_bytes, byte_size),
         error @ (WriteError::TooLarge { .. }
         | WriteError::Quarantined
         | WriteError::ScanPending
@@ -636,6 +641,54 @@ impl ReadHandler for Get {
                 .zip(&named)
                 .map(|(l, n)| reference(&l.record, Some(n)))
                 .collect::<Vec<_>>());
+            Ok(value.into())
+        })
+    }
+}
+
+struct ReadFile;
+impl ReadHandler for ReadFile {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let document_id = id(input)?;
+            let revision = match input.get("revision") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            bilibi_agent_api::invalid("revision", "must be a positive whole number")
+                        })?,
+                ),
+            };
+            let (revision, file) = owner()?
+                .read_file_within(db, scope, document_id, revision, INLINE_READ_BYTES)
+                .await
+                .map_err(|e| invalid(e, "", "id"))?;
+            let mut value = encode_inline_file(
+                InlineFile {
+                    file_name: &file.file_name,
+                    content_type: &file.content_type,
+                    bytes: &file.bytes,
+                    sha256: Some(&file.sha256),
+                },
+                INLINE_READ_BYTES,
+            )?;
+            value["document_id"] = json!(document_id);
+            value["revision"] = json!(revision);
             Ok(value.into())
         })
     }
@@ -1401,6 +1454,15 @@ fn version_schema() -> Value {
 fn get_schema() -> Value {
     json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}})
 }
+fn read_file_schema() -> Value {
+    json!({"type":"object","required":["id"],"properties":{
+        "id":{"type":"integer","minimum":1,"description":"The document's ID."},
+        "revision":{"type":"integer","minimum":1,"description":"The revision number to read; the latest revision when omitted."}
+    }})
+}
+fn read_file_output() -> Value {
+    inline_file_output("One clean revision's file, with document_id and revision.")
+}
 fn list_schema() -> Value {
     json!({"type":"object","properties":{
         "search":{"type":"string","maxLength":200,"description":"Part of the name."},
@@ -1417,7 +1479,7 @@ fn list_schema() -> Value {
     }})
 }
 fn document_output() -> Value {
-    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path only for clean files, and manager-visible Base retention state) and related records {kind, id, label, path}."})
+    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path for browser download on clean files, and manager-visible Base retention state; use core.document.read_file to read a clean file inline) and related records {kind, id, label, path}."})
 }
 fn list_output() -> Value {
     json!({"type":"object","description":"documents (each with latest_scan_status and, when due, retention_due_at), total, page and page_size."})
@@ -1487,6 +1549,7 @@ impl WriteHandler for CreateUploadLink {
 
 static LIST: List = List;
 static GET: Get = Get;
+static READ_FILE: ReadFile = ReadFile;
 static ACCESS: Access = Access;
 static SHARE: Share = Share;
 static UNSHARE: Unshare = Unshare;
@@ -1513,6 +1576,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/document.operations", 
     operations: &[
         Operation { key: "core.document.list", title: "List documents", summary: "Documents you may see, including private documents past all file retention windows and clear of holds and pinned revisions.", keywords: KEYWORDS, capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&LIST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.get", title: "Read a document", summary: "One document with its revisions and related records.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: document_output, handler: Handler::Read(&GET), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.document.read_file", title: "Read a document file", summary: "Read a clean revision's file inline (UTF-8 text or base64, up to 4 MiB). Needs core.document.download and download permission on the document.", keywords: KEYWORDS, capability: DOWNLOAD, input: read_file_schema, output: read_file_output, handler: Handler::Read(&READ_FILE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.access", title: "List document access", summary: "The people explicitly allowed to use one document. Needs sharing permission on that document.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: review_output, handler: Handler::Read(&ACCESS), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.share", title: "Share a document", summary: "Give an active account explicit document access.", keywords: KEYWORDS, capability: MANAGE, input: share_schema, output: review_output, handler: Handler::SafeWrite(&SHARE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.unshare", title: "Remove document access", summary: "Remove one explicit access grant. You cannot remove your own grant.", keywords: KEYWORDS, capability: MANAGE, input: unshare_schema, output: review_output, handler: Handler::SafeWrite(&UNSHARE), channels: Channels::Every, step_up: &[] },

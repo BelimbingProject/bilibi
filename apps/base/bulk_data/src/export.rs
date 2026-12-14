@@ -261,6 +261,17 @@ pub(crate) struct Request<'a> {
 /// version, in the list's order.
 pub(crate) type Listed = Vec<(Value, Option<i64>)>;
 
+/// Outcome when reading a finished export file within an inline size cap.
+pub(crate) enum ExportFileError {
+    TooLarge { max_bytes: usize, byte_size: i64 },
+    Backend(Error),
+}
+impl From<Error> for ExportFileError {
+    fn from(error: Error) -> Self {
+        Self::Backend(error)
+    }
+}
+
 impl BulkData {
     /// The record type's export, or why it cannot be exported.
     fn exportable(
@@ -744,34 +755,94 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<(String, Vec<u8>)> {
-        let run = load(&**db.get().await?, scope, id, false).await?;
+        self.export_file_bounded(db, scope, id, None)
+            .await
+            .map(|(name, bytes, _)| (name, bytes))
+            .map_err(|error| match error {
+                ExportFileError::TooLarge { .. } => Error::Invalid,
+                ExportFileError::Backend(error) => error,
+            })
+    }
+
+    /// [`export_file`](Self::export_file) bounded to `max_bytes` for inline
+    /// reads (such as AI Connect), returning `(file_name, bytes, sha256)`.
+    pub(crate) async fn export_file_within(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        max_bytes: usize,
+    ) -> std::result::Result<(String, Vec<u8>, String), ExportFileError> {
+        self.export_file_bounded(db, scope, id, Some(max_bytes))
+            .await
+    }
+
+    async fn export_file_bounded(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        max_bytes: Option<usize>,
+    ) -> std::result::Result<(String, Vec<u8>, String), ExportFileError> {
+        let run = load(&**db.get().await.map_err(Error::from)?, scope, id, false).await?;
         let artifact = run.artifact.as_deref().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
-        let document = self
-            .artifacts
-            .for_owner(scope, company, &FILES)
-            .read_checked(db, artifact, &(self, scope, id, artifact), |context, tx| {
-                Box::pin(async move {
-                    let &(bulk, scope, id, artifact) = context;
-                    let run = bulk.export_in(tx, scope, id).await?;
-                    if run.expired || run.artifact.as_deref() != Some(artifact) {
-                        return Err(Error::NotFound);
-                    }
-                    if !run.downloadable {
-                        return Err(Error::Forbidden);
-                    }
-                    Ok(())
-                })
+        let owned = self.artifacts.for_owner(scope, company, &FILES);
+        fn check_export<'a>(
+            context: &'a (&BulkData, &Scope, i64, &str),
+            tx: &'a tokio_postgres::Transaction<'_>,
+        ) -> bilibi_tenancy::ProofFuture<'a, ()> {
+            Box::pin(async move {
+                let &(bulk, scope, id, artifact) = context;
+                let run = bulk.export_in(tx, scope, id).await?;
+                if run.expired || run.artifact.as_deref() != Some(artifact) {
+                    return Err(Error::NotFound);
+                }
+                if !run.downloadable {
+                    return Err(Error::Forbidden);
+                }
+                Ok(())
             })
-            .await
-            .map_err(crate::artifact)?;
+        }
+        let document = match max_bytes {
+            Some(limit) => {
+                owned
+                    .read_checked_within(
+                        db,
+                        artifact,
+                        limit,
+                        &(self, scope, id, artifact),
+                        check_export,
+                    )
+                    .await
+            }
+            None => {
+                owned
+                    .read_checked(db, artifact, &(self, scope, id, artifact), check_export)
+                    .await
+            }
+        }
+        .map_err(|error| match error {
+            bilibi_artifacts::Error::TooLarge {
+                max_bytes,
+                byte_size,
+            } => ExportFileError::TooLarge {
+                max_bytes,
+                byte_size,
+            },
+            other => ExportFileError::Backend(crate::artifact(other)),
+        })?;
         let stem: String = self
             .label(&run.record_type)
             .to_lowercase()
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
-        Ok((format!("{stem}-export-{id}.csv"), document.bytes))
+        Ok((
+            format!("{stem}-export-{id}.csv"),
+            document.bytes,
+            document.metadata.sha256,
+        ))
     }
 
     /// The job's work: read every page, project it, file the CSV.

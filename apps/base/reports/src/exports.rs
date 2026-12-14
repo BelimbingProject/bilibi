@@ -317,6 +317,31 @@ impl Reports {
         scope: &Scope,
         export: i64,
     ) -> Result<crate::File, ReportError> {
+        self.exported_bounded(db, scope, export, None).await
+    }
+
+    /// [`exported`](Self::exported) bounded to `max_bytes` for inline reads
+    /// (such as AI Connect). Authorization, requester, company, expiry and
+    /// live report-access checks run before the size cap and before reading
+    /// bytes from disk.
+    pub async fn exported_within(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        export: i64,
+        max_bytes: usize,
+    ) -> Result<crate::File, ReportError> {
+        self.exported_bounded(db, scope, export, Some(max_bytes))
+            .await
+    }
+
+    async fn exported_bounded(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        export: i64,
+        max_bytes: Option<usize>,
+    ) -> Result<crate::File, ReportError> {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, EXPORT).await?;
         let companies = export_companies(&**client, scope).await?;
@@ -354,9 +379,18 @@ impl Reports {
                 answers: serde_json::from_value(answers).map_err(|_| Error::Internal)?,
                 ..crate::RunInput::default()
             };
-            return self
+            let file = self
                 .export_within(db, scope, definition, &input, format, cap, true)
-                .await;
+                .await?;
+            if let Some(limit) = max_bytes {
+                if file.bytes.len() > limit {
+                    return Err(ReportError::TooLarge {
+                        max_bytes: limit,
+                        byte_size: file.bytes.len() as i64,
+                    });
+                }
+            }
+            return Ok(file);
         }
         if !self
             .reference_names_current(db, scope, &reference_names)
@@ -366,12 +400,23 @@ impl Reports {
                 "What you may see of this report has changed since the file was made. Prepare it again.".into(),
             ));
         }
-        let document = self
-            .artifacts
-            .for_owner(scope, company, &ExportOwner)
-            .read(db, &artifact)
-            .await
-            .map_err(|_| ReportError::NotFound)?;
+        let owned = self.artifacts.for_owner(scope, company, &ExportOwner);
+        let document = match max_bytes {
+            Some(limit) => owned.read_within(db, &artifact, limit).await,
+            None => owned.read(db, &artifact).await,
+        }
+        .map_err(|error| match error {
+            bilibi_artifacts::Error::TooLarge {
+                max_bytes,
+                byte_size,
+            } => ReportError::TooLarge {
+                max_bytes,
+                byte_size,
+            },
+            bilibi_artifacts::Error::Database(Error::Forbidden) => ReportError::Forbidden,
+            bilibi_artifacts::Error::Database(error) => ReportError::Database(error),
+            _ => ReportError::NotFound,
+        })?;
         Ok(crate::File {
             reference_names,
             filename,

@@ -6,9 +6,10 @@ use crate::{
     RunInput, AUTHOR, EXPORT, SCHEDULE, SHARE, VIEW,
 };
 use bilibi_agent_api::{
+    inline_file, inline_file_output,
     json::{Data, Output, Page},
-    Channels, Definitions, Error as AgentError, Guide, Handler, Operation, OperationClient,
-    OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
+    Channels, Definitions, Error as AgentError, Guide, Handler, InlineFile, Operation,
+    OperationClient, OperationFuture, ReadHandler, WriteHandler, DEFINITIONS, INLINE_READ_BYTES,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
@@ -45,6 +46,10 @@ impl From<ReportError> for AgentError {
             ReportError::NotFound => AgentError::NotFound,
             ReportError::Forbidden => AgentError::Forbidden,
             ReportError::Conflict => AgentError::Backend(bilibi_database::Error::Conflict),
+            ReportError::TooLarge {
+                max_bytes,
+                byte_size,
+            } => bilibi_agent_api::file_too_large(max_bytes, byte_size),
             ReportError::Database(error) => AgentError::Backend(error),
             other => AgentError::InvalidInput(BTreeMap::from([(
                 "report".into(),
@@ -178,11 +183,15 @@ enum Read {
     Run,
     Fields,
     Exports,
+    Export,
     Subscriptions,
 }
 impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         "base/reports"
+    }
+    fn describes_write(&self) -> Option<&'static str> {
+        matches!(self, Self::Export).then_some("base.reports.prepare_export")
     }
     fn on_unit(&self) -> bool {
         true
@@ -247,6 +256,24 @@ impl ReadHandler for Read {
                 Self::Exports => {
                     let report = input["id"].as_i64().filter(|id| *id > 0);
                     json!({"exports": reports.exports(db, scope, report).await?})
+                }
+                Self::Export => {
+                    let export_id = id(input)?;
+                    let file = reports
+                        .exported_within(db, scope, export_id, INLINE_READ_BYTES)
+                        .await?;
+                    let mut value = inline_file(
+                        InlineFile {
+                            file_name: &file.filename,
+                            content_type: file.content_type,
+                            bytes: &file.bytes,
+                            sha256: None,
+                        },
+                        INLINE_READ_BYTES,
+                    )?;
+                    value["export_id"] = json!(export_id);
+                    value["rows"] = json!(file.rows);
+                    value
                 }
                 Self::Fields => match input["record_type"].as_str().filter(|t| !t.is_empty()) {
                     None => {
@@ -466,7 +493,7 @@ impl WriteHandler for Write {
                     let export = reports
                         .prepare_export(tx, scope, id(input)?, &answers, export_format(input)?)
                         .await?;
-                    json!({"export": export, "state": "queued", "next": "Read base.reports.exports for its state; a ready one has a path to download."})
+                    json!({"export": export, "state": "queued", "next": "Read base.reports.exports for its state; once ready, read it inline with base.reports.read_export or download it in Bilibi via its path."})
                 }
             };
             Ok(value.into())
@@ -629,7 +656,15 @@ fn exports_schema() -> Value {
     json!({"type":"object","properties":{"id":{"type":"integer","minimum":1,"description":"A report id to list only its exports."}}})
 }
 fn exports_output() -> Value {
-    json!({"type":"object","description":"exports, newest first: id, report_id, report_name, format, state (queued, ready, failed, expired), filename, rows, message (why it failed), created_at, expires_at, path (a ready one's download address, for you only)."})
+    json!({"type":"object","description":"exports, newest first: id, report_id, report_name, format, state (queued, ready, failed, expired), filename, rows, message (why it failed), created_at, expires_at, path (a ready one's browser download address, for you only; use base.reports.read_export to read it inline)."})
+}
+fn read_export_schema() -> Value {
+    json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1,"description":"The prepared export's id from base.reports.exports."}}})
+}
+fn read_export_output() -> Value {
+    inline_file_output(
+        "One of your ready prepared report exports (CSV or PDF), with export_id and rows.",
+    )
 }
 fn copy_schema() -> Value {
     json!({"type":"object","properties":{"id":{"type":"integer","minimum":1},"builtin":{"type":"string","maxLength":64,"description":"Instead of id: a built-in report's key."},"name":{"type":"string","maxLength":120,"description":"Left out: Copy of the original name."}}})
@@ -657,7 +692,7 @@ fn write_output() -> Value {
     json!({"type":"object","description":"The review: summary and the before/after facts, with the version the commit must match. The commit answers the report id."})
 }
 
-const GUIDE: &str = "A report is a saved question over one record type, never saved data: every run reads as the person running it, so they see only the rows and fields their own access allows. Read base.reports.list (a page at a time, or searched by name; with built_in, the ones modules supply, which you can run and copy but not change), then base.reports.get for a definition and base.reports.run for its result. A rows report lists columns page by page; a summary groups by up to two columns (a date column by day, week, month, quarter or year, in the company's time zone) and totals measures (count, sum, avg, min, max) with subtotals. Filters test a column with equals, one_of, contains, range, within (a period like this_month), empty or not_empty; a filter marked ask takes the reader's value at run time through answers. Columns the reader cannot see are left out and listed in left_out; a filter on such a column refuses the run. Build with base.reports.create: base.reports.fields lists the record types and each one's column paths, change your own with update, share them with share, and copy anyone's you can run. Export a whole result with base.reports.prepare_export (csv or pdf); it runs as you in the background and base.reports.exports gives its download path when ready. Have a report delivered on a schedule with base.reports.subscribe; each recipient gets the result their own access allows. Every write is reviewed first; update, share and delete take the version from get.";
+const GUIDE: &str = "A report is a saved question over one record type, never saved data: every run reads as the person running it, so they see only the rows and fields their own access allows. Read base.reports.list (a page at a time, or searched by name; with built_in, the ones modules supply, which you can run and copy but not change), then base.reports.get for a definition and base.reports.run for its result. A rows report lists columns page by page; a summary groups by up to two columns (a date column by day, week, month, quarter or year, in the company's time zone) and totals measures (count, sum, avg, min, max) with subtotals. Filters test a column with equals, one_of, contains, range, within (a period like this_month), empty or not_empty; a filter marked ask takes the reader's value at run time through answers. Columns the reader cannot see are left out and listed in left_out; a filter on such a column refuses the run. Build with base.reports.create: base.reports.fields lists the record types and each one's column paths, change your own with update, share them with share, and copy anyone's you can run. Export a whole result with base.reports.prepare_export (csv or pdf); it runs as you in the background, base.reports.exports shows its state, and once ready base.reports.read_export reads the CSV or PDF inline (up to 4 MiB; larger files download in Bilibi via path). Have a report delivered on a schedule with base.reports.subscribe; each recipient gets the result their own access allows. Every write is reviewed first; update, share and delete take the version from get.";
 
 inventory::submit! { Contribution::new(DEFINITIONS, "base/reports", Provenance { module: "base/reports", source: file!(), line: line!() }, &Definitions {
     operations: &[
@@ -670,6 +705,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/reports", Provenance {
         Operation { key:"base.reports.copy", title:"Copy a report", summary:"Save your own copy of a report you can run, to change it.", keywords:&["report","copy","duplicate"], capability:AUTHOR, input:copy_schema, output:write_output, handler:Handler::SafeWrite(&Write::Copy), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.reports.share", title:"Share a report", summary:"Choose who may run your report: everyone, chosen roles, or only you. They run it with their own access.", keywords:&["report","share","role","everyone"], capability:SHARE, input:share_schema, output:write_output, handler:Handler::SafeWrite(&Write::Share), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.reports.exports", title:"Your report exports", summary:"List the exports you asked for, their state, and where a ready one downloads.", keywords:&["report","export","download","csv","pdf"], capability:VIEW, input:exports_schema, output:exports_output, handler:Handler::Read(&Read::Exports), channels:Channels::Every, step_up:&[] },
+        Operation { key:"base.reports.read_export", title:"Read a prepared report export", summary:"Read one of your ready prepared report exports (CSV or PDF) inline (UTF-8 text or base64, up to 4 MiB). Needs reports.export.", keywords:&["report","export","download","read","csv","pdf"], capability:EXPORT, input:read_export_schema, output:read_export_output, handler:Handler::Read(&Read::Export), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.reports.prepare_export", title:"Export a report", summary:"Prepare a report's whole result as CSV or PDF in the background, run as you; the bell says when it is ready.", keywords:&["report","export","csv","pdf","download"], capability:EXPORT, input:prepare_schema, output:write_output, handler:Handler::SafeWrite(&Write::PrepareExport), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.reports.subscriptions", title:"Your report schedules", summary:"List your scheduled deliveries of a report, when they next run and how the last went.", keywords:&["report","schedule","subscription","deliver","email"], capability:VIEW, input:id_schema, output:subscriptions_output, handler:Handler::Read(&Read::Subscriptions), channels:Channels::Every, step_up:&[] },
         Operation { key:"base.reports.subscribe", title:"Schedule a report", summary:"Have a report delivered daily, weekly or monthly to you and, optionally, to roles; each recipient gets their own result by bell and email link.", keywords:&["report","schedule","subscribe","deliver","email"], capability:SCHEDULE, input:subscribe_schema, output:write_output, handler:Handler::SafeWrite(&Write::Subscribe), channels:Channels::Every, step_up:&[] },

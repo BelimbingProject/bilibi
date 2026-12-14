@@ -10,6 +10,8 @@ pub use chat::{
     valid_chat_id, ChatError, ChatFuture, ChatNextInput, ChatRefusal, ChatReplyInput,
     ChatTransport, CHAT_MESSAGE_ID_ARGUMENT, CHAT_MESSAGE_ID_HEADER,
 };
+mod file;
+pub use file::{file_too_large, inline_file, inline_file_output, InlineFile, INLINE_READ_BYTES};
 mod hello;
 pub use hello::{hello, HELLO_MESSAGE_LIMIT};
 mod input;

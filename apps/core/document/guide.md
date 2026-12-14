@@ -6,7 +6,7 @@ Use Documents to keep one business document with every revision and link it to t
 
 Use `core.document.list` to search by name or exact integration sync ID or filter by category, type, status or related record. The results include only documents explicitly shared with you. A record link never gives you document access.
 
-Use `core.document.get` for one document, its revisions and its related records. Use the revision's `download_path` only when you have download permission. A held internal revision has `scan_status` pending, quarantined, failed or unscanned and no download path; its file cannot be previewed or downloaded. The uploader and current managers receive notices when a scan holds or settles a file.
+Use `core.document.get` for one document, its revisions and its related records. Use `core.document.read_file` to read a clean revision's file inline (UTF-8 text or base64, up to 4 MiB); omit `revision` for the latest revision. It needs `core.document.download` and download permission on the document. A revision's `download_path` is for browser downloads only (larger files or a person downloading in Bilibi). A held internal revision has `scan_status` pending, quarantined, failed or unscanned and no download path; its file cannot be previewed, downloaded or read. The uploader and current managers receive notices when a scan holds or settles a file.
 
 ## Create and revise
 
