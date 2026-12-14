@@ -143,6 +143,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     attempt(db, &plans, &admin, &browser, &ops).await;
     let version = state(db).await?;
 
+    println!("refused previews preserve sanitized submitted input:");
+    let invalid_ops = [PlannedOperation {
+        key: "base.agent_api.reference.write".into(),
+        input: json!({"value":"not-an-integer","expected_version":version,"stray_secret":"must-not-echo"}),
+    }];
+    let invalid_review = preview(db, &plans, &browser, &invalid_ops).await?;
+    if invalid_review["valid"] != false
+        || invalid_review["operations"][0]["input"]
+            != json!({"value":"not-an-integer","expected_version":version})
+        || invalid_review.to_string().contains("must-not-echo")
+    {
+        return Err(
+            "invalid-input preview must preserve declared fields and scrub undeclared fields"
+                .into(),
+        );
+    }
+    let unknown_ops = [PlannedOperation {
+        key: "base.agent_api.unknown".into(),
+        input: json!({"secret":"must-not-echo"}),
+    }];
+    let unknown_review = preview(db, &plans, &browser, &unknown_ops).await?;
+    if unknown_review["valid"] != false
+        || unknown_review["operations"][0]["input"] != json!({})
+        || unknown_review.to_string().contains("must-not-echo")
+    {
+        return Err("unknown-operation preview must fail closed with an empty input".into());
+    }
+
     println!("live permission revoked after dry run:");
     let ops = [operation(44, version)];
     preview(db, &plans, &browser, &ops).await?;
@@ -155,6 +183,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
+    let denied_review = preview(db, &plans, &browser, &ops).await?;
+    if denied_review["valid"] != false
+        || denied_review["results"][0]["error"]["code"] != "missing_capability"
+        || denied_review["operations"][0]["input"] != json!({"value":44,"expected_version":version})
+    {
+        return Err("missing-capability preview must preserve sanitized submitted input".into());
+    }
     let denied_commit = plans.commit(db, &admin, &browser, &ops).await;
     println!("write: {denied_commit:?}");
     let Err(AgentError::PlanRejected(ref denied_results)) = denied_commit else {
@@ -284,6 +319,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     preview(db, &plans, &browser, &ops).await?;
     let fresh = [operation(55, version)];
     attempt(db, &plans, &admin, &browser, &fresh).await;
+    let stale_review = preview(db, &plans, &browser, &ops).await?;
+    if stale_review["valid"] != false
+        || stale_review["results"][0]["error"]["reason"] != "record_changed"
+        || stale_review["operations"][0]["input"] != json!({"value":44,"expected_version":version})
+    {
+        return Err("stale-version preview must preserve sanitized submitted input".into());
+    }
     attempt(db, &plans, &admin, &browser, &ops).await;
     let version = state(db).await?;
 

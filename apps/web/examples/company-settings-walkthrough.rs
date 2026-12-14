@@ -973,11 +973,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let secret_preview = plans.preview(db, &delegated_browser, &secret_ops).await?;
     ensure(
         secret_preview["valid"] == false
+            && secret_preview["operations"][0]["input"] == json!({"key": ALPHA_SECRET})
             && !secret_preview.to_string().contains(SUBMITTED_SECRET)
             && secret_preview["results"][0]["error"]["fields"]["key"]
                 .to_string()
                 .contains("/system/settings"),
-        "company.set preview must refuse encrypted setting without echoing secret",
+        "company.set preview must refuse encrypted setting while preserving key and omitting secret",
     )?;
 
     // MCP review_entries + Node review-card probe for base.settings_editor.company.set

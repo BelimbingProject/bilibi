@@ -507,25 +507,58 @@ pub(crate) fn valid_review_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn redact_review(card: &mut Value, operations: &mut Value) {
+fn redact_review(registry: &Registry, card: &mut Value, operations: &mut Value) {
     let descriptions = card["descriptions"].clone();
     let default_description = card["operation"].clone();
+    let default_key = card["key"].as_str().map(str::to_owned);
+    let keys: Vec<Option<String>> = operations
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|op| op["key"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let scrub_owner = |key: Option<&str>, input: &mut Value| {
+        if let Some(crate::Handler::SafeWrite(owner)) = key
+            .and_then(|key| registry.operations.get(key))
+            .map(|registered| &registered.definition.handler)
+        {
+            owner.scrub_input(input);
+        }
+    };
     if let Some(items) = operations.as_array_mut() {
         for (index, operation) in items.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
+            let key = keys
+                .get(index)
+                .and_then(Option::as_deref)
+                .or(default_key.as_deref());
             crate::schema::scrub_write_only(&description["input"], &mut operation["input"]);
+            scrub_owner(key, &mut operation["input"]);
         }
     }
     if let Some(entries) = card["entries"].as_array_mut() {
         for (index, entry) in entries.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
+            let key = keys
+                .get(index)
+                .and_then(Option::as_deref)
+                .or(default_key.as_deref());
             crate::schema::scrub_write_only(&description["input"], entry);
+            scrub_owner(key, entry);
         }
     }
     if let Some(items) = card["operations"].as_array_mut() {
         for (index, operation) in items.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
+            let key = keys
+                .get(index)
+                .and_then(Option::as_deref)
+                .or(default_key.as_deref());
             crate::schema::scrub_write_only(&description["input"], &mut operation["input"]);
+            scrub_owner(key, &mut operation["input"]);
         }
     }
 }
@@ -834,7 +867,7 @@ pub(crate) async fn open(
     if let Some(replaces) = &replaces {
         card["replaces"] = json!(replaces);
     }
-    redact_review(&mut card, &mut operations_json);
+    redact_review(registry, &mut card, &mut operations_json);
     // Same-key entries share `operation`. The per-entry `descriptions` array
     // repeated that schema once per row. Linked steps keep it: each key differs.
     if !linked {
