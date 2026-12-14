@@ -3,7 +3,7 @@
 //! for, on the caller's sealed connection.
 use crate::{
     contributions::TENANT_WIDE,
-    organisation::{escape_like, reaches, trading_name, ARCHIVED},
+    organisation::{display_name, escape_like, reaches, ARCHIVED},
 };
 use bilibi_authz::{authorize_proof, decide_proof};
 use bilibi_database::{Error, Result};
@@ -31,7 +31,7 @@ fn named(row: &tokio_postgres::Row) -> Result<NamedOrganisation> {
     let archived = status == ARCHIVED;
     Ok(NamedOrganisation {
         id: OrganisationId::new(row.get(0)).map_err(|_| Error::Internal)?,
-        name: trading_name(&name, legal_name.as_deref()),
+        name: display_name(legal_name.as_deref(), &name),
         status,
         archived,
     })
@@ -87,7 +87,7 @@ async fn named_matching(
             "SELECT COALESCE(json_agg(json_build_object('id',id,'name',name,'legal_name',legal_name,'status',status) ORDER BY id),'[]'::json) FROM (\
              SELECT id,name,legal_name,status FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND ($2::bigint[] IS NULL OR id=ANY($2)) AND NOT ($3 AND status=$4) \
              AND ($5::text IS NULL OR name ILIKE $5 OR legal_name ILIKE $5 OR code ILIKE $5) \
-             ORDER BY lower(CASE WHEN btrim(name)<>'' THEN name ELSE coalesce(legal_name,'') END),id LIMIT $6) c",
+             ORDER BY lower(CASE WHEN btrim(coalesce(legal_name,''))<>'' THEN legal_name ELSE name END),id LIMIT $6) c",
             &[&scope.tenant(), &ids, &unarchived, &ARCHIVED, &pattern, &limit],
         )
         .await?
@@ -110,7 +110,7 @@ async fn named_matching(
             .ok_or(Error::Internal)?;
         companies.push(NamedOrganisation {
             id: OrganisationId::new(id).map_err(|_| Error::Internal)?,
-            name: trading_name(name, legal_name),
+            name: display_name(legal_name, name),
             status: status.to_owned(),
             archived: status == ARCHIVED,
         });
