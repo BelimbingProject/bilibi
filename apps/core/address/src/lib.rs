@@ -91,10 +91,10 @@ impl AddressService {
     /// Normalize and check the location against Geonames: the only way to a
     /// `ValidAddress`, which every store write takes.
     pub async fn validate(&self, db: &Db, input: &AddressInput) -> WriteResult<ValidAddress> {
-        let input = model::normalize(input).map_err(WriteError::Invalid)?;
+        let mut input = model::normalize(input).map_err(WriteError::Invalid)?;
         if input.country_iso.is_some() {
             let client = db.get().await.map_err(Error::from)?;
-            location::check(&**client, &self.geonames, &input).await?;
+            location::check(&**client, &self.geonames, &mut input).await?;
         }
         Ok(ValidAddress(input))
     }
@@ -103,8 +103,8 @@ impl AddressService {
         client: &(impl tokio_postgres::GenericClient + Sync),
         input: &AddressInput,
     ) -> WriteResult<ValidAddress> {
-        let input = model::normalize(input).map_err(WriteError::Invalid)?;
-        location::check(client, &self.geonames, &input).await?;
+        let mut input = model::normalize(input).map_err(WriteError::Invalid)?;
+        location::check(client, &self.geonames, &mut input).await?;
         Ok(ValidAddress(input))
     }
     /// The location cascade a form runs as values change (see `location`).

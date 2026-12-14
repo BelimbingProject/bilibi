@@ -91,9 +91,7 @@ working unchanged, and `page_postcodes` reports each row's `provenance`
 - Lists are capped (`MAX_LIST`); form lookups are capped too (postcode prefix
   10, city names 15, exact postcode places 100).
 - Lookups are ungated global reads. The index pages and the AI Connect index operation each require `admin.geonames.list`.
-- Callers holding a client can use `country_summary` or the `_on` variants of
-  `get_admin1`, `admin1_options`, `search_postcodes`, `search_city_names` and
-  `lookup_postcode` on that client.
+- Callers holding a client can use `country_summary` or the `_on` variants of `get_admin1`, `resolve_admin1`, `admin1_options`, `search_postcodes`, `search_city_names` and `lookup_postcode` on that client. `resolve_admin1` accepts canonical codes (`MY.12`, case-insensitive), country-scoped code suffixes (`12`, `CA`), and human-readable names or `alt_name` values (trimmed, case- and diacritic-insensitive), returning `Admin1Resolution::Ambiguous` with the matching divisions instead of guessing.
 
 ## Catalog contributions
 

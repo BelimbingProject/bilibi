@@ -138,6 +138,14 @@ async fn main() -> Result<(), Box<dyn Failure>> {
                 )
                 && geo.get_country(db, " ").await?.is_none()
                 && geo.get_admin1(db, " ").await?.is_none()
+                && matches!(
+                    geo.resolve_admin1(db, Some("MY"), " ").await?,
+                    bilibi_geonames::Admin1Resolution::NotFound
+                )
+                && matches!(
+                    geo.resolve_admin1(db, Some("invalid"), "Selangor").await?,
+                    bilibi_geonames::Admin1Resolution::NotFound
+                )
                 && geo.list_admin1(db, "invalid").await?.is_empty()
                 && geo.admin1_options(db, "", true).await?.is_empty()
                 && geo
