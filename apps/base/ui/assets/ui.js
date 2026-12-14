@@ -182,6 +182,20 @@
   const ACTIVATION_TARGETS = 'button, a[href], [tabindex]';
   let lastActivated = null;
 
+  function safeReturnTo(value) {
+    if (!value || !value.startsWith('/') || value.startsWith('//')) return null;
+    const target = URL.parse(value, location.origin);
+    if (!target || target.origin !== location.origin || target.pathname.startsWith('//')) return null;
+    if (target.pathname === location.pathname) return null;
+    return target.pathname + target.search + target.hash;
+  }
+
+  // A page opened via an AddToMenu link carries `?drop=...&return_to=...`.
+  // Capture the return address once before live mount canonicalizes the URL,
+  // so cancelling that initial review dialog returns to the source list.
+  const initialParams = new URL(location.href).searchParams;
+  let dropReturnTo = initialParams.has('drop') ? safeReturnTo(initialParams.get('return_to')) : null;
+
   document.addEventListener('pointerdown', ({target}) => {
     lastActivated = target instanceof Element ? target.closest(ACTIVATION_TARGETS) : null;
   }, true);
@@ -191,6 +205,8 @@
     mounted() {
       this.opener = this.openerFrom(lastActivated) || this.openerFrom(document.activeElement);
       lastActivated = null;
+      this.dropReturnTo = !this.opener && dropReturnTo ? dropReturnTo : null;
+      dropReturnTo = null;
 
       // The server renders `open` so a later patch never strips the attribute
       // and closes the dialog under the user. An open non-modal dialog cannot
@@ -203,6 +219,20 @@
           .find(button => button.dataset.event === this.el.dataset.cancel);
         if (cancel) cancel.focus();
       }
+
+      // Clicking Cancel or the header Close button on a drop-opened review
+      // dialog returns directly to the source list instead of stranding the
+      // person on the target page.
+      this.el.addEventListener('click', (event) => {
+        if (!this.dropReturnTo) return;
+        const cancel = this.el.getAttribute('data-cancel');
+        if (!cancel) return;
+        const button = event.target instanceof Element ? event.target.closest('button[data-event]') : null;
+        if (!button || button.dataset.event !== cancel) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.returnToOrigin();
+      }, true);
 
       // Escape asks to close. The dialog stays open until the server removes
       // it, so there is one source of truth for whether the workflow is live.
@@ -239,7 +269,19 @@
       return typeof candidate.focus === 'function' ? candidate : null;
     },
 
+    returnToOrigin() {
+      const destination = this.dropReturnTo;
+      if (!destination) return;
+      this.dropReturnTo = null;
+      if (window.self !== window.top) location.replace(destination);
+      else location.assign(destination);
+    },
+
     requestClose() {
+      if (this.dropReturnTo) {
+        this.returnToOrigin();
+        return;
+      }
       const cancel = this.el.getAttribute('data-cancel');
       if (cancel) this.emit(cancel);
     },
