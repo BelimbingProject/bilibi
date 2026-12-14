@@ -1,4 +1,4 @@
-use crate::{Price, Product, Products, MANAGE, PAGES, PRICES_MANAGE};
+use crate::{Price, Product, Products, CODE_HINT, MANAGE, PAGES, PRICES_MANAGE};
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
@@ -483,10 +483,7 @@ impl State {
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
                 self.flash = fields
                     .iter()
-                    .flat_map(|(k, vs)| {
-                        vs.iter()
-                            .map(move |v| error_sentence(&k.replace('_', " "), v))
-                    })
+                    .flat_map(|(k, vs)| vs.iter().map(move |v| error_sentence(&label(k), v)))
                     .collect::<Vec<_>>()
                     .join(" ");
                 self.success = false;
@@ -711,7 +708,7 @@ impl State {
             vec![
                 render(
                     field("code", "Code")
-                        .hint("Leave empty to generate a code.")
+                        .hint(CODE_HINT)
                         .attr("maxlength", "64"),
                 )?,
                 render(
@@ -752,7 +749,7 @@ impl State {
             working: "Creating…",
             ..Button::default()
         })?);
-        let mut body = summary("product-new", &d.errors)?;
+        let mut body = summary("product-new", &d.errors, Some(words))?;
         body.push(&render(Fields { rows })?);
         let form = render(Form {
             id: "product-create",
@@ -973,6 +970,7 @@ impl State {
         let mut body = summary(
             "product-price",
             &d.map(|d| d.errors.clone()).unwrap_or_default(),
+            None,
         )?;
         body.push(&render(Fields { rows })?);
         body.push(&render(
@@ -1207,14 +1205,29 @@ fn permitted<T>(result: Result<T>) -> Result<bool> {
     }
 }
 
-fn summary(prefix: &str, errors: &BTreeMap<String, Vec<String>>) -> Result<Html> {
+/// The label the forms show for a field, so an error sentence names the field
+/// as the person sees it.
+fn label(field: &str) -> String {
+    match field {
+        "base_unit" => "Base unit".into(),
+        "amount" => "Amount per base unit".into(),
+        "effective_on" => "Applies from".into(),
+        "selling_company" => "Selling company".into(),
+        _ => field.replace('_', " "),
+    }
+}
+
+fn summary(
+    prefix: &str,
+    errors: &BTreeMap<String, Vec<String>>,
+    words: Option<&bilibi_grid::RecordWords>,
+) -> Result<Html> {
     let mut summary = ErrorSummary::new(format!("{prefix}-errors"));
     for (field, messages) in errors {
+        let default = label(field);
+        let label = words.map_or(default.as_str(), |w| w.field(field, &default));
         for message in messages {
-            summary.push(
-                format!("{prefix}-{field}"),
-                error_sentence(&field.replace('_', " "), message),
-            );
+            summary.push(format!("{prefix}-{field}"), error_sentence(label, message));
         }
     }
     render(summary)

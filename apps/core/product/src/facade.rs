@@ -172,18 +172,14 @@ impl Products {
             offset,
         } = *query;
         authorize_key(client, scope, VIEW).await?;
-        let needle = format!(
-            "%{}%",
-            search
-                .trim()
-                .chars()
-                .take(200)
-                .collect::<String>()
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let predicate = "FROM core_products WHERE tenant_id=$1 AND (name ILIKE $2 OR code ILIKE $2) AND ($3='' OR status=$3) AND ($4='' OR category=$4)";
+        let needle = contains(search, 200);
+        // Category matches as the search does: any part of it, in any case.
+        let category = if category.trim().is_empty() {
+            String::new()
+        } else {
+            contains(category, 120)
+        };
+        let predicate = "FROM core_products WHERE tenant_id=$1 AND (name ILIKE $2 OR code ILIKE $2) AND ($3='' OR status=$3) AND ($4='' OR category ILIKE $4)";
         let total = client
             .query_one(
                 &format!("SELECT count(*) {predicate}"),
@@ -259,10 +255,17 @@ impl Products {
                 );
             }
         }
+        if !errors.contains_key("code") && !code_allowed(&after.code) {
+            errors.extend(invalid(
+                "code",
+                "Use only letters, digits and - _ . / with no spaces.",
+            ));
+        }
         if !["goods", "service"].contains(&after.kind.as_str()) {
             errors.extend(invalid("kind", "Choose goods or service."));
         }
         if !after.code.is_empty()
+            && !errors.contains_key("code")
             && client
                 .query_opt(
                     "SELECT id FROM core_products WHERE tenant_id=$1 AND code=$2",
@@ -549,4 +552,26 @@ impl Products {
         })
         .await
     }
+}
+
+/// An ILIKE pattern that finds `text` anywhere, with its wildcards escaped.
+fn contains(text: &str, max: usize) -> String {
+    format!(
+        "%{}%",
+        text.trim()
+            .chars()
+            .take(max)
+            .collect::<String>()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    )
+}
+
+/// A new product code holds only letters, digits and `-`, `_`, `.` or `/`
+/// (`CODE_HINT`), since a code cannot be corrected after it is saved. Codes
+/// saved before this rule keep their text.
+fn code_allowed(code: &str) -> bool {
+    code.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
 }
