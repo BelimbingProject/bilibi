@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     contributions::{RETIRE, UPDATE},
-    model::kind_key,
+    model::{kind_key, kind_label},
     Person, PersonInput, PersonKind,
 };
 use bilibi_agent_api::Error as ContractError;
@@ -265,7 +265,7 @@ impl Detail {
                 value: render(InlineChoice {
                     field: kind_field,
                     display: render(Badge {
-                        body: Html::text(kind),
+                        body: Html::text(kind_label(person.kind)),
                         ..Badge::default()
                     })?,
                     editor: kind_editor,

@@ -445,7 +445,7 @@ impl BulkData {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         registered: &Registered,
-        codes: &mut BTreeMap<String, Vec<String>>,
+        codes: &mut BTreeMap<String, Vec<(String, String)>>,
     ) -> Result<TypeInfo> {
         let import = registered.import()?;
         let definitions = self.custom_definitions(client, scope, registered).await?;
