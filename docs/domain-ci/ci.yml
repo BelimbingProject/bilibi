@@ -43,6 +43,11 @@ jobs:
       # locked release build. An older Platform script ignores this and
       # always release-builds.
       DOMAIN_CI_BUILD: ${{ github.event_name == 'pull_request' && 'check' || 'release' }}
+      # Keep ephemeral CI builds lean and share the CSS path across every step
+      # (domain-ci.sh, walkthroughs, remount) so bilibi-ui is never invalidated
+      # and recompiled between steps.
+      CARGO_INCREMENTAL: '0'
+      BILIBI_DEV_CSS: ${{ github.workspace }}/bilibi/.local/dev/app.css
 
     services:
       postgres:
