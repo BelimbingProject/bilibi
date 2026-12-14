@@ -453,8 +453,9 @@ impl Geonames {
     /// City names for an address form. Canonical and ASCII names match a
     /// literal prefix, alternate names a literal substring. The candidate set
     /// is the 15 most populous rows before exact duplicate names are removed.
-    /// `admin1_code` is GeoNames' raw value or the full `CC.value` identity of
-    /// the same country; another country's identity matches nothing.
+    /// `admin1_code` is GeoNames' raw value, the full `CC.value` identity, or
+    /// a division name of the same country; another country's identity matches
+    /// nothing.
     pub async fn search_city_names(
         &self,
         db: &Db,
@@ -482,14 +483,21 @@ impl Geonames {
         }
         let admin1 = match admin1_code.map(str::trim).filter(|code| !code.is_empty()) {
             None => None,
-            Some(code) => match self.resolve_admin1_on(client, Some(&iso), code).await? {
-                Admin1Resolution::Resolved(division) => city_admin1(&division.code, &iso),
-                Admin1Resolution::WrongCountry(_) | Admin1Resolution::Ambiguous(_) => {
-                    return Ok(Vec::new());
-                }
-                Admin1Resolution::NotFound => match city_admin1(code, &iso) {
-                    Some(raw) => Some(raw),
-                    None => return Ok(Vec::new()),
+            Some(code) if code.contains('\0') || code.chars().count() > MAX_ADMIN1_INPUT => {
+                return Ok(Vec::new());
+            }
+            Some(code) => match canonical_admin1_parts(code) {
+                Some((code_iso, raw)) if code_iso == iso => Some(raw.to_ascii_uppercase()),
+                Some(_) => return Ok(Vec::new()),
+                None => match self.resolve_admin1_on(client, Some(&iso), code).await? {
+                    Admin1Resolution::Resolved(division) => city_admin1(&division.code, &iso),
+                    Admin1Resolution::WrongCountry(_) | Admin1Resolution::Ambiguous(_) => {
+                        return Ok(Vec::new());
+                    }
+                    Admin1Resolution::NotFound => match city_admin1(code, &iso) {
+                        Some(raw) if raw.len() <= 20 => Some(raw),
+                        _ => return Ok(Vec::new()),
+                    },
                 },
             },
         };
@@ -606,6 +614,13 @@ fn admin1_choices(divisions: Vec<Admin1Summary>, name_and_code: bool) -> Vec<(St
         .collect()
 }
 
+fn canonical_admin1_parts(code: &str) -> Option<(String, &str)> {
+    let (prefix, suffix) = (code.len() <= 20).then(|| code.split_once('.')).flatten()?;
+    let iso = normalize_iso(prefix)?;
+    (!suffix.is_empty() && !suffix.chars().any(|c| c.is_whitespace() || c == '.'))
+        .then_some((iso, suffix))
+}
+
 fn city_admin1(code: &str, iso: &str) -> Option<String> {
     match code.split_once('.') {
         None => Some(code.to_ascii_uppercase()),
@@ -633,7 +648,7 @@ pub(crate) async fn resolve_admin1_using(
         },
     };
     // Tier 1: exact canonical code match (case-insensitive), e.g. `MY.12` or `my.12`.
-    if trimmed.len() <= 20 && trimmed.contains('.') {
+    if canonical_admin1_parts(trimmed).is_some() {
         let upper = trimmed.to_ascii_uppercase();
         if let Some(division) = Geonames::admin1_by_code(client, &upper).await? {
             return Ok(match country.as_deref() {
