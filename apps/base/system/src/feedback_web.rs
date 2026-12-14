@@ -50,7 +50,7 @@ struct SummaryCell<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex flex-wrap items-center gap-1">{{ actions|safe }}</div>"#,
+    source = r#"<div class="flex flex-wrap items-center gap-1">{{ actions }}</div>"#,
     ext = "html"
 )]
 struct ActionCell {
