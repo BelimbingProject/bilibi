@@ -998,7 +998,7 @@ impl AgentAccess {
                     tx.rollback().await?;
                     return Err(trail.refuse(OAuthError::InvalidGrant, why));
                 }
-                if auth.get::<_, bool>("used") {
+                if auth.get::<_, bool>("used") && connection.live {
                     let cancelled =
                         Self::revoke_connection(&mut tx, &connection, "security_event").await?;
                     tx.commit().await?;

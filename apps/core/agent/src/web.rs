@@ -1034,6 +1034,13 @@ impl AuthorizePage {
                     &request.client_name,
                 )
                 .await?;
+        } else if let Some(error) = &self.refused {
+            let (who, trail) = (Who::Person(scope), Trail::default());
+            let client_id = &self.params.client_id;
+            self.pages
+                .access
+                .record_refused(db, connect_log::CONSENT_DENY, who, client_id, trail, error)
+                .await;
         }
         Ok(self
             .request

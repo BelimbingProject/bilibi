@@ -155,7 +155,7 @@ Each sign-in step leaves one action in the [audit log](../../base/audit/README.m
 | App registers itself | `client.register` |
 | Bilibi fetches an app's metadata document | `client.fetch` |
 | Consent page opens, or refuses the request | `consent.show` |
-| Person refuses the app | `consent.deny` |
+| Person refuses the app, or that refusal cannot be returned to it | `consent.deny` |
 | Person approves | `connection.authorize`, `device.decide` |
 | Device code issued | `device.start` |
 | Tokens issued or renewed | `code.exchange`, `device.exchange`, `token.refresh` |
