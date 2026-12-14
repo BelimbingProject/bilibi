@@ -189,6 +189,8 @@ pub struct DatasetReport {
     pub target: Target,
     pub imported: u64,
     pub skipped: u64,
+    pub skipped_comments: u64,
+    pub skipped_invalid: u64,
     pub download: DownloadStatus,
     /// The cache file's age when the import read a cached payload.
     pub cached_at: Option<SystemTime>,
@@ -409,6 +411,8 @@ impl ReferenceImport {
             target,
             imported: counts.imported,
             skipped: counts.skipped,
+            skipped_comments: counts.skipped_comments,
+            skipped_invalid: counts.skipped_invalid,
             download: downloaded.status,
             cached_at: downloaded.cached_at,
         })

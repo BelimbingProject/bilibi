@@ -804,7 +804,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert!(html.contains("do not have permission"));
-    assert!(html.contains("Geonames Postcodes"));
+    assert!(html.contains(">Postcodes<"));
     assert!(!html.contains("id=\"postcode-form\""));
     for (page, event, plan) in refused {
         let html = doors.browser(db, page, &[event]).await?;
