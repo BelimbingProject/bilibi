@@ -234,6 +234,14 @@ impl AddressService {
         id: AddressId,
         update: &Update,
     ) -> WriteResult<Address> {
+        // Refuse pure input errors before taking a pool connection (ADR 38);
+        // phone and postcode shape are checked below against the stored row.
+        model::normalize_keeping(
+            &update.address,
+            update.address.phone.as_deref().map(str::trim),
+            update.address.postcode.as_deref().map(str::trim),
+        )
+        .map_err(WriteError::Invalid)?;
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
