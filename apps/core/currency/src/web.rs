@@ -411,7 +411,7 @@ impl BaseTab {
                 // it holds no usable base, so it shows none.
                 match pages.currencies.own_base(&**client, scope, id).await {
                     Ok(Some(own)) => {
-                        company_bases.insert(company.id, own.code);
+                        company_bases.insert(company.id, own);
                     }
                     Ok(None) | Err(Error::NotFound | Error::Forbidden) => {}
                     Err(error) => return Err(error),
@@ -454,15 +454,18 @@ impl BaseTab {
         if !companies.is_empty() {
             let mut items = Vec::new();
             for company in &companies {
-                let own = company_bases.get(&company.id).map_or("", String::as_str);
-                let display = match own {
-                    "" => render(MutedText {
+                let own_currency = company_bases.get(&company.id);
+                let own = own_currency.map_or("", |own| own.code.as_str());
+                // The same full label as the base currency, for a company's
+                // own currency and for the base it follows.
+                let display = match own_currency {
+                    Some(own) => Html::text(&own.label()),
+                    None => render(MutedText {
                         text: &match &base {
-                            Some(base) => format!("{} (the base currency)", base.code),
+                            Some(base) => format!("{} (the base currency)", base.label()),
                             None => "Follows the base currency".to_owned(),
                         },
                     })?,
-                    code => Html::text(code),
                 };
                 let mut field = InlineField::new(
                     format!("currency-company-{}", company.id),
@@ -474,7 +477,8 @@ impl BaseTab {
                 .allow_empty();
                 field.save_event = "save_company_base".into();
                 field.id_value = company.id.to_string();
-                field.editable = manage;
+                // An archived company refuses every change, so it offers none.
+                field.editable = manage && !company.archived();
                 let editor = render(currency_editor(
                     &format!("currency-company-{}-input", company.id),
                     "currency",
@@ -482,7 +486,11 @@ impl BaseTab {
                     own,
                 ))?;
                 items.push((
-                    company.name.clone(),
+                    if company.archived() {
+                        format!("{} (archived)", company.name)
+                    } else {
+                        company.name.clone()
+                    },
                     format!("currency-company-fact-{}", company.id),
                     render(&InlineChoice {
                         field,

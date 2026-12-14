@@ -502,11 +502,14 @@ fn errors_at(
             _ => true,
         };
         if !valid {
-            add(
-                errors,
-                path,
-                format!("must be a valid {}", schema["format"]),
-            );
+            // The format in words a person reads, never the quoted JSON value.
+            let format = match schema["format"].as_str() {
+                Some("date") => "date",
+                Some("date-time") => "date and time",
+                Some("email") => "email address",
+                _ => "value",
+            };
+            add(errors, path, format!("must be a valid {format}"));
         }
     }
 }

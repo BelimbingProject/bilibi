@@ -176,6 +176,7 @@ pub struct FormControls {
     pub combobox_inline: Combobox,
     pub combobox_account: Combobox,
     pub combobox_account_inline: Combobox,
+    pub combobox_grouped: Combobox,
     pub restricted: Restricted,
     pub restricted_reason: Restricted,
     pub restricted_field: RestrictedField,
@@ -467,6 +468,22 @@ impl FormControls {
                 .value("1100")
                 .cancel_event("preview-combobox-cancel")
                 .options(accounts()),
+            combobox_grouped: Combobox::new("specimen-combobox-grouped", "example_grouped_country")
+                .label("Grouped country")
+                .placeholder("Search countries…")
+                .options(
+                    choices(&COUNTRIES)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, choice)| {
+                            choice.group(if index < 2 {
+                                "Already used"
+                            } else {
+                                "Other countries"
+                            })
+                        })
+                        .collect(),
+                ),
             restricted: Restricted::new("specimen-restricted"),
             restricted_reason: Restricted::new("specimen-restricted-reason")
                 .reason("Bonuses are shown to payroll only."),
