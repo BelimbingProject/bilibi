@@ -1,8 +1,13 @@
 //! Manual specimen using real app services and a disposable migrated database.
 //! No mocks or test runner. Never prints credentials or 2FA codes.
-use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
+use bilibi_agent_api::{
+    mcp::{self, Outcome, Session},
+    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    Error as AgentError, Registry, Reviews,
+};
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
+use bilibi_step_up::StepUp;
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
@@ -82,6 +87,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_walkthrough_fixture::install(db).await?;
     let app = bilibi_web::App::new(&pool, "http://localhost:35562")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let step_up = app.services.get::<StepUp>(bilibi_step_up::SERVICE)?;
+    let reviews = app.services.get::<Reviews>("base/agent_api.reviews")?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     let login = app
         .user
@@ -95,6 +103,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let browser = Browser {
         app: &app,
         token: &login.token,
+    };
+    let viewer_login = app
+        .user
+        .login(
+            db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let viewer = app.security.guard(db, &viewer_login.token).await?;
+    let viewer_browser = Browser {
+        app: &app,
+        token: &viewer_login.token,
+    };
+    let other_login = app
+        .user
+        .login(
+            db,
+            "manager@other.example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let other = app.security.guard(db, &other_login.token).await?;
+    let other_browser = Browser {
+        app: &app,
+        token: &other_login.token,
     };
 
     let version = state(db).await?;
@@ -121,7 +155,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    attempt(db, &plans, &admin, &browser, &ops).await;
+    let denied_commit = plans.commit(db, &admin, &browser, &ops).await;
+    println!("write: {denied_commit:?}");
+    let Err(AgentError::PlanRejected(ref denied_results)) = denied_commit else {
+        return Err("expected PlanRejected when capability is explicitly denied".into());
+    };
+    let denied_error = &denied_results[0]["error"];
+    assert_eq!(denied_error["code"], "missing_capability");
+    assert_eq!(
+        denied_error["capability"],
+        "base.agent-api.reference.update"
+    );
+    assert_eq!(denied_error["scope"], "tenant");
+    assert_eq!(denied_error["scope_reason"], "explicitly_denied");
+    assert!(denied_error["hint"]
+        .as_str()
+        .is_some_and(|hint| !hint.is_empty()));
     state(db).await?;
     grants
         .set_direct(
@@ -131,6 +180,104 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "base.agent-api.reference.update",
             None,
         )
+        .await?;
+
+    println!("structured missing_capability context across plan and MCP doors:");
+    let viewer_review = plans.preview(db, &viewer_browser, &ops).await?;
+    let viewer_error = &viewer_review["results"][0]["error"];
+    assert_eq!(viewer_review["valid"], false);
+    assert_eq!(viewer_error["code"], "missing_capability");
+    assert_eq!(
+        viewer_error["capability"],
+        "base.agent-api.reference.update"
+    );
+    assert_eq!(viewer_error["scope"], "tenant");
+    assert_eq!(viewer_error["scope_reason"], "missing_grant");
+    assert!(viewer_error["hint"]
+        .as_str()
+        .is_some_and(|hint| !hint.is_empty()));
+    println!("viewer plan refusal: {viewer_error}");
+
+    for (caller, authority, tool, arguments, expected_cap, expected_scope, expected_reason) in [
+        (
+            &viewer,
+            &viewer_browser,
+            "read",
+            json!({"key": "base.agent_api.reference.read", "input": {}}),
+            "base.agent-api.reference.view",
+            "tenant",
+            "missing_grant",
+        ),
+        (
+            &viewer,
+            &viewer_browser,
+            "describe",
+            json!({"key": "base.agent_api.reference.read"}),
+            "base.agent-api.reference.view",
+            "tenant",
+            "missing_grant",
+        ),
+        (
+            &viewer,
+            &viewer_browser,
+            "guide",
+            json!({"key": "base.agent_api.reference"}),
+            "base.agent-api.reference.view",
+            "tenant",
+            "missing_grant",
+        ),
+        (
+            &viewer,
+            &viewer_browser,
+            "read",
+            json!({"key": "base.agent_api.reference.read", "input": {}, "tenant_id": 2}),
+            "base.agent-api.reference.view",
+            "tenant",
+            "tenant_business_data",
+        ),
+        (
+            &other,
+            &other_browser,
+            "read",
+            json!({"key": "base.agent_api.reference.read", "input": {}, "tenant_id": 1}),
+            bilibi_tenancy::SETUP,
+            "platform",
+            "tenant_setup_not_allowed",
+        ),
+    ] {
+        let session = Session {
+            scope: caller,
+            authority,
+            step_up: &step_up,
+            reviews: &reviews,
+            chat: None,
+        };
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        });
+        let Outcome::Reply(reply) =
+            mcp::dispatch(db, &registry, &plans, Some(session), &message).await
+        else {
+            return Err(format!("expected MCP reply for {tool}").into());
+        };
+        let body = &reply["result"]["structuredContent"];
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(body["error"], "forbidden");
+        assert_eq!(body["reason"], "missing_capability");
+        assert_eq!(body["capability"], expected_cap);
+        assert_eq!(body["scope"], expected_scope);
+        assert_eq!(body["scope_reason"], expected_reason);
+        assert!(body["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
+        println!("mcp {tool} refusal: {body}");
+    }
+    app.user
+        .logout(db, &viewer_login.token, &viewer_login.csrf)
+        .await?;
+    app.user
+        .logout(db, &other_login.token, &other_login.csrf)
         .await?;
 
     println!("reference changed after dry run:");
