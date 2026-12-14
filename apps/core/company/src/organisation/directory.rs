@@ -3,7 +3,7 @@
 //! for, on the caller's sealed connection.
 use crate::{
     contributions::TENANT_WIDE,
-    organisation::{display_name, escape_like, reaches, ARCHIVED},
+    organisation::{escape_like, reaches, trading_name, ARCHIVED},
 };
 use bilibi_authz::{authorize_proof, decide_proof};
 use bilibi_database::{Error, Result};
@@ -31,7 +31,7 @@ fn named(row: &tokio_postgres::Row) -> Result<NamedOrganisation> {
     let archived = status == ARCHIVED;
     Ok(NamedOrganisation {
         id: OrganisationId::new(row.get(0)).map_err(|_| Error::Internal)?,
-        name: display_name(legal_name.as_deref(), &name),
+        name: trading_name(&name, legal_name.as_deref()),
         status,
         archived,
     })
@@ -110,7 +110,7 @@ async fn named_matching(
             .ok_or(Error::Internal)?;
         companies.push(NamedOrganisation {
             id: OrganisationId::new(id).map_err(|_| Error::Internal)?,
-            name: display_name(legal_name, name),
+            name: trading_name(name, legal_name),
             status: status.to_owned(),
             archived: status == ARCHIVED,
         });

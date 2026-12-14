@@ -380,9 +380,9 @@ impl page::Page<Scope, Error> for RelationshipPages {
                         .and_then(|v| v.parse().ok())
                         .ok_or(Error::Invalid)?;
                     let client = request.db.get().await?;
-                    organisation::identity(&**client, scope, id)
+                    organisation::heading(&**client, scope, id)
                         .await?
-                        .map(|company| format!("{} — Relationships", company.display_name))
+                        .map(|company| format!("{} — Relationships", company.name))
                 }
                 _ => None,
             };
@@ -1333,7 +1333,7 @@ impl LinksPage {
     }
     async fn draw(&mut self, db: &Db, scope: &Scope, workspace: bool) -> Result<LiveBody> {
         let client = db.get().await?;
-        let company = organisation::identity(&**client, scope, self.company.get())
+        let company = organisation::heading(&**client, scope, self.company.get())
             .await?
             .ok_or(Error::NotFound)?;
         let writable = writable(&**client, scope, self.company.get()).await?;
@@ -1358,8 +1358,8 @@ impl LinksPage {
             links = self.links(db, scope).await?;
         }
         let entries = &links.entries;
-        let title = format!("{} — Relationships", company.display_name);
-        let back_title = format!("Back to {}", company.display_name);
+        let title = format!("{} — Relationships", company.name);
+        let back_title = format!("Back to {}", company.name);
         let mut html = self.flash.render()?;
         html.push(&render(&CodeHeader {
             title: Html::text(&title),
@@ -1470,7 +1470,7 @@ impl LinksPage {
             ..Card::default()
         })?);
         if let Some(modal) = &self.modal {
-            html.push(&self.link_modal(&company.display_name, modal)?);
+            html.push(&self.link_modal(&company.name, modal)?);
         } else if let Some(entry) = &self.pending_unlink {
             html.push(&render(&(ConfirmDialog{ id: "unlink-rel-confirm",
                 consequence: &format!(

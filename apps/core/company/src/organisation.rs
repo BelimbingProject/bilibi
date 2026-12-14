@@ -35,12 +35,46 @@ pub const INITIAL_STATUSES: [&str; 2] = ["active", "pending"];
 pub const STATUSES: [&str; 4] = ["active", "suspended", "pending", "archived"];
 pub(crate) const ARCHIVED: &str = "archived";
 
-/// Id, code and the name a header shows: the trading name, falling back to the legal name if blank.
+/// Id, code and the name a document or legal header shows: the legal name when there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub id: OrganisationId,
     pub code: String,
     pub display_name: String,
+}
+
+/// Id, code and trading name for UI page headings and back links.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Heading {
+    pub id: OrganisationId,
+    pub code: String,
+    pub name: String,
+}
+
+pub(crate) async fn heading(
+    client: &impl GenericClient,
+    scope: &Scope,
+    id: i64,
+) -> Result<Option<Heading>> {
+    if id <= 0 {
+        return Ok(None);
+    }
+    let row = client
+        .query_opt(
+            "SELECT id,code,legal_name,name FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+            &[&scope.tenant(), &id],
+        )
+        .await?;
+    row.map(|row| {
+        let legal_name: Option<String> = row.get(2);
+        let name: String = row.get(3);
+        Ok(Heading {
+            id: OrganisationId::new(row.get(0)).map_err(|_| Error::Internal)?,
+            code: row.get(1),
+            name: trading_name(&name, legal_name.as_deref()),
+        })
+    })
+    .transpose()
 }
 
 /// One live company's identity in this tenant, or `None` for a missing,
@@ -72,6 +106,15 @@ pub async fn identity(
 }
 
 pub fn display_name(legal_name: Option<&str>, name: &str) -> String {
+    match legal_name {
+        Some(legal) if !legal.trim().is_empty() => legal.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+/// The trading name shown in UI headings and pickers, falling back to the
+/// registered legal name only when `name` is blank.
+pub fn trading_name(name: &str, legal_name: Option<&str>) -> String {
     match (name.trim().is_empty(), legal_name) {
         (true, Some(legal)) if !legal.trim().is_empty() => legal.to_owned(),
         _ => name.to_owned(),

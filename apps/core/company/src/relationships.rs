@@ -396,9 +396,9 @@ async fn entries(
         let (direction, other, other_name, other_code, label) = if outgoing {
             let (other_name, other_code) = match relationship.target {
                 PartyId::Organisation(_) => (
-                    organisation::display_name(
-                        row.get::<_, Option<String>>("target_legal_name").as_deref(),
+                    organisation::trading_name(
                         &row.get::<_, String>("target_name"),
+                        row.get::<_, Option<String>>("target_legal_name").as_deref(),
                     ),
                     row.get::<_, Option<String>>("target_code"),
                 ),
@@ -412,9 +412,9 @@ async fn entries(
                 role.name.clone(),
             )
         } else {
-            let other_name = organisation::display_name(
-                row.get::<_, Option<String>>("source_legal_name").as_deref(),
+            let other_name = organisation::trading_name(
                 &row.get::<_, String>("source_name"),
+                row.get::<_, Option<String>>("source_legal_name").as_deref(),
             );
             (
                 Direction::Incoming,
