@@ -51,7 +51,7 @@ CREATE INDEX companies_name_trgm
 | `table` | A Grid table the contributing module owns; its id is the kind's id in settings and on the results page, its label the kind's name |
 | `title` | Shown and protected (the label field usually) |
 | `.title_trigrams()` | Matches the protected text title by substring and close spelling. Requires a GIN index using `lower(title)` (`lower(bilibi_searchable(title))` with `.normalized()`) and `gin_trgm_ops` |
-| `subtitle` | Up to two fields; one the reader's role restricts is left out, one it masks shows only its partial value; a date-time shows as a date in the reader's display zone |
+| `subtitle` | Up to two fields; one the reader's role restricts is left out, one it masks shows only its partial value; a date or date-time shows as a date in the reader's display format and zone, and a pick-list field shows its label in the reader's language |
 | `.normalized()` | The vectors and title index are built with `bilibi_searchable`, so matching ignores accents and `.` and `&`. Without it the typed text and the title are compared as they are |
 | `.related(kind, id)` | Two protected text fields holding a `base/records` reference. The record's name leads the line under the title for a reader who may view it; it is never matched or stored |
 | `vector` | The hidden Grid field holding the `tsvector` |

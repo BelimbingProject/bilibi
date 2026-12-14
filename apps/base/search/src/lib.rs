@@ -22,17 +22,19 @@ pub use query::{normalized_terms, terms, Terms, MAX_KIND_HITS, MAX_TEXT, MAX_WOR
 use bilibi_authz::authorize_key;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_datetime::DisplayPolicy;
+use bilibi_grid::FieldType;
 use bilibi_module_registry::{
     contributions::{Access, Viewer},
     Catalog, RegistryError,
 };
+use bilibi_picklists::PickLists;
 use bilibi_records::{Records, Reference};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{ReadClient, Scope};
 use query::Planned;
 use serde_json::{json, Map, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, OnceLock},
     time::SystemTime,
 };
@@ -219,6 +221,7 @@ pub struct Search {
     settings: Arc<Settings>,
     boundary: Arc<MutationBoundary>,
     display: Arc<DisplayPolicy>,
+    picklists: Arc<PickLists>,
     records: Arc<Records>,
     kinds: &'static [Kind],
 }
@@ -581,9 +584,10 @@ impl Search {
             }
             Err(error) => return Err(error.into()),
         };
-        let dated = planned
-            .iter()
-            .any(|plan| (0..plan.kind.decl.subtitle.len()).any(|i| plan.subtitle_dated(i)));
+        let dated = planned.iter().any(|plan| {
+            (0..plan.kind.decl.subtitle.len())
+                .any(|i| plan.subtitle_type(i).is_some_and(FieldType::dated))
+        });
         let display = match dated {
             true => Some(
                 self.display
@@ -592,6 +596,7 @@ impl Search {
             ),
             false => None,
         };
+        let mut labels: HashMap<(&'static str, String), String> = HashMap::new();
         // Columns: counts, kind, id, title, sub0, sub1, state, inactive,
         // updated, related_kind, related_id.
         let mut related = Vec::new();
@@ -621,12 +626,33 @@ impl Search {
             let mut detail = Vec::new();
             for (index, at) in [4, 5].into_iter().enumerate() {
                 if let Some(value) = row.try_get::<_, Option<String>>(at)? {
-                    let value = match &display {
-                        Some(display) if plan.is_some_and(|p| p.subtitle_dated(index)) => {
+                    let value = match (&display, plan.and_then(|p| p.subtitle_type(index))) {
+                        (Some(display), Some(FieldType::DateTime)) => {
                             let at = value.parse().map_err(|_| Error::Internal)?;
                             display.render_date(display.clock(None, at).today)
                         }
+                        (Some(display), Some(FieldType::Date)) => {
+                            let date = value.parse().map_err(|_| Error::Internal)?;
+                            display.render_date(date)
+                        }
                         _ => value,
+                    };
+                    let value = match plan.and_then(|p| p.subtitle_picklist(index)) {
+                        Some(list) => {
+                            let key = (list, value.clone());
+                            if let Some(label) = labels.get(&key) {
+                                label.clone()
+                            } else {
+                                let resolved = self
+                                    .picklists
+                                    .label(tx, scope, list, &value)
+                                    .await?
+                                    .map_or(value, |label| label.text);
+                                labels.insert(key, resolved.clone());
+                                resolved
+                            }
+                        }
+                        None => value,
                     };
                     // A masked subtitle leaves only as its partial form.
                     let value = match plan.and_then(|p| p.subtitle_mask(index)) {
@@ -679,7 +705,7 @@ inventory::submit! { bilibi_module_registry::Consumer::new::<Searchable>(SOURCES
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/search", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/settings", "base/datetime", "base/locale", "base/records", "base/ui", "base/agent_api"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/settings", "base/datetime", "base/locale", "base/picklists", "base/records", "base/ui", "base/agent_api"],
         migrations: &[("base-search-001-unaccent", include_str!("../migrations/001-unaccent.sql"))],
         services: &[
             bilibi_module_registry::Service { id: SERVICE, factory: |services| {
@@ -688,6 +714,7 @@ inventory::submit! {
                     settings: services.get("base/settings.store")?,
                     boundary: services.get("base/database.mutations")?,
                     display: services.get("base/datetime.display")?,
+                    picklists: services.get(bilibi_picklists::SERVICE)?,
                     records: services.get(bilibi_records::SERVICE)?,
                     kinds: model::installed(&catalog)?,
                 });

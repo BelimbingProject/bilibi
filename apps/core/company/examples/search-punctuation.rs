@@ -117,6 +117,43 @@ async fn everyday_matching(
         "a typed modifier apostrophe searches without an error",
         found(db, "O\u{2bc}brien", "companies").await?.is_empty(),
     )?;
+    prove(
+        "U+0149 (apostrophe-producing letter) searches without an error",
+        found(db, "\u{149}", "companies").await?.is_empty()
+            && found(db, "foo\u{149}bar", "companies").await?.is_empty(),
+    )?;
+    client
+        .execute(
+            "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.document.view') ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO base_picklist_values(tenant_id,list,code,label,position) VALUES(1,'core.document.category','purchase_order','Purchase order',70) ON CONFLICT (tenant_id,list,code) DO NOTHING",
+            &[],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO core_documents (id,tenant_id,company_id,name,publish_date,source,external_url,category,status,sync_id,revision,last_revision_at,created_by) OVERRIDING SYSTEM VALUE VALUES
+             (3000030,1,1,'Purchase order brief','2026-12-09','external','https://example.test/po.pdf','purchase_order','active','EXT-SYNC-99',1,now(),$1)",
+            &[&manager.user()],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO core_document_access (tenant_id,document_id,user_id,can_view,granted_by) VALUES (1,3000030,$1,true,$1)",
+            &[&manager.user()],
+        )
+        .await?;
+    let doc_hits = found(db, "purchase order brief", "documents").await?;
+    prove(
+        "a document's subline shows its category label and publish date, not sync_id or raw code",
+        doc_hits
+            .first()
+            .is_some_and(|hit| hit.detail == ["Purchase order", "9 Dec 2026"]),
+    )?;
     let titles: Vec<_> = found(db, "020 7946 0958", "companies")
         .await?
         .into_iter()
