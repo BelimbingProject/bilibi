@@ -73,9 +73,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     outputs:
-      finance_lint: ${{ matrix.phase == 'lint' && steps.composition.outputs.identity || '' }}
-      finance_debug: ${{ matrix.phase == 'build' && matrix.build == 'check' && steps.composition.outputs.identity || '' }}
-      finance_release: ${{ matrix.phase == 'build' && matrix.build == 'release' && steps.composition.outputs.identity || '' }}
+      finance_lint: ${{ matrix.id == 'finance' && matrix.phase == 'lint' && steps.composition.outputs.identity || '' }}
+      finance_debug: ${{ matrix.id == 'finance' && matrix.phase == 'build' && matrix.build == 'check' && steps.composition.outputs.identity || '' }}
+      finance_release: ${{ matrix.id == 'finance' && matrix.phase == 'build' && matrix.build == 'release' && steps.composition.outputs.identity || '' }}
       finance_tested: ${{ steps.tested.outputs.finance }}
 
     strategy:
@@ -205,7 +205,7 @@ jobs:
 
       - name: Report the Finance composition
         id: composition
-        if: matrix.phase != 'all'
+        if: matrix.id == 'finance' && matrix.phase != 'all'
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import tomllib
@@ -233,12 +233,12 @@ jobs:
           fi
           python3 scripts/catalogue.py tested "${args[@]}" > "$RUNNER_TEMP/tested-set.json"
           cat "$RUNNER_TEMP/tested-set.json"
-          if [ "$DOMAIN_CI_PHASE" = build ]; then
+          if [ "$CONTAINER_ID" = finance ] && [ "$DOMAIN_CI_PHASE" = build ]; then
             tested=$(jq -c . "$RUNNER_TEMP/tested-set.json")
             printf 'finance=%s\n' "$tested" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-artifact@v7
-        if: matrix.role == 'domains' && env.DOMAIN_CI_BUILD == 'release' && matrix.phase == 'all'
+        if: matrix.role == 'domains' && env.DOMAIN_CI_BUILD == 'release' && matrix.id != 'finance'
         with:
           name: tested-${{ matrix.role }}-${{ matrix.id }}
           path: ${{ runner.temp }}/tested-set.json
@@ -248,7 +248,7 @@ jobs:
         working-directory: .
         run: |
           message="$CONTAINER_ROLE/$CONTAINER_ID ($CONTAINER_REPOSITORY at $CONTAINER_REF) broke on this Platform change. Fix it in the same task with a companion PR linked from the Platform PR; see docs/versions.md#platform-changes-and-companion-prs."
-          if [ "$DOMAIN_CI_PHASE" != all ]; then
+          if [ "$CONTAINER_ID" = finance ]; then
             message="$message If you update the Finance ref, choose Re-run all jobs to test the new revision."
           fi
           echo "::error::$message"
@@ -342,7 +342,7 @@ jobs:
           fi
           if [ "$SELECTION" = success ] && { [ "$MOUNTED" = success ] || { [ "$HAS_CONTAINERS" = false ] && [ "$MOUNTED" = skipped ]; }; }; then
             mismatches=$(jq -r --arg lint "$FINANCE_LINT" --arg debug "$FINANCE_DEBUG" --arg release "$FINANCE_RELEASE" '
-              [.include[] | select(.phase == "build")
+              [.include[] | select(.id == "finance" and .phase == "build")
                | if .build == "check" then {name: "debug", identity: $debug}
                  else {name: "release", identity: $release} end
                | select($lint == "" or .identity != $lint) | .name]
