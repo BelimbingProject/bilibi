@@ -152,26 +152,69 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
         .switch(db, one, lookup_id, false)
         .await
         .map_err(|_| Error::Invalid)?;
-    let page_target = proof
-        .open(db, one, 1, "Person-run script", "urgent", "10")
+    let switched_off_target = proof
+        .open(db, one, 1, "Switched-off person run", "urgent", "10")
         .await?;
-    proof
-        .write(db,
+    let switched_off_input = json!({"watcher_id":lookup_id,"version":lookup_version,"script":1,"subject":switched_off_target.to_string()});
+    let switched_off_preview = proof
+        .review(
+            db,
             one,
             "base.watchers.script.run",
-            json!({"watcher_id":lookup_id,"version":lookup_version,"script":1,"subject":page_target.to_string()}),
+            switched_off_input.clone(),
         )
-        .await
-        .map_err(|why| {
-            println!("     person-run script refused: {why}");
-            Error::Invalid
-        })?;
+        .await;
+    let switched_off_commit = proof
+        .write(db, one, "base.watchers.script.run", switched_off_input)
+        .await;
     check(
-        proof.case(db, page_target).await?.0.as_deref() == Some("priority"),
-        "the page, CLI and delegated-agent operation runs the exact approved script as its person",
+        switched_off_preview.to_string().contains("watcher_off")
+            && switched_off_commit
+                .as_ref()
+                .is_err_and(|why| why.contains("watcher_off"))
+            && proof.case(db, switched_off_target).await?.1 == 0,
+        "preview and commit refuse a direct script run while its watcher is off",
+    );
+    let (same_lookup_id, superseding_version) = proof
+        .draft(
+            db,
+            one,
+            json!({"watcher_id":lookup_id,"name":"Route with the replacement version","watch":OPENED,"do":[{"script":{
+                "name":"Replacement route","fields":["priority"],"calls":[call],
+                "source":"if (facts.priority !== 'urgent') return []; return [{operation:'watcher_cases.cases.route',input:{queue:'priority'}}];",
+                "examples":[{"facts":{"priority":"normal"},"expect":[]},{"facts":{"priority":"urgent"},"expect":[call]}]
+            }}]}),
+        )
+        .await?;
+    proof
+        .approve(db, one, same_lookup_id, superseding_version)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let superseded_target = proof
+        .open(db, one, 1, "Superseded person run", "urgent", "10")
+        .await?;
+    let superseded_input = json!({"watcher_id":lookup_id,"version":lookup_version,"script":1,"subject":superseded_target.to_string()});
+    let superseded_preview = proof
+        .review(
+            db,
+            one,
+            "base.watchers.script.run",
+            superseded_input.clone(),
+        )
+        .await;
+    let superseded_commit = proof
+        .write(db, one, "base.watchers.script.run", superseded_input)
+        .await;
+    check(
+        superseded_preview.to_string().contains("stale_version")
+            && superseded_commit
+                .as_ref()
+                .is_err_and(|why| why.contains("stale_version"))
+            && proof.case(db, superseded_target).await?.1 == 0,
+        "preview and commit refuse a direct script run from a superseded version",
     );
     let refused_target = proof
-        .open(db, one, 1, "Person permission revoked", "urgent", "10")
+        .open(db, one, 1, "Person permission revoked", "normal", "10")
         .await?;
     let client = db.get().await?;
     client
@@ -185,7 +228,7 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
         .write(db,
             one,
             "base.watchers.script.run",
-            json!({"watcher_id":lookup_id,"version":lookup_version,"script":1,"subject":refused_target.to_string()}),
+            json!({"watcher_id":lookup_id,"version":superseding_version,"script":1,"subject":refused_target.to_string()}),
         )
         .await;
     check(
@@ -195,6 +238,10 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
             && proof.case(db, refused_target).await?.1 == 0,
         "revoking this script's person permit refuses every person-initiated door before effects",
     );
+    proof
+        .switch(db, one, lookup_id, false)
+        .await
+        .map_err(|_| Error::Invalid)?;
     let approved = format!("return [{call}];");
     for (name, body, expected) in [
         ("Route an urgent case", approved.as_str(), None),
@@ -481,6 +528,11 @@ async fn outbound(db: &mut Db, proof: &Proof) -> Result<()> {
     )
     .await?;
     let person_wide = open(db, "Person wide payload", "low", "desk@partner.example").await?;
+    // A direct run needs the watcher on; events saved while it was off stay unqueued.
+    proof
+        .switch(db, one, id, true)
+        .await
+        .map_err(|_| Error::Invalid)?;
     let run = async |db: &mut Db, case: i64| {
         proof
             .write(
