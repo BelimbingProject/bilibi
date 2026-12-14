@@ -30,11 +30,13 @@ const MAX_LINE_BYTES: usize = 64 << 10;
 /// when lines are short.
 const PREFETCH_MAX_BATCHES: usize = 100;
 
-/// Valid rows written and lines skipped (blank, comment, malformed).
+/// Valid rows written and lines skipped (blank/comment header lines vs invalid data rows).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Counts {
     pub imported: u64,
     pub skipped: u64,
+    pub skipped_comments: u64,
+    pub skipped_invalid: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -214,7 +216,8 @@ async fn authorized_transaction<'a>(
 struct Prefetched<R> {
     batches: Vec<Vec<R>>,
     partial: Vec<R>,
-    skipped: u64,
+    skipped_comments: u64,
+    skipped_invalid: u64,
     eof: bool,
 }
 
@@ -251,11 +254,23 @@ async fn read_line(
     Ok(read)
 }
 
-fn parse_line<R: Rows>(line: &[u8], context: &R::Context) -> Option<R> {
-    std::str::from_utf8(line)
-        .ok()
-        .and_then(fields)
-        .and_then(|fields| R::parse(context, &fields))
+enum LineOutcome<R> {
+    Row(R),
+    CommentOrBlank,
+    Invalid,
+}
+
+fn parse_line<R: Rows>(line: &[u8], context: &R::Context) -> LineOutcome<R> {
+    let Ok(text) = std::str::from_utf8(line) else {
+        return LineOutcome::Invalid;
+    };
+    let Some(fields) = fields(text) else {
+        return LineOutcome::CommentOrBlank;
+    };
+    match R::parse(context, &fields) {
+        Some(row) => LineOutcome::Row(row),
+        None => LineOutcome::Invalid,
+    }
 }
 
 async fn prefetch<R: Rows>(
@@ -265,7 +280,8 @@ async fn prefetch<R: Rows>(
     let mut prefetched = Prefetched {
         batches: Vec::new(),
         partial: Vec::with_capacity(BATCH),
-        skipped: 0,
+        skipped_comments: 0,
+        skipped_invalid: 0,
         eof: false,
     };
     let mut bytes = 0;
@@ -278,8 +294,9 @@ async fn prefetch<R: Rows>(
         }
         bytes += read;
         match parse_line::<R>(&line, context) {
-            Some(row) => prefetched.partial.push(row),
-            None => prefetched.skipped += 1,
+            LineOutcome::Row(row) => prefetched.partial.push(row),
+            LineOutcome::CommentOrBlank => prefetched.skipped_comments += 1,
+            LineOutcome::Invalid => prefetched.skipped_invalid += 1,
         }
         if prefetched.partial.len() == BATCH {
             prefetched.batches.push(std::mem::replace(
@@ -299,7 +316,9 @@ async fn write_all<R: Rows>(
 ) -> Result<Counts, ImportFailure> {
     let mut counts = Counts {
         imported: 0,
-        skipped: prefetched.skipped,
+        skipped: prefetched.skipped_comments + prefetched.skipped_invalid,
+        skipped_comments: prefetched.skipped_comments,
+        skipped_invalid: prefetched.skipped_invalid,
     };
     for mut batch in prefetched.batches {
         counts.imported += persist(tx, &mut batch).await?;
@@ -309,8 +328,15 @@ async fn write_all<R: Rows>(
         let mut line = Vec::new();
         while read_line(&mut lines, &mut line).await? != 0 {
             match parse_line::<R>(&line, context) {
-                Some(row) => batch.push(row),
-                None => counts.skipped += 1,
+                LineOutcome::Row(row) => batch.push(row),
+                LineOutcome::CommentOrBlank => {
+                    counts.skipped_comments += 1;
+                    counts.skipped += 1;
+                }
+                LineOutcome::Invalid => {
+                    counts.skipped_invalid += 1;
+                    counts.skipped += 1;
+                }
             }
             if batch.len() == BATCH {
                 counts.imported += persist(tx, &mut batch).await?;

@@ -60,8 +60,9 @@ pub struct Searchable {
     /// The kind's vectors and title index are built with `bilibi_searchable`,
     /// so matching ignores accents and the dots and ampersands inside names.
     pub normalized: bool,
-    /// The fields holding a `base/records` reference (kind, id): its name, as
-    /// this reader may see it, leads the line under the title.
+    /// The fields holding a `base/records` reference (kind, id): its live name,
+    /// as this reader may view it, both matches searches and leads the line
+    /// under the title, with no stored name copy on the holder.
     pub related: Option<(&'static str, &'static str)>,
 }
 

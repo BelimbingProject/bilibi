@@ -561,6 +561,9 @@ impl UserService {
         scope: &Scope,
     ) -> Result<Vec<Pin>> {
         let mut pins = list_pins(client, scope).await?;
+        if scope.impersonator().is_some() {
+            return Ok(pins);
+        }
         let max_pins = usize::try_from(MAX_PINS).map_err(|_| Error::Internal)?;
         if pins.len() >= max_pins {
             return Ok(pins);
@@ -733,16 +736,17 @@ impl UserService {
             .await?;
         lock_pins(&tx, &scope).await?;
         let before = list_pins(tx.sql(), &scope).await?;
+        let visible = self.list_portable_pins(tx.sql(), &scope).await?;
         let mut seen = std::collections::HashSet::new();
         let after = ordered
             .iter()
-            .filter_map(|id| before.iter().find(|pin| pin.id == *id))
+            .filter_map(|id| visible.iter().find(|pin| pin.id == *id))
             .chain(before.iter())
-            .filter(|pin| seen.insert(pin.id))
+            .filter(|pin| seen.insert(pin.url.clone()))
             .map(PinDraft::from)
             .collect();
-        let pins = apply_pins(&mut tx, &scope, before, after).await?;
+        let _ = apply_pins(&mut tx, &scope, before, after).await?;
         tx.commit().await?;
-        Ok(pins)
+        Ok(self.list_portable_pins(&**client, &scope).await?)
     }
 }

@@ -157,6 +157,13 @@ impl WriteHandler for DepartmentCreate {
             }
             let status = status.unwrap_or(departments::DEFAULT_STATUS);
             reserve_writable_company(client, company_id, "company_id")?;
+            let reservation = format!("{company_id}:{department_type_id}");
+            if client.preview_value_reserved("core.company.department.type", &reservation) {
+                return Err(invalid(vec![FieldError::new(
+                    "department_type_id",
+                    "is already used by an earlier operation",
+                )]));
+            }
             let department_type = available
                 .into_iter()
                 .find(|entry| entry.id == department_type_id)
@@ -166,7 +173,6 @@ impl WriteHandler for DepartmentCreate {
                         "is not available for this company",
                     )])
                 })?;
-            let reservation = format!("{company_id}:{department_type_id}");
             if !client.reserve_preview_value("core.company.department.type", &reservation) {
                 return Err(invalid(vec![FieldError::new(
                     "department_type_id",

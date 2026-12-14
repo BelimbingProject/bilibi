@@ -143,6 +143,12 @@ async fn main() -> Result<()> {
                 &[],
             )
             .await?;
+        client
+            .execute(
+                "INSERT INTO base_picklist_values(tenant_id,list,code,label,position,is_default) VALUES(1,'core.team.kind','team','Team',1,true) ON CONFLICT DO NOTHING",
+                &[],
+            )
+            .await?;
         let role: i64 = client
             .query_one(
                 "INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description) VALUES(1,'One company','one-company',false,false,'') RETURNING id",
@@ -369,6 +375,26 @@ async fn main() -> Result<()> {
         t1_agent.current_company().is_none(),
         "deskless tenant-1 agent scope keeps no explicit desk",
     )?;
+    let t1_hello = plans
+        .hello(db, &t1_agent, None)
+        .await?
+        .ok_or("tenant-1 hello returned None")?;
+    require(
+        t1_hello.get("work_company_id").is_none(),
+        format!("multi-company deskless hello must omit work_company_id, got {t1_hello}"),
+    )?;
+    let (_one_claims, one_agent) =
+        connect_full_access(db, &grants, &one_scope, "Deskless Company 2").await?;
+    let one_hello = plans
+        .hello(db, &one_agent, None)
+        .await?
+        .ok_or("one-company deskless hello returned None")?;
+    require(
+        one_hello["work_company_id"] == 2 && one_agent.current_company().is_none(),
+        format!(
+            "single-reached-company deskless hello expected work_company_id 2, got {one_hello}"
+        ),
+    )?;
     let t1_reachable = registry
         .read(db, &t1_agent, "core.company.reachable", &json!({}))
         .await?;
@@ -396,13 +422,144 @@ async fn main() -> Result<()> {
             &t1_authority,
             &[PlannedOperation {
                 key: "core.team.create".into(),
-                input: json!({"name": "Operating Team", "company_id": 1, "leads": [92]}),
+                input: json!({"name": "Operating Team", "kind": "team", "company_id": 1, "leads": [92]}),
             }],
         )
         .await?;
     require(
-        named_plan["work_company_id"] == 1,
-        format!("named operating company plan expected work_company_id 1, got {named_plan}"),
+        named_plan["valid"] == true && named_plan["work_company_id"] == 1,
+        format!(
+            "named operating company plan expected valid with work_company_id 1, got {named_plan}"
+        ),
+    )?;
+    // A multi-step team plan (create in company 1 + add member) must pass
+    // without a workplace conflict for a deskless connection and for a
+    // seated connection working at another desk.
+    let existing_team_id: i64 = {
+        let client = db.get().await?;
+        let id: i64 = client
+            .query_one(
+                "INSERT INTO core_teams(tenant_id,name,kind) VALUES(1,'Existing Team','team') RETURNING id",
+                &[],
+            )
+            .await?
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO core_team_members(tenant_id,team_id,user_id,lead) VALUES(1,$1,92,true)",
+                &[&id],
+            )
+            .await?;
+        id
+    };
+    db.release();
+    let create_then_add = plans
+        .preview(
+            db,
+            &t1_authority,
+            &[
+                PlannedOperation {
+                    key: "core.team.create".into(),
+                    input: json!({"name": "Operating Team Two", "kind": "team", "company_id": 1, "leads": [92]}),
+                },
+                PlannedOperation {
+                    key: "core.team.add_members".into(),
+                    input: json!({"team_id": existing_team_id, "user_ids": [91]}),
+                },
+            ],
+        )
+        .await?;
+    require(
+        create_then_add["valid"] == true && create_then_add["work_company_id"] == 1,
+        format!("deskless create-then-add team plan expected valid with work_company_id 1, got {create_then_add}"),
+    )?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'teams.manage',true) ON CONFLICT DO NOTHING",
+                &[],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,2) ON CONFLICT DO NOTHING",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
+    let seated_token = app
+        .user
+        .login(db, "manager@example.test", password)
+        .await?
+        .token;
+    let seated_browser = {
+        let client = db.get().await?;
+        app.security
+            .sessions
+            .check(&**client, &seated_token)
+            .await?
+    };
+    db.release();
+    let (seated_claims, seated_agent) =
+        connect_full_access(db, &grants, &seated_browser, "Seated Company 1").await?;
+    let seated_authority = AgentPlan {
+        grants: &grants,
+        claims: &seated_claims,
+    };
+    let seated_create_then_add = plans
+        .preview(
+            db,
+            &seated_authority,
+            &[
+                PlannedOperation {
+                    key: "core.team.create".into(),
+                    input: json!({"name": "Cross-desk Team", "kind": "team", "company_id": 2, "leads": [92]}),
+                },
+                PlannedOperation {
+                    key: "core.team.add_members".into(),
+                    input: json!({"team_id": existing_team_id, "user_ids": [91]}),
+                },
+            ],
+        )
+        .await?;
+    require(
+        seated_agent.current_company().map(|id| id.get()) == Some(1)
+            && seated_create_then_add["valid"] == true
+            && seated_create_then_add["work_company_id"] == 2,
+        format!("seated create-then-add team plan across desks expected valid with work_company_id 2, got {seated_create_then_add}"),
+    )?;
+    // `core.company.update` uses the selected desk (`uses_selected_work_company`):
+    // its `company_id` names the target record, not a workplace.
+    let company1_version: i64 = {
+        let client = db.get().await?;
+        client
+            .query_one(
+                "SELECT version FROM companies WHERE tenant_id = 1 AND id = 1",
+                &[],
+            )
+            .await?
+            .get(0)
+    };
+    db.release();
+    let target_record_plan = plans
+        .preview(
+            db,
+            &t1_authority,
+            &[PlannedOperation {
+                key: "core.company.update".into(),
+                input: json!({
+                    "company_id": 1,
+                    "version": company1_version,
+                    "fields": {"website": "https://example.test"}
+                }),
+            }],
+        )
+        .await?;
+    require(
+        target_record_plan["valid"] == true && target_record_plan["work_company_id"].is_null(),
+        format!("uses_selected_work_company target company_id must not become workplace, got {target_record_plan}"),
     )?;
     let multi_company_plan = plans
         .preview(
@@ -411,11 +568,11 @@ async fn main() -> Result<()> {
             &[
                 PlannedOperation {
                     key: "core.team.create".into(),
-                    input: json!({"name": "Team One", "company_id": 1, "leads": [92]}),
+                    input: json!({"name": "Team One", "kind": "team", "company_id": 1, "leads": [92]}),
                 },
                 PlannedOperation {
                     key: "core.team.create".into(),
-                    input: json!({"name": "Team Two", "company_id": 2, "leads": [92]}),
+                    input: json!({"name": "Team Two", "kind": "team", "company_id": 2, "leads": [92]}),
                 },
             ],
         )
@@ -430,7 +587,7 @@ async fn main() -> Result<()> {
             &t1_authority,
             &[PlannedOperation {
                 key: "core.team.create".into(),
-                input: json!({"name": "Partner Team", "company_id": 9001, "leads": [92]}),
+                input: json!({"name": "Partner Team", "kind": "team", "company_id": 9001, "leads": [92]}),
             }],
         )
         .await?;
@@ -465,6 +622,16 @@ async fn main() -> Result<()> {
     db.release();
     let (t2_claims, t2_agent) =
         connect_full_access(db, &grants, &t2_browser, "Deskless Tenant 2").await?;
+    let t2_hello = plans
+        .hello(db, &t2_agent, None)
+        .await?
+        .ok_or("tenant-2 hello returned None")?;
+    require(
+        t2_hello["work_company_id"] == 100 && t2_agent.current_company().is_none(),
+        format!(
+            "single-operating-company deskless hello expected work_company_id 100, got {t2_hello}"
+        ),
+    )?;
     let t2_reachable = registry
         .read(db, &t2_agent, "core.company.reachable", &json!({}))
         .await?;
@@ -486,15 +653,36 @@ async fn main() -> Result<()> {
         .preview(
             db,
             &t2_authority,
-            &[PlannedOperation {
-                key: "core.person.create".into(),
-                input: json!({"name": "Sole-company Contact", "kind": "human"}),
-            }],
+            &[
+                PlannedOperation {
+                    key: "core.person.create".into(),
+                    input: json!({"name": "Sole-company Contact One", "kind": "human"}),
+                },
+                PlannedOperation {
+                    key: "core.person.create".into(),
+                    input: json!({"name": "Sole-company Contact Two", "kind": "human"}),
+                },
+            ],
         )
         .await?;
     require(
         sole_plan["valid"] == true && sole_plan["work_company_id"] == 100,
         format!("single-operating-company plan expected work_company_id 100, got {sole_plan}"),
+    )?;
+    // A step that refuses for lack of a workplace must not sit beside a fallback work_company_id.
+    let no_desk_refusal = plans
+        .preview(
+            db,
+            &t2_authority,
+            &[PlannedOperation {
+                key: "base.settings.company.set".into(),
+                input: json!({"key": "datetime.time_zone", "value": "Asia/Kuala_Lumpur"}),
+            }],
+        )
+        .await?;
+    require(
+        no_desk_refusal["valid"] == false && no_desk_refusal["work_company_id"].is_null(),
+        format!("refused deskless step must keep work_company_id null, got {no_desk_refusal}"),
     )?;
     let switch_plan = plans
         .preview(
@@ -510,6 +698,81 @@ async fn main() -> Result<()> {
         switch_plan["work_company_id"].is_null(),
         format!("permission-reducing plan without desk must keep work_company_id null, got {switch_plan}"),
     )?;
+    // Archived operating companies must not break active sole resolution or be
+    // reported as the sole active workplace when no active company remains.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO companies(id,tenant_id,name,code,status) VALUES(9004,2,'Tenant 2 archived','t2_archived','archived')",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
+    let with_archived_hello = plans
+        .hello(db, &t2_agent, None)
+        .await?
+        .ok_or("tenant-2 hello with archived sibling returned None")?;
+    let with_archived_plan = plans
+        .preview(
+            db,
+            &t2_authority,
+            &[PlannedOperation {
+                key: "core.person.create".into(),
+                input: json!({"name": "Active Beside Archived", "kind": "human"}),
+            }],
+        )
+        .await?;
+    require(
+        with_archived_hello["work_company_id"] == 100
+            && with_archived_plan["valid"] == true
+            && with_archived_plan["work_company_id"] == 100,
+        format!(
+            "archived sibling must not block sole active company: hello={with_archived_hello}, plan={with_archived_plan}"
+        ),
+    )?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE companies SET status = 'archived' WHERE tenant_id = 2 AND id = 100",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
+    let only_archived_hello = plans
+        .hello(db, &t2_agent, None)
+        .await?
+        .ok_or("tenant-2 hello with only archived companies returned None")?;
+    let only_archived_plan = plans
+        .preview(
+            db,
+            &t2_authority,
+            &[PlannedOperation {
+                key: "core.person.create".into(),
+                input: json!({"name": "Only Archived Contact", "kind": "human"}),
+            }],
+        )
+        .await?;
+    require(
+        only_archived_hello.get("work_company_id").is_none()
+            && only_archived_plan["valid"] == true
+            && only_archived_plan["work_company_id"].is_null(),
+        format!(
+            "archived-only operating companies must not be reported as workplace: hello={only_archived_hello}, plan={only_archived_plan}"
+        ),
+    )?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE companies SET status = 'active' WHERE tenant_id = 2 AND id = 100",
+                &[],
+            )
+            .await?;
+    }
     db.release();
     tokio::spawn(async move {
         let _ = axum::serve(

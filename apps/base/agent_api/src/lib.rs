@@ -23,6 +23,7 @@ mod missing_capability;
 pub use missing_capability::{DoorError, MissingCapability};
 pub mod page;
 mod plan_prepare;
+mod plan_preview;
 /// The largest file a write's input may carry inline, decoded and as base64.
 pub const INLINE_FILE_BYTES: usize = 8 << 20;
 pub const INLINE_FILE_BASE64: usize = INLINE_FILE_BYTES.div_ceil(3) * 4;
@@ -141,11 +142,21 @@ pub struct PreviewReservations<'a> {
     prior: Option<&'a ReservedValues>,
     added: Mutex<BTreeMap<(String, String), bool>>,
     rows: Mutex<PlanLocks>,
+    plan_locks_touched: std::sync::atomic::AtomicBool,
     account_credentials: Mutex<BTreeSet<(i64, i64)>>,
+    account_credentials_touched: std::sync::atomic::AtomicBool,
     links: Mutex<PreviewLinks>,
 }
 
 impl PreviewReservations<'_> {
+    pub(crate) fn take_plan_locks_touched(&self) -> bool {
+        self.plan_locks_touched
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+    pub(crate) fn take_account_credentials_touched(&self) -> bool {
+        self.account_credentials_touched
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
     pub(crate) fn take_account_credentials(&self) -> Result<Vec<(i64, i64)>> {
         let mut guard = self
             .account_credentials
@@ -235,12 +246,18 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
     }
     fn reserve_plan_lock(&self, owner: &'static str, group: String, id: i64, lock: PlanLock) {
         self.1
+            .plan_locks_touched
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.1
             .rows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((owner, group, id), lock);
     }
     fn reserve_account_credentials(&self, tenant: i64, user: i64) {
+        self.1
+            .account_credentials_touched
+            .store(true, std::sync::atomic::Ordering::Release);
         self.1
             .account_credentials
             .lock()
@@ -474,6 +491,24 @@ pub trait ReadHandler: Send + Sync {
 /// Include versions/defaults/reference facts; commit must lock and revalidate
 /// them, enforce owner field policy, and record every mutation through the
 /// supplied transaction. Never open or commit a separate transaction.
+///
+/// Multi-step plan dry runs (`Plans::preview`) and chained multi-step commits
+/// run intermediate steps' [`WriteHandler::commit_prepared`] inside a
+/// rolled-back savepoint (and in a separate rolled-back preview transaction
+/// during `commit` so no simulation lock outlives the preview) so later steps
+/// preview against the updated database state (with all `after_commit`
+/// callbacks discarded). Steps that reserve plan row locks
+/// (`reserve_plan_row` / `reserve_plan_lock`) or account credentials are
+/// skipped from intermediate simulation:
+/// - Keep all `commit`/`commit_prepared` effects transactional on `tx` (no
+///   external side effects or `Independent` writes without declaring them).
+/// - Any handler whose `commit` invokes `StepUp::require` MUST declare those
+///   step-up operation keys in [`Operation::step_up`], or it will fire during a
+///   multi-step dry run.
+/// - Handlers checking same-plan [`OperationClient`] preview reservations
+///   (`reserve_preview_value`, `preview_value_reserved`, `preview_writable_company`)
+///   must check those reservations before database conflict, stale-version or
+///   archived checks.
 pub trait WriteHandler: Send + Sync {
     /// Select a different tenant for this operation's mutation boundary.
     ///
@@ -741,6 +776,12 @@ pub trait WriteHandler: Send + Sync {
     }
     /// `commit` with what `prepare` staged. It revalidates the staged work
     /// inside `tx` as it binds it. The default ignores it and commits.
+    ///
+    /// Also invoked inside a rolled-back savepoint after each valid
+    /// intermediate step of a multi-step plan preview (unless the operation
+    /// declares `step_up`, `prepares()`, `simulates_preview()`, reserves
+    /// account credentials, or must run alone); all `after_commit` callbacks
+    /// are dropped on rollback.
     fn commit_prepared<'a>(
         &'a self,
         tx: &'a mut bilibi_database::MutationTransaction<'_>,
@@ -797,8 +838,10 @@ pub struct Operation {
     pub channels: Channels,
     /// The Base Step-up operations its commit may ask for (declared with
     /// `bilibi_step_up::declare!`, checked at boot). The owner's write calls
-    /// `StepUp::require`; listing them here lets every caller know a code
-    /// may be needed. The tenant's policy decides whether one is.
+    /// `StepUp::require`; listing them here tells every caller a code may be
+    /// needed and keeps multi-step dry-run previews from executing
+    /// `commit_prepared` (and firing `StepUp::require` on its independent
+    /// connection). The tenant's policy decides whether one is.
     pub step_up: &'static [&'static str],
 }
 impl Operation {

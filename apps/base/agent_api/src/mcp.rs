@@ -376,11 +376,10 @@ async fn invoke(
             if !args.is_empty() {
                 return Err(mismatch());
             }
-            let instance = plans.instance(db).await.map_err(Error::Backend)?;
-            Ok(
-                crate::hello(&instance, Some(session.scope), message.as_deref())
-                    .ok_or_else(mismatch)?,
-            )
+            plans
+                .hello(db, session.scope, message.as_deref())
+                .await?
+                .ok_or_else(mismatch)
         }
         "search" if args.len() == 1 => {
             let query = string(&args, "query").ok_or_else(mismatch)?;
