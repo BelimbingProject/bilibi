@@ -13,9 +13,10 @@
 //! - a tenant-wide change refreshes that tenant's pages and no other tenant's;
 //! - 100 changes for one person at once refresh that person's page a few
 //!   times, not 100: the wakes waiting behind a refresh are merged;
-//! - 4,000 more leave every other socket untouched (when each one cost a
-//!   session guard their queues filled, the subscription fell behind and
-//!   every page on the server was refreshed to catch up);
+//! - 4,000 more leave every other socket untouched. The send waits while the
+//!   queue is within one batch of full, so a subscriber that only drops
+//!   messages is never evicted; when each message cost a session guard the
+//!   queue filled and every page was refreshed to catch up;
 //! - a change still passes the session guard: after the person's session has
 //!   expired, their next change sends the page back through sign-in.
 //!
@@ -67,6 +68,9 @@ const BUFFER: usize = 128;
 /// Fewer than [`BUFFER`], so no subscriber can miss one: each is a wake.
 const VOLLEY: u64 = 100;
 const BURST: u64 = 4_000;
+/// Messages offered before checking the queue again. Smaller than [`BUFFER`],
+/// so one batch cannot evict a subscriber that was caught up.
+const BATCH: u64 = 50;
 
 /// The fixture's one channel and what its pages were asked to do.
 struct Wakes {
@@ -426,14 +430,26 @@ async fn main() -> Result<()> {
         ),
     );
 
-    println!("== {BURST} more, fifty a millisecond");
+    println!("== {BURST} more, held to the queue");
     let burst = Instant::now();
-    for sent in 0..BURST {
-        channel.announce(1, Some(1));
-        // Far more than a socket could guard one by one, and slow enough
-        // that a subscriber which only drops them never falls behind.
-        if sent % 50 == 49 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
+    let mut sent = 0u64;
+    while sent < BURST {
+        // The queue length is how far the slowest subscriber is behind. A
+        // fixed 1 ms per 50 messages still evicts a drop-only subscriber when
+        // its thread is not scheduled: missed events refresh that socket even
+        // though none of them were for it. Wait until one more batch fits.
+        // Two seconds is long enough for a stalled thread to run and short
+        // enough that a subscriber which never drains still overflows.
+        let wait = Instant::now();
+        while channel.changes.len() + BATCH as usize > BUFFER
+            && wait.elapsed() < Duration::from_secs(2)
+        {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let end = sent + BATCH.min(BURST - sent);
+        while sent < end {
+            channel.announce(1, Some(1));
+            sent += 1;
         }
     }
     let sending = burst.elapsed();
