@@ -59,7 +59,7 @@ Use semantic roles. Never use arbitrary colors. Values live in `apps/base/ui/ass
 | `canvas`, `surface`, `surface-sidebar`, `surface-sunken` | Warm stone base. Sunken is for table headers and code |
 | `ink`, `ink-muted`, `ink-subtle`, `ink-faint`, `link`, `muted` | Text hierarchy. Links stay stronger than muted text. `ink-faint` is the quietest text and still 4.5:1 on white, the sidebar and a sunken row |
 | `line`, `high-contrast-line`, `low-contrast-line` | Structural lines, ordered by contrast. They separate regions; they do not identify a control |
-| `control-line` | The edge of a text field or a secondary button. 3:1 against the surface |
+| `control-line` | Canonical subdued border (`var(--color-line)`) for every input element and secondary button. Do not use `border-high-contrast-line` or any other border style on inputs |
 | `focus` | The keyboard outline: `brand-strong` mixed with `brand-ink` until it is 3:1 on the sidebar and on a sunken row |
 | `action`, `action-hover`, `action-ink` | Primary buttons and page headings |
 | `brand`, `brand-strong`, `brand-surface`, `brand-ink` | Orientation accent. `brand-strong` is the marker (caret, active bar). Small text on the accent, including a section name, uses `brand-ink` |

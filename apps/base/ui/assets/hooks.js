@@ -1185,6 +1185,7 @@
       }
       this.filterOptions = event => {
         if (!event.target.matches("[data-multi-search]")) return
+        event.stopPropagation()
         const query = event.target.value.trim().toLocaleLowerCase()
         const options = [...this.el.querySelectorAll("[data-multi-option]")]
         let visible = 0
@@ -1196,7 +1197,13 @@
         if (empty) empty.hidden = visible !== 0
       }
       this.el.addEventListener("input", this.filterOptions)
-      this.el.addEventListener("change", this.followTick)
+      this.el.addEventListener("change", event => {
+        if (event.target.matches("[data-multi-search]")) {
+          event.stopPropagation()
+          return
+        }
+        this.followTick(event)
+      })
       this.el.addEventListener("click", this.removeChip)
       this.chipResize = new ResizeObserver(this.scheduleChips)
       this.chipResize.observe(this.el)
