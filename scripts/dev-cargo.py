@@ -569,7 +569,29 @@ def prepare_css(root, args):
         os.environ["BILIBI_DEV_CSS"] = str(stylesheet)
 
 
+def configure_fast_linker():
+    if (
+        not sys.platform.startswith("linux")
+        or os.uname().machine != "x86_64"
+        or os.environ.get("CI")
+        or os.environ.get("GITHUB_ACTIONS") == "true"
+        or os.environ.get("BILIBI_FAST_LINKER") == "off"
+        or not shutil.which("mold")
+    ):
+        return
+    if os.environ.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER") or os.environ.get("CARGO_ENCODED_RUSTFLAGS"):
+        return
+    key = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+    existing = f"{os.environ.get('RUSTFLAGS', '')} {os.environ.get(key, '')}"
+    if "-fuse-ld=" in existing or "linker=" in existing:
+        return
+    flags = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--threads=4"
+    current = os.environ.get(key, "").strip()
+    os.environ[key] = f"{current} {flags}".strip() if current else flags
+
+
 def execute(args):
+    configure_fast_linker()
     if not eligible(args):
         cargo(args)
     root = Path.cwd()
