@@ -5,7 +5,11 @@
 //! kind in the order of each kind's best hit. Only catalog
 //! identifiers and boot-checked declaration values enter the SQL; what a person
 //! typed is bound, as a `tsquery` built from its letters and digits alone.
-use crate::model::Kind;
+pub use crate::related::RelatedTarget;
+use crate::{
+    model::Kind,
+    related::{self, MAX_RELATED_TARGETS},
+};
 use bilibi_grid::{FieldType, Table};
 
 /// The longest query read, in characters; the rest is ignored.
@@ -243,7 +247,7 @@ impl Planned<'_> {
 fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
-fn column_on(alias: &str, table: &Table, id: &str) -> Option<String> {
+pub(crate) fn column_on(alias: &str, table: &Table, id: &str) -> Option<String> {
     table
         .field(id)
         .map(|field| format!("{alias}.{}", ident(field.source_key())))
@@ -251,7 +255,7 @@ fn column_on(alias: &str, table: &Table, id: &str) -> Option<String> {
 fn column(table: &Table, id: &str) -> Option<String> {
     column_on("r", table, id)
 }
-fn text_of_on(alias: &str, table: &Table, id: Option<&str>) -> String {
+pub(crate) fn text_of_on(alias: &str, table: &Table, id: Option<&str>) -> String {
     id.and_then(|id| column_on(alias, table, id))
         .map_or_else(|| "NULL::text".to_owned(), |c| format!("({c})::text"))
 }
@@ -280,144 +284,68 @@ fn subtitle_of(planned: &Planned<'_>, index: usize) -> String {
     }
 }
 // Boot-checked declaration values only: lowercase letters, digits, `_`, `-`.
-fn literal(value: &str) -> String {
+pub(crate) fn literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
-fn folded_expr(normalized: bool, value: &str) -> String {
+pub(crate) fn folded_expr(normalized: bool, value: &str) -> String {
     match normalized {
         true => format!("bilibi_searchable({value})"),
         false => value.to_owned(),
     }
 }
-fn tsquery_expr(normalized: bool, words: &str, normalized_words: &str) -> String {
+pub(crate) fn tsquery_expr(normalized: bool, words: &str, normalized_words: &str) -> String {
     match normalized {
         true => format!("to_tsquery('simple', bilibi_unaccent({normalized_words}::text))"),
         false => format!("to_tsquery('simple', {words}::text)"),
     }
 }
 
-/// One searchable `base/records` kind this reader may view, whose live title
-/// may match a holder's `.related(kind, id)` reference.
-pub struct RelatedTarget<'a> {
-    pub record_kind: &'static str,
-    pub kind: &'static Kind,
-    pub table: &'a Table,
-}
-
 /// Which of the optional matches this text asks for.
 #[derive(Clone, Copy)]
-pub struct Lookup {
+pub struct Lookup<'a> {
     pub prefix: bool,
     pub digits: bool,
     pub trigrams: bool,
     pub negated: bool,
+    pub multi_word: bool,
+    pub title_words: &'a [String],
 }
 
-/// One visible target kind's branch inside `rel_targets`: uses the target's
-/// GIN search vector (and trigram title index when declared) to find live
-/// records whose title matches any positive term or close spelling of the query.
-fn related_target_branch(target: &RelatedTarget<'_>, lookup: Lookup) -> String {
-    let decl = target.kind.decl;
-    let table = target.table;
-    let key = column_on("t", table, table.key()).expect("grid keeps the key field");
-    let vector = column_on("t", table, decl.vector).expect("checked hidden vector field");
-    let title = text_of_on("t", table, Some(decl.title));
-    let normalized = decl.normalized;
-    let candidate = tsquery_expr(normalized, "$7", "$10");
-    let typed_plain = folded_expr(normalized, "$6::text");
-    let title_text = format!("COALESCE({title}, '')");
-    let title_vec = format!(
-        "to_tsvector('simple', {})",
-        folded_expr(normalized, &title_text)
-    );
-    let mut vec_cand = format!("{vector} @@ {candidate}");
-    let mut title_cand = format!("{title_vec} @@ {candidate}");
-    if lookup.prefix {
-        let plain_or =
-            format!("replace(plainto_tsquery('simple', {typed_plain})::text, '&', '|')::tsquery");
-        vec_cand.push_str(&format!(" OR {vector} @@ {plain_or}"));
-        title_cand.push_str(&format!(" OR {title_vec} @@ {plain_or}"));
+/// Per-word trigram close-spelling predicate: every 3+ char word enters the
+/// GIN trigram index directly (`$8[i] <% name`) so multi-word queries like
+/// `acme sdn bhd` intersect inside the index rather than scanning every row
+/// matching a common suffix.
+pub(crate) fn trigram_close(
+    name: &str,
+    typed: &str,
+    normalized: bool,
+    title_words: &[String],
+) -> String {
+    let word = |index: usize| match normalized {
+        true => format!("bilibi_unaccent($8[{index}])"),
+        false => format!("$8[{index}]"),
+    };
+    let mut indexed = Vec::new();
+    let mut short = Vec::new();
+    for (i, w) in title_words.iter().enumerate() {
+        let expr = word(i + 1);
+        if w.chars().count() >= 3 {
+            indexed.push(format!("{expr} <% {name}"));
+        } else {
+            short.push(format!("(strpos({name}, {expr}) > 0 OR {expr} <% {name})"));
+        }
     }
-    let fts_cond = format!("(({vec_cand}) AND ({title_cand}))");
-    let (where_cond, trigram_hit) = if decl.title_trigrams && lookup.trigrams {
-        let name = format!("lower({})", folded_expr(normalized, &title_text));
-        let typed = format!("lower({typed_plain})");
-        let pattern = match normalized {
-            true => "lower(bilibi_searchable($5::text))",
-            false => "$5::text",
-        };
-        let word = match normalized {
+    if indexed.is_empty() {
+        let check = match normalized {
             true => "bilibi_unaccent(word)",
             false => "word",
         };
-        let part = format!("{name} LIKE ('%' || {pattern})");
-        let close = format!(
-            "({typed} <% {name} AND NOT EXISTS (SELECT 1 FROM unnest($8::text[]) AS term(word) WHERE strpos({name}, {word}) = 0 AND NOT ({word} <% {name})))"
+        return format!(
+            "({typed} <% {name} AND NOT EXISTS (SELECT 1 FROM unnest($8::text[]) AS term(word) WHERE strpos({name}, {check}) = 0 AND NOT ({check} <% {name})))"
         );
-        let trigram = format!("({part} OR {close})");
-        (format!("{fts_cond} OR {trigram}"), trigram)
-    } else {
-        (fts_cond, "false".to_owned())
-    };
-    format!(
-        "(SELECT {rk}::text AS rk, ({key})::text AS tid, {title} AS tname, ({trigram_hit}) AS trigram_hit FROM {source} t WHERE {where_cond})",
-        rk = literal(target.record_kind),
-        source = table.scoped_source(),
-    )
-}
-
-/// Shared CTEs resolving visible target records whose title matches the query
-/// and expanding them to any merged predecessor ids through `base/records`.
-fn related_ctes(
-    related_targets: &[RelatedTarget<'_>],
-    lookup: Lookup,
-    survivors_sql: &str,
-) -> String {
-    let target_branches = related_targets
-        .iter()
-        .map(|target| related_target_branch(target, lookup))
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
-    format!(
-        "rel_targets AS ({target_branches}), rel_refs AS (SELECT rk, tid AS ref_id, tname, trigram_hit FROM rel_targets UNION ALL SELECT rt.rk, red.from_id AS ref_id, rt.tname, rt.trigram_hit FROM rel_targets rt JOIN ({survivors_sql}) red ON red.tenant_id = $1 AND red.kind = rt.rk AND red.to_id = rt.tid)"
-    )
-}
-
-/// Excludes an own-matched holder row when a `-word` negation matches its
-/// visible related record's live title. Hidden targets are absent from
-/// `related_targets`, so a negated term never acts as an existence oracle.
-fn related_negation_guard(
-    related_targets: &[RelatedTarget<'_>],
-    rk_col: &str,
-    rid_col: &str,
-    ranked: &str,
-    query: &str,
-    normalized: bool,
-    survivors_sql: &str,
-) -> String {
-    let branches = related_targets
-        .iter()
-        .map(|target| {
-            let table = target.table;
-            let key = column_on("t", table, table.key()).expect("grid keeps the key field");
-            let title = text_of_on("t", table, Some(target.kind.decl.title));
-            let rk = literal(target.record_kind);
-            let key_match = if table.key_field().ty == FieldType::Integer {
-                format!("{key} = (CASE WHEN eff.id ~ '^[0-9]{{1,18}}$' THEN eff.id::bigint END)")
-            } else {
-                format!("({key})::text = eff.id")
-            };
-            format!(
-                "SELECT {title} AS tname FROM (SELECT COALESCE((SELECT red.to_id FROM ({survivors_sql}) red WHERE red.tenant_id = $1 AND red.kind = {rk} AND red.from_id = {rid_col} LIMIT 1), {rid_col}) AS id) eff JOIN {source} t ON {key_match} WHERE {rk_col} = {rk}",
-                source = table.scoped_source(),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
-    let folded_nt = folded_expr(normalized, "COALESCE(nt.tname, '')");
-    format!(
-        " AND ({rk_col} IS NULL OR NOT EXISTS (SELECT 1 FROM ({branches}) nt WHERE NOT (({ranked} || setweight(to_tsvector('simple', {folded_nt}), 'B')) @@ {query})))"
-    )
+    }
+    indexed.extend(short);
+    format!("({})", indexed.join(" AND "))
 }
 
 /// One kind's branch: its matches inside the owner's source, best first, at
@@ -428,7 +356,7 @@ fn related_negation_guard(
 fn branch(
     planned: &Planned<'_>,
     limit: i64,
-    lookup: Lookup,
+    lookup: Lookup<'_>,
     related_targets: &[RelatedTarget<'_>],
     survivors_sql: &str,
 ) -> String {
@@ -437,6 +365,8 @@ fn branch(
         digits,
         trigrams,
         negated,
+        multi_word,
+        title_words,
     } = lookup;
     let Planned {
         kind, table, boost, ..
@@ -547,16 +477,8 @@ fn branch(
             true => "lower(bilibi_searchable($5::text))",
             false => "$5::text",
         };
-        let word = match normalized {
-            true => "bilibi_unaccent(word)",
-            false => "word",
-        };
         let part = format!("{name} LIKE ('%' || {pattern})");
-        // The indexed phrase comparison picks candidates. Each query word
-        // must still be present or close, so one good word cannot match alone.
-        let close = format!(
-            "({typed} <% {name} AND NOT EXISTS (SELECT 1 FROM unnest($8::text[]) AS term(word) WHERE strpos({name}, {word}) = 0 AND NOT ({word} <% {name})))"
-        );
+        let close = trigram_close(&name, &typed, normalized, title_words);
         quality = format!(
             "CASE WHEN {name} = {typed} THEN 0 WHEN {matched} THEN 1 WHEN {part} THEN 2 ELSE 3 END"
         );
@@ -576,7 +498,7 @@ fn branch(
         let rk_col = column(table, rk_field).expect("checked related kind field");
         let rid_col = column(table, rid_field).expect("checked related id field");
         let negation_guard = if negated {
-            related_negation_guard(
+            related::negation_guard(
                 related_targets,
                 &rk_col,
                 &rid_col,
@@ -624,8 +546,36 @@ fn branch(
         let related_arm = format!(
             "SELECT {kind_lit}::text AS kind, ({key})::text AS id, {title} AS title, {sub0} AS sub0, {sub1} AS sub1, {state} AS state, {inactive} AS inactive, {rel_quality} AS quality, (({rel_rank}) * {boost:.4})::float8 AS rank, {at} AS at, {updated} AS updated, {related_kind} AS related_kind, {related_id} AS related_id, false AS own_matched FROM {source} r JOIN rel_refs rr ON {rk_col} = rr.rk AND {rid_col} = rr.ref_id WHERE {rel_matched}"
         );
+        let mut arms = format!("{own_arm} UNION ALL {related_arm}");
+        if multi_word {
+            // Split matches (part in holder subject, part in related title):
+            // start from this reader's own candidate holder rows (GIN-indexed,
+            // capped at MAX_RELATED_TARGETS) and resolve each single related
+            // target by PK rather than scanning every target matching any word.
+            let candidate = tsquery("$7", "$10");
+            let mut own_cand = format!("{vector} @@ {candidate}");
+            if prefix {
+                let plain_or = format!(
+                    "replace(plainto_tsquery('simple', {typed_plain})::text, '&', '|')::tsquery"
+                );
+                own_cand.push_str(&format!(" OR {vector} @@ {plain_or}"));
+            }
+            let pk_lookup = related::pk_lookup(
+                related_targets,
+                "cand.related_kind",
+                "cand.related_id",
+                survivors_sql,
+            );
+            let folded_mt = folded("COALESCE(mt.tname, '')");
+            let mixed_vec =
+                format!("(cand.vec || setweight(to_tsvector('simple', {folded_mt}), 'B'))");
+            let mixed_arm = format!(
+                "SELECT cand.kind, cand.id, cand.title, cand.sub0, cand.sub1, cand.state, cand.inactive, 2 AS quality, ((ts_rank_cd({mixed_vec}, {query})) * {boost:.4})::float8 AS rank, cand.at, cand.updated, cand.related_kind, cand.related_id, false AS own_matched FROM (SELECT {kind_lit}::text AS kind, ({key})::text AS id, {title} AS title, {sub0} AS sub0, {sub1} AS sub1, {state} AS state, {inactive} AS inactive, {at} AS at, {updated} AS updated, {related_kind} AS related_kind, {related_id} AS related_id, {ranked} AS vec FROM {source} r WHERE {rk_col} IS NOT NULL AND ({own_cand}) LIMIT {MAX_RELATED_TARGETS}) cand CROSS JOIN LATERAL ({pk_lookup}) mt WHERE {mixed_vec} @@ {query}"
+            );
+            arms.push_str(&format!(" UNION ALL {mixed_arm}"));
+        }
         return format!(
-            "(SELECT kind, id, title, sub0, sub1, state, inactive, quality, rank, at, updated, related_kind, related_id, own_matched FROM (SELECT DISTINCT ON (c.id) c.* FROM ({own_arm} UNION ALL {related_arm}) c ORDER BY c.id, c.quality, c.own_matched DESC, c.rank DESC) deduped {ORDER} LIMIT {limit})"
+            "(SELECT kind, id, title, sub0, sub1, state, inactive, quality, rank, at, updated, related_kind, related_id, own_matched FROM (SELECT DISTINCT ON (c.id) c.* FROM ({arms}) c ORDER BY c.id, c.own_matched DESC, c.quality, c.rank DESC) deduped {ORDER} LIMIT {limit})"
         );
     }
     format!(
@@ -639,7 +589,7 @@ fn branch(
 fn hits(
     planned: &[Planned<'_>],
     limit: i64,
-    lookup: Lookup,
+    lookup: Lookup<'_>,
     related_targets: &[RelatedTarget<'_>],
     survivors_sql: &str,
 ) -> String {
@@ -652,7 +602,7 @@ fn hits(
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
     let related = if use_related {
-        format!(", {}", related_ctes(targets, lookup, survivors_sql))
+        format!(", {}", related::ctes(targets, lookup, survivors_sql))
     } else {
         String::new()
     };
@@ -679,7 +629,7 @@ fn grouped(filter: &str) -> String {
 pub fn suggestions(
     planned: &[Planned<'_>],
     per_kind: i64,
-    lookup: Lookup,
+    lookup: Lookup<'_>,
     related_targets: &[RelatedTarget<'_>],
     survivors_sql: &str,
 ) -> String {
@@ -697,7 +647,7 @@ pub fn suggestions(
 /// the counts even when the page is empty.
 pub fn page(
     planned: &[Planned<'_>],
-    lookup: Lookup,
+    lookup: Lookup<'_>,
     related_targets: &[RelatedTarget<'_>],
     survivors_sql: &str,
 ) -> String {
@@ -711,4 +661,47 @@ pub fn page(
             .collect::<Vec<_>>()
             .join(", ")
     )
+}
+
+/// Runs `sql` when its planner estimate stays within Grid's cost bound,
+/// returning `Ok(None)` if the estimate or statement timeout trips. When
+/// `savepoint` is true, runs inside a savepoint so a timeout leaves the
+/// transaction usable for a direct-only fallback.
+pub(crate) async fn execute(
+    tx: &tokio_postgres::Transaction<'_>,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    savepoint: bool,
+) -> bilibi_database::Result<Option<Vec<tokio_postgres::Row>>> {
+    let explain: serde_json::Value = tx
+        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), params)
+        .await?
+        .try_get(0)?;
+    let cost = explain[0]["Plan"]["Total Cost"]
+        .as_f64()
+        .ok_or(bilibi_database::Error::Internal)?;
+    if !cost.is_finite() || cost > bilibi_grid::MAX_ESTIMATED_COST {
+        return Ok(None);
+    }
+    if savepoint {
+        tx.batch_execute("SAVEPOINT search_related").await?;
+    }
+    match tx.query(sql, params).await {
+        Ok(rows) => {
+            if savepoint {
+                tx.batch_execute("RELEASE SAVEPOINT search_related").await?;
+            }
+            Ok(Some(rows))
+        }
+        Err(error) if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {
+            if savepoint {
+                tx.batch_execute(
+                    "ROLLBACK TO SAVEPOINT search_related; RELEASE SAVEPOINT search_related",
+                )
+                .await?;
+            }
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
 }

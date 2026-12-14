@@ -14,6 +14,7 @@
 mod contributions;
 mod model;
 mod query;
+mod related;
 mod subline;
 mod web;
 
@@ -40,7 +41,6 @@ use std::{
     sync::{Arc, OnceLock},
     time::SystemTime,
 };
-use tokio_postgres::error::SqlState;
 
 /// The registry consumer every module's [`Searchable`] is submitted to.
 pub const SOURCES: &str = "base/search.sources";
@@ -228,11 +228,6 @@ fn proven<T>(result: Result<T>) -> Result<bool> {
         Err(Error::Forbidden) => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-/// A statement the server cancelled at its timeout: too many matches.
-fn cancelled(error: &tokio_postgres::Error) -> bool {
-    error.code() == Some(&SqlState::QUERY_CANCELED)
 }
 
 /// The facade: the installed kinds and the one search behind every caller.
@@ -564,31 +559,21 @@ impl Search {
             digits: !terms.digits.is_empty(),
             trigrams,
             negated: words.contains('!'),
+            multi_word: terms.candidates.contains('|'),
+            title_words: &title_words,
         };
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = scope.current_company().map(|company| company.get());
         let pattern = prefix.unwrap_or_default();
         let plain = terms.plain.as_deref().unwrap_or_default();
         let survivors_sql = self.records.survivors_sql();
-        let (sql, filter, limit, offset) = match mode {
-            Mode::Suggest => (
-                query::suggestions(
-                    &planned,
-                    tuning.suggestions,
-                    lookup,
-                    &related_targets,
-                    survivors_sql,
-                ),
-                String::new(),
-                0i64,
-                0i64,
-            ),
+        let (filter, limit, offset) = match mode {
+            Mode::Suggest => (String::new(), 0i64, 0i64),
             Mode::Page {
                 kind,
                 page,
                 page_size,
             } => (
-                query::page(&planned, lookup, &related_targets, survivors_sql),
                 kind.unwrap_or_default().to_owned(),
                 i64::try_from(page_size).map_err(|_| Error::Invalid)?,
                 i64::try_from((page - 1).saturating_mul(page_size)).map_err(|_| Error::Invalid)?,
@@ -614,26 +599,36 @@ impl Search {
                 &offset,
             ]);
         }
-        let explain: Value = tx
-            .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), &params)
-            .await?
-            .try_get(0)?;
-        let cost = explain[0]["Plan"]["Total Cost"]
-            .as_f64()
-            .ok_or(Error::Internal)?;
-        // Above Grid's planner estimate a search is not run: too many records
-        // match to rank within the bounds, and the person is asked for another word.
-        if !cost.is_finite() || cost > bilibi_grid::MAX_ESTIMATED_COST {
-            found.broad = true;
-            return Ok(found);
-        }
-        let rows = match tx.query(&sql, &params).await {
-            Ok(rows) => rows,
-            Err(error) if cancelled(&error) => {
+        let build = |targets: &[query::RelatedTarget<'_>]| match mode {
+            Mode::Suggest => {
+                query::suggestions(&planned, tuning.suggestions, lookup, targets, survivors_sql)
+            }
+            Mode::Page { .. } => query::page(&planned, lookup, targets, survivors_sql),
+        };
+        let rows = match query::execute(
+            tx,
+            &build(&related_targets),
+            &params,
+            !related_targets.is_empty(),
+        )
+        .await?
+        {
+            Some(rows) => rows,
+            None if !related_targets.is_empty() => {
+                // Fall back to direct matches so a broad related-target plan
+                // never hides direct hits.
+                match query::execute(tx, &build(&[]), &params, false).await? {
+                    Some(rows) => rows,
+                    None => {
+                        found.broad = true;
+                        return Ok(found);
+                    }
+                }
+            }
+            None => {
                 found.broad = true;
                 return Ok(found);
             }
-            Err(error) => return Err(error.into()),
         };
         let dated = planned.iter().any(|plan| {
             (0..plan.kind.decl.subtitle.len())
