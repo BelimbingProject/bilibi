@@ -1065,11 +1065,28 @@
     event.preventDefault();
     sendChange(form);
   });
+  // A field the person changes after a refusal no longer shows that refusal:
+  // its error lines hide and its box leaves the invalid state until the
+  // server answers again, so a fixed value never sits under an old error
+  // while it saves. A hidden value (the date box's) clears the visible
+  // control beside it. The classes are `field_state_class` (src/forms.rs).
+  function clearFieldErrors(control) {
+    const field = control.matches('[aria-invalid="true"]') ? control
+      : control.parentElement?.querySelector(':scope > [aria-invalid="true"]');
+    if (!field) return;
+    field.setAttribute('aria-invalid', 'false');
+    field.classList.remove('border-danger', 'focus:border-danger', 'focus:ring-danger/20');
+    field.classList.add('border-control-line');
+    for (const id of (field.getAttribute('aria-describedby') || '').split(/\s+/)) {
+      if (/-error-\d+$/.test(id)) document.getElementById(id)?.setAttribute('hidden', '');
+    }
+  }
   for (const kind of ['input', 'change']) {
     document.addEventListener(kind, (event) => {
       const control = event.target;
       const form = control.form;
       if (!form || !form.dataset.event) return;
+      clearFieldErrors(control);
       if (kind === 'input' && control.dataset.editedMarker) {
         if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());
         editedMarkers.get(form).add(control.dataset.editedMarker);

@@ -412,12 +412,15 @@ impl<T> Rows<T> {
     }
 }
 
-/// Which page of a listing: `search` matches code or name, pages count from 1.
+/// Which page of a listing: `search` matches code or name, pages count from 1,
+/// in `order` (by code unless set), `descending` reversing it.
 #[derive(Clone, Debug)]
 pub struct Listing {
     pub search: String,
     pub page: i64,
     pub page_size: i64,
+    pub order: Order,
+    pub descending: bool,
 }
 impl Default for Listing {
     fn default() -> Self {
@@ -425,8 +428,22 @@ impl Default for Listing {
             search: String::new(),
             page: 1,
             page_size: MAX_PAGE_SIZE,
+            order: Order::Code,
+            descending: false,
         }
     }
+}
+/// What a listing is ordered by, then by code. Calendars also order by
+/// `Status` and `Zone` (the zone in force), holiday sets by `Country`; a
+/// listing refuses an order it does not have as `Invalid`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Order {
+    #[default]
+    Code,
+    Name,
+    Status,
+    Zone,
+    Country,
 }
 impl Listing {
     pub(crate) fn valid(&self) -> bool {
@@ -446,6 +463,8 @@ pub struct CalendarEntry {
     pub timezone: String,
     /// Codes of the holiday sets it includes, the first [`MAX_ROWS`].
     pub holiday_sets: Rows<String>,
+    /// Their labels, in the same order.
+    pub holiday_set_names: Vec<String>,
 }
 /// A holiday set as a listing shows it.
 #[derive(Clone, Debug, Eq, PartialEq)]

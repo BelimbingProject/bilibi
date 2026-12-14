@@ -13,8 +13,8 @@
 use crate::{
     model::{
         date, day_entry, invalid, name, valid_code, Calendar, CalendarEntry, Choice, Exception,
-        FieldError, Holiday, HolidaySet, HolidaySetEntry, Listing, Rows, Rule, Substitute, Week,
-        WeekDay, WriteError, WriteResult, MAX_CHOICES, MAX_ROWS,
+        FieldError, Holiday, HolidaySet, HolidaySetEntry, Listing, Order, Rows, Rule, Substitute,
+        Week, WeekDay, WriteError, WriteResult, MAX_CHOICES, MAX_ROWS,
     },
     timetable::{exception, reach},
     WorkCalendars, CHANGED, INSTALLATION_MANAGE, MANAGE,
@@ -75,6 +75,14 @@ pub(crate) async fn calendars(
     if !listing.valid() {
         return Err(Error::Invalid);
     }
+    let order = match listing.order {
+        Order::Code => "c.code",
+        Order::Name => "c.name",
+        Order::Status => "c.status",
+        Order::Zone => "4",
+        Order::Country => return Err(Error::Invalid),
+    };
+    let direction = if listing.descending { "DESC" } else { "ASC" };
     let pattern = pattern(&listing.search);
     let total: i64 = client
         .query_one(
@@ -83,17 +91,29 @@ pub(crate) async fn calendars(
         )
         .await?
         .get(0);
+    // The order and direction are fixed words chosen above, never input.
+    let statement = format!(
+        concat!(
+            "SELECT c.code,c.name,c.status,",
+            zone_in_force!(),
+            ",\
+             ARRAY(SELECT s.code FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT $5),\
+             (SELECT count(*) FROM core_work_calendar_includes i WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id),\
+             ARRAY(SELECT s.name FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT $5) \
+             FROM core_work_calendars c WHERE c.tenant_id=$1 AND (c.code ILIKE $2 OR c.name ILIKE $2) ORDER BY {} {} NULLS LAST,c.code {} LIMIT $3 OFFSET $4"
+        ),
+        order, direction, direction
+    );
     let rows = client
         .query(
-            concat!(
-                "SELECT c.code,c.name,c.status,",
-                zone_in_force!(),
-                ",\
-             ARRAY(SELECT s.code FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT $5),\
-             (SELECT count(*) FROM core_work_calendar_includes i WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id) \
-             FROM core_work_calendars c WHERE c.tenant_id=$1 AND (c.code ILIKE $2 OR c.name ILIKE $2) ORDER BY c.code LIMIT $3 OFFSET $4"
-            ),
-            &[&tenant, &pattern, &listing.page_size, &offset(listing.page, listing.page_size), &MAX_ROWS],
+            &statement,
+            &[
+                &tenant,
+                &pattern,
+                &listing.page_size,
+                &offset(listing.page, listing.page_size),
+                &MAX_ROWS,
+            ],
         )
         .await?
         .iter()
@@ -106,6 +126,7 @@ pub(crate) async fn calendars(
                 rows: row.get(4),
                 total: row.get(5),
             },
+            holiday_set_names: row.get(6),
         })
         .collect();
     Ok(Rows { rows, total })
@@ -120,6 +141,13 @@ pub(crate) async fn holiday_sets(
     if !listing.valid() {
         return Err(Error::Invalid);
     }
+    let order = match listing.order {
+        Order::Code => "code",
+        Order::Name => "name",
+        Order::Country => "country_iso",
+        Order::Status | Order::Zone => return Err(Error::Invalid),
+    };
+    let direction = if listing.descending { "DESC" } else { "ASC" };
     let pattern = pattern(&listing.search);
     let total: i64 = client
         .query_one(
@@ -130,7 +158,7 @@ pub(crate) async fn holiday_sets(
         .get(0);
     let rows = client
         .query(
-            "SELECT code,name,country_iso,admin1_code,installation FROM core_work_calendar_holiday_sets WHERE (tenant_id=$1 OR installation) AND (code ILIKE $2 OR name ILIKE $2) ORDER BY code,tenant_id LIMIT $3 OFFSET $4",
+            &format!("SELECT code,name,country_iso,admin1_code,installation FROM core_work_calendar_holiday_sets WHERE (tenant_id=$1 OR installation) AND (code ILIKE $2 OR name ILIKE $2) ORDER BY {order} {direction} NULLS LAST,code {direction},tenant_id LIMIT $3 OFFSET $4"),
             &[&tenant, &pattern, &listing.page_size, &offset(listing.page, listing.page_size)],
         )
         .await?
@@ -653,7 +681,7 @@ fn timezone(value: &Value, errors: &mut Vec<FieldError>) -> Option<String> {
         _ => {
             errors.push(FieldError::new(
                 "timezone",
-                "must be an IANA time zone, such as Asia/Kuala_Lumpur",
+                "must be a time zone, such as Asia/Kuala_Lumpur",
             ));
             None
         }

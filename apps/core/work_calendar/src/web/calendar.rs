@@ -464,9 +464,9 @@ impl Record {
                 if !field("ends_on").is_empty() {
                     input["ends_on"] = json!(field("ends_on"));
                 }
-                if day_type == "working" {
-                    input["periods"] = json!(week::periods(field("periods")));
-                }
+                // Hours typed for a day that is not working are sent too, so
+                // the contract refuses them instead of the page dropping them.
+                input["periods"] = json!(week::periods(field("periods")));
                 let result = self
                     .pages
                     .submit(
@@ -720,7 +720,7 @@ impl Record {
                 Fact {
                     title: words.field("timezone", "Zone today"),
                     id: "work-calendar-zone",
-                    value: Html::text(zone),
+                    value: Html::text(&zone_label(zone)),
                 },
             ],
         })?;
@@ -774,7 +774,7 @@ impl Record {
             }
             let mut row = FlexRow::new(rule.effective_from.to_string())
                 .slot("from", from)
-                .slot("timezone", Html::text(&rule.timezone));
+                .slot("timezone", Html::text(&zone_label(&rule.timezone)));
             for ((day, _), weekday) in week::DAYS.iter().zip(&rule.week.0) {
                 row = row.slot(day, Html::text(&week::summary(weekday)));
             }
@@ -799,13 +799,17 @@ impl Record {
         } else {
             Html::EMPTY
         };
+        let description = format!(
+            "Each week applies from its date until the next one. {}",
+            week::TYPES_EXPLAINED
+        );
         Self::table_section(
             "work-calendar-rules-card",
             SectionHeading {
                 id: "work-calendar-rules-heading",
                 title: "Weekly hours",
                 count: Some(calendar.rules.total as usize),
-                description: "Each week applies from its date until the next one.",
+                description: &description,
                 actions,
                 ..SectionHeading::default()
             },
@@ -1012,14 +1016,12 @@ impl Record {
                     .errors(errors("effective_from"))
                     .required(),
             )?,
-            render(
-                Field::in_form("rule", "timezone")
-                    .id("work-calendar-rule-timezone")
-                    .label("Zone")
-                    .value(value("timezone"))
-                    .hint("Opening hours are read in this time zone.")
-                    .errors(errors("timezone"))
-                    .required(),
+            zone_field(
+                "work-calendar-rule-timezone",
+                "rule[timezone]",
+                "Zone",
+                value("timezone"),
+                errors("timezone"),
             )?,
         ]];
         let body = render(DialogForm {
@@ -1027,6 +1029,7 @@ impl Record {
             event: "set_rule",
             rows,
             week_heading: "work-calendar-rule-week",
+            week_description: week::description(),
             week: week::editor("rule", &draft.values, &draft.errors)?,
             actions: dialog_actions("Set week", "Setting…", "close_dialog")?,
             ..DialogForm::default()
@@ -1071,12 +1074,13 @@ impl Record {
                 render(
                     field("type", "Type")
                         .kind(InputKind::Select)
-                        .options(week::types()),
+                        .options(week::types())
+                        .hint(week::TYPES_EXPLAINED),
                 )?,
                 render(
                     field("periods", "Hours")
                         .placeholder("09:00-13:00")
-                        .hint("A working day only: HH:MM-HH:MM, several separated by commas. Short hours make a half day."),
+                        .hint("A working day only: HH:MM-HH:MM, several separated by commas. Short hours make a half day; an end before the start runs past midnight."),
                 )?,
             ],
         ];
