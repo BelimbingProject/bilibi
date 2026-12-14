@@ -727,6 +727,12 @@ fn rate_limited() -> Response {
     response
 }
 
+/// A registration body refused before `AgentAccess` could read it.
+async fn unreadable_registration(app: &App, db: &Db, why: &'static str) -> Response {
+    app.api.access.refused_request(db, "register", why).await;
+    oauth(Err(OAuthError::InvalidClientMetadata))
+}
+
 /// RFC 7591 registration is intentionally unauthenticated. The same direct
 /// sender attribution and operator-set limiter as the token edge apply.
 async fn register(State(app): State<App>, request: Request) -> Response {
@@ -740,13 +746,15 @@ async fn register(State(app): State<App>, request: Request) -> Response {
     }
     db.release();
     let Ok(Json(value)) = Json::<Value>::from_request(request, &app).await else {
-        return oauth(Err(OAuthError::InvalidClientMetadata));
+        return unreadable_registration(&app, db, "the registration is not a JSON object").await;
     };
     if value.get("client_secret").is_some() || value.get("client_secret_expires_at").is_some() {
-        return oauth(Err(OAuthError::InvalidClientMetadata));
+        return unreadable_registration(&app, db, "the registration contains a client secret")
+            .await;
     }
     let Ok(registration) = serde_json::from_value::<ClientRegistration>(value) else {
-        return oauth(Err(OAuthError::InvalidClientMetadata));
+        return unreadable_registration(&app, db, "the registration has a field of the wrong type")
+            .await;
     };
     let result = app.api.access.register_client(db, &registration).await;
     let success = result.is_ok();
@@ -768,6 +776,8 @@ async fn device(State(app): State<App>, request: Request) -> Response {
     }
     db.release();
     let Some(fields) = params(request).await else {
+        let why = "the device request could not be read";
+        app.api.access.refused_request(db, "device", why).await;
         return oauth(Err(OAuthError::InvalidRequest));
     };
     let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or_default();
@@ -836,12 +846,18 @@ async fn token(State(app): State<App>, request: Request) -> Response {
     }
     db.release();
     let Some(fields) = params(request).await else {
+        let why = "the token request could not be read";
+        app.api.access.refused_request(db, "token", why).await;
         return oauth(Err(OAuthError::InvalidRequest));
     };
     let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or_default();
     let access = &app.api.access;
     let issued = match fields.get("grant_type").map(String::as_str) {
-        None => Err(OAuthError::InvalidRequest),
+        None => {
+            let why = "the token request names no grant_type";
+            access.refused_request(db, "token", why).await;
+            Err(OAuthError::InvalidRequest)
+        }
         Some(DEVICE_GRANT) => {
             access
                 .exchange(db, field("client_id"), field("device_code"))
@@ -870,6 +886,8 @@ async fn token(State(app): State<App>, request: Request) -> Response {
                 .await
         }
         Some(_) => {
+            let why = "the token request asks for a grant_type Bilibi does not offer";
+            access.refused_request(db, "token", why).await;
             return oauth_code("unsupported_grant_type");
         }
     };

@@ -286,6 +286,25 @@ fn diagnostic_http(url: Option<&str>, route: Option<&str>) -> bool {
         .any(|needle| url.contains(needle))
 }
 
+/// The AI Connect sign-in steps `core/agent` records, in words.
+fn connect_step(step: &str) -> Option<&'static str> {
+    Some(match step {
+        "client.register" => "App registration",
+        "client.fetch" => "App metadata fetch",
+        "consent.show" => "Connection request shown",
+        "consent.deny" => "Connection refused by the person",
+        "connection.authorize" => "Connection approval",
+        "device.start" => "Device code request",
+        "device.decide" => "Device code decision",
+        "device.exchange" => "Tokens by device code",
+        "code.exchange" => "Tokens by authorization code",
+        "token.refresh" => "Token renewal",
+        "token.request" => "Token request",
+        "connection.end" => "Connection ended after reuse",
+        _ => return None,
+    })
+}
+
 fn plain(
     source: &'static str,
     summary: String,
@@ -336,6 +355,27 @@ pub fn present(action: &ActionEntry) -> Presentation {
             context,
             "Recorded",
             BadgeKind::Neutral,
+        );
+    }
+    if let Some(summary) = event.strip_prefix("agent_access.").and_then(connect_step) {
+        let refused = text(payload, "result").as_deref() == Some("refused");
+        let app = text(payload, "client_name").or_else(|| text(payload, "client_id"));
+        let context = if refused {
+            text(payload, "reason")
+        } else {
+            app
+        };
+        let (result, variant) = if refused {
+            ("Refused", BadgeKind::Warning)
+        } else {
+            ("Done", BadgeKind::Success)
+        };
+        return plain(
+            "AI Connect",
+            summary.into(),
+            context.unwrap_or_else(dash),
+            result,
+            variant,
         );
     }
     if event == "http.request" {
