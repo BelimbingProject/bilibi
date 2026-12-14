@@ -1,0 +1,33 @@
+{%- import "components.html" as c -%}
+{#- One agenda entry: the phone form of an item, with a visible Move. -#}
+{%- macro agenda_item(it) %}
+<li id="{{ it.dom_id }}" data-cal-item data-item-id="{{ it.id }}" class="flex items-center gap-2 border-l-4 {{ it.tone }} px-2 py-1.5{% if !it.urgency.is_empty() %} {{ it.surface }}{% endif %}">
+<div class="min-w-0 flex-1">
+{%- if it.href.is_empty() -%}
+<span class="block truncate font-medium text-ink-strong">{{ it.title }}</span>
+{%- else -%}
+<a href="{{ it.href }}" aria-label="{{ it.name }}" class="block truncate font-medium text-ink-strong hover:underline">{{ it.title }}</a>
+{%- endif -%}
+<span class="block truncate text-xs text-ink-muted">{{ it.time }}{% if !it.kind.is_empty() %} · {{ it.kind }}{% endif %}{% if !it.urgency.is_empty() %} · <span class="font-medium">{{ it.urgency }}</span>{% endif %}</span>
+</div>
+{%- if it.movable -%}
+{% call c::button(button_type="button", event="calendar_move_open", name="id", value=it.id, aria_label="Move {}"|format(it.title)) %}Move…{% endcall %}
+{%- endif -%}
+</li>
+{% endmacro -%}
+<div id="{{ id }}-agenda" class="space-y-3{% if view != "agenda" %} md:hidden{% endif %}">
+{%- for group in agenda -%}
+<section aria-label="{{ group.heading }}" class="rounded-md border border-line bg-surface">
+<h3 class="border-b border-line px-2 py-1 text-xs font-medium text-ink-muted">{{ group.heading }}{% if group.today %} <span class="ml-1 rounded-full bg-action px-1.5 text-action-ink">Today</span>{% endif %}</h3>
+{%- if group.items.is_empty() -%}
+<p class="px-2 py-1.5 text-xs text-ink-muted">Nothing scheduled.</p>
+{%- else -%}
+<ul class="divide-y divide-low-contrast-line">
+{%- for it in group.items -%}
+{% call agenda_item(it=it) %}{% endcall %}
+{%- endfor -%}
+</ul>
+{%- endif -%}
+</section>
+{%- endfor -%}
+</div>

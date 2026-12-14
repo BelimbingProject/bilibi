@@ -1,0 +1,23 @@
+{%- import "components.html" as c -%}
+{#- One item. place is the grid classes of a time-column segment; chip is the
+    month cell and all-day strip form. The title is the link (or plain text
+    when the item has no page); the Move action is reachable by keyboard and
+    shown on focus, and only a movable item has it or a drag handle. -#}
+{% macro item(it, id_suffix="", class="", resize=false) %}
+<div id="{{ it.dom_id }}" data-cal-item data-item-id="{{ it.id }}" data-version="{{ it.version }}" data-start-date="{{ it.start_date }}" data-start-minute="{{ it.start_minute }}" data-length="{{ it.length }}" data-lane="{{ it.lane }}"{% if it.all_day %} data-all-day{% endif %}{% if it.movable && it.leads %} data-movable draggable="true"{% endif %} class="group relative min-w-0 overflow-hidden rounded-sm border border-l-4 {{ it.surface }} {{ it.tone }} px-1 py-0.5 text-xs text-ink focus-within:ring-2 focus-within:ring-brand-strong/40{% if it.movable && it.leads %} cursor-grab{% endif %}{% if !class.is_empty() %} {{ class }}{% endif %}">
+{%- if it.href.is_empty() -%}
+<span class="block truncate font-medium text-ink-strong" title="{{ it.name }}"><span class="sr-only">{{ it.name }}</span><span aria-hidden="true">{{ it.title }}</span></span>
+{%- else -%}
+<a href="{{ it.href }}" aria-label="{{ it.name }}" title="{{ it.name }}" class="block truncate font-medium text-ink-strong hover:underline focus-visible:outline-none">{{ it.title }}</a>
+{%- endif -%}
+{%- if !it.dense -%}
+<span aria-hidden="true" class="block truncate text-ink-muted">{{ it.time }}{% if !it.kind.is_empty() %} · {{ it.kind }}{% endif %}{% if !it.urgency.is_empty() %} · <span class="font-medium">{{ it.urgency }}</span>{% endif %}</span>
+{%- endif -%}
+{%- if it.movable && it.leads -%}
+{% call c::button(button_type="button", event="calendar_move_open", name="id", value=it.id, class="sr-only focus:not-sr-only focus:absolute focus:right-0 focus:top-0 focus:z-10", aria_label="Move {}"|format(it.title)) %}Move…{% endcall %}
+{%- endif -%}
+{%- if resize && it.resizable -%}
+<div data-cal-resize aria-hidden="true" class="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize hover:bg-line max-md:hidden"></div>
+{%- endif -%}
+</div>
+{% endmacro %}

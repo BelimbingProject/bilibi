@@ -1,0 +1,26 @@
+<div id="{{ id }}-year" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+{%- for month in months -%}
+<section id="{{ month.dom_id }}" aria-label="{{ month.title }}" class="rounded-md border border-line bg-surface p-2">
+<h3 class="pb-1 text-sm font-semibold text-ink-strong"><a href="{{ month.href }}" data-patch class="hover:underline">{{ month.title }}</a></h3>
+<table role="grid" aria-label="{{ month.title }}" class="w-full table-fixed border-separate border-spacing-0.5">
+<thead><tr role="row">{% for name in weekdays %}<th role="columnheader" scope="col" class="text-center text-[10px] font-medium text-ink-muted">{{ name }}</th>{% endfor %}</tr></thead>
+<tbody>
+{%- for week in month.weeks -%}
+<tr role="row">
+{%- for slot in week -%}
+{%- match slot -%}
+{%- when Some with (day) -%}
+<td id="{{ day.dom_id }}" role="gridcell" data-cal-year-day data-date="{{ day.date }}"{% if day.today %} aria-current="date"{% endif %} class="p-0">
+<a href="{{ day.href }}" data-patch aria-label="{{ day.label }}" title="{{ day.label }}" class="grid h-9 place-items-center rounded-sm text-xs tabular-nums hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40 {{ day.mark_class }}{% if day.today %} font-semibold ring-1 ring-brand-strong{% endif %}"><span>{{ day.day }}</span>{% if day.count > 0 %}<span aria-hidden="true" class="-mt-1 text-[10px] font-medium leading-none {% if day.late > 0 %}text-danger-ink{% else %}text-ink-muted{% endif %}">{{ day.count }}{% if day.late > 0 %}!{% endif %}</span>{% endif %}</a>
+</td>
+{%- when None -%}
+<td role="gridcell" aria-hidden="true"></td>
+{%- endmatch -%}
+{%- endfor -%}
+</tr>
+{%- endfor -%}
+</tbody>
+</table>
+</section>
+{%- endfor -%}
+</div>
