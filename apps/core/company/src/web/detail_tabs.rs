@@ -372,7 +372,7 @@ pub(super) async fn administration_tab(
             } else if current_workplace && has_restricted {
                 "Switch to another company in the top bar before suspending or archiving this one."
             } else {
-                "Change whether people can work in or modify this company. Archiving is permanent."
+                "Suspending puts a company on hold without locking edits. Archiving makes it read-only permanently."
             };
             let mut buttons = Vec::new();
             for op in ops {
@@ -456,10 +456,10 @@ pub(super) fn detail_modal(
     );
     let detail = match pending.operation {
         crate::lifecycle::Operation::Archive => {
-            "Its records are kept. Archiving is final: an archived company cannot be reactivated."
+            "Its records stay readable, but the company becomes read-only permanently and cannot be reactivated."
         }
         crate::lifecycle::Operation::Suspend => {
-            "Its records are kept. Reactivating the company lifts the suspension."
+            "Marks the company as suspended. Its records stay readable and editable, and reactivating lifts the suspension."
         }
         crate::lifecycle::Operation::Activate => {
             "The company becomes active. It can be suspended later."
