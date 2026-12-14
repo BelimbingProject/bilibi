@@ -29,6 +29,8 @@ A tenant (one customer business on an installation) can add a record type, such 
 
 **Two earlier decisions still hold.** Tenant customisation on a shared server is data, and a tenant never changes the database layout ([ADR 28](./28-tenant-customisation-is-data-on-shared-servers.md)). Daily work has a page, while setup may be done through AI and inspected on Customisations ([ADR 33](./33-pages-for-business-actions-and-customisations.md)).
 
+**A trial runs in parallel with this record.** The study also proposed a measured trial, and that trial is running on a disposable copy of Bilibi. This record does not wait for the result, and the result may still change the design below.
+
 This record covers record types only. Playbook pages for bots and a shared bot identity, raised in the same study, are separate decisions.
 
 ## Decision
@@ -135,7 +137,6 @@ The total is about 290 to 430 agent hours. Slice 2 may ship as two pull requests
 
 - **A blank store that only bots understand, with a card the bot designs.** A person could not open a list and fix a row without AI, a second bot would invent a second shape, and a privacy request could not find personal data.
 - **The "lite" limits from the study:** no formulas, no code, one link, nothing to do with money, stock or tax. The owner refused them as friction without a reason. The three tables above replace them with named reasons.
-- **A trial with playbook pages before any build.** The owner chose to start. Slices 1 and 2 are usable alone, so the build is also the trial.
 - **A real table for each record type.** See "Not allowed".
 - **One row for each record and field.** ADR 21 rejected this for custom fields: a join for every field shown, and values outside the version of the record.
 - **A typed module for every need.** Right where a mistake costs money or breaks a law. Too slow for the many small lists that a tenant keeps in spreadsheets today.
@@ -155,6 +156,7 @@ The total is about 290 to 430 agent hours. Slice 2 may ship as two pull requests
 
 ## Revisit when
 
+- The trial that runs in parallel reports a result that contradicts a choice in this record.
 - One record type passes about 100,000 rows in a tenant, or lists of custom records become the slowest reads.
 - People write scripts for sums that the formula language should handle.
 - Several tenants define the same record type. That is the signal to build a typed module.
