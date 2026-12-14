@@ -72,6 +72,96 @@ pub(crate) async fn special_access(
     })
 }
 
+fn route_permitted(
+    route: &Route,
+    viewer: &Viewer<'_>,
+    special: SpecialAccess,
+    operator_company_missing: bool,
+) -> bool {
+    if route.path == OPERATOR_SETUP && !operator_company_missing {
+        return false;
+    }
+    match route.access.base() {
+        Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE) => special.manage_instance,
+        Access::OperatorCapability(bilibi_base::settings_editor::GLOBAL_MANAGE) => {
+            special.manage_settings
+        }
+        access => access.admits(viewer),
+    }
+}
+
+/// Unlogged check of which static staff routes `scope` may open in its active
+/// tenant, matching [`pages`] and the menu. Used to filter carried-over
+/// portable pins on `/api/pins*` without emitting authorization audit noise.
+pub(crate) async fn permitted_static_routes(
+    db: &Db,
+    app: &App,
+    scope: &Scope,
+    urls: &[&str],
+) -> Result<std::collections::HashSet<String>> {
+    if urls.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let (capabilities, operator, owner, operator_company_missing) = {
+        let client = db.get().await?;
+        let effective = authz::effective_grants(&**client, scope).await?;
+        let mut capabilities = effective.allowed;
+        if scope.current_company().is_none() {
+            let menu_keys = app.menu.capability_keys();
+            let keys: Vec<&str> = menu_keys.iter().copied().collect();
+            let held = bilibi_company::work_keys(&**client, scope, &keys).await?;
+            for key in menu_keys {
+                if held.contains(key) {
+                    capabilities.insert(key);
+                }
+            }
+        }
+        let operator = effective.operator
+            && scope.principal().is_none()
+            && scope.actor().kind() == bilibi_tenancy::AccountKind::Staff;
+        let operator_company_missing = operator
+            && matches!(
+                bilibi_company::platform_operator_company(&**client).await,
+                Ok(None)
+            );
+        (
+            capabilities,
+            operator,
+            effective.owner,
+            operator_company_missing,
+        )
+    };
+    let special = special_access(db, app, scope, operator, &capabilities).await?;
+    let viewer = Viewer {
+        capabilities: &capabilities,
+        operator,
+        owner,
+    };
+    let mut allowed = std::collections::HashSet::new();
+    for &url in urls {
+        let Ok((bound, _)) = crate::routes::resolve(app, url) else {
+            continue;
+        };
+        let route = bound.route;
+        if route.method != Method::Get
+            || route.path.contains('{')
+            || !route_permitted(route, &viewer, special, operator_company_missing)
+        {
+            continue;
+        }
+        if let Some(target) = bound.page.0.redirect(route.operation) {
+            let path = target.split('?').next().unwrap_or(target);
+            match crate::routes::resolve(app, path) {
+                Ok((to, _))
+                    if route_permitted(to.route, &viewer, special, operator_company_missing) => {}
+                _ => continue,
+            }
+        }
+        allowed.insert(url.to_owned());
+    }
+    Ok(allowed)
+}
+
 pub(crate) fn pages(
     app: &App,
     tree: &[menu::Node],
@@ -79,20 +169,7 @@ pub(crate) fn pages(
     special: SpecialAccess,
     operator_company_missing: bool,
 ) -> Vec<SearchPage> {
-    let may = |route: &Route| {
-        if route.path == OPERATOR_SETUP && !operator_company_missing {
-            return false;
-        }
-        match route.access.base() {
-            Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE) => {
-                special.manage_instance
-            }
-            Access::OperatorCapability(bilibi_base::settings_editor::GLOBAL_MANAGE) => {
-                special.manage_settings
-            }
-            access => access.admits(&viewer),
-        }
-    };
+    let may = |route: &Route| route_permitted(route, &viewer, special, operator_company_missing);
     let mut rows = Vec::new();
     menu_rows(tree, &[], &mut rows);
     let settings = bilibi_ui::SettingsTab::pages();

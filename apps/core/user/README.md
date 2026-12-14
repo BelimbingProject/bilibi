@@ -125,7 +125,7 @@ and nothing moves when the account's Person link changes.
 |---|---|
 | `presentation(scope)` | One snapshot: theme, time-display `mode` + company `timezone`, resolved `locale`/`language` the account's own locale choice, and `capture_timezone` (the shell should save the first-sign-in time display, below) |
 | `save_preference(token, csrf, kind, value)` | `theme` (`light`/`dark`/`system`), `timezone` (`company`/`local`/`utc`) or `locale` (empty follows the installation). Unsupported kinds and values are `PreferenceError::Invalid`, never guessed |
-| `list_pins(client, scope)` / `toggle_pin(..)` / `reorder_pins(..)` | Pin or unpin a page (audited), renumber the order (a display preference, so not audited) |
+| `list_pins(client, scope)` / `list_portable_pins(client, scope)` / `toggle_pin(..)` / `reorder_pins(..)` | Read local or portable pins, pin or unpin a page (audited), renumber the order (a display preference, so not audited) |
 
 Theme is the Settings value `ui.theme` at the account's scope (`system` is the
 absence of a row); time-display mode and locale are the existing
@@ -142,7 +142,7 @@ overwrite the choice. Nothing is saved while impersonating. Pins are `user_pins`
 URL per account (path with trailing slash, fragment and host dropped, query
 sorted; `url_hash` is md5 of it), up to 8192 bytes per URL and at most 100 pins, written under a lock on the
 account's row. A URL that would leave the site, or an icon name the UI catalogue does not know, is refused. Pins to a page this
-deployment no longer serves stay stored and are not drawn.
+deployment no longer serves stay stored and are not drawn. `list_portable_pins` appends generic static-route pins (`pin_route_is_portable`: exact registered non-portal GET route with no `{param}` segment and no query string) from the same portable staff identity's other active memberships so navigation shortcuts carry across tenant switches; record-specific and query-parameterized pins stay strictly tenant-scoped, and impersonated sessions read only the viewed account's local pins. Unpinning a portable route removes it across the identity's memberships, and the shell and `/api/pins*` endpoints filter carried-over portable pins through the active tenant's authorized routes.
 
 Web adapters (`apps/web/src/shell.rs`): `POST /preferences` (`{kind,value}`), `GET /api/pins`, `POST /api/pins/toggle` (`{label,url,icon}`) and `POST /api/pins/reorder` (`{pins:[{id}]}`), each with Origin and CSRF checks and a 422 `{error}` for a refused value. The shell renders the account's theme (`<html data-theme>` on first paint), mode and pins (`data-pins`) itself, and `/settings/appearance` (`src/appearance.rs`) is the same three choices as a live form plus any optional live panels other modules contribute to the `settings.appearance` embed slot (`EmbedContext::Record { kind: "settings.appearance" }`, `Access::SignedIn` or `Access::Capability`), discovered from `EMBEDS` so `core/user` imports none of them. It subscribes to committed theme and time zone display changes for the signed-in account and reloads the saved choices immediately, including changes from the top bar. An impersonated session reads the viewed account's choices but `PreferenceError::Impersonating` refuses every write (the shell answers 403 `{"error":"impersonating"}` and draws its controls locked).
 
