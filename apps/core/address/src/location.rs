@@ -10,7 +10,9 @@
 use crate::model::{AddressInput, FieldError, WriteError, WriteResult};
 use bilibi_database::Db;
 use bilibi_database::Result;
-use bilibi_geonames::{country_summary, normalize_iso, Geonames};
+use bilibi_geonames::{
+    country_summary, format_ambiguous_admin1, normalize_iso, Admin1Resolution, Geonames,
+};
 use bilibi_tenancy::ReadClient;
 use serde::{Deserialize, Serialize};
 
@@ -163,12 +165,13 @@ pub async fn options(
 }
 
 /// The write-time check on normalized input: the country is imported and the
-/// division belongs to it. Postcode and locality stay free text, because
-/// Geonames rarely covers every street address.
+/// division belongs to it, resolving human-readable names (e.g. `Selangor`) or
+/// country-scoped suffixes to their canonical `CC.value` code. Postcode and
+/// locality stay free text, because Geonames rarely covers every street address.
 pub async fn check(
     client: &impl ReadClient,
     geonames: &Geonames,
-    input: &AddressInput,
+    input: &mut AddressInput,
 ) -> WriteResult<()> {
     let mut errors = Vec::new();
     if let Some(country) = input.country_iso.as_deref() {
@@ -176,13 +179,21 @@ pub async fn check(
         if country_summary(client, &iso).await?.is_none() {
             errors.push(FieldError::new("country_iso", "is not a known country"));
         }
-        if let Some(code) = input.admin1_code.as_deref() {
-            match geonames.get_admin1_on(client, code).await? {
-                Some(admin1) if admin1.country_iso == iso => {}
-                Some(_) => {
+        if let Some(raw) = input.admin1_code.as_deref() {
+            match geonames.resolve_admin1_on(client, Some(&iso), raw).await? {
+                Admin1Resolution::Resolved(admin1) => {
+                    input.admin1_code = Some(admin1.code);
+                }
+                Admin1Resolution::WrongCountry(_) => {
                     errors.push(FieldError::new("admin1_code", "belongs to another country"))
                 }
-                None => errors.push(FieldError::new("admin1_code", "is not a known division")),
+                Admin1Resolution::Ambiguous(matches) => errors.push(FieldError::new(
+                    "admin1_code",
+                    format_ambiguous_admin1(&matches),
+                )),
+                Admin1Resolution::NotFound => {
+                    errors.push(FieldError::new("admin1_code", "is not a known division"))
+                }
             }
         }
     }

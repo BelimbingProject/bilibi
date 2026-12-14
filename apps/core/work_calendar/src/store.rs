@@ -841,11 +841,11 @@ impl WorkCalendars {
             Action::CreateSet => {
                 let code = code(input, "code", &mut errors);
                 let name = name(&input["name"], "name", &mut errors);
-                let (country_iso, admin1_code) = place(input, &mut errors);
+                let (country_iso, mut admin1_code) = place(input, &mut errors);
                 self.check_place(
                     client,
                     country_iso.as_deref(),
-                    admin1_code.as_deref(),
+                    &mut admin1_code,
                     &mut errors,
                 )
                 .await?;
@@ -904,14 +904,9 @@ impl WorkCalendars {
                     .flatten();
                 let place = match input.get("country_iso") {
                     Some(_) => {
-                        let (country, admin1) = place(input, &mut errors);
-                        self.check_place(
-                            client,
-                            country.as_deref(),
-                            admin1.as_deref(),
-                            &mut errors,
-                        )
-                        .await?;
+                        let (country, mut admin1) = place(input, &mut errors);
+                        self.check_place(client, country.as_deref(), &mut admin1, &mut errors)
+                            .await?;
                         Some((country, admin1))
                     }
                     None => None,
@@ -1034,7 +1029,7 @@ impl WorkCalendars {
         &self,
         client: &(impl GenericClient + Sync),
         country: Option<&str>,
-        admin1: Option<&str>,
+        admin1: &mut Option<String>,
         errors: &mut Vec<FieldError>,
     ) -> Result<()> {
         let Some(country) = country else {
@@ -1049,13 +1044,27 @@ impl WorkCalendars {
                 "is not a known country (import countries first)",
             ));
         }
-        if let Some(code) = admin1 {
-            match self.geonames.get_admin1_on(client, code).await? {
-                Some(division) if division.country_iso == country => {}
-                Some(_) => {
+        if let Some(raw) = admin1.as_deref() {
+            match self
+                .geonames
+                .resolve_admin1_on(client, Some(country), raw)
+                .await?
+            {
+                bilibi_geonames::Admin1Resolution::Resolved(division) => {
+                    *admin1 = Some(division.code);
+                }
+                bilibi_geonames::Admin1Resolution::WrongCountry(_) => {
                     errors.push(FieldError::new("admin1_code", "belongs to another country"))
                 }
-                None => errors.push(FieldError::new("admin1_code", "is not a known division")),
+                bilibi_geonames::Admin1Resolution::Ambiguous(matches) => {
+                    errors.push(FieldError::new(
+                        "admin1_code",
+                        bilibi_geonames::format_ambiguous_admin1(&matches),
+                    ))
+                }
+                bilibi_geonames::Admin1Resolution::NotFound => {
+                    errors.push(FieldError::new("admin1_code", "is not a known division"))
+                }
             }
         }
         Ok(())

@@ -477,7 +477,7 @@ pub fn normalize(input: &AddressInput) -> std::result::Result<AddressInput, Vec<
     {
         errors.push(FieldError::new("country_iso", "must be a two-letter code"));
     }
-    let admin1_code = text(&mut errors, "admin1_code", &input.admin1_code, 20);
+    let admin1_code = text(&mut errors, "admin1_code", &input.admin1_code, 255);
     if admin1_code.is_some() && country_iso.is_none() {
         errors.push(FieldError::new("admin1_code", "needs a country"));
     }

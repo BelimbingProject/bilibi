@@ -569,7 +569,7 @@ fn address_schema() -> Value {
         ("locality", 255),
         ("postcode", 255),
         ("country_iso", 2),
-        ("admin1_code", 20),
+        ("admin1_code", 255),
         ("raw_input", 10000),
         ("source", 255),
         ("source_ref", 255),
@@ -663,7 +663,7 @@ fn owner_schema(kind: OwnerKind, available: bool) -> Value {
 }
 fn location_schema() -> Value {
     json!({"type":"object","properties":{
-        "country_iso":{"type":"string","maxLength":2},"admin1_code":{"type":"string","maxLength":20},"postcode":{"type":"string","maxLength":255},"locality":{"type":"string","maxLength":255}
+        "country_iso":{"type":"string","maxLength":2},"admin1_code":{"type":"string","maxLength":255},"postcode":{"type":"string","maxLength":255},"locality":{"type":"string","maxLength":255}
     }})
 }
 fn suggest_schema() -> Value {

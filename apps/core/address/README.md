@@ -36,14 +36,7 @@ An address holds label, phone, three street lines, locality, postcode, country
 `verification_status` (`unverified`, `suggested`, `verified`). Column names are
 snake_case here.
 
-- `AddressService::validate` is the only way to a `ValidAddress`, which every
-  store write takes. It trims, turns blanks into `None`, uppercases the
-  country, requires at least one location fact (a street line, a locality, a
-  postcode or a country), bounds lengths, checks the confidence is a 0–1
-  decimal with at most four places, then checks against Geonames that the
-  country is imported and the division belongs to it. Postcode and locality
-  stay free text. Failures are `WriteError::Invalid` with per-field messages
-  for a form.
+- `AddressService::validate` is the only way to a `ValidAddress`, which every store write takes. It trims, turns blanks into `None`, uppercases the country, requires at least one location fact (a street line, a locality, a postcode or a country), bounds lengths, checks the confidence is a 0–1 decimal with at most four places, then checks against Geonames that the country is imported and resolves `admin1_code` (canonical code, country-scoped suffix, or unambiguous state/province name, case- and diacritic-insensitive) to its canonical code, refusing ambiguous names with the matching codes. Postcode and locality stay free text. Failures are `WriteError::Invalid` with per-field messages for a form.
 - Country and division are foreign keys into Geonames; its migrations install countries and Admin1 divisions so both are available on a fresh install. See [Geonames](../geonames/README.md#initial-reference-data).
 - `suggest`/`options` (`src/location.rs`) serve the create form, the detail page's grouped Apply and a panel's
   create-and-attach form: a country change clears the dependents; a postcode
