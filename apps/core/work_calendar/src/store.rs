@@ -1109,13 +1109,6 @@ impl WorkCalendars {
         read: Option<i64>,
     ) -> WriteResult<Value> {
         let tenant = scope.tenant();
-        let fenced = |stored: i64, version: i64| {
-            if read.unwrap_or(stored) == version {
-                Ok(())
-            } else {
-                Err(WriteError::Stale)
-            }
-        };
         Ok(match prepared {
             Prepared::Create {
                 code,
@@ -1144,7 +1137,15 @@ impl WorkCalendars {
                 status,
             } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 let mut changes = Vec::new();
                 if let Some(name) = name {
                     changes.push(format!("name {name}"));
@@ -1164,7 +1165,15 @@ impl WorkCalendars {
                 ..
             } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 let replaces = client
                     .query_opt(
                         "SELECT 1 FROM core_work_calendar_rules WHERE tenant_id=$1 AND calendar_id=$2 AND effective_from=$3::text::date",
@@ -1183,7 +1192,15 @@ impl WorkCalendars {
                 day,
             } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 if let Some(other) = client
                     .query_opt(
                         "SELECT name,starts_on::text,ends_on::text FROM core_work_calendar_exceptions WHERE tenant_id=$1 AND calendar_id=$2 AND starts_on<=$4::text::date AND ends_on>=$3::text::date ORDER BY starts_on LIMIT 1",
@@ -1205,7 +1222,15 @@ impl WorkCalendars {
             }
             Prepared::RemoveException { code, version, id } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 let Some(found) = exception_row(client, tenant, calendar.id, *id).await? else {
                     return Err(invalid(
                         "exception_id",
@@ -1229,7 +1254,7 @@ impl WorkCalendars {
             Prepared::UpdateSet { code, version, .. } => {
                 let set = known(set_row(client, tenant, code).await)?;
                 keep(client, scope, &set).await?;
-                fenced(set.version, *version)?;
+                fenced(client, read, "set", set.id, set.version, *version).await?;
                 let calendars = including(client, tenant, set.id).await?;
                 json!({"summary": format!("Update holiday set {code}"), "calendars": calendars.rows, "calendars_total": calendars.total})
             }
@@ -1241,7 +1266,7 @@ impl WorkCalendars {
             } => {
                 let set = known(set_row(client, tenant, code).await)?;
                 keep(client, scope, &set).await?;
-                fenced(set.version, *version)?;
+                fenced(client, read, "set", set.id, set.version, *version).await?;
                 // A removal names a date the set holds: one it does not would
                 // remove nothing.
                 let wanted: Vec<String> = remove.iter().map(Date::to_string).collect();
@@ -1288,7 +1313,15 @@ impl WorkCalendars {
                 included,
             } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 let found = named_set(client, tenant, set, "holiday_set").await?;
                 let kind = if found.installation {
                     "installation-wide holiday set"
@@ -1729,6 +1762,43 @@ fn substitute(value: &Value, errors: &mut Vec<FieldError>) -> Option<Substitute>
     }
     parsed
 }
+async fn plan_read_map(
+    client: &(impl GenericClient + Sync),
+) -> Result<serde_json::Map<String, Value>> {
+    let setting: Option<String> = client
+        .query_one(
+            "SELECT current_setting('bilibi_work_calendar.plan_read',true)",
+            &[],
+        )
+        .await?
+        .get(0);
+    // Empty (or absent) when no write of this transaction has locked one.
+    Ok(setting
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default())
+}
+async fn fenced(
+    client: &(impl GenericClient + Sync),
+    read: Option<i64>,
+    kind: &str,
+    id: i64,
+    stored: i64,
+    version: i64,
+) -> WriteResult<()> {
+    let expected = match read {
+        Some(version) => version,
+        None => plan_read_map(client)
+            .await?
+            .get(&format!("{kind}:{id}"))
+            .and_then(Value::as_i64)
+            .unwrap_or(stored),
+    };
+    if expected == version {
+        Ok(())
+    } else {
+        Err(WriteError::Stale)
+    }
+}
 /// The version of a calendar or set its plan read: the one stored when this
 /// transaction first locked it for a write. A plan commits its operations in
 /// one transaction, each reviewed against the version read before the plan,
@@ -1743,17 +1813,7 @@ async fn plan_read(
     stored: i64,
 ) -> Result<i64> {
     let key = format!("{kind}:{id}");
-    let setting: Option<String> = client
-        .query_one(
-            "SELECT current_setting('bilibi_work_calendar.plan_read',true)",
-            &[],
-        )
-        .await?
-        .get(0);
-    // Empty (or absent) when no write of this transaction has locked one.
-    let mut read: serde_json::Map<String, Value> = setting
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let mut read = plan_read_map(client).await?;
     if let Some(version) = read.get(&key).and_then(Value::as_i64) {
         return Ok(version);
     }

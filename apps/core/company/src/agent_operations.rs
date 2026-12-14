@@ -738,6 +738,10 @@ impl WriteHandler for Update {
             let details = take_details(&mut fields)?;
             let current_version = authorize_update_target(client, scope, company_id).await?;
             if current_version != version {
+                if client.preview_value_reserved(EXCLUSIVE_VERSION_CHANGE, &company_id.to_string())
+                {
+                    return Err(revision_conflict());
+                }
                 return Err(bilibi_agent_api::record_changed(current_version));
             }
             validate_update_fields(&fields)?;
@@ -941,10 +945,15 @@ impl WriteHandler for Parent {
             crate::setup::refuse(scope)?;
             let (company_id, version, parent) = parse_parent(input)?;
             let current_version = authorize_update_target(client, scope, company_id).await?;
+            let revision_key = company_id.to_string();
             if current_version != version {
+                if client.preview_value_reserved(EDITED, &revision_key)
+                    || client.preview_value_reserved(EXCLUSIVE_VERSION_CHANGE, &revision_key)
+                {
+                    return Err(revision_conflict());
+                }
                 return Err(bilibi_agent_api::record_changed(current_version));
             }
-            let revision_key = company_id.to_string();
             if client.preview_value_reserved(EDITED, &revision_key)
                 || client.preview_value_reserved(EXCLUSIVE_VERSION_CHANGE, &revision_key)
             {
@@ -1087,7 +1096,8 @@ impl WriteHandler for Lifecycle {
         Box::pin(async move {
             let (company_id, version, operation, reason) = parse_lifecycle(input)?;
             let reason = lifecycle::normalize_reason(reason).map_err(lifecycle_error)?;
-            let before = lifecycle::preview(
+            let id = company_id.to_string();
+            let before = match lifecycle::preview(
                 client.sql_client().await?,
                 scope,
                 company_id,
@@ -1095,8 +1105,16 @@ impl WriteHandler for Lifecycle {
                 Some(version),
             )
             .await
-            .map_err(lifecycle_error)?;
-            let id = company_id.to_string();
+            {
+                Ok(before) => before,
+                Err(lifecycle::LifecycleError::Write(crate::WriteError::Stale))
+                    if client.preview_value_reserved(EDITED, &id)
+                        || client.preview_value_reserved(EXCLUSIVE_VERSION_CHANGE, &id) =>
+                {
+                    return Err(revision_conflict());
+                }
+                Err(error) => return Err(lifecycle_error(error)),
+            };
             if client.preview_value_reserved(EDITED, &id)
                 || !client.reserve_preview_value(EXCLUSIVE_VERSION_CHANGE, &id)
             {
@@ -1330,10 +1348,11 @@ pub(crate) async fn authorize_update_target(
         )
         .await?
         .ok_or(bilibi_database::Error::NotFound)?;
-    if row.get::<_, String>(1) == "archived" {
+    if !organisation::reaches(client, scope, company_id).await? {
         return Err(bilibi_database::Error::Forbidden.into());
     }
-    if !organisation::reaches(client, scope, company_id).await? {
+    if row.get::<_, String>(1) == "archived" {
+        preview_writable_company(client, company_id, "company_id")?;
         return Err(bilibi_database::Error::Forbidden.into());
     }
     Ok(row.get(0))

@@ -38,7 +38,14 @@ impl Set {
         input: &Value,
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
         let (company, person, assigned) = args(input)?;
-        desks::check(client, scope, company, person, false, assigned).await?;
+        match desks::check(client, scope, company, person, false, assigned).await {
+            Ok(()) => {}
+            Err(Error::Forbidden) if assigned => {
+                bilibi_company::preview_writable_company(plan, company, "company_id")?;
+                return Err(Error::Forbidden.into());
+            }
+            Err(error) => return Err(error.into()),
+        }
         if assigned {
             bilibi_company::preview_writable_company(plan, company, "company_id")?;
         }
