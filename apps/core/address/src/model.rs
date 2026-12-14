@@ -468,6 +468,16 @@ fn text(
 /// at least one location fact and check the shapes the schema enforces.
 /// Country/division existence is `location::check`.
 pub fn normalize(input: &AddressInput) -> std::result::Result<AddressInput, Vec<FieldError>> {
+    normalize_keeping(input, None, None)
+}
+
+/// `normalize`, except a phone or postcode equal to the one already stored is
+/// not re-checked for shape, so an address saved before the rule stays editable.
+pub(crate) fn normalize_keeping(
+    input: &AddressInput,
+    stored_phone: Option<&str>,
+    stored_postcode: Option<&str>,
+) -> std::result::Result<AddressInput, Vec<FieldError>> {
     let mut errors = Vec::new();
     let country_iso =
         text(&mut errors, "country_iso", &input.country_iso, 2).map(|c| c.to_ascii_uppercase());
@@ -515,14 +525,40 @@ pub fn normalize(input: &AddressInput) -> std::result::Result<AddressInput, Vec<
             "must be unverified, suggested or verified",
         ));
     }
+    let phone = text(&mut errors, "phone", &input.phone, 255);
+    if let Some(phone) = &phone {
+        if !bilibi_person::phone_shaped(phone)
+            && stored_phone != Some(phone.as_str())
+            && !phone.contains('\0')
+        {
+            errors.push(FieldError::new(
+                "phone",
+                "must be a phone number, like +60 3 1234 5678",
+            ));
+        }
+    }
+    let postcode = text(&mut errors, "postcode", &input.postcode, 255);
+    if let Some(postcode) = &postcode {
+        if stored_postcode != Some(postcode.as_str()) && !postcode.contains('\0') {
+            if postcode.chars().count() > 16 {
+                errors.push(FieldError::new("postcode", "must be at most 16 characters"));
+            }
+            if !postcode_shaped(postcode) {
+                errors.push(FieldError::new(
+                    "postcode",
+                    "must use letters, digits, spaces or hyphens, with at least one digit, like 50450 or SW1A 1AA",
+                ));
+            }
+        }
+    }
     let normalized = AddressInput {
         label: text(&mut errors, "label", &input.label, 255),
-        phone: text(&mut errors, "phone", &input.phone, 255),
+        phone,
         line1: text(&mut errors, "line1", &input.line1, 1000),
         line2: text(&mut errors, "line2", &input.line2, 1000),
         line3: text(&mut errors, "line3", &input.line3, 1000),
         locality: text(&mut errors, "locality", &input.locality, 255),
-        postcode: text(&mut errors, "postcode", &input.postcode, 255),
+        postcode,
         country_iso,
         admin1_code,
         raw_input,
@@ -554,6 +590,18 @@ pub fn normalize(input: &AddressInput) -> std::result::Result<AddressInput, Vec<
     } else {
         Err(errors)
     }
+}
+
+/// A postcode uses ASCII letters, digits, spaces or hyphens, starts and ends
+/// with a letter or digit, and contains at least one digit.
+fn postcode_shaped(postcode: &str) -> bool {
+    let bytes = postcode.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.iter().any(u8::is_ascii_digit)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-'))
 }
 
 /// `numeric(5,4)` from 0 to 1: digits, an optional point and ≤ 4 places.

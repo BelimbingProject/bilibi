@@ -215,7 +215,22 @@ impl AddressService {
         match action {
             Action::Create | Action::Update | Action::CreateAttached(_) => {
                 let address: AddressInput = parse(&input["address"])?;
-                let mut valid = self.validate_on(client, &address).await.map_err(invalid)?;
+                let existing = if matches!(action, Action::Update) {
+                    store::read(client, &scope, address_id(input)?).await.ok()
+                } else {
+                    None
+                };
+                let mut valid = self
+                    .validate_keeping_on(
+                        client,
+                        &address,
+                        existing.as_ref().and_then(|a| a.address.phone.as_deref()),
+                        existing
+                            .as_ref()
+                            .and_then(|a| a.address.postcode.as_deref()),
+                    )
+                    .await
+                    .map_err(invalid)?;
                 store::preview_input(client, &scope, &valid)
                     .await
                     .map_err(invalid)?;
@@ -383,8 +398,20 @@ impl AddressService {
         let scope = self.fresh(tx.sql(), scope).await?;
         match action {
             Action::Create | Action::Update | Action::CreateAttached(_) => {
+                let existing = if matches!(action, Action::Update) {
+                    store::read(tx.sql(), &scope, address_id(input)?).await.ok()
+                } else {
+                    None
+                };
                 let valid = self
-                    .validate_on(tx.sql(), &parse::<AddressInput>(&input["address"])?)
+                    .validate_keeping_on(
+                        tx.sql(),
+                        &parse::<AddressInput>(&input["address"])?,
+                        existing.as_ref().and_then(|a| a.address.phone.as_deref()),
+                        existing
+                            .as_ref()
+                            .and_then(|a| a.address.postcode.as_deref()),
+                    )
                     .await
                     .map_err(invalid)?;
                 match action {

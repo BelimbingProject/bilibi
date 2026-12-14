@@ -98,12 +98,15 @@ impl AddressService {
         }
         Ok(ValidAddress(input))
     }
-    async fn validate_on(
+    async fn validate_keeping_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         input: &AddressInput,
+        stored_phone: Option<&str>,
+        stored_postcode: Option<&str>,
     ) -> WriteResult<ValidAddress> {
-        let mut input = model::normalize(input).map_err(WriteError::Invalid)?;
+        let mut input = model::normalize_keeping(input, stored_phone, stored_postcode)
+            .map_err(WriteError::Invalid)?;
         location::check(client, &self.geonames, &mut input).await?;
         Ok(ValidAddress(input))
     }
@@ -231,13 +234,31 @@ impl AddressService {
         id: AddressId,
         update: &Update,
     ) -> WriteResult<Address> {
-        let input = self.validate(db, &update.address).await?;
+        // Refuse pure input errors before taking a pool connection (ADR 38);
+        // phone and postcode shape are checked below against the stored row.
+        model::normalize_keeping(
+            &update.address,
+            update.address.phone.as_deref().map(str::trim),
+            update.address.postcode.as_deref().map(str::trim),
+        )
+        .map_err(WriteError::Invalid)?;
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(&mut *client, scope.mutation_context("address.update"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
+        let existing = store::read(tx.sql(), &scope, id).await.ok();
+        let input = self
+            .validate_keeping_on(
+                tx.sql(),
+                &update.address,
+                existing.as_ref().and_then(|a| a.address.phone.as_deref()),
+                existing
+                    .as_ref()
+                    .and_then(|a| a.address.postcode.as_deref()),
+            )
+            .await?;
         let result = store::update(&mut tx, &scope, id, update.version, &input, false).await?;
         tx.commit().await?;
         Ok(result)
