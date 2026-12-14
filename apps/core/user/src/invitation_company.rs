@@ -66,23 +66,14 @@ pub(crate) async fn companies(
         .collect())
 }
 
-/// The sole eligible company, using at most two rows to detect ambiguity.
+/// The sole eligible operating company, using at most two rows to detect
+/// ambiguity. Trading partners (customers, vendors and prospects outside the
+/// primary hierarchy) do not count as competing workplaces.
 pub(crate) async fn sole_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     tenant: i64,
 ) -> Result<Option<i64>> {
-    let rows = client
-        .query(
-            "SELECT id FROM companies
-             WHERE tenant_id=$1 AND deleted_at IS NULL AND status<>'archived'
-             ORDER BY id LIMIT 2",
-            &[&tenant],
-        )
-        .await?;
-    Ok(match rows.as_slice() {
-        [row] => Some(row.get(0)),
-        _ => None,
-    })
+    bilibi_company::sole_writable_operating_company(client, tenant).await
 }
 
 /// A single eligible company takes the desk automatically. When there are

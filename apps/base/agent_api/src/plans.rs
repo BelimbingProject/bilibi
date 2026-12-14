@@ -8,7 +8,7 @@ use bilibi_session::Sessions;
 use bilibi_settings::Settings;
 use bilibi_system::Instance;
 use bilibi_tenancy::{
-    reaches_work_company, Authentication, Channel, ProofFuture, ReadClient, Scope,
+    reaches_work_company, Authentication, Channel, PartyProofs, ProofFuture, ReadClient, Scope,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -128,6 +128,7 @@ pub struct Plans {
     pub(crate) registry: Arc<Registry>,
     pub(crate) settings: Arc<Settings>,
     authentication: Arc<Authentication>,
+    parties: Arc<PartyProofs>,
     sessions: Arc<Sessions>,
 }
 
@@ -155,6 +156,7 @@ impl Plans {
         registry: Arc<Registry>,
         settings: Arc<Settings>,
         authentication: Arc<Authentication>,
+        parties: Arc<PartyProofs>,
         sessions: Arc<Sessions>,
     ) -> Self {
         Self {
@@ -162,6 +164,7 @@ impl Plans {
             registry,
             settings,
             authentication,
+            parties,
             sessions,
         }
     }
@@ -788,7 +791,15 @@ impl Plans {
                 }
             }
         }
-        let mut response = json!({"valid":valid,"work_company_id":plan_scope.current_company().map(OrganisationId::get),"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
+        let work_company_id = crate::plan_work_company::resolve_work_company_id(
+            &self.registry,
+            &self.parties,
+            &tx,
+            &plan_scope,
+            operations,
+        )
+        .await?;
+        let mut response = json!({"valid":valid,"work_company_id":work_company_id,"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
         if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
             response["permission_label"] = json!(agent.permission().label());

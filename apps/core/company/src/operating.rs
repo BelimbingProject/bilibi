@@ -84,3 +84,34 @@ pub(crate) fn require_operating(standing: Standing) -> Result<()> {
         Standing::Missing => Err(Error::NotFound),
     }
 }
+
+/// The tenant's sole live, unarchived operating company, or `None` when there
+/// are none or more than one. Trading partners (current customers, vendors and
+/// prospects outside the primary company's hierarchy) do not create ambiguity
+/// for a single-company tenant.
+pub async fn sole_writable_operating_company(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+) -> Result<Option<i64>> {
+    let hierarchy: Vec<i64> = client
+        .query_one(crate::setup::HIERARCHY_SQL, &[&tenant])
+        .await?
+        .get(0);
+    let trading: Vec<i64> = client
+        .query_one(TRADING_SQL, &[&tenant, &TRADING])
+        .await?
+        .get(0);
+    let rows = client
+        .query(
+            "SELECT id FROM companies \
+             WHERE tenant_id=$1 AND deleted_at IS NULL AND status<>'archived' \
+             AND (id = ANY($2::bigint[]) OR NOT (id = ANY($3::bigint[]))) \
+             ORDER BY id LIMIT 2",
+            &[&tenant, &hierarchy, &trading],
+        )
+        .await?;
+    Ok(match rows.as_slice() {
+        [row] => Some(row.get(0)),
+        _ => None,
+    })
+}
