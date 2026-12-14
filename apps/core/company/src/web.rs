@@ -523,6 +523,61 @@ impl CompanyPage {
         self.parent_query.clear();
         self.parent_hits.clear();
     }
+    fn set_status(&mut self, field: impl Into<String>, status: CommitStatus) {
+        self.statuses = CommitStates::default();
+        self.statuses.put(field, status);
+    }
+    fn refusal_from_errors(
+        label: &str,
+        submitted: &str,
+        errors: BTreeMap<String, Vec<String>>,
+    ) -> CommitStatus {
+        let reasons: Vec<String> = errors.into_values().flatten().collect();
+        let refs: Vec<&str> = reasons.iter().map(String::as_str).collect();
+        CommitStatus::refusal(label, submitted, &refs)
+    }
+    fn fact_label(field: &str) -> String {
+        if let Some(def) = fields::ALL.iter().find(|f| f.id == field) {
+            return def.label.to_owned();
+        }
+        if field == "revenue" {
+            return "Revenue".into();
+        }
+        crate::field_contributions::field(field)
+            .ok()
+            .flatten()
+            .map(|(_, def)| def.label.to_owned())
+            .unwrap_or_else(|| field.replace('_', " "))
+    }
+    fn field_commit_status(
+        &mut self,
+        label: &str,
+        submitted: &str,
+        result: bilibi_agent_api::Result<Value>,
+    ) -> Result<CommitStatus> {
+        Ok(match result {
+            Ok(_) => CommitStatus::Saved,
+            Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
+                return Err(Error::Unauthorized);
+            }
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
+            ) => self.set_edit_denied(),
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
+                CommitStatus::stale("The record changed. Your draft is kept; reload before saving.")
+            }
+            Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
+                Self::refusal_from_errors(label, submitted, errors)
+            }
+            Err(bilibi_agent_api::Error::Backend(Error::Invalid)) => CommitStatus::refusal(
+                label,
+                submitted,
+                &["is not valid; check its format, length and references"],
+            ),
+            Err(_) => CommitStatus::failure(),
+        })
+    }
     fn reconcile_custom(&mut self, definitions: &[bilibi_custom_fields::Definition]) {
         let active: std::collections::BTreeSet<String> = definitions
             .iter()
@@ -645,12 +700,12 @@ impl CompanyPage {
                 CommitStatus::Error("The record changed. Reload before changing its parent.".into())
             }
             Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
-                CommitStatus::Error(errors.into_values().flatten().collect::<Vec<_>>().join(" "))
+                Self::refusal_from_errors("Parent company", "", errors)
             }
             Err(_) => CommitStatus::failure(),
         };
         self.close_parent_picker();
-        self.statuses.put("parent_id", status);
+        self.set_status("parent_id", status);
         Ok(())
     }
     /// The record page's company at its current version: a picker's pick or
@@ -743,6 +798,8 @@ impl CompanyPage {
                     scope,
                     credential,
                     name,
+                    &definition.label,
+                    &id,
                     serde_json::json!({"key": key, "value": id}),
                     version,
                 )
@@ -776,6 +833,8 @@ impl CompanyPage {
         scope: &Scope,
         credential: &str,
         name: &str,
+        label: &str,
+        submitted: &str,
         pair: Value,
         version: i64,
     ) -> Result<()> {
@@ -799,26 +858,8 @@ impl CompanyPage {
                 input,
             )
             .await;
-        let status = match result {
-            Ok(_) => CommitStatus::Saved,
-            Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
-                return Err(Error::Unauthorized);
-            }
-            Err(bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound)) => {
-                self.set_edit_denied()
-            }
-            Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
-                CommitStatus::stale("The record changed. Your draft is kept; reload before saving.")
-            }
-            Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
-                CommitStatus::Error(errors.into_values().flatten().collect::<Vec<_>>().join(" "))
-            }
-            Err(bilibi_agent_api::Error::Backend(Error::Invalid)) => {
-                CommitStatus::Error("The value was not saved. Check its format and length.".into())
-            }
-            Err(_) => CommitStatus::failure(),
-        };
-        self.statuses.put(name, status);
+        let status = self.field_commit_status(label, submitted, result)?;
+        self.set_status(name, status);
         Ok(())
     }
     fn query(&self) -> HashMap<String, String> {
@@ -1370,29 +1411,9 @@ impl CompanyPage {
                         input,
                     )
                     .await;
-                let status = match result {
-                    Ok(_) => CommitStatus::Saved,
-                    Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
-                        return Err(Error::Unauthorized);
-                    }
-                    Err(
-                        bilibi_agent_api::Error::Forbidden
-                        | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
-                    ) => self.set_edit_denied(),
-                    Err(bilibi_agent_api::Error::Backend(
-                        Error::Conflict | Error::Stale { .. },
-                    )) => CommitStatus::stale(
-                        "The record changed. Your draft is kept; reload before saving.",
-                    ),
-                    Err(bilibi_agent_api::Error::InvalidInput(errors)) => CommitStatus::Error(
-                        errors.into_values().flatten().collect::<Vec<_>>().join(" "),
-                    ),
-                    Err(bilibi_agent_api::Error::Backend(Error::Invalid)) => CommitStatus::Error(
-                        "The value was not saved. Check its format, length and references.".into(),
-                    ),
-                    Err(_) => CommitStatus::failure(),
-                };
-                self.statuses.put(field, status);
+                let label = Self::fact_label(&field);
+                let status = self.field_commit_status(&label, submitted, result)?;
+                self.set_status(field, status);
             }
             "save_custom_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;
@@ -1407,20 +1428,24 @@ impl CompanyPage {
                 let submitted = get("value");
                 // Several choices travel as `values` (the shared editor joins
                 // its ticks with commas), every other kind as `value`.
-                let several =
-                    self.custom_definition(db, scope, &key)
-                        .await?
-                        .is_some_and(|definition| {
-                            definition.kind == bilibi_custom_fields::Kind::Choices
-                        });
+                let definition = self.custom_definition(db, scope, &key).await?;
+                let several = definition
+                    .as_ref()
+                    .is_some_and(|d| d.kind == bilibi_custom_fields::Kind::Choices);
+                let label = definition
+                    .as_ref()
+                    .map(|d| d.label.clone())
+                    .unwrap_or_else(|| key.replace('_', " "));
                 let pair = if several {
                     let codes = bilibi_custom_fields::codes_value([submitted]);
                     serde_json::json!({"key": key, "values": if codes.is_null() { serde_json::json!([]) } else { codes }})
                 } else {
                     serde_json::json!({"key": key, "value": submitted})
                 };
-                self.save_custom(db, scope, credential, &field, pair, version)
-                    .await?;
+                self.save_custom(
+                    db, scope, credential, &field, &label, submitted, pair, version,
+                )
+                .await?;
             }
             "custom_reference_search" if self.operation == "detail" => {
                 self.read_reference_queries(db, scope, value).await?;
@@ -1442,12 +1467,19 @@ impl CompanyPage {
                 self.custom_pickers.hits.remove(&name);
                 if self.operation == "detail" {
                     let key = name.strip_prefix("cf_").ok_or(Error::Invalid)?;
+                    let label = self
+                        .custom_definition(db, scope, key)
+                        .await?
+                        .map(|d| d.label)
+                        .unwrap_or_else(|| key.replace('_', " "));
                     let version = self.current_version(db, scope).await?;
                     self.save_custom(
                         db,
                         scope,
                         credential,
                         &name,
+                        &label,
+                        "",
                         serde_json::json!({"key": key, "value": null}),
                         version,
                     )
@@ -1474,7 +1506,10 @@ impl CompanyPage {
                 self.close_parent_picker();
                 self.zone_changing = true;
             }
-            "keep_time_zone" if self.operation == "detail" => self.close_zone_picker(),
+            "keep_time_zone" if self.operation == "detail" => {
+                self.close_zone_picker();
+                self.statuses = CommitStates::default();
+            }
             "pick_time_zone" | "clear_time_zone" if self.operation == "detail" => {
                 let id = self.id.ok_or(Error::Invalid)?;
                 let zone = if get("type") == "pick_time_zone" {
@@ -1512,7 +1547,7 @@ impl CompanyPage {
                     Err(_) => CommitStatus::failure(),
                 };
                 self.close_zone_picker();
-                self.statuses.put("time_zone", status);
+                self.set_status("time_zone", status);
             }
             "save_legal_entity_type" | "save_structured_field" if self.operation == "detail" => {
                 let id = get("id").parse().map_err(|_| Error::Invalid)?;
@@ -1528,20 +1563,39 @@ impl CompanyPage {
                     }
                     field
                 };
+                let label = Self::fact_label(field);
                 let raw = get("value");
                 let value = if raw.trim().is_empty() {
-                    Some(Value::Null)
+                    Ok(Value::Null)
                 } else if field == "legal_entity_type_id" {
-                    raw.parse::<i64>().ok().map(Value::from)
+                    raw.parse::<i64>()
+                        .map(Value::from)
+                        .map_err(|_| "is not valid")
+                } else if field == "metadata" {
+                    serde_json::from_str::<Value>(raw)
+                        .ok()
+                        .filter(Value::is_object)
+                        .ok_or("must be a valid JSON object")
                 } else {
-                    serde_json::from_str(raw).ok()
+                    serde_json::from_str::<Value>(raw)
+                        .ok()
+                        .filter(|v| v.is_object() || v.is_array())
+                        .ok_or("must be a valid JSON object")
                 };
-                let (Some(value), Ok(version)) = (value, get("version").parse::<i64>()) else {
-                    self.statuses.put(
+                let value = match value {
+                    Ok(value) => value,
+                    Err(reason) => {
+                        self.set_status(field, CommitStatus::refusal(&label, raw, &[reason]));
+                        return Ok(None);
+                    }
+                };
+                let Ok(version) = get("version").parse::<i64>() else {
+                    self.set_status(
                         field,
-                        CommitStatus::Error(
-                            "The value was not saved. Check its format, length and references."
-                                .into(),
+                        CommitStatus::refusal(
+                            &label,
+                            raw,
+                            &["could not be saved; reload the page and try again"],
                         ),
                     );
                     return Ok(None);
@@ -1565,29 +1619,8 @@ impl CompanyPage {
                         }),
                     )
                     .await;
-                let status = match result {
-                    Ok(_) => CommitStatus::Saved,
-                    Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
-                        return Err(Error::Unauthorized);
-                    }
-                    Err(
-                        bilibi_agent_api::Error::Forbidden
-                        | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
-                    ) => self.set_edit_denied(),
-                    Err(bilibi_agent_api::Error::Backend(
-                        Error::Conflict | Error::Stale { .. },
-                    )) => CommitStatus::stale(
-                        "The record changed. Your draft is kept; reload before saving.",
-                    ),
-                    Err(bilibi_agent_api::Error::Backend(Error::Invalid)) => CommitStatus::Error(
-                        "The value was not saved. Check its format, length and references.".into(),
-                    ),
-                    Err(bilibi_agent_api::Error::InvalidInput(errors)) => CommitStatus::Error(
-                        errors.into_values().flatten().collect::<Vec<_>>().join(" "),
-                    ),
-                    Err(_) => CommitStatus::failure(),
-                };
-                self.statuses.put(field, status);
+                let status = self.field_commit_status(&label, raw, result)?;
+                self.set_status(field, status);
             }
             "add_activity" | "request_remove_activity" | "remove_activity"
                 if self.operation == "detail" =>
@@ -1612,31 +1645,51 @@ impl CompanyPage {
                         .ok_or(Error::Invalid)?;
                     self.pending_activity = Some((activity.into(), version));
                 } else {
-                    let expected = if get("type") == "add_activity" {
+                    let (expected, submitted) = if get("type") == "add_activity" {
                         let activity = get("value").trim();
-                        let (true, Ok(expected)) = (
-                            !activity.is_empty() && activity.chars().count() <= 255,
-                            get("version").parse::<i64>(),
-                        ) else {
-                            self.statuses.put(
+                        if activity.is_empty() {
+                            self.set_status(
                                 "scope_activities",
-                                CommitStatus::Error(
-                                    "The activity was not saved. Check its length and version."
-                                        .into(),
+                                CommitStatus::refusal(
+                                    "Business activities",
+                                    "",
+                                    &["cannot be blank"],
+                                ),
+                            );
+                            return Ok(None);
+                        }
+                        if activity.chars().count() > 255 {
+                            self.set_status(
+                                "scope_activities",
+                                CommitStatus::refusal(
+                                    "Business activities",
+                                    activity,
+                                    &["must be 255 characters or fewer"],
+                                ),
+                            );
+                            return Ok(None);
+                        }
+                        let Ok(expected) = get("version").parse::<i64>() else {
+                            self.set_status(
+                                "scope_activities",
+                                CommitStatus::refusal(
+                                    "Business activities",
+                                    activity,
+                                    &["could not be saved; reload the page and try again"],
                                 ),
                             );
                             return Ok(None);
                         };
-                        let activity = Value::String(activity.into());
-                        if !activities.contains(&activity) {
-                            activities.push(activity);
+                        let item = Value::String(activity.into());
+                        if !activities.contains(&item) {
+                            activities.push(item);
                         }
-                        expected
+                        (expected, activity.to_owned())
                     } else {
                         let (activity, version) =
                             self.pending_activity.take().ok_or(Error::Invalid)?;
                         activities.retain(|v| v.as_str() != Some(&activity));
-                        version
+                        (version, String::new())
                     };
                     let value = if activities.is_empty() {
                         Value::Null
@@ -1679,12 +1732,12 @@ impl CompanyPage {
                         ) => CommitStatus::Error(
                             "The activity was not saved: this company is read-only.".into(),
                         ),
-                        Err(bilibi_agent_api::Error::InvalidInput(errors)) => CommitStatus::Error(
-                            errors.into_values().flatten().collect::<Vec<_>>().join(" "),
-                        ),
+                        Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
+                            Self::refusal_from_errors("Business activities", &submitted, errors)
+                        }
                         Err(_) => CommitStatus::failure(),
                     };
-                    self.statuses.put("scope_activities", status);
+                    self.set_status("scope_activities", status);
                 }
             }
             "cancel_remove_activity" => self.pending_activity = None,
@@ -1727,6 +1780,7 @@ impl CompanyPage {
                 match self.contracts.submit(db, &call, input).await {
                     Ok(_) => {
                         self.pending = None;
+                        self.statuses = CommitStates::default();
                         self.set_notice(StatusKind::Success, "Company status changed.");
                     }
                     Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
@@ -1787,7 +1841,10 @@ impl CompanyPage {
                 self.close_zone_picker();
                 self.parent_changing = true;
             }
-            "keep_parent" if self.operation == "detail" => self.close_parent_picker(),
+            "keep_parent" if self.operation == "detail" => {
+                self.close_parent_picker();
+                self.statuses = CommitStates::default();
+            }
             "remove_parent" if self.operation == "detail" => {
                 self.save_parent(db, scope, credential, "remove_parent", None)
                     .await?;
@@ -2017,7 +2074,11 @@ impl LiveState<Scope, Error> for CompanyPage {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
                     if self.operation == "detail" {
-                        self.tab = detail::parse_tab(values);
+                        let next_tab = detail::parse_tab(values);
+                        if next_tab != self.tab {
+                            self.tab = next_tab;
+                            self.statuses = CommitStates::default();
+                        }
                         self.notice = None;
                     } else {
                         self.params = list_state(values, &self.custom_sorts)?;
