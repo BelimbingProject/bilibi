@@ -359,6 +359,12 @@ impl Write {
                     .as_str()
                     .ok_or(Error::Invalid)?
                     .to_owned(),
+                company: match input.get("company_id") {
+                    Some(value) if !value.is_null() => {
+                        Some(value.as_i64().filter(|id| *id > 0).ok_or(Error::Invalid)?)
+                    }
+                    _ => None,
+                },
                 filter: filter(input)?,
                 ids: ids(input)?.unwrap_or_default(),
                 except: except(input)?,
@@ -739,6 +745,7 @@ fn update_output() -> Value {
 fn export_schema() -> Value {
     json!({"type": "object", "required": ["record_type", "columns"], "properties": {
         "record_type": {"type": "string", "maxLength": 200},
+        "company_id": {"type": "integer", "minimum": 1, "description": "For a company-scoped record type: the company its records belong to. Defaults to your desk, else the one company your role reaches for this export; required when your role reaches several and you have no desk. You need access to that company, whatever desk you are on."},
         "ids": ids_schema(),
         "except_ids": except_schema(),
         "filter": {"type": "string", "maxLength": 4000, "description": "The record type's list contract filters as JSON object text (that contract's input without page and page_size), as the list shows them, such as {\"search\":\"tan\",\"kind\":\"human\"}. Omit for every record, or with ids."},
@@ -790,9 +797,9 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/bulk_data.agent", prov
         Operation { key: "base.bulk_data.export.start", title: "Export a list to CSV", summary: "Take a list's filtered records, with the columns it shows, out to a CSV file in the background, read as you: a field restricted for you is blank. Needs the record type's export capability.", keywords: &["export", "csv", "download", "list"], capability: EXPORT_VIEW, input: export_schema, output: export_output, handler: Handler::SafeWrite(&Write::Export), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.export.list", title: "List your exports", summary: "Your newest CSV exports, with their state.", keywords: &["export", "csv"], capability: EXPORT_VIEW, input: no_input, output: list_output, handler: Handler::Read(&Read::Exports), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.fields", title: "Fields you may set in bulk", summary: "The fields of a record type you may set on many records at once, with their choices.", keywords: &["bulk", "update", "mass edit", "reassign"], capability: UPDATE_VIEW, input: mappings_schema, output: list_output, handler: Handler::Read(&Read::UpdateFields), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.update.get", title: "Read a bulk update", summary: "One bulk update of your company, whoever started it: what it sets, its state, progress and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: update_get_schema, output: update_output, handler: Handler::Read(&Read::Update), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.update.get", title: "Read a bulk update", summary: "One bulk update of the tenant, whoever started it: what it sets, its state, progress and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: update_get_schema, output: update_output, handler: Handler::Read(&Read::Update), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.rows", title: "Read a bulk update's results", summary: "What happened to each record of a bulk update: updated, already set, or why not.", keywords: &["bulk", "update", "results"], capability: UPDATE_VIEW, input: update_rows_schema, output: list_output, handler: Handler::Read(&Read::UpdateRows), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.update.list", title: "List bulk updates", summary: "The newest bulk updates of your company, whoever started them, with their state and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: no_input, output: list_output, handler: Handler::Read(&Read::Updates), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.update.list", title: "List bulk updates", summary: "The newest bulk updates of the tenant, whoever started them, with their state and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: no_input, output: list_output, handler: Handler::Read(&Read::Updates), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.start", title: "Update many records at once", summary: "Set one field on ticked records, or on every record a list's filters match, in the background, each through the record type's own update contract as you. Records changed since it started are reported, not overwritten. Needs the record type's bulk-update capability.", keywords: &["bulk", "update", "mass edit", "reassign", "owner"], capability: UPDATE_VIEW, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Write::Update), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.cancel", title: "Stop a bulk update", summary: "Stop a bulk update that is working. Records already updated stay and are listed.", keywords: &["bulk", "update", "cancel", "stop"], capability: UPDATE_VIEW, input: update_cancel_schema, output: update_output, handler: Handler::SafeWrite(&Write::CancelUpdate), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.mapping.delete", title: "Delete a saved import mapping", summary: "Delete a mapping saved for a record type in the tenant.", keywords: &["import", "mapping"], capability: CREATE, input: delete_schema, output: list_output, handler: Handler::SafeWrite(&Write::DeleteMapping), channels: Channels::Every, step_up: &[] },

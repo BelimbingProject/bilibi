@@ -80,16 +80,17 @@ impl BulkData {
         scope: &Scope,
         key: &str,
     ) -> Result<Value> {
-        bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
+        self.authorize_view(client, scope).await?;
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
         let import = registered.import()?;
-        registered.authorize_import(client, scope).await?;
-        let (mut offered_fields, restricted_fields) =
-            self.offered(client, scope, registered).await?;
+        let at = self
+            .require_any_import_scope(client, scope, registered)
+            .await?;
+        let (mut offered_fields, restricted_fields) = self.offered(client, &at, registered).await?;
         if restricted_fields.iter().any(|field| field.required) {
             return Err(Error::Forbidden);
         }
-        let mut restricted = registered.restrictions_for(client, scope).await?;
+        let mut restricted = registered.restrictions_for(client, &at).await?;
         restricted.extend(registered.withheld_fields.iter().cloned());
         let mut input_schema = registered.input_schema.clone();
         redact_schema(&mut input_schema, &restricted);
@@ -97,7 +98,7 @@ impl BulkData {
         if let Some(binding) = registered.custom {
             for def in self
                 .custom_fields
-                .active(client, scope, binding.record_type)
+                .active(client, &at, binding.record_type)
                 .await?
             {
                 let field = format!("cf_{}", def.key);
@@ -134,7 +135,7 @@ impl BulkData {
             };
             let values = self
                 .picklists
-                .active_choices(client, scope, &list_key)
+                .active_choices(client, &at, &list_key)
                 .await?;
             let choices: Vec<Value> = values
                 .iter()
@@ -202,13 +203,15 @@ impl BulkData {
         scope: &Scope,
         key: &str,
     ) -> Result<(String, Vec<u8>)> {
-        bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
+        self.authorize_view(client, scope).await?;
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
-        registered.authorize_import(client, scope).await?;
+        let at = self
+            .require_any_import_scope(client, scope, registered)
+            .await?;
         if !registered.supports_csv {
             return Err(Error::NotFound);
         }
-        let (offered, _) = self.offered(client, scope, registered).await?;
+        let (offered, _) = self.offered(client, &at, registered).await?;
         let bytes = crate::csv::write(
             offered.iter().map(|field| field.name.as_str()),
             std::iter::empty::<Vec<String>>(),

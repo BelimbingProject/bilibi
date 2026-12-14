@@ -168,16 +168,6 @@ fn distinct_ids(key: &str, ids: &[String], max: i64) -> std::result::Result<(), 
 fn typed(id: &str) -> Value {
     id.parse::<i64>().map_or_else(|_| json!(id), Value::from)
 }
-/// Exports, bulk updates and their queued work belong to the desk selected
-/// when requested. Import runs are the tenant's (`files::filing_company`).
-fn work_company(scope: &Scope, doing: &str) -> std::result::Result<OrganisationId, WriteError> {
-    scope.current_company().ok_or_else(|| {
-        refused(
-            "company",
-            &format!("You need a desk to {doing}, and you have none. Ask a tenant owner to give you one."),
-        )
-    })
-}
 fn refused(key: &str, message: &str) -> WriteError {
     WriteError::Invalid(FieldErrors::from([(
         key.to_owned(),
@@ -235,6 +225,10 @@ pub enum Action {
     /// it shows, out to CSV.
     Export {
         record_type: String,
+        /// For a company-scoped record type, the company its records belong to;
+        /// when not given, the desk's, else the sole company the person's role
+        /// reaches for exporting it (refused, asking, when it reaches several).
+        company: Option<i64>,
         /// The list contract's filters, without `page` or `page_size`;
         /// empty when `ids` names the records.
         filter: Value,
@@ -482,38 +476,65 @@ impl BulkData {
         })
     }
 
-    /// The record types this person may import, by label.
+    /// The record types this person may import, by label, across the tenant
+    /// and every company they reach (ADR 19).
     pub async fn types(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<TypeInfo>> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        self.authorize_view(client, scope).await?;
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
-        let mut types = Vec::new();
-        let mut codes = BTreeMap::new();
-        let permitted = |registered: &Registered| {
+        let mut reachable = Vec::new();
+        if self.any_company_scoped() {
+            for company in files::companies(client, scope).await? {
+                if scope.current_company() == Some(company.id) {
+                    continue;
+                }
+                if !bilibi_tenancy::reaches_work_company(client, scope, company.id).await? {
+                    continue;
+                }
+                if let Some(at) = self.reprove_scope(client, scope, company.id).await? {
+                    let caps = bilibi_authz::effective_capabilities(client, &at).await?;
+                    reachable.push((at, caps));
+                }
+            }
+        }
+        let allows = |registered: &Registered, caps: &std::collections::BTreeSet<&'static str>| {
             registered
                 .import()
-                .is_ok_and(|import| held.contains(import.capability))
+                .is_ok_and(|import| caps.contains(import.capability))
                 && registered
                     .create_capability
-                    .is_none_or(|key| held.contains(key))
+                    .is_none_or(|key| caps.contains(key))
         };
-        for registered in self
-            .types
-            .values()
-            .filter(|registered| permitted(registered))
-        {
+        let scope_for = |registered: &Registered| -> Option<&Scope> {
+            if !registered.company_scoped {
+                return allows(registered, &held).then_some(scope);
+            }
+            if scope.current_company().is_some() && allows(registered, &held) {
+                return Some(scope);
+            }
+            reachable
+                .iter()
+                .find(|(_, caps)| allows(registered, caps))
+                .map(|(at, _)| at)
+        };
+        let mut types = Vec::new();
+        let mut codes = BTreeMap::new();
+        for registered in self.types.values() {
+            let Some(at) = scope_for(registered) else {
+                continue;
+            };
             if registered
                 .enrichment
                 .iter()
                 .filter_map(|key| self.types.get(key))
-                .any(permitted)
+                .any(|other| scope_for(other).is_some())
             {
                 continue;
             }
-            let info = self.info(client, scope, registered, &mut codes).await?;
+            let info = self.info(client, at, registered, &mut codes).await?;
             if !registered
                 .fields
                 .iter()
@@ -525,7 +546,8 @@ impl BulkData {
         types.sort_by(|a, b| a.label.cmp(&b.label).then(a.key.cmp(b.key)));
         Ok(types)
     }
-    /// One record type the person may import.
+    /// One record type the person may import, tenant-wide or in any company
+    /// they reach (ADR 19).
     pub async fn record_type(
         &self,
         client: &(impl GenericClient + Sync),
@@ -533,8 +555,10 @@ impl BulkData {
         key: &str,
     ) -> Result<TypeInfo> {
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
-        registered.authorize_import(client, scope).await?;
-        self.info(client, scope, registered, &mut BTreeMap::new())
+        let at = self
+            .require_any_import_scope(client, scope, registered)
+            .await?;
+        self.info(client, &at, registered, &mut BTreeMap::new())
             .await
     }
 
@@ -898,10 +922,12 @@ impl BulkData {
         header: Option<&[String]>,
     ) -> Result<Vec<SavedMapping>> {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        registered.authorize_import(client, scope).await?;
-        let mut saved = store::mappings(client, scope, record_type).await?;
-        let restricted = registered.restrictions_for(client, scope).await?;
+        self.authorize_view(client, scope).await?;
+        let at = self
+            .require_any_import_scope(client, scope, registered)
+            .await?;
+        let mut saved = store::mappings(client, &at, record_type).await?;
+        let restricted = registered.restrictions_for(client, &at).await?;
         saved.retain(|saved| {
             saved.mapping.fields.iter().all(|entry| {
                 !registered.field_restricted(&entry.field, entry.value.as_deref(), &restricted)
@@ -940,6 +966,7 @@ impl BulkData {
         match action {
             Action::Export {
                 record_type,
+                company,
                 filter,
                 ids,
                 except,
@@ -947,6 +974,7 @@ impl BulkData {
             } => {
                 let request = export::Request {
                     record_type,
+                    company: *company,
                     filter,
                     ids,
                     except,
@@ -1136,6 +1164,7 @@ impl BulkData {
         let started = match action {
             Action::Export {
                 record_type,
+                company,
                 filter,
                 ids,
                 except,
@@ -1146,6 +1175,7 @@ impl BulkData {
                     scope,
                     &export::Request {
                         record_type,
+                        company: *company,
                         filter,
                         ids,
                         except,
@@ -1646,12 +1676,14 @@ impl BulkData {
         lock: bool,
     ) -> std::result::Result<(String, Option<SavedMapping>), WriteError> {
         let registered = self.registered(record_type)?;
-        registered.authorize_import(client, scope).await?;
+        let at = self
+            .require_any_import_scope(client, scope, registered)
+            .await?;
         let name = name.trim().to_owned();
         if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
             return Err(refused("name", "must be 1 to 120 characters"));
         }
-        let (offered, restricted) = self.offered(client, scope, registered).await?;
+        let (offered, restricted) = self.offered(client, &at, registered).await?;
         let restricted: Vec<&Field> = restricted.iter().collect();
         mapping
             .check(
@@ -1685,7 +1717,7 @@ impl BulkData {
     }
     async fn deletable(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         id: i64,
         version: i64,
@@ -1702,7 +1734,8 @@ impl BulkData {
             .transpose()?
             .ok_or(WriteError::NotFound)?;
         let registered = self.registered(&saved.record_type)?;
-        registered.authorize_import(client, scope).await?;
+        self.require_any_import_scope(client, scope, registered)
+            .await?;
         if saved.version != version {
             return Err(WriteError::Stale);
         }
