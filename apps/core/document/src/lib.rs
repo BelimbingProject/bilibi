@@ -1168,10 +1168,10 @@ impl Documents {
     }
 
     /// Stores a private copy of the document's latest file under the actor's
-    /// company, for `copy`. Like `store_file` it works outside any business
-    /// transaction (the page-write exception for bytes) and its discard job
-    /// removes the file if it is not attached within a day. Needs `core.document.manage`
-    /// and the download grant on the source. A link has no file to copy.
+    /// company. `core.document.copy` calls this before its transaction: the
+    /// bytes cannot ride inside the contract. The discard job removes the
+    /// file if it is not attached within a day. Needs `core.document.manage`,
+    /// the download grant and a clean latest file. A link has no file to copy.
     pub async fn copy_file(&self, db: &mut Db, scope: &Scope, id: i64) -> WriteResult<StoredFile> {
         let (scope, document) = {
             let client = db.get().await.map_err(Error::from)?;
@@ -1199,8 +1199,8 @@ impl Documents {
 
     /// Copies the document: the same name (prefixed "Copy of"), publication
     /// date, category, sub-category and type, and only the latest revision,
-    /// whose change log is "Document created". `artifact_id` is the file
-    /// `copy_file` returned; a link needs none. The copy is filed under the
+    /// whose change log is "Document created". For a file, `artifact_id` is
+    /// the duplicate `copy_file` stored; a link needs none. The copy is filed under the
     /// actor's company with the list's default status. Links, access grants
     /// and marks are not copied: only the actor can see the copy until they
     /// share it. Needs `core.document.manage`.
