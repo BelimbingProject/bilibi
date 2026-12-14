@@ -11,10 +11,10 @@ use crate::{
     Calendar, Exception, Listing, LIST, MANAGE, MAX_PAGE_SIZE, MAX_ROWS,
 };
 use bilibi_ui::{
-    params, ActionLink, BackLink, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ColumnsOutcome, Combobox, CommitStates, Fact, Facts, Field, FlexRow, FlexTable, Header,
-    IconButton, IconKind, InlineChoice, InlineEdit, InlineField, InputKind, ListColumns, Modal,
-    ModalWidth, SectionHeading, TableEmpty,
+    params, ActionLink, BackLink, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
+    CommitStates, Fact, Facts, Field, FlexRow, FlexTable, Header, IconButton, IconKind,
+    InlineChoice, InlineEdit, InlineField, InputKind, ListColumns, Modal, ModalWidth, PickerHit,
+    RecordPicker, RecordState, RelatedRecord, SectionHeading, TableEmpty,
 };
 use serde_json::json;
 
@@ -376,37 +376,49 @@ impl Record {
                 self.find_sets(db, scope, "").await?;
                 self.dialog = Dialog::Include(Draft::default());
             }
-            // The dialog's search changed: the choice follows it.
             "include_draft" => {
-                let mut posted = form(value, "include")?;
-                let search = posted.get("search").cloned().unwrap_or_default();
+                let posted = form(value, "include")?;
+                let search = posted
+                    .get("holiday_set_search")
+                    .cloned()
+                    .unwrap_or_default();
                 self.find_sets(db, scope, &search).await?;
-                // A set chosen before that the search no longer lists is no
-                // longer chosen: Include never takes a set out of sight.
-                if posted
-                    .get("holiday_set")
-                    .is_some_and(|set| !self.found.iter().any(|(code, _)| code == set))
-                {
-                    posted.remove("holiday_set");
-                }
                 self.dialog = Dialog::Include(Draft {
                     values: posted,
                     errors: BTreeMap::new(),
                 });
             }
-            "include_set" => {
-                let posted = form(value, "include")?;
-                let set = posted.get("holiday_set").cloned().unwrap_or_default();
-                // Enter in the search with no set chosen searches.
-                let search = posted.get("search").cloned().unwrap_or_default();
-                if set.is_empty() && !search.trim().is_empty() {
-                    self.find_sets(db, scope, &search).await?;
-                    self.dialog = Dialog::Include(Draft {
-                        values: posted,
-                        errors: BTreeMap::new(),
-                    });
+            "include_pick" => {
+                let picked = text(value, "record").to_owned();
+                let Dialog::Include(mut draft) = std::mem::replace(&mut self.dialog, Dialog::None)
+                else {
                     return Ok(());
+                };
+                if !picked.is_empty() {
+                    let label = self.set_name(&picked);
+                    draft.values.insert("holiday_set".into(), picked);
+                    draft.values.insert("holiday_set_name".into(), label);
+                    draft.values.remove("holiday_set_search");
+                    draft.errors.remove("holiday_set");
                 }
+                self.dialog = Dialog::Include(draft);
+            }
+            "include_clear" => {
+                let Dialog::Include(mut draft) = std::mem::replace(&mut self.dialog, Dialog::None)
+                else {
+                    return Ok(());
+                };
+                draft.values.remove("holiday_set");
+                draft.values.remove("holiday_set_name");
+                draft.values.remove("holiday_set_search");
+                draft.errors.remove("holiday_set");
+                self.find_sets(db, scope, "").await?;
+                self.dialog = Dialog::Include(draft);
+            }
+            "include_set" => {
+                let mut posted = form(value, "include")?;
+                let set = posted.get("holiday_set").cloned().unwrap_or_default();
+                posted.entry("holiday_set".into()).or_default();
                 let result = self
                     .pages
                     .submit(db,
@@ -651,7 +663,6 @@ impl Record {
             &calendar.name,
         )
         .version(calendar.version)
-        .hint("Example: Office hours")
         .status(self.statuses.get("name"));
         name.id_value = calendar.code.clone();
         name.save_event = "save_calendar".into();
@@ -893,10 +904,15 @@ impl Record {
         )
     }
     /// The sets found and not yet included, name first and code after.
-    fn choices(&self) -> Vec<Choice> {
+    fn hits(&self) -> Vec<PickerHit> {
         self.found
             .iter()
-            .map(|(code, name)| Choice::new(name.clone(), code.clone()).detail(code))
+            .map(|(code, name)| PickerHit {
+                value: code.clone(),
+                label: name.clone(),
+                kind_label: code.clone(),
+                instant: None,
+            })
             .collect()
     }
     fn exceptions_card(&self, calendar: &Calendar, manage: bool) -> Result<Html> {
@@ -1055,13 +1071,13 @@ impl Record {
                 .value(value(key))
                 .errors(errors(key))
         };
+        let mut name = field("name", "Label")
+            .hint("Example: Year-end shutdown")
+            .attr("maxlength", "120")
+            .required();
+        name.attrs.autofocus = true;
         let rows = vec![
-            vec![render(
-                field("name", "Label")
-                    .hint("Example: Year-end shutdown")
-                    .attr("maxlength", "120")
-                    .required(),
-            )?],
+            vec![render(name)?],
             vec![
                 render(field("starts_on", "From").kind(InputKind::Date).required())?,
                 render(
@@ -1103,35 +1119,49 @@ impl Record {
     }
     fn include_dialog(&self, draft: &Draft) -> Result<Html> {
         let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
-        let search = Field::in_form("include", "search")
-            .id("work-calendar-include-search")
-            .label("Find a set")
-            .kind(InputKind::Search)
-            .value(value("search"))
-            .hint("Part of a code or name.")
-            .attr("maxlength", "200")
-            .attr("autocomplete", "off")
-            .attr("data-debounce", "300");
-        let mut combo = Combobox::new("work-calendar-include-set", "include[holiday_set]")
-            .label("Holiday set")
-            .options(self.choices())
-            .value(value("holiday_set"))
-            .placeholder("Choose a holiday set")
-            .errors(draft.errors.get("holiday_set").cloned().unwrap_or_default());
+        let chosen = value("holiday_set");
+        let selected = (!chosen.is_empty()).then(|| {
+            let label = draft
+                .values
+                .get("holiday_set_name")
+                .filter(|name| !name.is_empty())
+                .cloned()
+                .unwrap_or_else(|| self.set_name(&chosen));
+            let pill = RelatedRecord::new(
+                "work-calendar-include-set-pill",
+                "",
+                &chosen,
+                RecordState::Named { label, href: None },
+            );
+            (chosen.as_str(), pill)
+        });
+        let hits = self.hits();
+        let mut picker = RecordPicker::new(
+            "work-calendar-include-set",
+            "include",
+            "holiday_set",
+            "Holiday set",
+            &value("holiday_set_search"),
+            &hits,
+            selected,
+            ("include_pick", "include_clear"),
+            draft.errors.get("holiday_set").cloned().unwrap_or_default(),
+        )
+        .required();
         if self.more_found {
-            combo = combo.hint(format!(
-                "The first {} sets that match; more do. Find a set to narrow them.",
+            picker = picker.hint(format!(
+                "Showing the first {} matching sets. Type a code or name to narrow them.",
                 self.found.len()
             ));
-        } else if self.found.is_empty() {
-            combo = combo.hint("No other holiday set matches.");
+        } else if self.found.is_empty() && chosen.is_empty() {
+            picker = picker.hint("No other holiday set matches.");
         }
         let body = render(DialogForm {
             id: "work-calendar-include-form",
             event: "include_draft",
             change: true,
             submit: "include_set",
-            rows: vec![vec![render(search)?], vec![render(combo)?]],
+            rows: vec![vec![render(picker)?]],
             actions: dialog_actions("Include", "Including…", "close_dialog")?,
             ..DialogForm::default()
         })?;

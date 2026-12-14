@@ -267,14 +267,14 @@ impl Calendars {
                 .value(value(key))
                 .errors(errors(key))
         };
+        let mut code = field("code", "Code")
+            .hint("Lowercase letters, digits, _ and -; it cannot change later.")
+            .attr("maxlength", "64")
+            .required();
+        code.attrs.autofocus = true;
         let rows = vec![
             vec![
-                render(
-                    field("code", "Code")
-                        .hint("Lowercase letters, digits, _ and -; it cannot change later.")
-                        .attr("maxlength", "64")
-                        .required(),
-                )?,
+                render(code)?,
                 render(
                     field("name", "Label")
                         .hint("Example: Office hours")
