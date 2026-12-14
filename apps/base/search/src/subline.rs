@@ -2,7 +2,7 @@
 //! (`bilibi_search::contribute_subline!`). For example, `core/affiliation`
 //! contributes a contact's current company and role to `persons` without
 //! `core/person` depending on `core/affiliation` or `core/company`.
-use crate::{model::MAX_SUBTITLE, Hit, Kind};
+use crate::{model::MAX_SUBTITLE, Count, Hit, Kind};
 use bilibi_database::Result;
 use bilibi_module_registry::{Entry, Provenance, RegistryError};
 use bilibi_records::{Records, Reference};
@@ -116,11 +116,16 @@ pub(crate) fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> 
 /// When a hit's contributed parts resolve to at least one visible item, they
 /// replace its fallback `subtitle` (up to [`MAX_SUBTITLE`] items); otherwise
 /// the hit keeps its own `subtitle`. Related record labels then lead the line.
+/// Any hit that matched only through its related record (`!own_matched[i]`) is
+/// dropped if `base/records` (including the target owner's `authorize_many`)
+/// refuses to name that related record, preventing any existence oracle.
 pub(crate) async fn apply(
     tx: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
     records: &Records,
-    hits: &mut [Hit],
+    hits: &mut Vec<Hit>,
+    counts: &mut [Count],
+    own_matched: &[bool],
     related: Vec<(usize, Reference)>,
 ) -> Result<()> {
     let mut by_kind: BTreeMap<&'static str, (&'static Kind, Vec<usize>)> = BTreeMap::new();
@@ -213,9 +218,30 @@ pub(crate) async fn apply(
         }
     }
 
+    let mut keep: Vec<bool> = own_matched.to_vec();
     for (hit_index, at) in related_slots {
         if let Some(label) = &resolved[at].label {
             hits[hit_index].detail.insert(0, label.clone());
+            if let Some(slot) = keep.get_mut(hit_index) {
+                *slot = true;
+            }
+        }
+    }
+    if keep.iter().any(|kept| !*kept) {
+        let mut dropped: HashMap<&'static str, u64> = HashMap::new();
+        let mut index = 0;
+        hits.retain(|hit| {
+            let kept = keep.get(index).copied().unwrap_or(true);
+            index += 1;
+            if !kept {
+                *dropped.entry(hit.kind.id).or_insert(0) += 1;
+            }
+            kept
+        });
+        for count in counts.iter_mut() {
+            if let Some(removed) = dropped.get(count.kind.id) {
+                count.matched = count.matched.saturating_sub(*removed);
+            }
         }
     }
 

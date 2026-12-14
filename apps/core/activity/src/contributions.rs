@@ -144,10 +144,11 @@ static GRID: GridContribution = GridContribution {
 };
 bilibi_grid::contribute!("core/activity", "core/activity.grid", &GRID);
 
-// Global search finds an activity by its subject, through the same Grid source
-// as reports, so only the activities the reader takes part in are searched.
-// The subline shows the related record, when the reader may view it, and when
-// the activity is (or was last changed).
+// Global search finds an activity by its subject and by the live name of its
+// related record when the reader may view that record, through the same Grid
+// source as reports, so only the activities the reader takes part in are
+// searched. The subline resolves the related record per reader at render,
+// followed by when the activity is (or was last changed).
 static SEARCH: bilibi_search::Searchable =
     bilibi_search::Searchable::new("activities", "subject", "search_vector", "/activities/{id}")
         .subtitle(&["at"])
