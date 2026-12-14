@@ -79,21 +79,53 @@ impl CommitStatus {
                 .into(),
         )
     }
-    /// Names a bounded portion of the rejected input so the reason stays visible.
-    /// Do not pass secrets; their owners supply a refusal without the value.
+    /// Names a bounded portion of the rejected input so the reason stays visible; a cleared
+    /// value names the field instead. A reason that starts in lower case continues the field
+    /// ("should be at most 3 character(s)"); one that starts in upper case is its own
+    /// sentence. Do not pass secrets; their owners supply a refusal without the value.
     pub fn refusal(label: &str, submitted: &str, reasons: &[&str]) -> Self {
         let value = submitted.trim();
-        let mut excerpt: String = value.chars().take(60).collect();
-        if value.chars().count() > 60 {
-            excerpt.push('…');
-        }
-        let reason = if reasons.is_empty() {
-            "could not be saved".into()
+        let label = label.trim();
+        let field = capitalised(label);
+        let subject = if value.is_empty() {
+            field.clone()
         } else {
-            reasons.join(", ")
+            let mut excerpt: String = value.chars().take(60).collect();
+            if value.chars().count() > 60 {
+                excerpt.push('…');
+            }
+            format!("\"{excerpt}\"")
         };
-        Self::Error(format!("\"{excerpt}\" was not saved: {label} {reason}."))
+        let reasons: Vec<&str> = reasons
+            .iter()
+            .map(|reason| reason.trim().trim_end_matches('.').trim_end())
+            .filter(|reason| !reason.is_empty())
+            .collect();
+        if reasons.is_empty() {
+            return Self::Error(format!("{subject} was not saved."));
+        }
+        let (sentences, predicates): (Vec<&str>, Vec<&str>) = reasons
+            .into_iter()
+            .partition(|reason| reason.starts_with(char::is_uppercase));
+        let mut parts = Vec::with_capacity(sentences.len() + 1);
+        if !predicates.is_empty() {
+            let owner = if value.is_empty() { "It" } else { &field };
+            parts.push(format!("{owner} {}", predicates.join(", ")));
+        }
+        parts.extend(sentences.into_iter().map(str::to_owned));
+        let body = parts.join(". ");
+        let end = if body.ends_with(['?', '!']) { "" } else { "." };
+        Self::Error(format!("{subject} was not saved: {body}{end}"))
     }
+}
+
+/// Raises the first letter: callers name some fields in lower case ("name") to run them
+/// into a reason, and a refusal that opens with the field must start a sentence.
+fn capitalised(label: &str) -> String {
+    let mut chars = label.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// Only the most recent commit carries a save. Refusals stay on their own fact

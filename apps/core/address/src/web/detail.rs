@@ -35,11 +35,11 @@ const IDS: Ids = Ids {
 const TEXT_FACTS: [(&str, &str); 7] = [
     ("label", "Label"),
     ("phone", "Phone"),
-    ("line1", "Address Line 1"),
-    ("line2", "Address Line 2"),
-    ("line3", "Address Line 3"),
+    ("line1", "Address line 1"),
+    ("line2", "Address line 2"),
+    ("line3", "Address line 3"),
     ("source", "Source"),
-    ("source_ref", "Source Reference"),
+    ("source_ref", "Source reference"),
 ];
 const LINKED_SORTS: [&str; 7] = [
     "type",
