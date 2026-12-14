@@ -242,8 +242,6 @@ fi
 cargo watch --no-vcs-ignores --postpone --delay 0.2 --watch apps/base/ui/assets \
     --ignore 'apps/base/ui/assets/app.css' --ignore 'apps/base/ui/assets/css/.mounted-*.css' \
     --ignore '**/node_modules/**' --shell './scripts/dev-assets.sh' &
-assets_pid=$!
-trap 'kill "$assets_pid" 2>/dev/null || true' EXIT INT TERM HUP
-cargo watch --no-vcs-ignores --watch apps --watch Cargo.toml --watch Cargo.lock --watch .gitignore --watch scripts \
+exec cargo watch --no-vcs-ignores --watch apps --watch Cargo.toml --watch Cargo.lock --watch .gitignore --watch scripts \
     --ignore 'apps/base/ui/assets/**' \
     --ignore '**/node_modules/**' --ignore '**/__pycache__/**' --ignore '*.md' --shell './scripts/dev-run.sh'
