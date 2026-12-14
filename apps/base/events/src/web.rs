@@ -130,6 +130,8 @@ struct IndexView<'a> {
     toolbar: Html,
     card: Html,
     dialog: Html,
+    delivery_allowed: bool,
+    can_manage_automation: bool,
     replay_note: bool,
 }
 
@@ -286,10 +288,12 @@ impl Index {
             .display
             .display(&**client, scope, None, locale)
             .await?;
-        let can_replay = effective_capabilities(&**client, scope)
-            .await?
-            .contains(REPLAY);
+        let held = effective_capabilities(&**client, scope).await?;
+        let can_replay = held.contains(REPLAY);
+        let can_manage_automation = held.contains("admin.authz.system-principal.list");
         let mut all = pages.events.subscriber_states(client, scope).await?;
+        let delivery_allowed =
+            crate::operator::delivery_allowed_for(&**client, scope.tenant()).await?;
         let search = self.state.search.to_lowercase();
         if !search.is_empty() {
             all.retain(|row| row.subscriber.to_lowercase().contains(&search));
@@ -324,6 +328,17 @@ impl Index {
             let gap = state.gap_from();
             let status = if !state.mounted {
                 render(Badge::status(BadgeKind::Neutral, "Not mounted"))?
+            } else if !delivery_allowed && (state.pending > 0 || state.failing > 0) {
+                render(Badge::status(BadgeKind::Danger, "Blocked"))?
+            } else if !delivery_allowed {
+                render(Badge::status(BadgeKind::Warning, "Paused"))?
+            } else if state.failing > 0 {
+                let label = if state.last_error.as_deref() == Some("actor_refused") {
+                    "Blocked"
+                } else {
+                    "Failing"
+                };
+                render(Badge::status(BadgeKind::Danger, label))?
             } else if gap.is_some() {
                 render(Badge::status(BadgeKind::Warning, "Gap"))?
             } else if state.missed_more {
@@ -344,13 +359,30 @@ impl Index {
                 }
                 None => Html::text("—"),
             };
-            let pending_note = (!compact && state.failing > 0).then(|| {
-                format!(
-                    "{} failing, from #{}",
-                    state.failing,
+            let pending_note = if compact {
+                None
+            } else if state.failing > 0 {
+                let first = state.first_pending.unwrap_or_default();
+                Some(match state.last_error.as_deref() {
+                    Some("actor_refused") => {
+                        format!("{} blocked (actor_refused), from #{first}", state.failing)
+                    }
+                    Some(code) => format!("{} failing ({code}), from #{first}", state.failing),
+                    None => format!("{} failing, from #{first}", state.failing),
+                })
+            } else if !delivery_allowed && state.pending > 0 {
+                Some(format!(
+                    "paused, from #{}",
                     state.first_pending.unwrap_or_default()
-                )
-            });
+                ))
+            } else if state.pending > 0 {
+                Some(format!(
+                    "waiting, from #{}",
+                    state.first_pending.unwrap_or_default()
+                ))
+            } else {
+                None
+            };
             let missed_note = match (state.first_missed, state.missed_more) {
                 _ if compact => None,
                 (Some(first), true) => Some(format!("or more, from #{first}")),
@@ -436,10 +468,15 @@ impl Index {
                     "Replay events to {} from event #{}?",
                     request.subscriber, request.from
                 );
-                let detail = format!(
+                let mut detail = format!(
                     "{} missed events will be sent and {} waiting deliveries retried. Previously delivered events are skipped. The subscriber will act on each replayed event as if it just happened.",
                     request.missed, request.pending
                 );
+                if !delivery_allowed {
+                    detail.push_str(
+                        " Event delivery is currently paused for this organisation; allow event subscriptions on Automation access so replayed deliveries are not refused.",
+                    );
+                }
                 render(ConfirmDialog {
                     id: "events-replay-confirm",
                     consequence: &consequence,
@@ -467,6 +504,8 @@ impl Index {
             toolbar,
             card,
             dialog,
+            delivery_allowed,
+            can_manage_automation,
             replay_note,
         }
         .render()

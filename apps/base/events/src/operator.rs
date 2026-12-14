@@ -1,9 +1,9 @@
 //! Operator reads and replay, in the operator's own tenant.
 use crate::{
     watermark::{self, Window},
-    Events, PRINCIPAL, REPLAY, STEP_UP_REPLAY, VIEW, WORKER,
+    Events, DELIVER, PRINCIPAL, REPLAY, STEP_UP_REPLAY, VIEW, WORKER,
 };
-use bilibi_authz::{authorize_key, SystemScope};
+use bilibi_authz::{authorize_key, effective_system, SystemScope};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -45,10 +45,13 @@ pub struct SubscriberState {
     /// The latest event delivered to it; also `None` when that read ran past
     /// the time limit.
     pub last_delivered: Option<Delivered>,
-    /// Deliveries not yet delivered, and how many of them last failed.
+    /// Deliveries not yet delivered, how many of them last failed, the earliest
+    /// pending event ID, and the bounded failure code of the earliest failing
+    /// delivery (such as `actor_refused` or `subscriber_conflict`).
     pub pending: i64,
     pub failing: i64,
     pub first_pending: Option<i64>,
+    pub last_error: Option<String>,
     /// Events of a name it reads that it has no delivery for: recorded while
     /// it was unmounted, or before it was first mounted. Only a replay hands
     /// them over.
@@ -119,7 +122,7 @@ impl Replay {
 }
 
 // Pending rows only, through the partial index `base_events_pending`.
-const PENDING: &str = "SELECT d.subscriber,count(*),count(*) FILTER (WHERE d.last_error IS NOT NULL),min(d.event_id) FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.delivered_at IS NULL AND e.tenant_id=$1 GROUP BY d.subscriber";
+const PENDING: &str = "SELECT d.subscriber,count(*),count(*) FILTER (WHERE d.last_error IS NOT NULL),min(d.event_id),(array_agg(d.last_error ORDER BY d.event_id) FILTER (WHERE d.last_error IS NOT NULL))[1] FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.delivered_at IS NULL AND e.tenant_id=$1 GROUP BY d.subscriber";
 // One subscriber's latest receipt, newest first through `base_events_delivered`.
 const LAST_DELIVERED: &str = "SELECT d.event_id,(extract(epoch FROM e.recorded_at)*1000000)::bigint,(extract(epoch FROM d.delivered_at)*1000000)::bigint FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.subscriber=$2 AND d.delivered_at IS NOT NULL AND e.tenant_id=$1 ORDER BY d.event_id DESC LIMIT 1";
 
@@ -149,7 +152,26 @@ fn instant(micros: i64) -> Result<Timestamp> {
     Timestamp::from_microsecond(micros).map_err(|_| Error::Internal)
 }
 
+pub(crate) async fn delivery_allowed_for(client: &impl GenericClient, tenant: i64) -> Result<bool> {
+    Ok(effective_system(client, tenant, PRINCIPAL)
+        .await?
+        .allowed
+        .contains(DELIVER))
+}
+
 impl Events {
+    /// Whether cross-domain event delivery (`domain-events`) is currently
+    /// allowed in the scope's tenant (standing grant unless explicitly denied).
+    /// Needs [`VIEW`].
+    pub async fn delivery_allowed(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+    ) -> Result<bool> {
+        authorize_key(client, scope, VIEW).await?;
+        delivery_allowed_for(client, scope.tenant()).await
+    }
+
     /// Deliveries in the scope's tenant from event `from_event` on, in event
     /// then subscriber order, at most `limit` (1–500). `pending_only` leaves
     /// out delivered rows. Needs [`VIEW`].
@@ -225,6 +247,7 @@ impl Events {
                     pending: 0,
                     failing: 0,
                     first_pending: None,
+                    last_error: None,
                     missed: 0,
                     first_missed: None,
                     missed_more: false,
@@ -244,6 +267,7 @@ impl Events {
                     pending: 0,
                     failing: 0,
                     first_pending: None,
+                    last_error: None,
                     missed: 0,
                     first_missed: None,
                     missed_more: false,
@@ -251,6 +275,7 @@ impl Events {
             state.pending = row.get(1);
             state.failing = row.get(2);
             state.first_pending = row.get(3);
+            state.last_error = row.get(4);
         }
         let started = Instant::now();
         for state in states.values_mut() {
@@ -331,7 +356,8 @@ impl Events {
     /// and never hands a delivered event over again, so a second replay finds
     /// nothing and writes nothing. One job per subject walks it in order.
     /// Needs [`REPLAY`], the tenant's step-up policy for
-    /// [`STEP_UP_REPLAY`], and `domain-events` its grant in the tenant.
+    /// [`STEP_UP_REPLAY`], and `domain-events` allowed in the tenant (standing
+    /// grant by default unless explicitly denied).
     pub async fn replay(
         &self,
         db: &mut Db,

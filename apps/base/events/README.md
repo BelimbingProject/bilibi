@@ -188,7 +188,7 @@ Retries follow the queue's backoff: `min(3600, 2^attempt)` seconds between tries
 
 There are two common reasons. Both leave the event safely recorded, and both are fixed the same way, with a replay.
 
-**The tenant hasn't allowed delivery yet.** Declaring the `domain-events` principal grants it nothing. A tenant administrator grants or withdraws event delivery on Administration → Security → Access → **Automation access** (`/authz/automation`), or through `base.authz_agent.automation_consent.set`. Both call Authz's existing `Grants::set_system` contract for `domain-events` and `events.delivery.deliver`. Until the grant exists, deliveries are cancelled with `actor_refused` and stay pending. A replay delivers them after access is granted.
+**The tenant explicitly paused delivery.** `domain-events` holds a standing grant (`bilibi_authz::STANDING_GRANTS`, ADR 12) for `events.delivery.deliver`, so cross-domain event delivery between mounted Domains works out of the box in every live tenant without an opt-in step. A tenant administrator may still pause or restore event delivery on Administration → Security → Access → **Automation access** (`/authz/automation`), or through `base.authz_agent.automation_consent.set` (which writes an explicit deny `Grants::set_system(..., Some(false))` to pause). While paused, delivery jobs are cancelled with `actor_refused`, and Queue's `EndingBinding` (`events-monitor`, capability `events.delivery.fail`, also a standing grant) records `actor_refused` and `failed_at` on the waiting deliveries so `/system/events` and the agent operations surface them clearly instead of leaving them silently pending at 0 attempts. Once access is restored, a replay delivers the waiting events.
 
 **The subscriber wasn't mounted.** We create deliveries only for the subscribers mounted when an event is recorded. So an event recorded while a subscriber was unmounted, or before it was ever mounted, has no delivery for it. The pending rows of an unmounted subscriber wait without holding the job up.
 
@@ -227,6 +227,7 @@ The `Events` facade offers four calls:
 
 | Call | Answers | Needs |
 | --- | --- | --- |
+| `delivery_allowed(client, scope)` | Whether `domain-events` is currently allowed in this tenant | `admin.events.view` |
 | `subscriber_states(client, scope)` | Each subscriber's state (see the list below) | `admin.events.view` |
 | `deliveries(client, scope, from_event, pending_only, limit)` | The tenant's deliveries (1 to 500 rows), with attempts and the last failure code | `admin.events.view` |
 | `replay_review(client, scope, subscriber, from, limit)` | What a replay would do, writing nothing | `admin.events.replay` |
@@ -236,7 +237,7 @@ For each subscriber, `subscriber_states` reports:
 
 - whether it is mounted, and the events it reads;
 - its last delivered event;
-- its pending and failing deliveries;
+- its pending and failing deliveries, and the bounded failure code of the earliest failing delivery (`last_error`, such as `actor_refused` or `subscriber_conflict`);
 - its missed events (those with no delivery at all);
 - `gap_from`, where the gap starts.
 
@@ -259,12 +260,12 @@ The missed count starts at the watermark, so it never reads the events before it
 
 ### Replaying from the page
 
-Open **Administration › System › Events** (`/system/events`, which needs `admin.events.view`). Its list follows the Sessions page. Each subscriber gets one row:
+Open **Administration › System › Events** (`/system/events`, which needs `admin.events.view`). When event delivery is paused for the organisation, a warning banner at the top explains why events are waiting and links to **Automation access** for administrators who can restore it. Each subscriber gets one row:
 
-- its status: Up to date, Gap, Not mounted, or Not checked when the missed count stopped early before it found anything;
+- its status: Up to date, Gap, Failing, Paused, Blocked (when paused with waiting deliveries or refused with `actor_refused`), Not mounted, or Not checked when the missed count stopped early before it found anything;
 - the events it reads;
 - its last delivered event, and when it was delivered;
-- its pending deliveries, and how many are failing;
+- its pending deliveries, how many are failing or blocked, and the earliest failure code;
 - its missed events, and which event they start from ("or more" when the count stopped early).
 
 A row with a gap shows a Replay button, for people with `admin.events.replay`. It asks for confirmation through `ConfirmDialog`. It then calls the `base.events.replay` contract from `gap_from` (`PageContracts::submit`, ADR 01). The owner rechecks the capability and the step-up policy. If a step-up is needed, the browser goes to the check and comes back.

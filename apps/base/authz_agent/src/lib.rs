@@ -434,7 +434,7 @@ async fn review(
             Ok(facts)
         }
         Write::SystemPrincipal => principals::review(bound, client, scope, input).await,
-        Write::AutomationConsent => consent::review(client, scope, input).await,
+        Write::AutomationConsent => consent::review(bound, client, scope, input).await,
         Write::PrincipalRole | Write::GrantAllRole => {
             let user = positive(input, "user_id")?;
             let assigned = matches!(write, Write::GrantAllRole)
@@ -655,8 +655,15 @@ impl WriteHandler for Write {
                     let kind = consent::Kind::from_input(input)?;
                     let granted = facts["granted"].as_bool().ok_or(Error::Internal)?;
                     let (principal, capability) = consent::target(tx.sql(), scope, kind).await?;
+                    let standing = grants.vocabulary().standing(principal, capability);
                     grants
-                        .set_system_in(tx, scope, principal, capability, granted.then_some(true))
+                        .set_system_in(
+                            tx,
+                            scope,
+                            principal,
+                            capability,
+                            consent::desired(standing, granted),
+                        )
                         .await?;
                 }
                 Self::PrincipalRole | Self::GrantAllRole => {
