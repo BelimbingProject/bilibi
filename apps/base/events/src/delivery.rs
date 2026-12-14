@@ -276,7 +276,7 @@ fn code(error: &Error) -> &'static str {
         Error::Unauthorized | Error::Forbidden => "subscriber_forbidden",
         Error::NotFound => "subscriber_not_found",
         Error::Invalid => "subscriber_refused",
-        Error::Conflict => "subscriber_conflict",
+        error if error.is_conflict() => "subscriber_conflict",
         _ => "subscriber_unavailable",
     }
 }

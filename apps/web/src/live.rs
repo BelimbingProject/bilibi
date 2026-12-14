@@ -876,7 +876,7 @@ async fn update_state<S: Side>(
         ))
         .await;
         match result {
-            Err(Error::Conflict) => {}
+            Err(error) if error.is_conflict() => {}
             Ok(body) if write.stale && body.redirect.is_none() => {}
             result => return result,
         }

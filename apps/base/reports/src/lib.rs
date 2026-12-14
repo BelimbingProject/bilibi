@@ -1642,7 +1642,7 @@ fn denied(error: Error) -> ReportError {
 }
 fn conflict(error: Error) -> ReportError {
     match error {
-        Error::Conflict => ReportError::Conflict,
+        error if error.is_conflict() => ReportError::Conflict,
         other => ReportError::Database(other),
     }
 }

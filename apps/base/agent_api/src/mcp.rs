@@ -311,6 +311,7 @@ fn storage(error: &bilibi_database::Error) -> bool {
         E::Forbidden
             | E::NotFound
             | E::Conflict
+            | E::Stale { .. }
             | E::Invalid
             | E::Unauthorized
             | E::StepUpRequired { .. }

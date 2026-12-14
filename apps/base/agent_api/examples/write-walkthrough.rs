@@ -147,6 +147,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "expected stale-version conflict carrying current_revision={} from commit, got {two_step:?}",
         version + 1
     );
+    let expected_mcp_error =
+        json!({"error":"rejected","reason":"record_changed","current_revision":version + 1});
+    let mcp_args = json!({
+        "operations": [
+            {"key": "base.agent_api.reference.write", "input": {"value": 22, "expected_version": version}},
+            {"key": "base.agent_api.reference.write", "input": {"value": 33, "expected_version": version}}
+        ]
+    });
+    let mcp_request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "commit",
+            "arguments": mcp_args
+        }
+    });
+    let mcp_session = || Session {
+        scope: &admin,
+        authority: &browser,
+        step_up: &step_up,
+        reviews: &reviews,
+        chat: None,
+    };
+    let mcp_outcome = mcp::dispatch(db, &registry, &plans, Some(mcp_session()), &mcp_request).await;
+    match mcp_outcome {
+        Outcome::Reply(reply) => {
+            println!("mcp tools/call save-time stale: {reply}");
+            assert_eq!(reply["result"]["isError"], true);
+            assert_eq!(reply["result"]["structuredContent"], expected_mcp_error);
+        }
+        Outcome::Unavailable(error) => {
+            panic!(
+                "MCP save-time Backend(Stale) must not be treated as storage fault 503: {error:?}"
+            );
+        }
+        Outcome::Unauthorized => panic!("unexpected MCP Unauthorized"),
+        Outcome::Accepted => panic!("unexpected MCP Accepted"),
+    }
+    let card_outcome = mcp::card_call(db, &registry, &plans, mcp_session(), "commit", mcp_args)
+        .await
+        .expect("MCP card_call save-time Backend(Stale) must return tool error, not Err");
+    println!("mcp card_call save-time stale: {card_outcome}");
+    assert_eq!(card_outcome["isError"], true);
+    assert_eq!(card_outcome["structuredContent"], expected_mcp_error);
     let version = state(db).await?;
 
     println!("refused previews preserve sanitized submitted input:");

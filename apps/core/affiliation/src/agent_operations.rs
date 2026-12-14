@@ -41,7 +41,9 @@ fn bound() -> bilibi_agent_api::Result<&'static Bound> {
 fn not_found(error: Error) -> bilibi_agent_api::Error {
     match error {
         Error::NotFound => bilibi_agent_api::Error::NotFound,
-        Error::Conflict => bilibi_agent_api::invalid("version", "is not the current version"),
+        error if error.is_conflict() => {
+            bilibi_agent_api::invalid("version", "is not the current version")
+        }
         other => other.into(),
     }
 }

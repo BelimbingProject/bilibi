@@ -390,9 +390,13 @@ impl Engine {
                         Some(items.into_iter().map(|i| i.fact).collect())
                     }
                     Ok(_)
-                    | Err(Error::Forbidden | Error::NotFound | Error::Invalid | Error::Conflict) => {
-                        None
-                    }
+                    | Err(
+                        Error::Forbidden
+                        | Error::NotFound
+                        | Error::Invalid
+                        | Error::Conflict
+                        | Error::Stale { .. },
+                    ) => None,
                     Err(error) => return Err(error),
                 };
                 entry.insert(items);
