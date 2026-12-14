@@ -147,7 +147,7 @@ impl BulkData {
     }
 
     /// One authorized scope for importing `registered`, checking the current
-    /// desk first and then any other company the person reaches (ADR 19).
+    /// scope first and then any other company the person reaches (ADR 19).
     /// Returns `Err(Error::NotFound)` if `registered` does not support import.
     pub(crate) async fn require_any_import_scope(
         &self,
@@ -166,9 +166,7 @@ impl BulkData {
                     .create_capability
                     .is_none_or(|key| held.contains(key))
         };
-        if scope.current_company().is_some()
-            && allows(&bilibi_authz::effective_capabilities(client, scope).await?)
-        {
+        if allows(&bilibi_authz::effective_capabilities(client, scope).await?) {
             registered.authorize_import(client, scope).await?;
             return Ok(scope.clone());
         }

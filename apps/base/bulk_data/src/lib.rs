@@ -496,10 +496,7 @@ impl BulkData {
         let mut company_keys: Vec<&'static str> = self
             .types
             .values()
-            .filter(|registered| {
-                registered.company_scoped
-                    && (scope.current_company().is_none() || !allows(registered, &held))
-            })
+            .filter(|registered| registered.company_scoped && !allows(registered, &held))
             .filter_map(|registered| registered.import().ok().map(|import| import.capability))
             .collect();
         company_keys.sort_unstable();
@@ -517,11 +514,11 @@ impl BulkData {
             }
         }
         let scope_for = |registered: &Registered| -> Option<&Scope> {
-            if !registered.company_scoped {
-                return allows(registered, &held).then_some(scope);
-            }
-            if scope.current_company().is_some() && allows(registered, &held) {
+            if allows(registered, &held) {
                 return Some(scope);
+            }
+            if !registered.company_scoped {
+                return None;
             }
             reachable
                 .iter()

@@ -901,12 +901,42 @@ async fn main() -> Result<(), Failure> {
         "deskless export omitting company_id auto-selected sole reachable company Y",
     )?;
 
+    // Deskless caller with a tenant-wide grant (no desk) discovers the type
+    // and reads its schema/template/record_type, matching `bulk-import`'s
+    // tenant-wide selling-price discovery contract.
+    let nodesk_types = registry
+        .read(db, &nodesk_scope, "base.bulk_data.types", &json!({}))
+        .await?;
+    require(
+        nodesk_types["result"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["key"] == json!(TYPE))),
+        "deskless caller with tenant-wide grant discovers company-scoped type",
+    )?;
+    let _ = registry
+        .read(
+            db,
+            &nodesk_scope,
+            "base.bulk_data.schema",
+            &json!({"record_type": TYPE}),
+        )
+        .await?;
+
     // =========================================================================
-    // 3. Callers with NO access at any company cannot see or fetch type/schema/template.
+    // 3. Callers with NO access at any company (no grant, or direct deny)
+    //    cannot see or fetch type/schema/template.
     // =========================================================================
+    {
+        let sql = db.get().await?;
+        sql.execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,$1,$2,false) ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&nodesk_scope.user(), &IMPORT_CAP],
+        )
+        .await?;
+    }
     for (label, scope) in [
         ("viewer with no company-scoped grant", &viewer_scope),
-        ("nodesk admin with zero desks", &nodesk_scope),
+        ("deskless admin with direct deny", &nodesk_scope),
     ] {
         let listed = registry
             .read(db, scope, "base.bulk_data.types", &json!({}))
