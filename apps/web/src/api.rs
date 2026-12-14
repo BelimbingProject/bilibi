@@ -1319,16 +1319,12 @@ async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
         if query.keys().any(|key| key != "message") {
             return Err(invalid_request());
         }
-        let instance = app
-            .instance(db)
+        app.api
+            .plans
+            .hello(db, &agent.scope, query.get("message").map(String::as_str))
             .await
-            .map_err(|error| unavailable(&error))?;
-        bilibi_base::agent_api::hello(
-            &instance,
-            Some(&agent.scope),
-            query.get("message").map(String::as_str),
-        )
-        .ok_or_else(invalid_request)
+            .map_err(api_error)?
+            .ok_or_else(invalid_request)
     }
     .await;
     agent.answer(Some("agent_api.hello".into()), Vec::new(), result)

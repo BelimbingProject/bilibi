@@ -130,7 +130,7 @@ pub struct Plans {
     pub(crate) registry: Arc<Registry>,
     pub(crate) settings: Arc<Settings>,
     authentication: Arc<Authentication>,
-    parties: Arc<PartyProofs>,
+    pub(crate) parties: Arc<PartyProofs>,
     sessions: Arc<Sessions>,
 }
 
@@ -671,6 +671,7 @@ impl Plans {
             &tx,
             &plan_scope,
             operations,
+            valid,
         )
         .await?;
         let mut response = json!({"valid":valid,"work_company_id":work_company_id,"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
