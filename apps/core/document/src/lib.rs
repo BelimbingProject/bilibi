@@ -238,6 +238,7 @@ pub struct PlannedUploadLink {
 pub struct File {
     pub file_name: String,
     pub content_type: String,
+    pub sha256: String,
     pub bytes: Vec<u8>,
 }
 
@@ -458,6 +459,10 @@ pub enum WriteError {
     RelatedRefused(&'static str),
     #[error("The file is larger than the {} MiB allowed.", max_bytes / (1024 * 1024))]
     TooLarge { max_bytes: u64 },
+    #[error(
+        "The file is too large to read inline ({byte_size} bytes; limit is {max_bytes} bytes)."
+    )]
+    ReadTooLarge { max_bytes: usize, byte_size: i64 },
     #[error("This file is quarantined and cannot be downloaded.")]
     Quarantined,
     #[error("This document has a file still being scanned; try again after the check settles.")]
@@ -988,14 +993,57 @@ impl Documents {
         id: i64,
         revision: i32,
     ) -> WriteResult<File> {
+        self.read_file_bounded(db, scope, id, Some(revision), None)
+            .await
+            .map(|(_, file)| file)
+    }
+
+    /// [`read_file`](Self::read_file) bounded to `max_bytes` for inline reads
+    /// (such as AI Connect). When `revision` is omitted, reads the document's
+    /// latest revision. Authorization, clean-scan and state checks run before
+    /// the size cap and before reading bytes from disk.
+    pub async fn read_file_within(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        revision: Option<i32>,
+        max_bytes: usize,
+    ) -> WriteResult<(i32, File)> {
+        self.read_file_bounded(db, scope, id, revision, Some(max_bytes))
+            .await
+    }
+
+    async fn read_file_bounded(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        revision: Option<i32>,
+        max_bytes: Option<usize>,
+    ) -> WriteResult<(i32, File)> {
         let (scope, document) = {
             let client = db.get().await.map_err(Error::from)?;
             let scope = self.fresh(&**client, scope).await?;
             let document = self.store().get(&**client, &scope, id).await;
             (scope, document)
         };
+        let target_revision = match &document {
+            Ok(doc) => revision.unwrap_or(doc.revision),
+            Err(_) => revision.unwrap_or(0),
+        };
         let read = match document {
-            Ok(document) => files::read(db, &scope, &self.artifacts, &document, revision).await,
+            Ok(document) => {
+                files::read_bounded(
+                    db,
+                    &scope,
+                    &self.artifacts,
+                    &document,
+                    target_revision,
+                    max_bytes,
+                )
+                .await
+            }
             Err(error) => Err(error.into()),
         };
         if matches!(
@@ -1006,11 +1054,11 @@ impl Documents {
                 &**db.get().await.map_err(Error::from)?,
                 &scope,
                 id,
-                revision,
+                target_revision,
             )
             .await?;
         }
-        read
+        read.map(|file| (target_revision, file))
     }
     /// What `create` would store, with no write, on the client a plan hands
     /// its preview: the draft with its defaults filled in and its records

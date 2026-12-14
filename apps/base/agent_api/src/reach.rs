@@ -13,7 +13,7 @@ pub fn read(capability: &str) -> bool {
         || bilibi_authz::vocabulary::valid_key(capability)
             && matches!(
                 capability.rsplit('.').next(),
-                Some("view" | "list" | "search")
+                Some("view" | "list" | "search" | "download")
             )
 }
 /// An identity switch: never agent reach, even under grant-all.

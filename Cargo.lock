@@ -448,6 +448,7 @@ dependencies = [
 name = "bilibi-agent-api"
 version = "0.2.1"
 dependencies = [
+ "base64 0.23.1",
  "bilibi-authz",
  "bilibi-database",
  "bilibi-database-pool",
@@ -468,6 +469,7 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "thiserror",
  "tokio",
  "tokio-postgres",
