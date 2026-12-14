@@ -76,6 +76,7 @@ The committed action row carries `event = Context::action`, so name actions as
 - A caller with no proved session writes neither: the agent edge counts those (`apps/web/README.md`). A refusal made while `/api/v1` is still authenticating, including an `X-Bilibi-Chat-Message-Id` check, writes no `agent_api.refused`.
 - A record that cannot be written is logged; the caller still gets its refusal.
 - The writer is `bilibi_agent_api::refusal`.
+- AI Connect's sign-in, device, token and registration steps are not these doors: `core/agent` records each one, refusals included, as `agent_access.…` ([Audit of AI Connect](../../core/agent/README.md#audit-of-ai-connect)).
 
 ## Explicit actions and the console
 

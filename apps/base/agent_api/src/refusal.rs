@@ -133,7 +133,7 @@ pub(crate) fn database(error: &Backend) -> Option<Map<String, Value>> {
         Backend::Unauthorized => return None,
         Backend::Forbidden => class("forbidden"),
         Backend::NotFound => class("not_found"),
-        Backend::Conflict => class("conflict"),
+        error if error.is_conflict() => class("conflict"),
         Backend::Invalid => class("invalid_input"),
         Backend::Refused(why) if why == "ai_tenant_off" => class("ai_tenant_off"),
         Backend::Refused(why) => reason(class("rejected"), why),
