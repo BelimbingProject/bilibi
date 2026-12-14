@@ -44,10 +44,10 @@ impl WriteHandler for Configure {
                     config::MANAGE,
                 )
                 .await?;
+            bilibi_company::preview_writable_company(client, company, "company_id")?;
             if target.archived {
                 return Err(Error::Forbidden.into());
             }
-            bilibi_company::preview_writable_company(client, company, "company_id")?;
             let configuration: IdentityConfiguration =
                 serde_json::from_str(input["configuration"].as_str().ok_or(Error::Invalid)?)
                     .map_err(|_| Error::Invalid)?;

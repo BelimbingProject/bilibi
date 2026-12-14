@@ -5,9 +5,19 @@ use serde_json::Value;
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock,
+    },
 };
 use tokio_postgres::{Client, Transaction};
+
+static NEXT_SAVEPOINT: AtomicU64 = AtomicU64::new(1);
+
+fn savepoint_name(prefix: &str) -> String {
+    let id = NEXT_SAVEPOINT.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{id}")
+}
 
 pub type CaptureFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
@@ -243,6 +253,7 @@ pub struct MutationTransaction<'a> {
     /// `&MutationTransaction` across an await (the Artifacts facade does) is `Send`.
     callbacks: std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     poisoned: bool,
+    simulated: bool,
     continuation_failed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -253,14 +264,13 @@ async fn simulate<T>(
     work: impl AsyncFnOnce(&mut MutationTransaction<'_>) -> T,
 ) -> Result<T> {
     context.validate()?;
-    let mut child = MutationTransaction::from_transaction(
-        tx.savepoint("bilibi_owner_preview").await?,
-        context,
-        capture,
-    );
+    let name = savepoint_name("bilibi_owner_preview");
+    let mut child =
+        MutationTransaction::from_transaction(tx.savepoint(name.as_str()).await?, context, capture);
+    child.simulated = true;
     let result = work(&mut child).await;
     child.rollback().await?;
-    tx.batch_execute("RELEASE SAVEPOINT bilibi_owner_preview")
+    tx.batch_execute(&format!("RELEASE SAVEPOINT {name}"))
         .await?;
     Ok(result)
 }
@@ -283,6 +293,7 @@ impl<'a> MutationTransaction<'a> {
             capture,
             callbacks: std::sync::Mutex::new(Vec::new()),
             poisoned: false,
+            simulated: false,
             continuation_failed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -311,6 +322,68 @@ impl<'a> MutationTransaction<'a> {
             self.poison();
         }
         result
+    }
+    /// Run one step inside an outer [`simulate`] savepoint, using a nested
+    /// savepoint so later simulated steps observe its database writes on `Ok`
+    /// while `after_commit` callbacks are discarded without running. On `Err`
+    /// or poisoning, the nested savepoint rolls back and this simulated
+    /// transaction stays clean for subsequent steps. Refused on a real
+    /// (non-simulated) transaction.
+    pub async fn simulate_step<T, E>(
+        &mut self,
+        context: Context,
+        work: impl AsyncFnOnce(&mut MutationTransaction<'_>) -> std::result::Result<T, E>,
+    ) -> Result<std::result::Result<T, E>> {
+        if !self.simulated || self.poisoned || self.continuation_failed.load(Ordering::Acquire) {
+            return Err(Error::Internal);
+        }
+        context.validate()?;
+        let name = savepoint_name("bilibi_plan_step");
+        let capture = self.capture.clone();
+        let step = {
+            let mut child = MutationTransaction::from_transaction(
+                self.tx.savepoint(name.as_str()).await?,
+                context,
+                capture,
+            );
+            child.simulated = true;
+            let outcome = work(&mut child).await;
+            let poisoned = child.poisoned || child.continuation_failed.load(Ordering::Acquire);
+            if outcome.is_ok() && !poisoned {
+                match child.tx.commit().await {
+                    Ok(()) => Ok((outcome, false)),
+                    Err(error) => Err(error.into()),
+                }
+            } else {
+                match child.rollback().await {
+                    Ok(()) => Ok((outcome, true)),
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        let (outcome, rolled_back) = match step {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.poison();
+                return Err(error);
+            }
+        };
+        if rolled_back {
+            if let Err(error) = self
+                .tx
+                .batch_execute(&format!("RELEASE SAVEPOINT {name}"))
+                .await
+            {
+                self.poison();
+                return Err(error.into());
+            }
+            match outcome {
+                Err(error) => Ok(Err(error)),
+                Ok(_) => Err(Error::Internal),
+            }
+        } else {
+            Ok(outcome)
+        }
     }
     /// Compose several audited owner methods on this boundary. An error or
     /// cancelled continuation permanently prevents commit, including when its
@@ -475,7 +548,8 @@ impl<'a> MutationTransaction<'a> {
         before_commit: impl FnOnce() -> Result<()>,
         record_context: bool,
     ) -> Result<()> {
-        if self.poisoned
+        if self.simulated
+            || self.poisoned
             || self
                 .continuation_failed
                 .load(std::sync::atomic::Ordering::Acquire)

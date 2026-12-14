@@ -282,10 +282,21 @@ impl AddressService {
                         }
                     }
                     for company in companies {
-                        bilibi_company::require_writable(client, &scope, company, false)
-                            .await
-                            .map_err(store::company_error)
-                            .map_err(invalid)?;
+                        match bilibi_company::require_writable(client, &scope, company, false).await
+                        {
+                            Ok(_) => {}
+                            Err(bilibi_company::WriteError::Archived) => {
+                                bilibi_company::preview_writable_company(
+                                    plan,
+                                    company,
+                                    "address_id",
+                                )?;
+                                return Err(invalid(store::company_error(
+                                    bilibi_company::WriteError::Archived,
+                                )));
+                            }
+                            Err(error) => return Err(invalid(store::company_error(error))),
+                        }
                         bilibi_company::preview_writable_company(plan, company, "address_id")?;
                     }
                 }
@@ -315,13 +326,14 @@ impl AddressService {
                         OwnerKind::Person => input["person_id"].clone(),
                     };
                 } else {
+                    if let Some(PartyId::Organisation(id)) = party {
+                        bilibi_authz::authorize_key(client, &scope, bilibi_company::UPDATE).await?;
+                        bilibi_company::preview_writable_company(plan, id.get(), "company_id")?;
+                    }
                     review["owner"] =
                         store::preview_owner(client, &scope, party.ok_or(Error::Internal)?)
                             .await
                             .map_err(invalid)?;
-                    if let Some(PartyId::Organisation(id)) = party {
-                        bilibi_company::preview_writable_company(plan, id.get(), "company_id")?;
-                    }
                 }
                 if !matches!(action, Action::Detach(_)) {
                     let link: AttachmentInput = parse(&input["attachment"])?;

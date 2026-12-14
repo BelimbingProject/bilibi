@@ -137,9 +137,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     attempt(db, &plans, &admin, &browser, &ops).await;
     let version = state(db).await?;
 
-    println!("two operations: second stale-version write rolls back the first and its audit:");
+    println!(
+        "two operations: second stale-version write is caught at preview and rolls back mid-commit:"
+    );
     let ops = [operation(22, version), operation(33, version)];
-    preview(db, &plans, &browser, &ops).await?;
+    let stale_review = preview(db, &plans, &browser, &ops).await?;
+    if stale_review["valid"] != false
+        || stale_review["results"][0]["valid"] != true
+        || stale_review["results"][1]["valid"] != false
+        || stale_review["results"][1]["error"]
+            != json!({"code":"rejected","reason":"record_changed","current_revision":version + 1})
+    {
+        return Err(
+            format!("expected stale second step refusal in preview: {stale_review}").into(),
+        );
+    }
     let two_step = plans.commit(db, &admin, &browser, &ops).await;
     println!("write: {two_step:?}");
     assert!(
@@ -222,6 +234,104 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("unknown-operation preview must fail closed with an empty input".into());
     }
 
+    println!(
+        "two chained operations: preview carries state without persisting, commit saves both:"
+    );
+    let chained = [operation(22, version), operation(33, version + 1)];
+    let chained_review = preview(db, &plans, &browser, &chained).await?;
+    if chained_review["valid"] != true
+        || chained_review["results"][0]["preview"]["result"]["after"]
+            != json!({"value":22,"version":version + 1})
+        || chained_review["results"][1]["preview"]["result"]["before"]
+            != json!({"value":22,"version":version + 1})
+        || chained_review["results"][1]["preview"]["result"]["after"]
+            != json!({"value":33,"version":version + 2})
+    {
+        return Err(format!(
+            "expected carried state across chained preview steps: {chained_review}"
+        )
+        .into());
+    }
+    let after_preview_version = state(db).await?;
+    if after_preview_version != version {
+        return Err(format!(
+            "preview persisted state: expected version {version}, got {after_preview_version}"
+        )
+        .into());
+    }
+    let committed = plans.commit(db, &admin, &browser, &chained).await?;
+    println!("chained write: {committed}");
+    let version = state(db).await?;
+    if version != after_preview_version + 2 {
+        return Err(format!(
+            "chained commit did not advance version by 2: expected {}, got {version}",
+            after_preview_version + 2
+        )
+        .into());
+    }
+
+    println!(
+        "two chained operations: mid-commit failure on step 2 rolls back step 1 and its audit:"
+    );
+    let rollback_ops = [operation(76, version), operation(77, version + 1)];
+    db.get().await?.batch_execute("CREATE FUNCTION e2_refuse_second() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.value=77 THEN RAISE EXCEPTION 'disposable step-2 failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER e2_refuse_second BEFORE UPDATE ON base_agent_api_reference FOR EACH ROW EXECUTE FUNCTION e2_refuse_second();").await?;
+    let rollback_preview = preview(db, &plans, &browser, &rollback_ops).await?;
+    let rollback_commit = plans.commit(db, &admin, &browser, &rollback_ops).await;
+    db.get().await?.batch_execute("DROP TRIGGER e2_refuse_second ON base_agent_api_reference; DROP FUNCTION e2_refuse_second();").await?;
+    if rollback_preview["valid"] != true || rollback_commit.is_ok() {
+        return Err(format!(
+            "expected valid preview and mid-commit rollback on step 2: preview={rollback_preview}, commit={rollback_commit:?}"
+        )
+        .into());
+    }
+    let after_rollback_version = state(db).await?;
+    if after_rollback_version != version {
+        return Err(format!(
+            "mid-commit step-2 failure must roll back step 1: expected version {version}, got {after_rollback_version}"
+        )
+        .into());
+    }
+
+    println!("three chained operations with stale third step: step 2 carries state, step 3 fails:");
+    let partial = [
+        operation(41, version),
+        operation(42, version + 1),
+        operation(43, version),
+    ];
+    let partial_review = preview(db, &plans, &browser, &partial).await?;
+    if partial_review["valid"] != false
+        || partial_review["results"][0]["valid"] != true
+        || partial_review["results"][1]["valid"] != true
+        || partial_review["results"][1]["preview"]["result"]["before"]["value"] != 41
+        || partial_review["results"][2]["valid"] != false
+        || partial_review["results"][2]["error"]["reason"] != "record_changed"
+    {
+        return Err(format!("expected step 2 valid and step 3 stale: {partial_review}").into());
+    }
+    if state(db).await? != version {
+        return Err("partial multi-step preview must roll back all simulated writes".into());
+    }
+    if !matches!(
+        plans.commit(db, &admin, &browser, &partial).await,
+        Err(bilibi_agent_api::Error::PlanRejected(_))
+    ) {
+        return Err("expected PlanRejected for stale third step".into());
+    }
+
+    println!(
+        "two operations with invalid first step: step 1 rolls back cleanly, step 2 still previews:"
+    );
+    let invalid_first = [operation(41, version + 99), operation(42, version)];
+    let invalid_first_review = preview(db, &plans, &browser, &invalid_first).await?;
+    if invalid_first_review["valid"] != false
+        || invalid_first_review["results"][0]["valid"] != false
+        || invalid_first_review["results"][1]["valid"] != true
+    {
+        return Err(
+            format!("expected step 1 invalid and step 2 valid: {invalid_first_review}").into(),
+        );
+    }
+    let version = state(db).await?;
     println!("live permission revoked after dry run:");
     let ops = [operation(44, version)];
     preview(db, &plans, &browser, &ops).await?;

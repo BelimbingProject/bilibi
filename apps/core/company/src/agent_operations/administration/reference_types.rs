@@ -148,6 +148,16 @@ impl WriteHandler for ReferenceCreate {
             )
             .map_err(invalid)?;
             let code = &new.code;
+            let key = match kind {
+                ReferenceKind::LegalEntity => "core.company.legal_entity_type.code",
+                ReferenceKind::Department => "core.company.department_type.code",
+            };
+            if client.preview_value_reserved(key, code) {
+                return Err(invalid(vec![FieldError::new(
+                    "code",
+                    "is already used by an earlier operation",
+                )]));
+            }
             if reference_types::code_taken(sql, matches!(kind, ReferenceKind::Department), code)
                 .await?
             {
@@ -156,10 +166,6 @@ impl WriteHandler for ReferenceCreate {
                     "has already been taken",
                 )]));
             }
-            let key = match kind {
-                ReferenceKind::LegalEntity => "core.company.legal_entity_type.code",
-                ReferenceKind::Department => "core.company.department_type.code",
-            };
             if !client.reserve_preview_value(key, code) {
                 return Err(invalid(vec![FieldError::new(
                     "code",
