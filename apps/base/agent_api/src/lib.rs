@@ -17,6 +17,8 @@ pub mod job;
 pub mod json;
 pub use input::{invalid, optional_text_field, text_field};
 pub mod mcp;
+mod missing_capability;
+pub use missing_capability::{DoorError, MissingCapability};
 pub mod page;
 mod plan_prepare;
 /// The largest file a write's input may carry inline, decoded and as base64.
@@ -1389,14 +1391,29 @@ impl Registry {
         scope: &Scope,
         key: &str,
     ) -> Result<Value> {
+        self.describe_for_door(client, scope, key)
+            .await
+            .map_err(DoorError::into_error)
+    }
+    /// Like [`Registry::describe`], carrying structured [`MissingCapability`]
+    /// context for agent doors (`/mcp` and `/api/v1`).
+    pub async fn describe_for_door(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        key: &str,
+    ) -> std::result::Result<Value, DoorError> {
         let registered = self.operations.get(key).ok_or(Error::UnknownOperation)?;
         let op = registered.definition;
         if !op.channels.allows(scope.channel()) {
-            return Err(Error::ChannelNotAllowed);
+            return Err(Error::ChannelNotAllowed.into());
         }
         let reach = reach::capabilities(client, scope).await?;
         if !reach::allows(op.capability, scope, &reach) {
-            return Err(Error::Forbidden);
+            return Err(DoorError::missing(
+                MissingCapability::for_discovery(op.capability, scope),
+                Error::Forbidden,
+            ));
         }
         let guides: Vec<_> = self
             .guides
@@ -1417,10 +1434,25 @@ impl Registry {
         scope: &Scope,
         key: &str,
     ) -> Result<Value> {
+        self.guide_for_door(client, scope, key)
+            .await
+            .map_err(DoorError::into_error)
+    }
+    /// Like [`Registry::guide`], carrying structured [`MissingCapability`]
+    /// context for agent doors (`/mcp` and `/api/v1`).
+    pub async fn guide_for_door(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        key: &str,
+    ) -> std::result::Result<Value, DoorError> {
         let guide = self.guides.get(key).ok_or(Error::UnknownGuide)?.definition;
         let capabilities = reach::capabilities(client, scope).await?;
         if !capabilities.contains(guide.capability) {
-            return Err(Error::Forbidden);
+            return Err(DoorError::missing(
+                MissingCapability::for_discovery(guide.capability, scope),
+                Error::Forbidden,
+            ));
         }
         let mut body = guide.body.to_owned();
         // Expand only explicitly requested contracts, using the same reach and
@@ -1508,13 +1540,27 @@ impl Registry {
         key: &str,
         input: &Value,
     ) -> Result<Value> {
+        self.read_for_door(db, scope, key, input)
+            .await
+            .map_err(DoorError::into_error)
+    }
+
+    /// Like [`Registry::read`], carrying structured [`MissingCapability`]
+    /// context for agent doors (`/mcp` and `/api/v1`).
+    pub async fn read_for_door(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        key: &str,
+        input: &Value,
+    ) -> std::result::Result<Value, DoorError> {
         let op = self.admitted(key, scope, input)?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            authorize_read(&**client, scope, op.capability, input).await?;
+            authorize_read_detailed(&**client, scope, op.capability, input).await?;
         }
         let Handler::Read(handler) = op.handler else {
-            return Err(Error::WritesNotEnabled);
+            return Err(Error::WritesNotEnabled.into());
         };
         let output = if handler.requires_transaction() {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
@@ -1527,10 +1573,19 @@ impl Registry {
             ) {
                 db.discard();
             }
-            result?
+            result
         } else {
-            handler.call_unit(db, scope, input).await?
+            handler.call_unit(db, scope, input).await
         };
+        let output = output.map_err(|error| match error {
+            source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
+                DoorError::missing(
+                    MissingCapability::for_owner_refusal(op.key, op.capability, Some(input), scope),
+                    source,
+                )
+            }
+            other => DoorError::Other(other),
+        })?;
         Ok(output.envelope(key))
     }
     /// Operation `key` when `scope`'s channel may call it and `input` fits
@@ -1614,40 +1669,80 @@ async fn finish_read_transaction<T>(
 /// commits, and jobs all decide here. Only owner-opted-in company keys can use
 /// a targeted role assignment; the handler must still prove company reach
 /// through its ordinary owner facade.
-pub(crate) async fn authorize_target(
+pub(crate) async fn authorize_target_detailed(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
-    capability: &str,
+    capability: &'static str,
     input: &Value,
-) -> bilibi_database::Result<()> {
+) -> std::result::Result<(), DoorError> {
     if capability == SIGNED_IN {
         return if reach::signed_in(scope) {
             Ok(())
         } else {
-            Err(bilibi_database::Error::Forbidden)
+            Err(DoorError::missing(
+                MissingCapability::for_signed_in(scope),
+                Error::Backend(bilibi_database::Error::Forbidden),
+            ))
         };
     }
     let company = input
         .get("company_id")
         .and_then(Value::as_i64)
         .or_else(|| scope.current_company().map(|id| id.get()));
-    bilibi_authz::decide_in_company(client, scope, capability, company)
-        .await?
-        .require()
+    let decision = bilibi_authz::decide_in_company(client, scope, capability, company).await?;
+    if decision.allowed {
+        Ok(())
+    } else {
+        Err(DoorError::missing(
+            MissingCapability::from_decision(capability, decision.reason, Some(input), scope),
+            Error::Backend(bilibi_database::Error::Forbidden),
+        ))
+    }
+}
+pub(crate) async fn authorize_target(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    capability: &'static str,
+    input: &Value,
+) -> bilibi_database::Result<()> {
+    match authorize_target_detailed(client, scope, capability, input).await {
+        Ok(()) => Ok(()),
+        Err(DoorError::MissingCapability { .. }) => Err(bilibi_database::Error::Forbidden),
+        Err(DoorError::Other(Error::Backend(error))) => Err(error),
+        Err(DoorError::Other(_)) => Err(bilibi_database::Error::Forbidden),
+    }
+}
+/// The operation's capability for `scope`, as a read refuses it, carrying
+/// structured refusal context for agent doors.
+async fn authorize_read_detailed(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    capability: &'static str,
+    input: &Value,
+) -> std::result::Result<(), DoorError> {
+    authorize_target_detailed(client, scope, capability, input)
+        .await
+        .map_err(|error| match error {
+            DoorError::MissingCapability { details, .. } => DoorError::MissingCapability {
+                details,
+                source: Box::new(Error::Forbidden),
+            },
+            DoorError::Other(Error::Backend(bilibi_database::Error::Forbidden)) => {
+                DoorError::Other(Error::Forbidden)
+            }
+            other => other,
+        })
 }
 /// The operation's capability for `scope`, as a read refuses it.
 async fn authorize_read(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
-    capability: &str,
+    capability: &'static str,
     input: &Value,
 ) -> Result<()> {
-    authorize_target(client, scope, capability, input)
+    authorize_read_detailed(client, scope, capability, input)
         .await
-        .map_err(|error| match error {
-            bilibi_database::Error::Forbidden => Error::Forbidden,
-            other => Error::Backend(other),
-        })
+        .map_err(DoorError::into_error)
 }
 inventory::submit! { Consumer::new::<Definitions>(DEFINITIONS,"base/agent_api",|entries|RegisteredDefinitions::from_entries(entries).map(|_|())) }
 inventory::submit! { Consumer::new::<App>(APPS,"base/agent_api",Registry::validate_apps) }

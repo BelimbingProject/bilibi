@@ -1,6 +1,9 @@
 //! Shared MCP Apps review editor. This is a caller
 //! of operation contracts, never a write handler or a consent authority.
-use crate::{mcp::Session, plans::Plans, App, AppSource, Error, Registry, Result, APPS};
+use crate::{
+    mcp::Session, plans::Plans, App, AppSource, DoorError, Error, MissingCapability, Registry,
+    Result, APPS,
+};
 use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Provenance};
 use serde_json::{json, Value};
@@ -662,7 +665,7 @@ pub(crate) async fn open(
     plans: &Plans,
     session: &Session<'_>,
     input: Value,
-) -> Result<Value> {
+) -> std::result::Result<Value, DoorError> {
     let review_settings = plans.review_settings(db).await?;
     let review_max_entries = MAX_REVIEW_ENTRIES;
     let too_many = |field: &str| {
@@ -678,13 +681,14 @@ pub(crate) async fn open(
         .and_then(Value::as_array)
         .is_some_and(|entries| entries.len() > review_max_entries)
     {
-        return Err(too_many("entries"));
+        return Err(too_many("entries").into());
     }
     if input.to_string().len() > 1_048_576 {
         return Err(crate::invalid(
             "arguments",
             "The review is larger than 1 MiB. Split it into smaller reviews.",
-        ));
+        )
+        .into());
     }
     let replaces = match input.get("replaces") {
         None => None,
@@ -697,16 +701,17 @@ pub(crate) async fn open(
             return Err(crate::invalid(
                 "replaces",
                 "Give the review_id (32 lower-case hexadecimal characters) of the earlier review this one replaces, or leave it out.",
-            ))
+            )
+            .into())
         }
     };
     let (mut operations, linked) = draft(input)?;
     plans.bind_defaults(&mut operations);
     if operations.len() > review_max_entries {
-        return Err(too_many("operations"));
+        return Err(too_many("operations").into());
     }
     if linked && operations.len() as u64 > review_settings.max_operations {
-        return Err(crate::invalid("operations", format!("Linked steps must fit one plan, at most {} operations. Cross-plan references are refused.", review_settings.max_operations)));
+        return Err(crate::invalid("operations", format!("Linked steps must fit one plan, at most {} operations. Cross-plan references are refused.", review_settings.max_operations)).into());
     }
     let mut descriptions = Vec::new();
     let mut review_schemas = std::collections::BTreeMap::<&str, Value>::new();
@@ -714,21 +719,22 @@ pub(crate) async fn open(
         let client = crate::UnitRead::new(db);
         for op in &operations {
             let mut description = match registry
-                .describe(
+                .describe_for_door(
                     crate::OperationClient::sql_client(&client).await?,
                     session.scope,
                     &op.key,
                 )
                 .await
             {
-                Err(Error::UnknownOperation) => {
+                Err(DoorError::Other(Error::UnknownOperation)) => {
                     return Err(crate::invalid(
                         &format!("operations[{}].key", descriptions.len() + 1),
                         format!(
                             "`{}` is not an operation. Use the exact key search returned.",
                             op.key
                         ),
-                    ))
+                    )
+                    .into())
                 }
                 other => other?,
             };
@@ -742,7 +748,8 @@ pub(crate) async fn open(
                         "`{}` returns a secret that is shown once, so it cannot go through a review card. Use plan and commit with the person's two-factor code.",
                         op.key
                     ),
-                ));
+                )
+                .into());
             }
             if description["output"]["x-plan-only"] == true {
                 return Err(crate::invalid(
@@ -751,25 +758,39 @@ pub(crate) async fn open(
                         "`{}` requires plan and commit. Show the person the plan and wait for their approval before committing.",
                         op.key
                     ),
-                ));
+                )
+                .into());
             }
-            let crate::Handler::SafeWrite(owner) =
-                registry.operations[op.key.as_str()].definition.handler
-            else {
+            let registered = &registry.operations[op.key.as_str()];
+            let crate::Handler::SafeWrite(owner) = registered.definition.handler else {
                 return Err(crate::invalid(
                     &format!("operations[{}].key", descriptions.len() + 1),
                     format!(
                         "`{}` is not a reviewed write, so a review cannot change it. Use a write key whose describe shows safe_write true.",
                         op.key
                     ),
-                ));
+                )
+                .into());
             };
             let review_schema = review_schemas
                 .entry(&op.key)
                 .or_insert_with(|| description["input"].clone());
             owner
                 .check_review_draft(&client, session.scope, &op.input, review_schema)
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    source @ (Error::Forbidden
+                    | Error::Backend(bilibi_database::Error::Forbidden)) => DoorError::missing(
+                        MissingCapability::for_owner_refusal(
+                            registered.definition.key,
+                            registered.definition.capability,
+                            Some(&op.input),
+                            session.scope,
+                        ),
+                        source,
+                    ),
+                    other => DoorError::Other(other),
+                })?;
             let draft_path = if linked {
                 format!("operations[{}].input", descriptions.len() + 1)
             } else {
