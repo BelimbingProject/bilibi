@@ -158,6 +158,11 @@ pub enum Contribution {
     /// Human action on a subject this module owns; see `crate::runs::human`.
     HumanAction(HumanAction),
     Listener(crate::outbox::Listener),
+    /// A kind of step tenants may use in a subject's processes; see
+    /// `crate::StepKind`.
+    StepKind(&'static crate::StepKind),
+    /// The module lets tenants define this subject's processes.
+    ProcessOwner(&'static crate::ProcessOwner),
 }
 #[derive(Clone, Copy)]
 pub struct OwnedSubject {
@@ -170,10 +175,12 @@ pub struct Registry {
     pub(crate) approval_cases: BTreeMap<&'static str, (&'static str, crate::ApprovalCase)>,
     pub(crate) subjects: BTreeMap<&'static str, OwnedSubject>,
     pub(crate) flows: BTreeMap<&'static str, (&'static str, Flow)>,
-    pub(crate) processes: BTreeMap<(&'static str, i32), ProcessDefinition>,
+    pub(crate) processes: BTreeMap<(String, i32), ProcessDefinition>,
     /// Keyed by (subject key, action key), with the contributing owner.
     pub(crate) human_actions: BTreeMap<(&'static str, &'static str), (&'static str, HumanAction)>,
     pub(crate) listeners: BTreeMap<&'static str, crate::outbox::Listener>,
+    pub(crate) kinds: BTreeMap<&'static str, (&'static str, &'static crate::StepKind)>,
+    pub(crate) process_owners: BTreeMap<&'static str, (&'static str, &'static crate::ProcessOwner)>,
     guards: BTreeMap<&'static str, (&'static str, &'static dyn Guard)>,
     actions: BTreeMap<&'static str, (&'static str, &'static dyn Action)>,
     aliases: BTreeMap<(&'static str, &'static str), &'static str>,
@@ -240,7 +247,7 @@ impl Registry {
                 };
                 if registry
                     .processes
-                    .insert((case.process, 1), process::compile(owner, &process)?)
+                    .insert((case.process.into(), 1), process::compile(owner, &process)?)
                     .is_some()
                 {
                     return Err(invalid("duplicate approval process"));
@@ -264,6 +271,39 @@ impl Registry {
                 }
                 continue;
             }
+            if let Contribution::StepKind(kind) = entry {
+                let prefix = format!("{}.", owner.replace('/', "."));
+                let mut fields = BTreeSet::new();
+                if !key(kind.key)
+                    || !kind.key.starts_with(&prefix)
+                    || !process::text(kind.label)
+                    || !process::text(kind.summary)
+                    || !process::text(kind.executor)
+                    || kind
+                        .fields
+                        .iter()
+                        .any(|f| !key(f.key) || !process::text(f.label) || !fields.insert(f.key))
+                    || vocabulary.is_some_and(|v| !v.capabilities.contains_key(kind.capability))
+                    || registry.kinds.insert(kind.key, (owner, *kind)).is_some()
+                {
+                    return Err(invalid(format!("invalid/duplicate step kind {}", kind.key)));
+                }
+                continue;
+            }
+            if let Contribution::ProcessOwner(process_owner) = entry {
+                if !(1..=crate::authoring::catalogue::STEPS_MAX).contains(&process_owner.max_steps)
+                    || registry
+                        .process_owners
+                        .insert(process_owner.subject, (owner, *process_owner))
+                        .is_some()
+                {
+                    return Err(invalid(format!(
+                        "invalid/duplicate process owner of {}",
+                        process_owner.subject
+                    )));
+                }
+                continue;
+            }
             if let Contribution::Listener(listener) = entry {
                 if !key(listener.key)
                     || listener.subjects.is_empty()
@@ -281,7 +321,7 @@ impl Registry {
                 let compiled = process::compile(owner, process)?;
                 if registry
                     .processes
-                    .insert((process.key, process.version), compiled)
+                    .insert((process.key.into(), process.version), compiled)
                     .is_some()
                 {
                     return Err(invalid(format!(
@@ -354,7 +394,9 @@ impl Registry {
                 Contribution::ApprovalCase(_)
                 | Contribution::Process(_)
                 | Contribution::HumanAction(_)
-                | Contribution::Listener(_) => {
+                | Contribution::Listener(_)
+                | Contribution::StepKind(_)
+                | Contribution::ProcessOwner(_) => {
                     unreachable!("handled above")
                 }
             };
@@ -379,6 +421,28 @@ impl Registry {
                         listener.key
                     )));
                 }
+            }
+        }
+        // Kinds and process owners belong to the module that owns the subject.
+        let subject_owner = |subject: &str| registry.subjects.get(subject).map(|s| s.owner);
+        for &(owner, process_owner) in registry.process_owners.values() {
+            if subject_owner(process_owner.subject) != Some(owner) {
+                return Err(invalid(format!(
+                    "{owner} does not own the subject {}",
+                    process_owner.subject
+                )));
+            }
+        }
+        for &(owner, kind) in registry.kinds.values() {
+            if registry
+                .process_owners
+                .get(kind.subject)
+                .is_none_or(|(o, _)| *o != owner)
+            {
+                return Err(invalid(format!(
+                    "step kind {} needs its module's process owner of {}",
+                    kind.key, kind.subject
+                )));
             }
         }
         // Every version of a key keeps one owner and one subject, owned by
@@ -521,7 +585,7 @@ impl Registry {
     pub fn process(&self, key: &str, version: Option<i32>) -> Result<&ProcessDefinition> {
         self.processes
             .iter()
-            .filter(|((k, v), _)| *k == key && version.is_none_or(|wanted| wanted == *v))
+            .filter(|((k, v), _)| k == key && version.is_none_or(|wanted| wanted == *v))
             .max_by_key(|((_, v), _)| *v)
             .map(|(_, d)| d)
             .ok_or(Error::Invalid)

@@ -9,6 +9,7 @@ mod approval_policy;
 mod approval_reads;
 mod approval_store;
 mod approval_web;
+mod authoring;
 mod definitions;
 mod engine;
 mod history;
@@ -39,6 +40,17 @@ pub use approval_store::{
     ApprovalCover, ApprovalException, ApprovalHistory, ApprovalItem, ApprovalPage,
     ApprovalPolicyChange, ApprovalQuery, ApprovalRequest, ControlException,
 };
+pub use authoring::catalogue::{
+    weighted_paths, Described, Plain, ProcessOwner, ProcessRules, Publication, StepField,
+    StepFieldKind, StepKind, StepOutcome, StepRules, Terminal, WeightedPath, COMPLETED,
+    PATH_NAME_MAX, STEPS_MAX,
+};
+pub use authoring::document::{
+    Document, DocumentDependency, DocumentStep, Join, Problem, DOCUMENT_MAX_BYTES, LABEL_MAX,
+};
+pub use authoring::web::INDEX as DEFINITIONS_PATH;
+/// Needed to see the tenant's workflow definitions.
+pub use authoring::VIEW as DEFINITIONS_VIEW;
 use bilibi_database::{Change, Result};
 use bilibi_tenancy::Scope;
 pub use definitions::{
@@ -159,7 +171,7 @@ pub trait SubjectAdapter: Send + Sync {
 
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/workflow",layer:bilibi_module_registry::Layer::Base,
-    dependencies:&["base/module_registry","base/database","base/audit","base/authz","base/tenancy","base/queue","base/schedule","base/settings","base/ui","base/locale","base/datetime","base/notifications","base/principal_directory","base/step_up","base/agent_api","base/system","base/mail","base/party_ids","base/templates"],
+    dependencies:&["base/module_registry","base/database","base/audit","base/authz","base/tenancy","base/queue","base/schedule","base/settings","base/ui","base/locale","base/datetime","base/notifications","base/principal_directory","base/step_up","base/agent_api","base/system","base/mail","base/party_ids","base/templates","base/menu"],
     migrations:&[("workflow-001-status-kernel",include_str!("../migrations/001-status.sql")),
         ("workflow-002-process-graphs",include_str!("../migrations/002-process.sql")),
         ("workflow-003-human-actions",include_str!("../migrations/003-human-actions.sql")),
@@ -168,7 +180,8 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-workflow-006-approval-controls",include_str!("../migrations/006-approval-controls.sql")),
         ("base-workflow-007-approval-exception-context",include_str!("../migrations/007-approval-exception-context.sql")),
         ("base-workflow-008-maintenance-bounds",include_str!("../migrations/008-maintenance-bounds.sql")),
-        ("base-workflow-009-outbox-failure",include_str!("../migrations/009-outbox-failure.sql"))],
+        ("base-workflow-009-outbox-failure",include_str!("../migrations/009-outbox-failure.sql")),
+        ("base-workflow-010-definitions",include_str!("../migrations/010-definitions.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/workflow.engine",factory:|services| {
         let origin = std::env::var("APP_ORIGIN")
             .unwrap_or_else(|_| "http://localhost:3000".into())
@@ -208,8 +221,14 @@ inventory::submit! { bilibi_module_registry::Module {
         reference_contract::bind(engine.clone())?;
         approval_reads::bind(engine.clone())?;
         approval_email::bind(engine.clone())?;
+        authoring::operations::bind(engine.clone())?;
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(Arc::new(approval_reads::ApprovalTodos(engine)))?;
         Ok(Arc::new(()))
+    }},bilibi_module_registry::Service{id:authoring::web::PAGES,factory:|services|{
+        Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(authoring::web::Pages{
+            engine:services.get("base/workflow.engine")?,contracts:services.get("base/agent_api.pages")?,
+            display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,
+        }))))
     }},bilibi_module_registry::Service{id:"base/workflow.approval-pages",factory:|services|{
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope,bilibi_database::Error>(Arc::new(approval_web::Pages{
             engine:services.get("base/workflow.engine")?,contracts:services.get("base/agent_api.pages")?,

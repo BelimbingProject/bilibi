@@ -69,6 +69,7 @@ mod shell;
 mod softphone;
 mod specimen;
 mod statusbar;
+mod step_list;
 mod step_up_code;
 mod step_up_gate;
 mod wordmark;
@@ -143,6 +144,7 @@ pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRec
 pub use settings::{SettingsTab, SETTINGS_LOCATION};
 pub use specimen::ComponentsSpecimen;
 pub use statusbar::{StatusbarPanel, StatusbarTag};
+pub use step_list::{StepCard, StepList};
 pub use step_up_code::{
     proof_methods, StepUpCode, StepUpKind, StepUpPost, StepUpSlot, STEP_UP_CODE_FIELD,
     STEP_UP_METHOD_FIELD,

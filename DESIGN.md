@@ -119,7 +119,7 @@ Shared UI sizes follow the sidebar's 12 px text and tight row rhythm; pages do n
 | Page title | 16 / 24 px; card and empty-state headings 12 / 16 px; dialog title 14 / 20 px |
 | Floating fields | 40 px minimum; toolbar and table fields 28 px (`.ui-compact-controls`) |
 | Buttons | 24 px with 8 px side padding, one size everywhere (`ui-button`); a caller's padding, height and text-size classes are discarded (`button_class`) |
-| Header actions | The page header's actions slot is one row: buttons of every variant centred on one line, 8 px apart, wrapping at phone width with the same gap. Callers pass bare buttons, never a wrapper, margin or alignment class |
+| Header actions | The page header's actions slot is one row: buttons of every variant centred on one line, 8 px apart, wrapping with the same gap at phone width and where they would take more than two thirds of the header. Badges beside the title wrap under it. Callers pass bare buttons, never a wrapper, margin or alignment class |
 | Touch targets | Utility `IconButton`, tabs, pagination and choice labels on coarse pointers: 40 px minimum, with the exceptions under [Lists](#lists) and [Record pages](#record-pages). `Button` keeps 24 px on phones and touch screens |
 | Menu rows | Sidebar: 16 px on a fine pointer (12 / 14 px type, no vertical padding) and 40 px on a coarse pointer. Account, pinned and dropdown rows: 24 px on a fine pointer (4 px above and below a line) and 40 px on a coarse pointer |
 | Card | 12 px body padding; header 8 px vertically and 12 px horizontally; table frames stay at zero |

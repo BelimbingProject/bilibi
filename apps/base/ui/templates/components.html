@@ -168,7 +168,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     The actions slot owns the layout of its buttons: one centred row, 8 px apart (DESIGN.md
     Compact scale), wrapping at phone width; callers pass bare buttons, no wrapper or margin. -#}
 {% macro header(subtitle="", subtitle_html=bilibi_ui::Html::EMPTY, title_actions=bilibi_ui::Html::EMPTY, actions=bilibi_ui::Html::EMPTY, pin=true) %}
-<header data-page-header class="{% if !actions.is_empty() %}flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 {% endif %}pb-3"><div><div class="flex items-center gap-1.5"><h1 class="text-lg font-semibold leading-6 tracking-tight text-action">{{ caller() }}</h1>{% if pin %}<span data-page-pin-slot hidden>{% call icon_button(icon="pin", label="Pin this page", context=bilibi_ui::IconContext::Inline, class="aria-pressed:text-brand-strong", data_role="page-pin") %}{% endcall %}</span>{% endif %}{{ title_actions|safe }}</div>{% if !subtitle_html.is_empty() %}<p class="text-sm text-ink-muted">{{ subtitle_html|safe }}</p>{% elif !subtitle.is_empty() %}<p class="text-sm text-ink-muted">{{ subtitle }}</p>{% endif %}</div>{% if !actions.is_empty() %}<div data-page-header-actions class="flex flex-wrap items-center gap-2 sm:flex-none sm:justify-end">{{ actions|safe }}</div>{% endif %}</header>
+<header data-page-header class="{% if !actions.is_empty() %}flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 {% endif %}pb-3"><div><div class="flex flex-wrap items-center gap-1.5"><div class="flex items-center gap-1.5"><h1 class="text-lg font-semibold leading-6 tracking-tight text-action">{{ caller() }}</h1>{% if pin %}<span data-page-pin-slot hidden>{% call icon_button(icon="pin", label="Pin this page", context=bilibi_ui::IconContext::Inline, class="aria-pressed:text-brand-strong", data_role="page-pin") %}{% endcall %}</span>{% endif %}</div>{{ title_actions|safe }}</div>{% if !subtitle_html.is_empty() %}<p class="text-sm text-ink-muted">{{ subtitle_html|safe }}</p>{% elif !subtitle.is_empty() %}<p class="text-sm text-ink-muted">{{ subtitle }}</p>{% endif %}</div>{% if !actions.is_empty() %}<div data-page-header-actions class="flex flex-wrap items-center gap-2 sm:max-w-2/3 sm:flex-none sm:justify-end">{{ actions|safe }}</div>{% endif %}</header>
 {% endmacro %}
 
 {#- Heading row of one section on a detail page; count=Some(n) adds a badge. -#}
@@ -220,6 +220,18 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     renders the inner one through the typed `bilibi_ui::Card` model as Html. -#}
 {% macro card(id="", title="", class="", inner_class="", role="", labelledby="") %}
 <div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="{% if !bilibi_ui::card_flat(inner_class) %}rounded-xl {% endif %}border border-line bg-surface shadow-xs{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() %}<div class="border-b border-line px-panel py-2"><h3 class="text-sm font-semibold text-ink">{{ title }}</h3></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
+{% endmacro %}
+
+{#- Numbered steps of a process (bilibi_ui::StepList, ADR 44): an ordered
+    list of titled articles, each with its kind badge and its own actions.
+    The status line is the polite live region that announces a move or a
+    removal; it stays in the page while empty. -#}
+{#- A process's steps (bilibi_ui::StepList). Use it instead of a page-made
+    list or drag-and-drop: the order and the move buttons stay usable by touch,
+    keyboard and screen reader. -#}
+{% macro step_list(id, label, steps, announcement="") %}
+<p id="{{ id }}-status" role="status" class="sr-only">{{ announcement }}</p>
+<ol id="{{ id }}" aria-label="{{ label }}" class="space-y-2">{% for step in steps %}<li><article id="{{ step.id }}" aria-labelledby="{{ step.id }}-heading" data-card class="rounded-xl border border-line bg-surface shadow-xs"><div class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-1.5"><div class="flex min-w-0 flex-wrap items-center gap-2"><h3 id="{{ step.id }}-heading" class="min-w-0 text-sm font-semibold text-ink wrap-anywhere">{{ step.heading }}</h3>{% if !step.badge.is_empty() %}{% call badge(dot=false) %}{{ step.badge }}{% endcall %}{% endif %}</div>{% if !step.actions.is_empty() %}<div class="flex flex-wrap items-center gap-1">{{ step.actions|safe }}</div>{% endif %}</div><div data-card-body class="px-panel py-2">{{ step.body|safe }}</div></article></li>{% endfor %}</ol>
 {% endmacro %}
 
 {#- Received mail (bilibi_ui::MailFrame): sanitised HTML as a whole document

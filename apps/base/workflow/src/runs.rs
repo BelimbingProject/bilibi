@@ -108,6 +108,10 @@ pub struct Run {
     pub completed_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// The tenant's published version this run is pinned to; `None` for a
+    /// code process.
+    #[serde(default)]
+    pub definition_version_id: Option<i64>,
 }
 /// Lease owner and token are never returned.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -174,7 +178,7 @@ struct Dependency {
     acceptable_outcomes: Vec<String>,
     tenant: i64,
 }
-const RUN_COLUMNS: &str = "id,tenant_id,definition_key,definition_version,definition_fingerprint,status,priority,subject_type,subject_id,owner,correlation_key,input,output,idempotency_key,last_error,started_at::text,available_at::text,heartbeat_at::text,paused_at::text,pause_reason,completed_at::text,created_at::text,updated_at::text";
+const RUN_COLUMNS: &str = "id,tenant_id,definition_key,definition_version,definition_fingerprint,status,priority,subject_type,subject_id,owner,correlation_key,input,output,idempotency_key,last_error,started_at::text,available_at::text,heartbeat_at::text,paused_at::text,pause_reason,completed_at::text,created_at::text,updated_at::text,definition_version_id";
 const ITEM_COLUMNS: &str = "id,run_id,step_key,label,executor_key,status,dependency_mode,required_signal,signalled_at::text,signal_payload,delay_seconds,available_at::text,attempts,max_attempts,priority,lease_expires_at::text,heartbeat_at::text,outcome,input,input_ref,output,result_ref,metadata,last_error,completed_at::text,created_at::text,updated_at::text,version,tenant_id,lease_token IS NOT NULL";
 const EVENT_COLUMNS: &str =
     "id,run_id,work_item_id,sequence,type,payload,idempotency_key,occurred_at::text";
@@ -203,6 +207,7 @@ fn run_row(row: Row) -> Run {
         completed_at: row.get(20),
         created_at: row.get(21),
         updated_at: row.get(22),
+        definition_version_id: row.get(23),
     }
 }
 fn item_row(row: Row) -> Item {
@@ -339,17 +344,20 @@ impl Engine {
             engine.writer_or_principal(&context,&scope,id)?;
             let scope=engine.live(sql,&scope).await?;
             let owner=engine.registry.owned_subject(&kind)?;
-            let definition=engine.registry.process(&definition_key,options.version)?.clone();
+            // The tenant's published version, or the code process it has not replaced.
+            let published=match options.version { Some(_) => None, None => engine.published_process(sql,scope.tenant(),&definition_key,owner).await? };
+            let (definition,version_id)=match published { Some((definition,id)) => (definition,Some(id)), None => (engine.registry.process(&definition_key,options.version)?.clone(),None) };
             if definition.subject!=owner.key||definition.owner!=owner.owner { return Err(Error::Invalid); }
+            let source=if version_id.is_some() { "tenant" } else { "code" };
             let subject=engine.load(sql,&scope,owner,id,Load::Lock,Operation::StartRun).await?;
             let mut changes=Vec::new();
-            register_version(sql,&definition,&mut changes).await?;
-            let key=start_key(scope.tenant(),definition.key,&options.idempotency_key);
-            let mut proposed=RunFacts {id:None,definition_key:definition.key.into(),definition_version:definition.version,subject_type:owner.key.into(),subject_id:id,status:"running".into(),input:options.input.clone(),correlation_key:options.correlation_key.clone(),priority:options.priority};
+            if version_id.is_none() { register_version(sql,&definition,&mut changes).await?; }
+            let key=start_key(scope.tenant(),&definition.key,&options.idempotency_key);
+            let mut proposed=RunFacts {id:None,definition_key:definition.key.clone(),definition_version:definition.version,subject_type:owner.key.into(),subject_id:id,status:"running".into(),input:options.input.clone(),correlation_key:options.correlation_key.clone(),priority:options.priority};
             definition.adapter.authorize(sql,&scope,&subject,&proposed,Operation::StartRun).await?;
-            let inserted=sql.query_opt("INSERT INTO base_workflow_process_runs(tenant_id,definition_key,definition_version,definition_fingerprint,status,priority,subject_type,subject_id,owner,correlation_key,input,idempotency_key,available_at,heartbeat_at) VALUES($1,$2,$3,$4,'running',$5,$6,$7,$8,$9,$10,$11,coalesce(to_timestamp($12::bigint),now()),now()) ON CONFLICT(idempotency_key) DO NOTHING RETURNING id",&[&scope.tenant(),&definition.key,&definition.version,&definition.fingerprint,&options.priority,&owner.key,&id,&owner.owner,&options.correlation_key,&options.input,&key,&options.available_at]).await?;
+            let inserted=sql.query_opt("INSERT INTO base_workflow_process_runs(tenant_id,definition_key,definition_version,definition_fingerprint,status,priority,subject_type,subject_id,owner,correlation_key,input,idempotency_key,available_at,heartbeat_at,definition_source,definition_version_id) VALUES($1,$2,$3,$4,'running',$5,$6,$7,$8,$9,$10,$11,coalesce(to_timestamp($12::bigint),now()),now(),$13,$14) ON CONFLICT(idempotency_key) DO NOTHING RETURNING id",&[&scope.tenant(),&definition.key,&definition.version,&definition.fingerprint,&options.priority,&owner.key,&id,&owner.owner,&options.correlation_key,&options.input,&key,&options.available_at,&source,&version_id]).await?;
             let run=sql.query_opt(&format!("SELECT {RUN_COLUMNS} FROM base_workflow_process_runs WHERE idempotency_key=$1 AND tenant_id=$2 FOR UPDATE"),&[&key,&scope.tenant()]).await?.map(run_row).ok_or(Error::Conflict)?;
-            if run.subject_type!=owner.key||run.owner!=owner.owner||run.subject_id!=id||run.definition_key!=definition.key||run.definition_version!=definition.version||run.definition_fingerprint!=definition.fingerprint||run.correlation_key!=options.correlation_key||run.priority!=options.priority||run.input!=options.input { return Err(Error::Conflict); }
+            if run.subject_type!=owner.key||run.owner!=owner.owner||run.subject_id!=id||run.definition_key!=definition.key||run.definition_version!=definition.version||run.definition_fingerprint!=definition.fingerprint||run.definition_version_id!=version_id||run.correlation_key!=options.correlation_key||run.priority!=options.priority||run.input!=options.input { return Err(Error::Conflict); }
             if inserted.is_some() {
                 changes.push(Change {kind:"workflow.process_run".into(),id:run.id,old:json!({}),new:json!({"definition_key":run.definition_key,"definition_version":run.definition_version,"definition_fingerprint":run.definition_fingerprint,"subject_type":run.subject_type,"subject_id":run.subject_id,"status":run.status})});
                 append_event(sql,&run,None,"process.started",json!({"definition_key":run.definition_key,"definition_version":run.definition_version,"subject_type":run.subject_type,"subject_id":run.subject_id,"correlation_key":run.correlation_key,"priority":run.priority,"available_at":run.available_at}),&mut changes).await?;
@@ -453,17 +461,32 @@ impl Engine {
         run: &Run,
         owner: OwnedSubject,
     ) -> Result<ProcessDefinition> {
-        let definition = self
-            .registry
-            .process(&run.definition_key, Some(run.definition_version))?;
-        if definition.subject != owner.key || definition.owner != owner.owner {
+        let (definition, saved) = match run.definition_version_id {
+            Some(id) => {
+                let definition = self.tenant_process(sql, run.tenant, id, owner).await?;
+                let saved = definition.fingerprint.clone();
+                (definition, saved)
+            }
+            None => {
+                let definition = self
+                    .registry
+                    .process(&run.definition_key, Some(run.definition_version))?
+                    .clone();
+                let saved: String=sql.query_opt("SELECT definition_fingerprint FROM base_workflow_process_versions WHERE definition_key=$1 AND definition_version=$2",&[&run.definition_key,&run.definition_version]).await?.ok_or(Error::Invalid)?.get(0);
+                (definition, saved)
+            }
+        };
+        if definition.subject != owner.key
+            || definition.owner != owner.owner
+            || definition.key != run.definition_key
+            || definition.version != run.definition_version
+        {
             return Err(Error::Invalid);
         }
-        let saved: String=sql.query_opt("SELECT definition_fingerprint FROM base_workflow_process_versions WHERE definition_key=$1 AND definition_version=$2",&[&run.definition_key,&run.definition_version]).await?.ok_or(Error::Invalid)?.get(0);
         if saved != definition.fingerprint || run.definition_fingerprint != definition.fingerprint {
             return Err(Error::Conflict);
         }
-        Ok(definition.clone())
+        Ok(definition)
     }
 }
 /// Insert-only. The saved fingerprint of a key/version is never replaced; a
