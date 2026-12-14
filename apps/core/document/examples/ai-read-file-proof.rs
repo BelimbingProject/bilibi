@@ -23,6 +23,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_agent_api::{Error as AgentError, Registry, INLINE_READ_BYTES};
 use bilibi_base::reports::{Definition, Draft as ReportDraft, Format, Kind, Reports};
+use bilibi_database::Db;
 use bilibi_document::{Documents, Draft, ScanStatus, ShareInput, Source, Upload, SERVICE};
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_queue::{Config, Executor};
@@ -179,23 +180,18 @@ async fn main() -> Result<()> {
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let reports = app.services.get::<Reports>("base/reports.reports")?;
 
-    async fn login(
-        app: &bilibi_web::App,
-        pool: &bilibi_database_pool::Pool,
-        email: &str,
-    ) -> Result<Scope> {
-        let mut u = pool.open();
+    async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope> {
         let session = app
             .user
-            .login(&mut u, email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&u, &session.token).await?)
+        Ok(app.security.guard(db, &session.token).await?)
     }
-    let admin = login(&app, &pool, "admin@example.test").await?;
-    let viewer = login(&app, &pool, "viewer@example.test").await?;
-    let staff_no_dl = login(&app, &pool, "staff@example.test").await?;
-    let contractor = login(&app, &pool, "contractor@example.test").await?;
-    let other_tenant = login(&app, &pool, "manager@other.example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let staff_no_dl = login(db, &app, "staff@example.test").await?;
+    let contractor = login(db, &app, "contractor@example.test").await?;
+    let other_tenant = login(db, &app, "manager@other.example.test").await?;
 
     // 1. Clean UTF-8 text file & binary PDF file.
     let txt_bytes = b"Invoice #1042\nTotal: 120.00\n";
