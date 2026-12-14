@@ -3,6 +3,13 @@ use crate::{Field, Html};
 use askama::Template;
 use serde::Serialize;
 
+/// One rendered segment of a [`ThreadMessage`] body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BodyPart {
+    Text(String),
+    Link { href: String, label: String },
+}
+
 /// One rendered message inside a [`MessageThread`].
 #[derive(Clone, Debug)]
 pub struct ThreadMessage {
@@ -13,6 +20,48 @@ pub struct ThreadMessage {
     pub when: Html,
     pub body: String,
     pub failure_reason: Option<String>,
+}
+
+impl ThreadMessage {
+    /// Splits `body` into plain text and clickable `http://` / `https://` links.
+    pub fn body_parts(&self) -> Vec<BodyPart> {
+        let mut parts = Vec::new();
+        let mut rest = self.body.as_str();
+        while !rest.is_empty() {
+            let next = rest
+                .find("https://")
+                .into_iter()
+                .chain(rest.find("http://"))
+                .min();
+            let Some(start) = next else {
+                parts.push(BodyPart::Text(rest.to_owned()));
+                break;
+            };
+            if start > 0 {
+                parts.push(BodyPart::Text(rest[..start].to_owned()));
+            }
+            let tail = &rest[start..];
+            let end = tail
+                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
+                .unwrap_or(tail.len());
+            let mut url = &tail[..end];
+            while let Some(trimmed) = url.strip_suffix(&['.', ',', ';', ':', '!', '?', ')'][..]) {
+                url = trimmed;
+            }
+            let consumed = url.len();
+            if consumed > "https://".len() {
+                parts.push(BodyPart::Link {
+                    href: url.to_owned(),
+                    label: url.to_owned(),
+                });
+                rest = &tail[consumed..];
+            } else {
+                parts.push(BodyPart::Text(tail[..end].to_owned()));
+                rest = &tail[end..];
+            }
+        }
+        parts
+    }
 }
 
 /// Ordered conversation thread with optional navigation links to earlier/latest

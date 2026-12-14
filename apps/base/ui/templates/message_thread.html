@@ -15,7 +15,7 @@
 <span class="font-medium text-ink">{{ msg.author }}{% if !msg.author_meta.is_empty() %} <span class="font-normal text-ink-muted">{{ msg.author_meta }}</span>{% endif %}</span>
 <span class="flex items-center gap-2 text-xs text-ink-subtle">{{ msg.status_badge|safe }}{{ msg.when|safe }}</span>
 </div>
-<p class="whitespace-pre-wrap break-words text-sm text-ink">{{ msg.body }}</p>
+<p class="whitespace-pre-wrap break-words text-sm text-ink">{% for part in msg.body_parts() %}{% match part %}{% when crate::chat::BodyPart::Text(text) %}{{ text }}{% when crate::chat::BodyPart::Link { href, label } %}<a href="{{ href }}" data-workspace-show="{{ href }}" target="_blank" rel="noopener noreferrer" class="text-link underline hover:text-ink">{{ label }}</a>{% endmatch %}{% endfor %}</p>
 {% if let Some(reason) = msg.failure_reason %}
 <p class="text-xs text-danger-ink">{{ reason }}</p>
 {% endif %}
