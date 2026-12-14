@@ -238,6 +238,29 @@ fn text(payload: &Value, key: &str) -> Option<String> {
     }
 }
 
+/// Why a refused action was refused: its sentence, else the fields it names,
+/// a plan's step by step.
+fn refused_context(payload: &Value) -> String {
+    let parts: Vec<String> = std::iter::once(payload)
+        .chain(payload["steps"].as_array().into_iter().flatten())
+        .filter_map(|part| {
+            text(part, "reason").or_else(|| {
+                let fields: Vec<&str> = part["fields"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                (!fields.is_empty()).then(|| format!("Fields: {}", fields.join(", ")))
+            })
+        })
+        .collect();
+    if parts.is_empty() {
+        "—".to_owned()
+    } else {
+        parts.join("; ")
+    }
+}
+
 fn integer(payload: &Value, key: &str) -> Option<i64> {
     match payload.get(key)? {
         Value::Number(number) => number.as_i64(),
@@ -501,6 +524,41 @@ pub fn present(action: &ActionEntry) -> Presentation {
                 BadgeKind::Neutral,
             ),
         };
+    }
+    // A refused or failed action (`bilibi_agent_api::refusal`).
+    if matches!(event, "agent_api.refused" | "page.refused") {
+        let (source, summary) = if event == "page.refused" {
+            (
+                "Page",
+                format!(
+                    "{} · {}",
+                    text(payload, "page").unwrap_or_else(dash),
+                    text(payload, "event").unwrap_or_else(dash)
+                ),
+            )
+        } else {
+            let keys: Vec<&str> = payload["operations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            ("AI and API", keys.join(", "))
+        };
+        let failed = payload["result"] == "failed";
+        let outcome = if failed { "Failed" } else { "Refused" };
+        let error = text(payload, "error").unwrap_or_else(dash);
+        return plain(
+            source,
+            summary,
+            refused_context(payload),
+            &format!("{outcome} · {}", humanize(&error)),
+            if failed {
+                BadgeKind::Danger
+            } else {
+                BadgeKind::Warning
+            },
+        );
     }
     if event.starts_with("queue.job.") {
         let failed = event == "queue.job.failed";

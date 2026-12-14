@@ -37,6 +37,7 @@ pub const TENANT_ARGUMENT: &str = "tenant_id";
 pub const TENANT_ARGUMENT_HELP: &str = "Platform operator only: run this call on another tenant's setup (members, invitations, roles, companies and their own fields, tenant settings) without switching to it. Only those setup operations are admitted there; the tenant's business records stay closed. Read guide core.tenant.setup first.";
 pub mod reach;
 mod reference;
+pub mod refusal;
 pub use plan_references::{CreatedRecord, PlanReferences};
 use plans::PlannedOperation;
 mod privacy;
@@ -1783,7 +1784,7 @@ inventory::submit! { Consumer::new::<App>(APPS,"base/agent_api",Registry::valida
 inventory::submit! { Consumer::new::<job::PrincipalWrite>(job::PRINCIPAL_WRITES,"base/agent_api",|entries| entries.iter().try_for_each(|entry| entry.get::<job::PrincipalWrite>().map(|_| ()))) }
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/agent_api",layer:bilibi_module_registry::Layer::Base,
-    dependencies:&["base/module_registry","base/authz","base/database","base/party_ids","base/settings","base/tenancy","base/step_up","base/session","base/system","base/queue","base/ui","base/notifications","base/personal_data"], migrations:&[("agent-api-plans-v1",include_str!("../migrations/001-plans.sql")),("base-agent-api-002-plan-work-company",include_str!("../migrations/002-plan-work-company.sql")),("base-agent-api-003-reviews",include_str!("../migrations/003-reviews.sql")),("base-agent-api-004-drop-plans",include_str!("../migrations/004-drop-plans.sql")),("base-agent-api-005-replaced-reviews",include_str!("../migrations/005-replaced-reviews.sql")),("base-agent-api-006-review-batch-progress",include_str!("../migrations/006-review-batch-progress.sql"))],
+    dependencies:&["base/module_registry","base/audit","base/authz","base/database","base/party_ids","base/settings","base/tenancy","base/step_up","base/session","base/system","base/queue","base/ui","base/notifications","base/personal_data"], migrations:&[("agent-api-plans-v1",include_str!("../migrations/001-plans.sql")),("base-agent-api-002-plan-work-company",include_str!("../migrations/002-plan-work-company.sql")),("base-agent-api-003-reviews",include_str!("../migrations/003-reviews.sql")),("base-agent-api-004-drop-plans",include_str!("../migrations/004-drop-plans.sql")),("base-agent-api-005-replaced-reviews",include_str!("../migrations/005-replaced-reviews.sql")),("base-agent-api-006-review-batch-progress",include_str!("../migrations/006-review-batch-progress.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/agent_api.registry",factory:|services|{
         let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
         Ok(Arc::new(Registry::from_catalog(&catalog, services.get("base/settings.store")?)?))

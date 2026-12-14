@@ -27,7 +27,7 @@ use bilibi_agent::{
 use bilibi_base::{
     agent_api::{
         plans::{CredentialHold, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-        Kind, Registry, SearchOptions,
+        refusal, Kind, Registry, SearchOptions,
     },
     integration::{Incoming, Integration, Target},
     settings::Settings,
@@ -1456,20 +1456,29 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
             Some(input @ Value::Object(_)) => input,
             _ => return Err(invalid_request()),
         };
-        let scope = match setup_tenant(&mut fields)? {
-            Some(tenant) => app
+        let answer = match setup_tenant(&mut fields)? {
+            Some(tenant) => match app
                 .api
                 .plans
                 .seal_tenant_setup_for_door(db, &agent.scope, tenant)
                 .await
-                .map_err(door_error)?,
-            None => agent.scope.clone(),
+            {
+                Ok(scope) => {
+                    app.api
+                        .registry
+                        .read_for_door(db, &scope, &key, &input)
+                        .await
+                }
+                Err(error) => Err(error),
+            },
+            None => {
+                app.api
+                    .registry
+                    .read_for_door(db, &agent.scope, &key, &input)
+                    .await
+            }
         };
-        let answer = app
-            .api
-            .registry
-            .read_for_door(db, &scope, &key, &input)
-            .await;
+        refusal::record_door(db, &agent.scope, &[&key], answer.as_ref()).await;
         if let Ok(answer) = &answer {
             targets.push(agent_targets::read(
                 &app.api.records,
@@ -1510,6 +1519,10 @@ fn operations(value: Value) -> Result<Vec<PlannedOperation>, Refusal> {
     })
 }
 
+fn keys(operations: &[PlannedOperation]) -> Vec<&str> {
+    operations.iter().map(|op| op.key.as_str()).collect()
+}
+
 async fn plan(State(app): State<App>, request: Request) -> Response {
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
@@ -1532,32 +1545,32 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             claims: &agent.claims,
             trace: &agent.trace,
         };
-        match tenant {
-            Some(tenant) => app
-                .api
-                .plans
-                .preview(
-                    db,
-                    &app.api.plans.tenant_setup(&authority, tenant),
-                    &operations,
+        let planned = match tenant {
+            Some(tenant) => {
+                app.api
+                    .plans
+                    .preview(
+                        db,
+                        &app.api.plans.tenant_setup(&authority, tenant),
+                        &operations,
+                    )
+                    .await
+            }
+            None => app.api.plans.preview(db, &authority, &operations).await,
+        };
+        refusal::record(db, &agent.scope, &keys(&operations), planned.as_ref()).await;
+        planned.map_err(|error| match error {
+            bilibi_base::agent_api::Error::Forbidden
+            | bilibi_base::agent_api::Error::Backend(Error::Forbidden)
+                if tenant.is_some() =>
+            {
+                refusal(
+                    StatusCode::FORBIDDEN,
+                    bilibi_base::agent_api::MissingCapability::for_tenant_setup().door_error_json(),
                 )
-                .await
-                .map_err(|error| match error {
-                    bilibi_base::agent_api::Error::Forbidden
-                    | bilibi_base::agent_api::Error::Backend(Error::Forbidden) => refusal(
-                        StatusCode::FORBIDDEN,
-                        bilibi_base::agent_api::MissingCapability::for_tenant_setup()
-                            .door_error_json(),
-                    ),
-                    other => api_error(other),
-                }),
-            None => app
-                .api
-                .plans
-                .preview(db, &authority, &operations)
-                .await
-                .map_err(api_error),
-        }
+            }
+            other => api_error(other),
+        })
     }
     .await;
     let result = with_record_urls(&app, result);
@@ -1627,6 +1640,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         if let Ok(answer) = &committed {
             targets = planned_targets(&app, &operations, Some(answer));
         }
+        refusal::record_door(db, &agent.scope, &keys(&operations), committed.as_ref()).await;
         match committed {
             Ok(answer) => Ok(answer),
             Err(bilibi_base::agent_api::DoorError::Other(

@@ -25,14 +25,95 @@ use bilibi_module_registry::{
 };
 use bilibi_session::Sessions;
 use bilibi_tenancy::{Channel, ProofFuture, Scope};
-use serde_json::Value;
+use bilibi_ui::{page::LiveBody, StatusKind};
+use serde_json::{Map, Value};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     sync::Arc,
 };
 use tokio_postgres::Transaction;
 
 pub const SERVICE: &str = "base/agent_api.pages";
+
+const REFUSED: &str = "page.refused";
+
+tokio::task_local! {
+    /// Why the last contract call of the page event being handled was refused.
+    static CONTRACT_REFUSAL: RefCell<Option<Map<String, Value>>>;
+}
+
+/// What [`watching`] saw a page event's contract calls refuse.
+pub struct ContractRefusal(Option<Map<String, Value>>);
+
+/// Runs a host's handling of one page event, keeping why a contract call in it
+/// was refused: a page may paint that refusal itself and answer no notice.
+pub fn watching<F: Future>(update: F) -> impl Future<Output = (F::Output, ContractRefusal)> {
+    CONTRACT_REFUSAL.scope(RefCell::new(None), async {
+        let output = update.await;
+        let refusal = CONTRACT_REFUSAL.with(RefCell::take);
+        (output, ContractRefusal(refusal))
+    })
+}
+
+/// The event's save was refused because the record had changed, which the host
+/// found before the page called a contract.
+pub fn note_conflict() {
+    let _ = CONTRACT_REFUSAL.try_with(|refusal| {
+        *refusal.borrow_mut() = Some(crate::refusal::class("conflict"));
+    });
+}
+
+fn note(outcome: &Result<Value>) {
+    let _ = CONTRACT_REFUSAL.try_with(|refusal| {
+        *refusal.borrow_mut() = crate::refusal::of(outcome.as_ref());
+    });
+}
+
+/// Records a page event in Base Audit when it was refused or failed: the host
+/// got an error, the reply shows an error notice or flash, or a contract call
+/// was refused. The record names the page, the event and why; never what was
+/// posted.
+pub async fn record(
+    db: &mut Db,
+    scope: &Scope,
+    service: &str,
+    event: &str,
+    answer: &bilibi_database::Result<LiveBody>,
+    contract: ContractRefusal,
+) {
+    let why = match answer {
+        Err(error) => crate::refusal::database(error),
+        Ok(body) => {
+            let shown = [&body.notice, &body.flash]
+                .into_iter()
+                .flatten()
+                .find(|(kind, message)| *kind == StatusKind::Error && !message.is_empty());
+            match (contract.0, shown) {
+                (Some(why), Some((_, message))) if !why.contains_key("reason") => {
+                    Some(crate::refusal::reason(why, message))
+                }
+                (None, Some((_, message))) => Some(crate::refusal::reason(
+                    crate::refusal::class("rejected"),
+                    message,
+                )),
+                (why, _) => why,
+            }
+        }
+    };
+    let Some(mut payload) = why else {
+        return;
+    };
+    // The browser names the event: keep only what a declared one looks like.
+    let named = (1..=64).contains(&event.len())
+        && event
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-/".contains(&byte));
+    payload.insert("page".into(), service.into());
+    payload.insert("event".into(), if named { event } else { "unknown" }.into());
+    crate::refusal::write(db, scope, REFUSED, payload).await;
+}
 
 /// A shared page explicitly accepts contributed owner operations. The page
 /// owner declares the family; each operation owner binds only its own write.
@@ -330,6 +411,7 @@ impl PageContracts {
             self.plans.submit(db, call.scope, authority.as_ref(), &op),
         )
         .await;
+        note(&result);
         if result.as_ref().is_err_and(crate::Error::is_conflict) {
             bilibi_ui::inline::InlineRead::mark_stale();
         }
@@ -355,6 +437,7 @@ impl PageContracts {
                 .commit(db, call.scope, authority.as_ref(), &operations),
         )
         .await;
+        note(&result);
         if result.as_ref().is_err_and(crate::Error::is_conflict) {
             bilibi_ui::inline::InlineRead::mark_stale();
         }
@@ -367,9 +450,12 @@ impl PageContracts {
         let op = self.declared(call, input)?;
         let session = self.session(call);
         let authority = self.authority(call, &session);
-        self.plans
+        let result = self
+            .plans
             .preview(db, authority.as_ref(), std::slice::from_ref(&op))
-            .await
+            .await;
+        note(&result);
+        result
     }
 
     /// Rechecks and commits a reviewed confirmation with the same input.
@@ -377,7 +463,7 @@ impl PageContracts {
         let op = self.declared(call, input)?;
         let session = self.session(call);
         let authority = self.authority(call, &session);
-        page_write::contract(
+        let result = page_write::contract(
             call.contract,
             self.plans.commit(
                 db,
@@ -386,7 +472,9 @@ impl PageContracts {
                 std::slice::from_ref(&op),
             ),
         )
-        .await
+        .await;
+        note(&result);
+        result
     }
 
     /// The page must have declared this event as this contract.

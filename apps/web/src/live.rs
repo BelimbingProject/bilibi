@@ -6,7 +6,7 @@
 //! differs (the session, routes, access and chrome).
 use crate::{routes, App};
 use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
-use bilibi_base::agent_api::page::PageContracts;
+use bilibi_base::agent_api::page::{self, PageContracts};
 use bilibi_base::media::{Media, StagedUpload, Staging, StagingRequest};
 use bilibi_base::perf::{Finish, Kind, Outcome};
 use bilibi_database::Db;
@@ -817,11 +817,32 @@ async fn update_state<S: Side>(
     token: &str,
     input: LiveInput<'_>,
 ) -> Result<LiveBody> {
+    // A refresh or params change is not an action.
     let LiveInput::Event(payload) = input else {
         return dispatch::<S>(db, app, state, scope, token, input).await;
     };
+    let (answer, refusal) =
+        page::watching(event_state::<S>(db, app, state, scope, token, payload)).await;
+    let event = payload
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    page::record(db, S::scope(scope), state.service, event, &answer, refusal).await;
+    answer
+}
+
+/// One event the person sent, with an inline field's save retried while
+/// only the record's version moved.
+async fn event_state<S: Side>(
+    db: &mut Db,
+    app: &App,
+    state: &mut Mounted<S::Context>,
+    scope: &S::Context,
+    token: &str,
+    payload: &Value,
+) -> Result<LiveBody> {
     if payload.get("fact").is_none() {
-        return dispatch::<S>(db, app, state, scope, token, input).await;
+        return dispatch::<S>(db, app, state, scope, token, LiveInput::Event(payload)).await;
     }
     let get = |key| {
         payload
@@ -852,6 +873,9 @@ async fn update_state<S: Side>(
             ))
             .await;
         let body = body?;
+        if read.conflict {
+            page::note_conflict();
+        }
         if read.conflict || body.redirect.is_some() {
             return Ok(body);
         }
