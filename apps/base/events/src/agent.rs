@@ -42,6 +42,7 @@ fn subscriber_json(state: &SubscriberState) -> Value {
             "delivered_at": time(last.delivered_at),
         })),
         "pending": state.pending,
+        "held": state.held,
         "failing": state.failing,
         "first_pending": state.first_pending,
         "last_error": state.last_error,
@@ -102,7 +103,7 @@ impl ReadHandler for Read {
                         "event_id": row.event_id, "name": row.name, "version": row.version,
                         "subject": row.subject, "key": row.key, "recorded_at": row.recorded_at,
                         "subscriber": row.subscriber, "mounted": row.mounted, "attempts": row.attempts,
-                        "last_error": row.last_error, "failed_at": row.failed_at, "delivered_at": row.delivered_at,
+                        "last_error": row.last_error, "failed_at": row.failed_at, "held_at": row.held_at, "delivered_at": row.delivered_at,
                     })).collect::<Vec<_>>()})
                 }
             };
@@ -244,10 +245,10 @@ fn replay_schema() -> Value {
     }})
 }
 fn subscribers_output() -> Value {
-    json!({"type":"object","description":"Whether cross-domain event delivery is currently allowed in this tenant (delivery_allowed, plus warning when paused) and each subscriber: key, mounted, event names it reads, last delivered event, pending and failing deliveries, last_error (bounded code of the earliest failing delivery such as actor_refused), missed events (no delivery at all; missed_more when the count stopped early, so there are at least that many) and gap_from, the event a replay closing the gap starts at."})
+    json!({"type":"object","description":"Whether cross-domain event delivery is currently allowed in this tenant (delivery_allowed, plus warning when paused) and each subscriber: key, mounted, event names it reads, last delivered event, pending, held (pre-upgrade deliveries waiting for explicit replay while new events flow normally) and failing deliveries, last_error (bounded code of the earliest failing delivery such as actor_refused), missed events (no delivery at all; missed_more when the count stopped early, so there are at least that many) and gap_from, the event a replay closing the gap starts at."})
 }
 fn deliveries_output() -> Value {
-    json!({"type":"object","description":"Deliveries in event then subscriber order: event, version, subject, key, subscriber, mounted, attempts, last failure code and receipt time."})
+    json!({"type":"object","description":"Deliveries in event then subscriber order: event, version, subject, key, subscriber, mounted, attempts, last failure code, hold time and receipt time."})
 }
 fn replay_output() -> Value {
     json!({"type":"object","description":"The batch looked at (from, through, next), deliveries created and events now pending for the subscriber; pending 0 means nothing was written. erased counts events a personal-data erasure changed, which get no delivery."})

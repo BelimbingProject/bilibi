@@ -384,6 +384,7 @@ inventory::submit! {
             ("base-events-004-retention", include_str!("../migrations/004-retention.sql")),
             ("base-events-005-cause", include_str!("../migrations/005-cause.sql")),
             ("base-events-006-name-recorded", include_str!("../migrations/006-name-recorded.sql")),
+            ("base-events-007-default-delivery-upgrade", include_str!("../migrations/007-default-delivery-upgrade.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| Ok(Arc::new(build(services)?)) },

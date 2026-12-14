@@ -29,6 +29,7 @@ pub struct DeliveryState {
     pub attempts: i32,
     pub last_error: Option<String>,
     pub failed_at: Option<String>,
+    pub held_at: Option<String>,
     pub delivered_at: Option<String>,
 }
 
@@ -45,10 +46,13 @@ pub struct SubscriberState {
     /// The latest event delivered to it; also `None` when that read ran past
     /// the time limit.
     pub last_delivered: Option<Delivered>,
-    /// Deliveries not yet delivered, how many of them last failed, the earliest
-    /// pending event ID, and the bounded failure code of the earliest failing
-    /// delivery (such as `actor_refused` or `subscriber_conflict`).
+    /// Deliveries not yet delivered, how many of them are held from before the
+    /// default-delivery upgrade waiting for an operator replay, how many
+    /// unheld ones last failed, the earliest pending event ID, and the bounded
+    /// failure code of the earliest failing delivery (such as `actor_refused`
+    /// or `subscriber_conflict`).
     pub pending: i64,
+    pub held: i64,
     pub failing: i64,
     pub first_pending: Option<i64>,
     pub last_error: Option<String>,
@@ -121,8 +125,17 @@ impl Replay {
     }
 }
 
-// Pending rows only, through the partial index `base_events_pending`.
-const PENDING: &str = "SELECT d.subscriber,count(*),count(*) FILTER (WHERE d.last_error IS NOT NULL),min(d.event_id),(array_agg(d.last_error ORDER BY d.event_id) FILTER (WHERE d.last_error IS NOT NULL))[1] FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.delivered_at IS NULL AND e.tenant_id=$1 GROUP BY d.subscriber";
+// Pending rows only, through the partial index `base_events_pending`, with a
+// bounded LIMIT 1 lookup through `base_events_failing` for the earliest error.
+const PENDING: &str = "SELECT p.subscriber,p.pending,p.held,p.failing,p.first_pending,\
+ CASE WHEN p.failing>0 THEN (\
+  SELECT d2.last_error FROM base_events_deliveries d2 JOIN base_events e2 ON e2.id=d2.event_id \
+  WHERE d2.subscriber=p.subscriber AND d2.delivered_at IS NULL AND d2.held_at IS NULL AND d2.last_error IS NOT NULL AND e2.tenant_id=$1 \
+  ORDER BY d2.event_id LIMIT 1) END \
+ FROM (SELECT d.subscriber,count(*) AS pending,count(*) FILTER (WHERE d.held_at IS NOT NULL) AS held,\
+  count(*) FILTER (WHERE d.held_at IS NULL AND d.last_error IS NOT NULL) AS failing,min(d.event_id) AS first_pending \
+  FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id \
+  WHERE d.delivered_at IS NULL AND e.tenant_id=$1 GROUP BY d.subscriber) p";
 // One subscriber's latest receipt, newest first through `base_events_delivered`.
 const LAST_DELIVERED: &str = "SELECT d.event_id,(extract(epoch FROM e.recorded_at)*1000000)::bigint,(extract(epoch FROM d.delivered_at)*1000000)::bigint FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.subscriber=$2 AND d.delivered_at IS NOT NULL AND e.tenant_id=$1 ORDER BY d.event_id DESC LIMIT 1";
 
@@ -188,7 +201,7 @@ impl Events {
         }
         authorize_key(client, scope, VIEW).await?;
         let rows = client.query(
-            "SELECT e.id,e.name,e.version,e.subject,e.event_key,e.recorded_at::text,d.subscriber,d.attempts,d.last_error,d.failed_at::text,d.delivered_at::text FROM base_events e JOIN base_events_deliveries d ON d.event_id=e.id WHERE e.tenant_id=$1 AND e.id>=$2 AND (NOT $3 OR d.delivered_at IS NULL) ORDER BY e.id,d.subscriber LIMIT $4",
+            "SELECT e.id,e.name,e.version,e.subject,e.event_key,e.recorded_at::text,d.subscriber,d.attempts,d.last_error,d.failed_at::text,d.held_at::text,d.delivered_at::text FROM base_events e JOIN base_events_deliveries d ON d.event_id=e.id WHERE e.tenant_id=$1 AND e.id>=$2 AND (NOT $3 OR d.delivered_at IS NULL) ORDER BY e.id,d.subscriber LIMIT $4",
             &[&scope.tenant(), &from_event, &pending_only, &limit],
         ).await?;
         rows.iter()
@@ -206,7 +219,8 @@ impl Events {
                     attempts: row.get(7),
                     last_error: row.get(8),
                     failed_at: row.get(9),
-                    delivered_at: row.get(10),
+                    held_at: row.get(10),
+                    delivered_at: row.get(11),
                 })
             })
             .collect()
@@ -245,6 +259,7 @@ impl Events {
                     events: subscriber.events.iter().map(|on| on.event).collect(),
                     last_delivered: None,
                     pending: 0,
+                    held: 0,
                     failing: 0,
                     first_pending: None,
                     last_error: None,
@@ -265,6 +280,7 @@ impl Events {
                     events: Vec::new(),
                     last_delivered: None,
                     pending: 0,
+                    held: 0,
                     failing: 0,
                     first_pending: None,
                     last_error: None,
@@ -273,9 +289,10 @@ impl Events {
                     missed_more: false,
                 });
             state.pending = row.get(1);
-            state.failing = row.get(2);
-            state.first_pending = row.get(3);
-            state.last_error = row.get(4);
+            state.held = row.get(2);
+            state.failing = row.get(3);
+            state.first_pending = row.get(4);
+            state.last_error = row.get(5);
         }
         let started = Instant::now();
         for state in states.values_mut() {
@@ -415,6 +432,10 @@ impl Events {
                 "INSERT INTO base_events_deliveries(event_id,subscriber) SELECT unnest($1::bigint[]),$2 ON CONFLICT DO NOTHING",
                 &[&live, &key],
             ).await? as usize;
+            let released = sql.execute(
+                "UPDATE base_events_deliveries SET held_at=NULL WHERE event_id=ANY($1) AND subscriber=$2 AND delivered_at IS NULL AND held_at IS NOT NULL",
+                &[&ids, &key],
+            ).await? as usize;
             let erased = sql.query_one(
                 "SELECT count(*) FROM base_events e WHERE e.id=ANY($1) AND e.erased_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM base_events_deliveries d WHERE d.event_id=e.id AND d.subscriber=$2)",
                 &[&ids, &key],
@@ -424,7 +445,7 @@ impl Events {
                 &[&ids, &key],
             ).await?.iter().map(|row| (row.get(0), row.get(1), row.get(2))).collect();
             let change = Change { kind: "base/events.replay".into(), id: first.unwrap_or(1), old: Value::Null,
-                new: json!({"subscriber": key, "from": first, "through": through, "created": created, "pending": pending.len(), "erased": erased}) };
+                new: json!({"subscriber": key, "from": first, "through": through, "created": created, "released": released, "pending": pending.len(), "erased": erased}) };
             Ok(((created, pending, erased), vec![change]))
         })).await?;
         // Delivering a subject's last pending event walks its earlier ones first.

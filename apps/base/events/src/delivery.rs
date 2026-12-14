@@ -73,7 +73,7 @@ async fn deliver(
 async fn pending(client: &tokio_postgres::Client, id: i64) -> Result<Vec<String>> {
     Ok(client
         .query(
-            "SELECT subscriber FROM base_events_deliveries WHERE event_id=$1 AND delivered_at IS NULL ORDER BY subscriber",
+            "SELECT subscriber FROM base_events_deliveries WHERE event_id=$1 AND delivered_at IS NULL AND held_at IS NULL ORDER BY subscriber",
             &[&id],
         )
         .await?
@@ -98,7 +98,7 @@ enum Step {
     Done,
     Refused(i64, &'static str),
 }
-const PENDING: &str = "SELECT e.id,e.name,e.version,e.event_key,e.payload,e.recorded_at::text,d.attempts,e.cause FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.subscriber=$1 AND d.delivered_at IS NULL AND e.tenant_id=$2 AND e.publisher=$3 AND e.subject=$4 ORDER BY e.id LIMIT 1";
+const PENDING: &str = "SELECT e.id,e.name,e.version,e.event_key,e.payload,e.recorded_at::text,d.attempts,e.cause FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.subscriber=$1 AND d.delivered_at IS NULL AND d.held_at IS NULL AND e.tenant_id=$2 AND e.publisher=$3 AND e.subject=$4 ORDER BY e.id LIMIT 1";
 
 async fn walk(
     db: &mut Db,
@@ -349,7 +349,7 @@ impl Ending for DeliveryEnded {
                     "SELECT d.event_id,d.subscriber FROM base_events_deliveries d \
                      JOIN base_events e ON e.id=d.event_id \
                      WHERE e.tenant_id=$1 AND e.publisher=$2 AND e.subject=$3 AND e.id<=$4 \
-                       AND d.delivered_at IS NULL AND d.subscriber=ANY($5::text[]) \
+                       AND d.delivered_at IS NULL AND d.held_at IS NULL AND d.subscriber=ANY($5::text[]) \
                        AND ((NOT $6 AND (d.last_error IS DISTINCT FROM $7 OR d.failed_at IS NULL)) \
                             OR ($6 AND (d.last_error IS NULL OR d.failed_at IS NULL))) \
                      ORDER BY d.event_id,d.subscriber FOR UPDATE OF d",
@@ -389,7 +389,7 @@ impl Ending for DeliveryEnded {
                                 "UPDATE base_events_deliveries \
                                  SET last_error=CASE WHEN $4 THEN COALESCE(last_error,$3) ELSE $3 END, \
                                      failed_at=CASE WHEN $4 AND last_error IS NOT NULL THEN COALESCE(failed_at,clock_timestamp()) ELSE clock_timestamp() END \
-                                 WHERE event_id=$1 AND subscriber=$2 AND delivered_at IS NULL",
+                                 WHERE event_id=$1 AND subscriber=$2 AND delivered_at IS NULL AND held_at IS NULL",
                                 &[id, subscriber, &failure_code, &preserve_existing],
                             )
                             .await? as usize;

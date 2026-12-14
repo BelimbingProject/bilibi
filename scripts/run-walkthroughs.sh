@@ -293,6 +293,7 @@ WALKTHROUGHS=(
   'web|staff-role|apps/web|staff-role|none||-'
   'web|optional-capabilities|apps/web|optional-capabilities|seed|BILIBI_OPTIONAL_PROOF=disposable|--catalogs;-'
   'web|events-retention|apps/web|events-retention|seed|BILIBI_DISPOSABLE_EVENTS_DEMO=yes|-'
+  'web|events-default-delivery-upgrade|apps/web|events-default-delivery-upgrade|none|BILIBI_DISPOSABLE_EVENTS_DEMO=yes|-'
   'web|grid-catalog|apps/web|g1-grid|seed|BILIBI_GRID_DEMO=disposable|-'
   'web|grid-company-bulk|apps/web|import-results-walkthrough|none|BILIBI_BULK_DATA_DEMO=disposable|--company-scope'
   'web|grid-projection|apps/web|g2-grid|seed|BILIBI_GRID_DEMO=disposable|-'
@@ -414,6 +415,7 @@ KNOWN_FAILURES=(
 # says; the other prepare-driven walkthroughs clone a template (see the header).
 NO_TEMPLATE=(
   'bulk-mapping-upgrade'
+  'events-default-delivery-upgrade'
   'legacy-recovery'
   'restore-policy'
   'restore-failure'

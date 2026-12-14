@@ -190,6 +190,8 @@ There are two common reasons. Both leave the event safely recorded, and both are
 
 **The tenant explicitly paused delivery.** `domain-events` holds a standing grant (`bilibi_authz::STANDING_GRANTS`, ADR 12) for `events.delivery.deliver`, so cross-domain event delivery between mounted Domains works out of the box in every live tenant without an opt-in step. A tenant administrator may still pause or restore event delivery on Administration → Security → Access → **Automation access** (`/authz/automation`), or through `base.authz_agent.automation_consent.set` (which writes an explicit deny `Grants::set_system(..., Some(false))` to pause). While paused, delivery jobs are cancelled with `actor_refused`, and Queue's `EndingBinding` (`events-monitor`, capability `events.delivery.fail`, also a standing grant) records `actor_refused` and `failed_at` on the waiting deliveries so `/system/events` and the agent operations surface them clearly instead of leaving them silently pending at 0 attempts. Once access is restored, a replay delivers the waiting events.
 
+**Held pre-upgrade deliveries.** Migration `base-events-007-default-delivery-upgrade` preserves any tenant whose latest audited `authz.system_principal` change for `domain-events` / `events.delivery.deliver` was a withdrawal by writing an explicit deny (`is_allowed = false`), and stamps `held_at` on pre-upgrade pending deliveries for tenants that did not hold an explicit allow grant at upgrade time. Delivery skips held rows so new events on the same subject flow normally; an operator or agent releases and delivers held rows explicitly through a replay.
+
 **The subscriber wasn't mounted.** We create deliveries only for the subscribers mounted when an event is recorded. So an event recorded while a subscriber was unmounted, or before it was ever mounted, has no delivery for it. The pending rows of an unmounted subscriber wait without holding the job up.
 
 > [!NOTE]
@@ -237,7 +239,7 @@ For each subscriber, `subscriber_states` reports:
 
 - whether it is mounted, and the events it reads;
 - its last delivered event;
-- its pending and failing deliveries, and the bounded failure code of the earliest failing delivery (`last_error`, such as `actor_refused` or `subscriber_conflict`);
+- its pending, held and failing deliveries, and the bounded failure code of the earliest failing delivery (`last_error`, such as `actor_refused` or `subscriber_conflict`);
 - its missed events (those with no delivery at all);
 - `gap_from`, where the gap starts.
 
@@ -262,7 +264,7 @@ The missed count starts at the watermark, so it never reads the events before it
 
 Open **Administration › System › Events** (`/system/events`, which needs `admin.events.view`). When event delivery is paused for the organisation, a warning banner at the top explains why events are waiting and links to **Automation access** for administrators who can restore it. Each subscriber gets one row:
 
-- its status: Up to date, Gap, Failing, Paused, Blocked (when paused with waiting deliveries or refused with `actor_refused`), Not mounted, or Not checked when the missed count stopped early before it found anything;
+- its status: Up to date, Gap, Held (when only pre-upgrade deliveries held for review remain), Failing, Paused, Blocked (when paused with waiting deliveries or refused with `actor_refused`), Not mounted, or Not checked when the missed count stopped early before it found anything;
 - the events it reads;
 - its last delivered event, and when it was delivered;
 - its pending deliveries, how many are failing or blocked, and the earliest failure code;

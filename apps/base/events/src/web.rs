@@ -141,6 +141,7 @@ struct Request {
     from: i64,
     missed: i64,
     pending: i64,
+    held: i64,
 }
 
 struct Index {
@@ -212,6 +213,7 @@ impl Index {
                             from,
                             missed: row.missed,
                             pending: row.pending,
+                            held: row.held,
                         });
                     }
                 }
@@ -328,7 +330,7 @@ impl Index {
             let gap = state.gap_from();
             let status = if !state.mounted {
                 render(Badge::status(BadgeKind::Neutral, "Not mounted"))?
-            } else if !delivery_allowed && (state.pending > 0 || state.failing > 0) {
+            } else if !delivery_allowed && (state.pending > state.held || state.failing > 0) {
                 render(Badge::status(BadgeKind::Danger, "Blocked"))?
             } else if !delivery_allowed {
                 render(Badge::status(BadgeKind::Warning, "Paused"))?
@@ -339,6 +341,8 @@ impl Index {
                     "Failing"
                 };
                 render(Badge::status(BadgeKind::Danger, label))?
+            } else if state.held > 0 && state.pending == state.held && state.missed == 0 {
+                render(Badge::status(BadgeKind::Warning, "Held"))?
             } else if gap.is_some() {
                 render(Badge::status(BadgeKind::Warning, "Gap"))?
             } else if state.missed_more {
@@ -370,11 +374,18 @@ impl Index {
                     Some(code) => format!("{} failing ({code}), from #{first}", state.failing),
                     None => format!("{} failing, from #{first}", state.failing),
                 })
-            } else if !delivery_allowed && state.pending > 0 {
+            } else if !delivery_allowed && state.pending > state.held {
                 Some(format!(
                     "paused, from #{}",
                     state.first_pending.unwrap_or_default()
                 ))
+            } else if state.held > 0 {
+                let first = state.first_pending.unwrap_or_default();
+                if state.held == state.pending {
+                    Some(format!("held for review, from #{first}"))
+                } else {
+                    Some(format!("{} held for review, from #{first}", state.held))
+                }
             } else if state.pending > 0 {
                 Some(format!(
                     "waiting, from #{}",
@@ -472,6 +483,12 @@ impl Index {
                     "{} missed events will be sent and {} waiting deliveries retried. Previously delivered events are skipped. The subscriber will act on each replayed event as if it just happened.",
                     request.missed, request.pending
                 );
+                if request.held > 0 {
+                    detail.push_str(&format!(
+                        " Includes {} pre-upgrade deliveries held for review.",
+                        request.held
+                    ));
+                }
                 if !delivery_allowed {
                     detail.push_str(
                         " Event delivery is currently paused for this organisation; allow event subscriptions on Automation access so replayed deliveries are not refused.",
