@@ -68,7 +68,7 @@ The committed action row carries `event = Context::action`, so name actions as
 
 | Door | Event | Payload |
 | --- | --- | --- |
-| `/mcp` tools and the review card; `/api/v1` operation calls, plans and commits | `agent_api.refused` | `operations`, `result` (`refused` or `failed`), `error`, `channel`; `reason` (with the missing capability, when the door names it), `fields` or `steps` when there are any |
+| `/mcp` tools and the review card; every signed-in `/api/v1` call | `agent_api.refused` | `operations`, `result` (`refused` or `failed`), `error`, `channel`; `reason` (with the missing capability, when the door names it), `fields` or `steps` when there are any |
 | A live page event or form post | `page.refused` | `page`, `event`, `result`, `error`, `channel`; `reason` or `fields` when there are any |
 
 - Neither records an input, a posted field or a code.

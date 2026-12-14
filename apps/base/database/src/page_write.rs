@@ -6,11 +6,18 @@
 //! each gap is a visible, listed allowance rather than a silent facade call.
 //! Writes outside a page event (agents, jobs, seeds) are not affected.
 use crate::{Error, Result};
-use std::future::Future;
+use std::{
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 tokio::task_local! {
     static EVENT: Event;
     static CONTRACT: &'static str;
+    static COMMITTED: Arc<AtomicBool>;
 }
 
 /// One page event the host is dispatching.
@@ -27,6 +34,28 @@ pub enum Permit {
     Pending,
     /// Only through one of these contracts. Empty: the event writes nothing.
     Contracts(Vec<&'static str>),
+}
+
+impl Permit {
+    /// Whether the event was declared to write.
+    pub fn writes(&self) -> bool {
+        match self {
+            Self::Pending => true,
+            Self::Contracts(keys) => !keys.is_empty(),
+        }
+    }
+}
+
+/// Runs `future`, setting `committed` when a mutation in it commits.
+pub fn observing<F: Future>(
+    committed: Arc<AtomicBool>,
+    future: F,
+) -> impl Future<Output = F::Output> {
+    COMMITTED.scope(committed, future)
+}
+
+pub(crate) fn committed() {
+    let _ = COMMITTED.try_with(|committed| committed.store(true, Ordering::Relaxed));
 }
 
 /// Runs a page's handling of one event under its permit.

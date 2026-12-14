@@ -118,9 +118,9 @@ pub use error_page::{
     staff_portal_copy, DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
-    Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm, ErrorSummary, Flash,
-    FlashGroup, FlashMap, FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice,
-    StatusKind, SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
+    painted_errors, Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm,
+    ErrorSummary, Flash, FlashGroup, FlashMap, FloatingFlashGroup, Modal, ModalWidth, NoticeKind,
+    PanelNotice, StatusKind, SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
 };
 pub use feedback_specimen::FeedbackSpecimen;
 pub use flex_table::{

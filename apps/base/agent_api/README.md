@@ -301,7 +301,7 @@ Use `title` for the field label and `description` for a short hint. Static choic
 
 ## Refused calls
 
-A refused or failed call leaves one `agent_api.refused` action in Base Audit, with the keys and the error class (`refusal::record`, [the audit contract](../audit/README.md#refused-actions)). The door calls it, because it holds the caller's scope and answer: `/mcp`'s tool dispatcher for every tool, `/api/v1` for operation calls, plans and commits. A dry run that answers `valid: false` is a refusal too. A new door that answers agents calls it.
+A refused or failed call leaves one `agent_api.refused` action in Base Audit, with the keys and the error class (`refusal::record`, [the audit contract](../audit/README.md#refused-actions)). The door calls it, because it holds the caller's scope and answer: `/mcp`'s tool dispatcher for every tool, `/api/v1` for every signed-in call it answers. A dry run that answers `valid: false` is a refusal too. A new door that answers agents calls it.
 
 ## Pages as callers
 

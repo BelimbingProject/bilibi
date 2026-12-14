@@ -819,15 +819,24 @@ async fn update_state<S: Side>(
 ) -> Result<LiveBody> {
     // A refresh or params change is not an action.
     let LiveInput::Event(payload) = input else {
-        return dispatch::<S>(db, app, state, scope, token, input).await;
+        let answer = dispatch::<S>(db, app, state, scope, token, input).await;
+        state.note_painted(&answer);
+        return answer;
     };
-    let (answer, refusal) =
+    let writes = page_event(app, state.service, &input)?.is_some_and(|event| event.permit.writes());
+    let (answer, watched) =
         page::watching(event_state::<S>(db, app, state, scope, token, payload)).await;
-    let event = payload
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    page::record(db, S::scope(scope), state.service, event, &answer, refusal).await;
+    let handled = page::Handled {
+        service: state.service,
+        event: payload
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        writes,
+        painted: &state.painted,
+    };
+    page::record(db, S::scope(scope), handled, &answer, watched).await;
+    state.note_painted(&answer);
     answer
 }
 
@@ -886,6 +895,7 @@ async fn event_state<S: Side>(
             Error::refused("This field is no longer available. The change was not saved.")
         })?;
         payload["version"] = Value::String(version);
+        page::retrying();
         let (result, write) = InlineRead {
             writing: true,
             ..fact.clone()
@@ -942,6 +952,8 @@ struct Mounted<C: 'static> {
     /// The page or panel service, whose page writes declaration permits
     /// this state's event writes.
     service: &'static str,
+    /// The errors the last rendered reply painted.
+    painted: Vec<String>,
     jobs: JoinSet<()>,
     generation: u64,
 }
@@ -987,8 +999,16 @@ impl<C: 'static> Mounted<C> {
             state,
             access,
             service,
+            painted: Vec::new(),
             jobs,
             generation,
+        }
+    }
+    fn note_painted(&mut self, answer: &Result<LiveBody>) {
+        if let Ok(body) = answer {
+            if !body.html.is_empty() {
+                self.painted = bilibi_ui::painted_errors(&body.html);
+            }
         }
     }
 }
@@ -997,6 +1017,7 @@ struct SavedMounted<C: 'static> {
     state: State<C>,
     access: Access,
     service: &'static str,
+    painted: Vec<String>,
     generation: u64,
 }
 impl<C: 'static> Mounted<C> {
@@ -1007,6 +1028,7 @@ impl<C: 'static> Mounted<C> {
             state: self.state,
             access: self.access,
             service: self.service,
+            painted: self.painted,
             generation: self.generation,
         }
     }
@@ -1017,7 +1039,7 @@ impl<C: 'static> Mounted<C> {
         sender: &mpsc::Sender<Wake>,
         audience: Audience,
     ) -> Self {
-        Mounted::new(
+        let mut mounted = Mounted::new(
             saved.state,
             saved.access,
             saved.service,
@@ -1025,7 +1047,9 @@ impl<C: 'static> Mounted<C> {
             target,
             sender,
             audience,
-        )
+        );
+        mounted.painted = saved.painted;
+        mounted
     }
 }
 /// The page a dropped socket left behind, keyed to the browser instance and
@@ -2032,7 +2056,7 @@ impl<S: Side> Session<S> {
                 } else {
                     LiveInput::Refresh
                 };
-                crate::render_fields(db, Some(S::scope(scope)), async |db| {
+                let body = crate::render_fields(db, Some(S::scope(scope)), async |db| {
                     panel
                         .mounted
                         .state
@@ -2044,7 +2068,9 @@ impl<S: Side> Session<S> {
                         })
                         .await
                 })
-                .await
+                .await;
+                panel.mounted.note_painted(&body);
+                body
             }
             .await;
             let result = result.and_then(|body| {

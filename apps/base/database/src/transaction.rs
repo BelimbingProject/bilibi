@@ -488,6 +488,7 @@ impl<'a> MutationTransaction<'a> {
         }
         before_commit()?;
         crate::timing::timed(self.tx.commit()).await?;
+        crate::page_write::committed();
         let callbacks = self
             .callbacks
             .into_inner()

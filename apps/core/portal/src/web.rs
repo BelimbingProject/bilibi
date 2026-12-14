@@ -1671,12 +1671,14 @@ impl LiveState<Scope, Error> for PortalPage {
                     // The reply's notice is what this event said: the host
                     // records a refusal from it.
                     let shown = self.flash.take();
-                    self.event(request.db, request.scope, request.credential, value)
-                        .await?;
+                    let done = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await;
                     notice = self.flash.clone();
                     if value["type"] != "clear-flash" {
                         self.flash = notice.clone().or(shown);
                     }
+                    done?;
                 }
             }
             let html = self.body(request.db, request.scope).await?;

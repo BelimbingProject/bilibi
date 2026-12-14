@@ -3,7 +3,7 @@
 //! refusal rolls that back, so the door that answers the caller (`/mcp`,
 //! `/api/v1`, a page's host through [`crate::page::record`]) records it here,
 //! outside that transaction.
-use crate::{DoorError, Error};
+use crate::Error;
 use bilibi_audit::{bounded_text, record_action, Attribution};
 use bilibi_database::{Db, Error as Backend};
 use bilibi_tenancy::Scope;
@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 const EVENT: &str = "agent_api.refused";
 /// Keys and refused plan steps kept from one call: the caller chooses how
 /// many it names.
-const KEPT: usize = 20;
+pub(crate) const KEPT: usize = 20;
 
 /// Records `outcome` when the call was refused or failed: an error, or a dry
 /// run that answered `valid: false`. Anything else writes nothing.
@@ -29,23 +29,6 @@ pub async fn record(
     }
 }
 
-/// [`record`] for a call answered with a [`DoorError`], which also names the
-/// capability that was missing.
-pub async fn record_door(
-    db: &mut Db,
-    scope: &Scope,
-    operations: &[&str],
-    outcome: Result<&Value, &DoorError>,
-) {
-    match outcome {
-        Ok(answer) => record(db, scope, operations, Ok(answer)).await,
-        Err(DoorError::Other(error)) => record(db, scope, operations, Err(error)).await,
-        Err(DoorError::MissingCapability { details, .. }) => {
-            record_body(db, scope, operations, &details.door_error_json()).await
-        }
-    }
-}
-
 /// Why `outcome` is a refusal or failure; `None` when it is neither.
 pub(crate) fn of(outcome: Result<&Value, &Error>) -> Option<Map<String, Value>> {
     match outcome {
@@ -55,9 +38,45 @@ pub(crate) fn of(outcome: Result<&Value, &Error>) -> Option<Map<String, Value>> 
     }
 }
 
-/// A refusal a door answers as a body, with no Agent API error to read.
-pub(crate) async fn record_body(db: &mut Db, scope: &Scope, operations: &[&str], body: &Value) {
-    operation(db, scope, operations, described(&body["error"], body)).await;
+/// [`record`] for a refusal a door answers as a body.
+pub async fn record_body(db: &mut Db, scope: &Scope, operations: &[&str], body: &Value) {
+    let why = if body["results"].is_array() {
+        rejected(&body["results"])
+    } else {
+        let mut why = described(&body["error"], body);
+        if let Some(fields) = field_names(&body["fields"]) {
+            why.insert("fields".into(), fields);
+        }
+        why
+    };
+    operation(db, scope, operations, why).await;
+}
+
+/// The field names a refusal points at. The caller can send any property name,
+/// so text not shaped like a declared field is left out of the record.
+fn field_names(fields: &Value) -> Option<Value> {
+    let names: Vec<&str> = match fields {
+        Value::Object(fields) => fields.keys().map(String::as_str).take(KEPT).collect(),
+        Value::Array(fields) => fields
+            .iter()
+            .filter_map(|field| field["field"].as_str())
+            .take(KEPT)
+            .collect(),
+        _ => return None,
+    };
+    Some(json!(names.into_iter().map(field_name).collect::<Vec<_>>()))
+}
+
+fn field_name(name: &str) -> &str {
+    let shaped = (1..=64).contains(&name.len())
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-[]".contains(&byte)
+        });
+    if shaped {
+        name
+    } else {
+        "unknown"
+    }
 }
 
 /// A door's refusal body or a plan step's error: its code, its sentence and
@@ -87,7 +106,11 @@ fn why(error: &Error) -> Option<Map<String, Value>> {
             let mut why = class("invalid_input");
             why.insert(
                 "fields".into(),
-                json!(fields.keys().take(KEPT).collect::<Vec<_>>()),
+                json!(fields
+                    .keys()
+                    .take(KEPT)
+                    .map(|name| field_name(name))
+                    .collect::<Vec<_>>()),
             );
             why
         }
@@ -131,11 +154,8 @@ fn rejected(results: &Value) -> Map<String, Value> {
             if let Some(key) = result["key"].as_str().filter(|key| is_key(key)) {
                 step.insert("operation".into(), json!(key));
             }
-            if let Some(fields) = error["fields"].as_object() {
-                step.insert(
-                    "fields".into(),
-                    json!(fields.keys().take(KEPT).collect::<Vec<_>>()),
-                );
+            if let Some(fields) = field_names(&error["fields"]) {
+                step.insert("fields".into(), fields);
             }
             Value::Object(step)
         })

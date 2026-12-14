@@ -107,6 +107,36 @@ impl NoticeKind {
     }
 }
 
+/// The error messages a rendered reply paints, through the shared flash or
+/// panel notice. The connection banner is not one.
+pub fn painted_errors(html: &str) -> Vec<String> {
+    html.match_indices("<div ")
+        .filter_map(|(at, _)| {
+            let (tag, rest) = html[at..].split_once('>')?;
+            let (open, close) = if tag.contains(" data-flash")
+                && tag.contains("data-value-key=\"error\"")
+                && !tag.contains(" data-connection")
+            {
+                ("<p data-flash-message>", "</p>")
+            } else if tag.contains(" data-panel-notice") && tag.contains("data-kind=\"error\"") {
+                ("<span class=\"min-w-0 flex-1\">", "</span>")
+            } else {
+                return None;
+            };
+            let message = rest.split_once(open)?.1.split_once(close)?.0;
+            Some(
+                message
+                    .trim()
+                    .replace("&#60;", "<")
+                    .replace("&#62;", ">")
+                    .replace("&#34;", "\"")
+                    .replace("&#39;", "'")
+                    .replace("&#38;", "&"),
+            )
+        })
+        .collect()
+}
+
 /// The messages a server wants shown, one per kind; empty means none. The
 /// layout's flash group is the single production outlet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

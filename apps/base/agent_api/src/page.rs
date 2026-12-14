@@ -31,7 +31,10 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     future::Future,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 use tokio_postgres::Transaction;
 
@@ -40,79 +43,136 @@ pub const SERVICE: &str = "base/agent_api.pages";
 const REFUSED: &str = "page.refused";
 
 tokio::task_local! {
-    /// Why the last contract call of the page event being handled was refused.
-    static CONTRACT_REFUSAL: RefCell<Option<Map<String, Value>>>;
+    /// Why contract calls of the page event being handled were refused.
+    static CONTRACT_REFUSALS: RefCell<Vec<Map<String, Value>>>;
 }
 
-/// What [`watching`] saw a page event's contract calls refuse.
-pub struct ContractRefusal(Option<Map<String, Value>>);
+/// What [`watching`] saw while a page handled one event.
+pub struct Watched {
+    refusals: Vec<Map<String, Value>>,
+    committed: bool,
+}
 
-/// Runs a host's handling of one page event, keeping why a contract call in it
-/// was refused: a page may paint that refusal itself and answer no notice.
-pub fn watching<F: Future>(update: F) -> impl Future<Output = (F::Output, ContractRefusal)> {
-    CONTRACT_REFUSAL.scope(RefCell::new(None), async {
-        let output = update.await;
-        let refusal = CONTRACT_REFUSAL.with(RefCell::take);
-        (output, ContractRefusal(refusal))
+/// Runs a host's handling of one page event, keeping why its contract calls
+/// were refused and whether it committed anything.
+pub fn watching<F: Future>(update: F) -> impl Future<Output = (F::Output, Watched)> {
+    CONTRACT_REFUSALS.scope(RefCell::default(), async {
+        let committed = Arc::new(AtomicBool::new(false));
+        let output = page_write::observing(committed.clone(), update).await;
+        let watched = Watched {
+            refusals: CONTRACT_REFUSALS.with(RefCell::take),
+            committed: committed.load(Ordering::Relaxed),
+        };
+        (output, watched)
     })
 }
 
 /// The event's save was refused because the record had changed, which the host
 /// found before the page called a contract.
 pub fn note_conflict() {
-    let _ = CONTRACT_REFUSAL.try_with(|refusal| {
-        *refusal.borrow_mut() = Some(crate::refusal::class("conflict"));
+    let _ = CONTRACT_REFUSALS.try_with(|refusals| {
+        let mut refusals = refusals.borrow_mut();
+        if !refusals.iter().any(is_conflict) {
+            refusals.push(crate::refusal::class("conflict"));
+        }
     });
+}
+
+/// The host is saving again after a conflict, which is no refusal of its own.
+pub fn retrying() {
+    let _ = CONTRACT_REFUSALS
+        .try_with(|refusals| refusals.borrow_mut().retain(|why| !is_conflict(why)));
+}
+
+fn is_conflict(why: &Map<String, Value>) -> bool {
+    why.get("error").and_then(Value::as_str) == Some("conflict")
 }
 
 fn note(outcome: &Result<Value>) {
-    let _ = CONTRACT_REFUSAL.try_with(|refusal| {
-        *refusal.borrow_mut() = crate::refusal::of(outcome.as_ref());
+    let _ = CONTRACT_REFUSALS.try_with(|refusals| {
+        let mut refusals = refusals.borrow_mut();
+        if refusals.len() < crate::refusal::KEPT {
+            refusals.extend(crate::refusal::of(outcome.as_ref()));
+        }
     });
 }
 
-/// Records a page event in Base Audit when it was refused or failed: the host
-/// got an error, the reply shows an error notice or flash, or a contract call
-/// was refused. The record names the page, the event and why; never what was
-/// posted.
+/// One handled page event: its page or panel, its name, whether it was
+/// declared to write, and the errors painted before it.
+pub struct Handled<'a> {
+    pub service: &'a str,
+    pub event: &'a str,
+    pub writes: bool,
+    pub painted: &'a [String],
+}
+
+/// Records a page event in Base Audit for each way it was refused or failed:
+/// the host got an error, a contract call was refused, or the reply shows an
+/// error this event raised. An error painted before the event counts again
+/// only when a write event committed nothing. The record names the page, the
+/// event and why; never what was posted.
 pub async fn record(
     db: &mut Db,
     scope: &Scope,
-    service: &str,
-    event: &str,
+    handled: Handled<'_>,
     answer: &bilibi_database::Result<LiveBody>,
-    contract: ContractRefusal,
+    watched: Watched,
 ) {
-    let why = match answer {
-        Err(error) => crate::refusal::database(error),
-        Ok(body) => {
-            let shown = [&body.notice, &body.flash]
-                .into_iter()
-                .flatten()
-                .find(|(kind, message)| *kind == StatusKind::Error && !message.is_empty());
-            match (contract.0, shown) {
-                (Some(why), Some((_, message))) if !why.contains_key("reason") => {
-                    Some(crate::refusal::reason(why, message))
+    let mut refusals = watched.refusals;
+    match answer {
+        Err(error) => {
+            if let Some(why) = crate::refusal::database(error) {
+                if !refusals.iter().any(|seen| seen["error"] == why["error"]) {
+                    refusals.push(why);
                 }
-                (None, Some((_, message))) => Some(crate::refusal::reason(
-                    crate::refusal::class("rejected"),
-                    message,
-                )),
-                (why, _) => why,
             }
         }
-    };
-    let Some(mut payload) = why else {
-        return;
-    };
+        Ok(body) => {
+            let again = handled.writes && !watched.committed;
+            let mut shown: Vec<String> = [&body.notice, &body.flash]
+                .into_iter()
+                .flatten()
+                .filter(|(kind, message)| *kind == StatusKind::Error && !message.is_empty())
+                .map(|(_, message)| message.clone())
+                .collect();
+            shown.extend(
+                bilibi_ui::painted_errors(&body.html)
+                    .into_iter()
+                    .filter(|message| again || !handled.painted.contains(message)),
+            );
+            let mut messages: Vec<String> = Vec::new();
+            for message in shown {
+                if !messages.contains(&message) {
+                    messages.push(message);
+                }
+            }
+            if refusals.is_empty() {
+                refusals = messages
+                    .iter()
+                    .map(|message| {
+                        crate::refusal::reason(crate::refusal::class("rejected"), message)
+                    })
+                    .collect();
+            } else if let Some(message) = messages.first() {
+                for why in &mut refusals {
+                    if !why.contains_key("reason") {
+                        *why = crate::refusal::reason(std::mem::take(why), message);
+                    }
+                }
+            }
+        }
+    }
     // The browser names the event: keep only what a declared one looks like.
+    let event = handled.event;
     let named = (1..=64).contains(&event.len())
         && event
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-/".contains(&byte));
-    payload.insert("page".into(), service.into());
-    payload.insert("event".into(), if named { event } else { "unknown" }.into());
-    crate::refusal::write(db, scope, REFUSED, payload).await;
+    for mut payload in refusals {
+        payload.insert("page".into(), handled.service.into());
+        payload.insert("event".into(), if named { event } else { "unknown" }.into());
+        crate::refusal::write(db, scope, REFUSED, payload).await;
+    }
 }
 
 /// A shared page explicitly accepts contributed owner operations. The page
