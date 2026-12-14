@@ -15,8 +15,10 @@
 //!   times, not 100: the wakes waiting behind a refresh are merged;
 //! - 4,000 more leave every other socket untouched. The send waits while the
 //!   queue is within one batch of full, so a subscriber that only drops
-//!   messages is never evicted; when each message cost a session guard the
-//!   queue filled and every page was refreshed to catch up;
+//!   messages is never evicted. Waiting would also hide a session guard on
+//!   every message, so the burst may read the sessions table only a handful
+//!   of times: a guard per message reads it once per merged wake and cannot
+//!   stay under that bound;
 //! - a change still passes the session guard: after the person's session has
 //!   expired, their next change sends the page back through sign-in.
 //!
@@ -79,6 +81,19 @@ struct Wakes {
     refreshes: Mutex<HashMap<(i64, i64), u64>>,
     /// Refreshes asked of the unchanging page, by tenant and account.
     still: Mutex<HashMap<(i64, i64), u64>>,
+}
+/// Scans of `sessions` since statistics were reset. One wake reads that table
+/// before it can refresh; a change this socket does not hear must not.
+async fn session_scans(db: &mut Db) -> Result<i64> {
+    Ok(db
+        .get()
+        .await?
+        .query_one(
+            "SELECT COALESCE(sum(seq_scan + idx_scan), 0)::bigint FROM pg_stat_user_tables WHERE relname = 'sessions'",
+            &[],
+        )
+        .await?
+        .get(0))
 }
 fn wakes() -> Arc<Wakes> {
     static WAKES: OnceLock<Arc<Wakes>> = OnceLock::new();
@@ -431,6 +446,7 @@ async fn main() -> Result<()> {
     );
 
     println!("== {BURST} more, held to the queue");
+    let sessions_before = session_scans(db).await?;
     let burst = Instant::now();
     let mut sent = 0u64;
     while sent < BURST {
@@ -454,6 +470,13 @@ async fn main() -> Result<()> {
     }
     let sending = burst.elapsed();
     settle().await;
+    // Back-pressure keeps a drop-only subscriber from being evicted, so its
+    // refresh count stays zero even if every message still builds a wake and
+    // checks the session. That check is a scan of `sessions`. Measured on this
+    // burst: 14 and 26 scans with the drop, and 163 and 164 when the drop was
+    // removed (Lee and Other still refreshed nobody). 80 is several times the
+    // handful and under that regression.
+    let sessions = session_scans(db).await? - sessions_before;
     let saw = (ada.fresh(), lee.fresh(), other.fresh());
     run.expect(
         "the other sockets did nothing: no refresh, so no missed-event catch-up either",
@@ -464,6 +487,11 @@ async fn main() -> Result<()> {
             saw.2,
             sending.as_millis()
         ),
+    );
+    run.expect(
+        "no other socket spent a session guard on the burst",
+        (1i64..80).contains(&sessions),
+        format!("sessions scanned {sessions} times for {BURST} messages"),
     );
     run.expect(
         "Ada's page kept up with a fraction of the refreshes",
