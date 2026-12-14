@@ -710,7 +710,9 @@ impl Index {
                 field
                     .choices
                     .iter()
-                    .map(|choice| bilibi_ui::Choice::new(choice.clone(), choice.clone()))
+                    .map(|choice| {
+                        bilibi_ui::Choice::new(field.choice_label(choice), choice.clone())
+                    })
                     .collect(),
             ),
             bilibi_bulk_data::Kind::Boolean => control

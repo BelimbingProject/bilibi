@@ -1104,7 +1104,7 @@ impl Detail {
                     let options: Vec<(String, String)> = field
                         .choices
                         .iter()
-                        .map(|choice| (choice.clone(), choice.clone()))
+                        .map(|choice| (field.choice_label(choice), choice.clone()))
                         .collect();
                     input
                         .kind(InputKind::Select)

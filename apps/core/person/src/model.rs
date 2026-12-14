@@ -309,6 +309,13 @@ pub fn kind_key(kind: PersonKind) -> &'static str {
     }
 }
 
+pub fn kind_label(kind: PersonKind) -> &'static str {
+    match kind {
+        PersonKind::Human => "Human",
+        PersonKind::Agent => "Agent",
+    }
+}
+
 /// Creation facts, including the available fixed code. Another create may
 /// reserve it before commit; creation checks again under the tenant code lock.
 #[derive(Clone, Debug, Serialize)]

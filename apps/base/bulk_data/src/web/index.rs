@@ -632,7 +632,12 @@ impl Index {
                 )
                 .slot(
                     "sets",
-                    super::update::sets(&format!("bulk-updates-sets-{key}"), field, run)?,
+                    super::update::sets(
+                        &self.pages.bulk,
+                        &format!("bulk-updates-sets-{key}"),
+                        field,
+                        run,
+                    )?,
                 )
                 .slot("state", super::update::status(run)?)
                 .slot("updated", Html::text(&run.counts.update.to_string()))
