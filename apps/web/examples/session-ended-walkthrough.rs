@@ -20,7 +20,6 @@
 //! new process: it starts the queue worker, and the subscriber receives each
 //! notice once, in the tenant it belongs to.
 use bilibi_authz::grants::Grants;
-use bilibi_base::events::{DELIVER, PRINCIPAL};
 use bilibi_base::queue::{Config, Executor};
 use bilibi_base::session::{session_id, Sessions};
 use bilibi_database::{Db, Error, MutationBoundary, Result};
@@ -187,15 +186,6 @@ async fn end(db: &mut Db, mut proof: Proof, services: &Services, grants: &Grants
         .authenticate(&**client, 2, 5, "walkthrough".into())
         .await?;
     db.release();
-    // Declaration grants nothing: each tenant's administrator grants delivery
-    // on Automation access (`Grants::set_system`), behind a step-up code this
-    // walkthrough does not enrol, so it writes the grant row that page writes.
-    for tenant in [1_i64, 2] {
-        db.get().await?.execute(
-            "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES($1,$2,$3,true) ON CONFLICT(tenant_id,principal,capability) DO UPDATE SET is_allowed=true",
-            &[&tenant, &PRINCIPAL, &DELIVER],
-        ).await?;
-    }
     grants.reconcile(db).await?;
     let operator = proof.sign_in(db, 1, 4).await?;
 

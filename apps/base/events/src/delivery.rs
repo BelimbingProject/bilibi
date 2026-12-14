@@ -6,12 +6,15 @@
 //! refusal stops that subscriber's walk (later events of the subject wait) and
 //! the job retries with the queue's backoff; other subscribers carry on. Each
 //! receipt also moves the subscriber's watermark forward (`watermark`).
-use crate::{Event, Events, Subscriber};
+use crate::{Event, Events, Subscriber, MONITOR};
 use bilibi_database::Db;
-use bilibi_database::{Change, Error, Result};
-use bilibi_queue::{Execution, Handler, HandlerFuture, Identity, Outcome};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_queue::{
+    Ended, Ending, EndingFuture, Execution, Handler, HandlerFuture, Identity, Outcome, State,
+};
+use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(crate) struct Delivery {
     pub events: Arc<Events>,
@@ -70,7 +73,7 @@ async fn deliver(
 async fn pending(client: &tokio_postgres::Client, id: i64) -> Result<Vec<String>> {
     Ok(client
         .query(
-            "SELECT subscriber FROM base_events_deliveries WHERE event_id=$1 AND delivered_at IS NULL ORDER BY subscriber",
+            "SELECT subscriber FROM base_events_deliveries WHERE event_id=$1 AND delivered_at IS NULL AND held_at IS NULL ORDER BY subscriber",
             &[&id],
         )
         .await?
@@ -95,7 +98,7 @@ enum Step {
     Done,
     Refused(i64, &'static str),
 }
-const PENDING: &str = "SELECT e.id,e.name,e.version,e.event_key,e.payload,e.recorded_at::text,d.attempts,e.cause FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.subscriber=$1 AND d.delivered_at IS NULL AND e.tenant_id=$2 AND e.publisher=$3 AND e.subject=$4 ORDER BY e.id LIMIT 1";
+const PENDING: &str = "SELECT e.id,e.name,e.version,e.event_key,e.payload,e.recorded_at::text,d.attempts,e.cause FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE d.subscriber=$1 AND d.delivered_at IS NULL AND d.held_at IS NULL AND e.tenant_id=$2 AND e.publisher=$3 AND e.subject=$4 ORDER BY e.id LIMIT 1";
 
 async fn walk(
     db: &mut Db,
@@ -275,5 +278,138 @@ fn code(error: &Error) -> &'static str {
         Error::Invalid => "subscriber_refused",
         Error::Conflict => "subscriber_conflict",
         _ => "subscriber_unavailable",
+    }
+}
+
+/// Queue's ending hook for [`crate::WORKER`] (`bilibi_queue::ENDINGS`): when a
+/// delivery job is cancelled (for example `actor_refused` while delivery is
+/// paused) or discarded after exhausting retries, record the bounded failure
+/// code on pending mounted deliveries of that subject up to the job's event so
+/// operators and agents see why they stopped instead of silent `0`-attempt rows.
+pub(crate) struct DeliveryEnded {
+    pub events: Arc<Events>,
+}
+
+fn ending_code(job: &Ended) -> &str {
+    match job.failure_code.as_deref() {
+        Some(code)
+            if !code.is_empty()
+                && code.len() <= 64
+                && code.as_bytes()[0].is_ascii_lowercase()
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
+        {
+            code
+        }
+        _ => match job.state {
+            State::Cancelled => "delivery_cancelled",
+            _ => "delivery_discarded",
+        },
+    }
+}
+
+impl Ending for DeliveryEnded {
+    fn ended<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        job: &'a Ended,
+    ) -> EndingFuture<'a> {
+        Box::pin(async move {
+            if scope.principal() != Some(MONITOR) {
+                return Err(Error::Forbidden);
+            }
+            let Some(event_id) = job.args["event_id"].as_i64().filter(|id| *id > 0) else {
+                return Ok(());
+            };
+            let tenant = scope.tenant();
+            let Some(event_row) = tx
+                .sql()
+                .query_opt(
+                    "SELECT publisher,subject FROM base_events WHERE id=$1 AND tenant_id=$2",
+                    &[&event_id, &tenant],
+                )
+                .await?
+            else {
+                return Ok(());
+            };
+            let (publisher, subject): (String, String) = (event_row.get(0), event_row.get(1));
+            let mounted: Vec<String> = self.events.subscribers().map(str::to_owned).collect();
+            if mounted.is_empty() {
+                return Ok(());
+            }
+            let failure_code = ending_code(job).to_owned();
+            // When retries exhaust with generic `event_delivery_pending`, keep
+            // any more specific subscriber failure code already on the row.
+            let preserve_existing = failure_code == "event_delivery_pending";
+            let waiting = tx
+                .sql()
+                .query(
+                    "SELECT d.event_id,d.subscriber FROM base_events_deliveries d \
+                     JOIN base_events e ON e.id=d.event_id \
+                     WHERE e.tenant_id=$1 AND e.publisher=$2 AND e.subject=$3 AND e.id<=$4 \
+                       AND d.delivered_at IS NULL AND d.held_at IS NULL AND d.subscriber=ANY($5::text[]) \
+                       AND ((NOT $6 AND (d.last_error IS DISTINCT FROM $7 OR d.failed_at IS NULL)) \
+                            OR ($6 AND (d.last_error IS NULL OR d.failed_at IS NULL))) \
+                     ORDER BY d.event_id,d.subscriber FOR UPDATE OF d",
+                    &[
+                        &tenant,
+                        &publisher,
+                        &subject,
+                        &event_id,
+                        &mounted,
+                        &preserve_existing,
+                        &failure_code,
+                    ],
+                )
+                .await?;
+            if waiting.is_empty() {
+                return Ok(());
+            }
+            let targets: Vec<(i64, String)> =
+                waiting.iter().map(|row| (row.get(0), row.get(1))).collect();
+            let subscribers: Vec<String> = targets
+                .iter()
+                .map(|(_, sub)| sub.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let job_id = job.job_id;
+            let state = match job.state {
+                State::Cancelled => "cancelled",
+                _ => "discarded",
+            };
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    let mut updated = 0usize;
+                    for (id, subscriber) in &targets {
+                        updated += sql
+                            .execute(
+                                "UPDATE base_events_deliveries \
+                                 SET last_error=CASE WHEN $4 THEN COALESCE(last_error,$3) ELSE $3 END, \
+                                     failed_at=CASE WHEN $4 AND last_error IS NOT NULL THEN COALESCE(failed_at,clock_timestamp()) ELSE clock_timestamp() END \
+                                 WHERE event_id=$1 AND subscriber=$2 AND delivered_at IS NULL AND held_at IS NULL",
+                                &[id, subscriber, &failure_code, &preserve_existing],
+                            )
+                            .await? as usize;
+                    }
+                    let change = Change {
+                        kind: "base/events.delivery_ended".into(),
+                        id: event_id,
+                        old: Value::Null,
+                        new: json!({
+                            "job_id": job_id,
+                            "state": state,
+                            "code": failure_code,
+                            "deliveries": updated,
+                            "subscribers": subscribers,
+                        }),
+                    };
+                    Ok(((), vec![change]))
+                })
+            })
+            .await
+        })
     }
 }

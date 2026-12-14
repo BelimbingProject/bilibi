@@ -2122,6 +2122,16 @@ async fn main() -> Result<()> {
     let events = app
         .services
         .get::<bilibi_base::events::Events>(bilibi_base::events::SERVICE)?;
+    // Explicitly pause event delivery so note 1 stays pending while erasure runs.
+    grants
+        .set_system(
+            db,
+            &admin.scope,
+            bilibi_base::events::PRINCIPAL,
+            bilibi_base::events::DELIVER,
+            Some(false),
+        )
+        .await?;
     let pia = new_person(&client, "Pia Pending", "pia-pending@example.test").await?;
     for (n, subject) in [(1, "note:1"), (2, "note:2")] {
         let mut tx = boundary
@@ -2161,7 +2171,7 @@ async fn main() -> Result<()> {
         .await?;
     rows(&client, "events", "SELECT event_key||' payload='||payload::text||' erased='||(erased_at IS NOT NULL)||' pending='||(SELECT count(*) FROM base_events_deliveries d WHERE d.event_id=e.id AND d.delivered_at IS NULL) FROM base_events e WHERE event_key LIKE 'pia-note-%' ORDER BY id").await?;
     println!(
-        "the tenant has not yet allowed delivery: the subscriber received {} payloads",
+        "event delivery is explicitly paused: the subscriber received {} payloads",
         received_payloads().len()
     );
     let erasure = received(
@@ -2192,7 +2202,7 @@ async fn main() -> Result<()> {
             &admin.scope,
             bilibi_base::events::PRINCIPAL,
             bilibi_base::events::DELIVER,
-            Some(true),
+            None,
         )
         .await?;
     // Requeue note 1's waiting delivery only.
