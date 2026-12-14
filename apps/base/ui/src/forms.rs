@@ -181,6 +181,21 @@ pub fn error_sentence(label: &str, message: &str) -> String {
     sentence
 }
 
+/// A summary line for a field error: "Label: Message." for a message that is
+/// already a sentence, unless it starts with the label; a rule message
+/// ("must be at most 255 characters") reads as in `error_sentence`.
+pub fn summary_sentence(label: &str, message: &str) -> String {
+    let message = message.trim();
+    let label = label.trim();
+    if label.is_empty()
+        || !message.starts_with(char::is_uppercase)
+        || message.to_lowercase().starts_with(&label.to_lowercase())
+    {
+        return error_sentence(label, message);
+    }
+    error_sentence("", &format!("{label}: {message}"))
+}
+
 /// The space-separated id list for `aria-describedby`: the hint, then each
 /// error line, or nothing when there is nothing to point at.
 pub fn described_by(id: &str, hint: bool, errors: usize) -> String {
