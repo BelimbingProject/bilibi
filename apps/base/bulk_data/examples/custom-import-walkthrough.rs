@@ -67,6 +67,36 @@ impl Person<'_> {
         .await?;
         Ok(page)
     }
+    /// Renders New import as opened from `/imports/new?record_type=<key>`.
+    async fn new_import(&self, db: &mut Db, record_type: &str) -> Result<String, Failure> {
+        let service = self
+            .app
+            .services
+            .get::<PageService<Scope, bilibi_database::Error>>("base/bulk_data.pages")?;
+        let query = std::collections::HashMap::from([("record_type".into(), record_type.into())]);
+        let mut page = service
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "new",
+                scope: Some(&self.scope),
+                path: &std::collections::HashMap::new(),
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("new import page did not mount")?;
+        Ok(page
+            .update(LiveRequest {
+                db,
+                scope: &self.scope,
+                credential: self.token,
+                input: LiveInput::Refresh,
+            })
+            .await?
+            .html)
+    }
     async fn event(
         &self,
         db: &mut Db,
@@ -375,6 +405,18 @@ async fn main() -> Result<(), Failure> {
     let admin = person(0, app.security.guard(db, &logins[0].token).await?);
     let manager = person(1, app.security.guard(db, &logins[1].token).await?);
     let other = person(2, app.security.guard(db, &logins[2].token).await?);
+    let chosen = manager.new_import(db, "core/person.contacts").await?;
+    check(
+        "an Import link's record type opens New import with it chosen",
+        chosen.contains("id=\"import-csv-template\"")
+            && chosen.contains("/imports/template?record_type=core/person.contacts"),
+    )?;
+    let unknown = manager.new_import(db, "core/no.such_records").await?;
+    check(
+        "a record type the person cannot import opens New import blank",
+        !unknown.contains("id=\"import-csv-template\"")
+            && !unknown.contains("core/no.such_records"),
+    )?;
     // Fixture-only storage location; no business rows are written by SQL.
     let root = std::env::current_dir()?.join("data/artifacts");
     std::fs::DirBuilder::new()
