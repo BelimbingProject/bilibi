@@ -563,11 +563,11 @@ impl Index {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let mut actions = render(ActionLink {
+        let mut actions = render(Button {
             id: "documents-export",
             href: &export_href(&self.query()),
             body: Html::text("Export CSV"),
-            ..ActionLink::default()
+            ..Button::default()
         })?;
         if may_manage {
             actions.push(&render(Button {
