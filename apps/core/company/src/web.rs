@@ -1885,17 +1885,20 @@ impl CompanyPage {
                 for (name, chosen) in &self.custom_pickers.chosen {
                     self.form.insert(name.clone(), chosen.id.clone());
                 }
-                let (mut new, company_fields, activities, metadata, errors) =
+                let (mut new, company_fields, activities, metadata, parse_errors) =
                     create::new_company(&self.form);
                 if !self.code_edited {
                     new.code = None;
                 }
-                self.errors = errors;
-                if !self.errors.is_empty() {
+                // A bad id or JSON object used to return before preview, so the
+                // next submit reported only the next field. Preview the rest
+                // and show every error together. Do not create, or treat a
+                // duplicate review as success, while a local error remains.
+                if !parse_errors.is_empty() {
                     self.confirming_duplicate = false;
-                    db.release();
-                    return Ok(None);
+                    self.clear_duplicate_review();
                 }
+                let parse_blocks = !parse_errors.is_empty();
                 let input = create::operation_input(&new, &company_fields, activities, metadata)?;
                 db.release();
                 if anyway && self.duplicate_review_input.as_ref() != Some(&input) {
@@ -1930,7 +1933,9 @@ impl CompanyPage {
                 }
                 match self.contracts.preview(db, &call, input.clone()).await {
                     Ok(review)
-                        if review["valid"] == true && review["results"][0]["valid"] == true =>
+                        if !parse_blocks
+                            && review["valid"] == true
+                            && review["results"][0]["valid"] == true =>
                     {
                         self.show_duplicate_review(&review, input.clone());
                         if !anyway {
@@ -1963,6 +1968,7 @@ impl CompanyPage {
                             serde_json::from_value(review["results"][0]["error"]["fields"].clone())
                                 .unwrap_or_default(),
                         );
+                        self.errors.extend(parse_errors);
                         if self.errors.is_empty() {
                             self.landing.put(
                                 StatusKind::Error,
@@ -1986,8 +1992,10 @@ impl CompanyPage {
                     }
                     Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
                         self.create_errors(fields);
+                        self.errors.extend(parse_errors);
                     }
                     Err(_) => {
+                        self.errors = parse_errors;
                         self.set_notice(
                             StatusKind::Error,
                             "The company could not be reviewed. Try again.",

@@ -153,7 +153,7 @@ saved outcome. A refusal (`CreateOutcome::Refused`, `Outcome::Refused`) lists
   the name), refuses a field the actor's role restricts, proves the parent,
   legal entity type, jurisdiction (`bilibi_geonames::country_known`, so only
   a country Geonames holds is recordable) and code
-  uniqueness on the write's transaction under a per-code advisory lock. Automatic suggestions are allocated under the tenant lock.
+  uniqueness on the write's transaction under a per-code advisory lock. Automatic suggestions are allocated under the tenant lock. An email that fails its shape is reported together with a typed code another company already holds.
 - `bilibi_company::require_writable` is the one archived check: a live company
   whose status is `archived` is read-only for good, for its own facts and
   every record it owns. With locking enabled it uses `FOR NO KEY UPDATE`: this
