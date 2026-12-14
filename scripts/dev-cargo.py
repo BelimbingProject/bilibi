@@ -569,32 +569,62 @@ def prepare_css(root, args):
         os.environ["BILIBI_DEV_CSS"] = str(stylesheet)
 
 
-def configure_fast_linker():
+def has_custom_linker(root):
+    if os.environ.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"):
+        return True
+    env_flags = " ".join(
+        os.environ.get(name, "")
+        for name in (
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+        )
+    )
+    if "-fuse-ld=" in env_flags or "linker=" in env_flags:
+        return True
+    for candidate in cargo_config_files(root):
+        if not candidate.is_file():
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            target = tomllib.loads(candidate.read_text()).get("target", {}).get("x86_64-unknown-linux-gnu", {})
+            if target.get("linker"):
+                return True
+            rustflags = target.get("rustflags", [])
+            flags_text = " ".join(rustflags) if isinstance(rustflags, list) else str(rustflags)
+            if "-fuse-ld=" in flags_text or "linker=" in flags_text:
+                return True
+    return False
+
+
+def hint_fast_linker(root):
     if (
         not sys.platform.startswith("linux")
         or os.uname().machine != "x86_64"
         or os.environ.get("CI")
         or os.environ.get("GITHUB_ACTIONS") == "true"
-        or os.environ.get("BILIBI_FAST_LINKER") == "off"
+        or not sys.stderr.isatty()
         or not shutil.which("mold")
     ):
         return
-    if os.environ.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER") or os.environ.get("CARGO_ENCODED_RUSTFLAGS"):
+    marker = layer_directory().parent / "mold-hint-shown"
+    if marker.exists() or has_custom_linker(root):
         return
-    key = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
-    existing = f"{os.environ.get('RUSTFLAGS', '')} {os.environ.get(key, '')}"
-    if "-fuse-ld=" in existing or "linker=" in existing:
-        return
-    flags = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--threads=4"
-    current = os.environ.get(key, "").strip()
-    os.environ[key] = f"{current} {flags}".strip() if current else flags
+    print(
+        "bilibi: mold is installed. To speed up linking for all Cargo builds, add to ~/.cargo/config.toml:\n"
+        "  [target.x86_64-unknown-linux-gnu]\n"
+        '  rustflags = ["-C", "link-arg=-fuse-ld=mold"]',
+        file=sys.stderr,
+    )
+    with contextlib.suppress(OSError):
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
 
 
 def execute(args):
-    configure_fast_linker()
     if not eligible(args):
         cargo(args)
     root = Path.cwd()
+    hint_fast_linker(root)
     prepare_css(root, args)
     if not layers_supported() or os.environ.get("BILIBI_DEPENDENCY_LAYER") == "off":
         cargo(args)
