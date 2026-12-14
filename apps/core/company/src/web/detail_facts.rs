@@ -455,6 +455,9 @@ pub(super) fn activities_fact<'a>(
     field.id_value = company.id.to_string();
     field.save_event = "save_structured_field".into();
     field.editable = editable;
+    if editable {
+        field.hint = "JSON object. Click outside to save, or press Escape to cancel.".into();
+    }
     field.class = "font-mono text-xs".into();
     field.input_class = "font-mono text-xs".into();
     Ok(Fact {

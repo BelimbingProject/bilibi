@@ -545,10 +545,10 @@ impl Panel {
         // A viewer who may not create a person is never offered that choice.
         let can_create_person = self.may_create_person(db, scope).await?;
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let errors = |key: &str| {
+        let errors = |key: &str, label: &str| {
             self.errors
                 .get(key)
-                .cloned()
+                .map(|message| bilibi_ui::error_sentence(label, message))
                 .into_iter()
                 .collect::<Vec<_>>()
         };
@@ -614,7 +614,7 @@ impl Panel {
             Host::Organisation(_) if can_create_person => "Search a contact or type a new name…",
             Host::Organisation(_) => "Search a contact…",
         })
-        .errors(errors(&format!("{party}_id")));
+        .errors(errors(&format!("{party}_id"), party_label));
         if self.host.is_company() && can_create_person {
             combo = combo.create(NEW_PERSON_PREFIX, "Create contact");
         }
@@ -642,7 +642,7 @@ impl Panel {
                 .grid_field(grid)
                 .kind(kind)
                 .value(value(key))
-                .errors(errors(key));
+                .errors(errors(key, label));
             if key == "effective_from" {
                 // The one date format of every page ("8 Dec 2026"), not ISO.
                 let today = match today.parse::<jiff::civil::Date>() {
@@ -1064,8 +1064,10 @@ impl Panel {
         };
         if person.is_none() || organisation_id.is_none() {
             let message = match self.host {
-                Host::Person(_) => "choose an organisation",
-                Host::Organisation(_) if can_create_person => "choose a contact or type a new name",
+                Host::Person(_) => "Choose an organisation.",
+                Host::Organisation(_) if can_create_person => {
+                    "Choose a contact or type a new name."
+                }
                 Host::Organisation(_) => "Choose a contact.",
             };
             self.errors.insert(party_key, message.into());
@@ -1097,6 +1099,32 @@ impl Panel {
             self.errors
                 .insert("title".into(), "must be at most 160 characters".into());
         }
+        let work_email = optional(posted.get("work_email"));
+        let work_phone = optional(posted.get("work_phone"));
+        if let Err(field_errors) = bilibi_person::validate_person_keeping(
+            &bilibi_person::PersonInput {
+                name: match &person {
+                    Some(AddPerson::New(name)) => name.clone(),
+                    _ => "Affiliation".into(),
+                },
+                kind: bilibi_person::PersonKind::Human,
+                email: work_email.clone(),
+                phone: work_phone.clone(),
+            },
+            None,
+        ) {
+            for error in field_errors {
+                let key = match error.field {
+                    "email" => "work_email",
+                    "phone" => "work_phone",
+                    "name" => "person_id",
+                    other => other,
+                };
+                self.errors
+                    .entry(key.into())
+                    .or_insert_with(|| error.message.into());
+            }
+        }
         if !self.errors.is_empty() {
             return None;
         }
@@ -1104,8 +1132,8 @@ impl Panel {
             person: person?,
             organisation_id: organisation_id?,
             title: optional(posted.get("title")),
-            work_email: optional(posted.get("work_email")),
-            work_phone: optional(posted.get("work_phone")),
+            work_email,
+            work_phone,
             dates: dates?,
         })
     }
@@ -1169,7 +1197,7 @@ impl Panel {
                                 self.form.remove("person_id");
                                 self.errors.insert(
                                     "person_id".into(),
-                                    "several contacts have this name; choose one from the list"
+                                    "Several contacts have this name. Choose one from the list."
                                         .into(),
                                 );
                                 return Ok(());
@@ -1242,11 +1270,30 @@ impl Panel {
                         Err(ContractError::Backend(
                             error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
                         )) => return Err(error),
-                        Err(ContractError::InvalidInput(_)) => {
-                            self.form_notice = if company {
-                                "The name, title, work contacts or dates are not accepted. Check the values and try again.".into()
-                            } else {
-                                "The title, work contacts or dates are not accepted. Check the values and try again.".into()
+                        Err(ContractError::InvalidInput(fields)) => {
+                            let mut mapped = false;
+                            for (field, messages) in fields {
+                                let key = match field.as_str() {
+                                    "name" | "person_id" => "person_id",
+                                    "organisation_id" => "organisation_id",
+                                    "title" => "title",
+                                    "work_email" | "email" => "work_email",
+                                    "work_phone" | "phone" => "work_phone",
+                                    "effective_from" => "effective_from",
+                                    "effective_to" => "effective_to",
+                                    _ => continue,
+                                };
+                                if let Some(message) = messages.into_iter().next() {
+                                    self.errors.entry(key.into()).or_insert(message);
+                                    mapped = true;
+                                }
+                            }
+                            if !mapped {
+                                self.form_notice = if company {
+                                    "The name, title, work contacts or dates are not accepted. Check the values and try again.".into()
+                                } else {
+                                    "The title, work contacts or dates are not accepted. Check the values and try again.".into()
+                                };
                             }
                         }
                         Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
@@ -1295,19 +1342,63 @@ impl Panel {
                 if masked("work_phone") {
                     input.work_phone = None;
                 }
+                let field_label = match field {
+                    "title" => "Title",
+                    "work_email" => "Work email",
+                    "work_phone" => "Work phone",
+                    "from" => "From",
+                    "to" => "To",
+                    _ => field,
+                };
                 let text = Some(submitted.to_owned()).filter(|v| !v.trim().is_empty());
                 let shaped = match field {
                     "title" => {
-                        input.title = text;
-                        Ok(())
+                        if text.as_ref().is_some_and(|t| t.chars().count() > 160) {
+                            Err("must be at most 160 characters")
+                        } else {
+                            input.title = text;
+                            Ok(())
+                        }
                     }
                     "work_email" => {
-                        input.work_email = text;
-                        Ok(())
+                        if let Err(errors) = bilibi_person::validate_person_keeping(
+                            &bilibi_person::PersonInput {
+                                name: "Affiliation".into(),
+                                kind: bilibi_person::PersonKind::Human,
+                                email: text.clone(),
+                                phone: None,
+                            },
+                            None,
+                        ) {
+                            Err(errors
+                                .into_iter()
+                                .next()
+                                .map(|e| e.message)
+                                .unwrap_or("is not valid"))
+                        } else {
+                            input.work_email = text;
+                            Ok(())
+                        }
                     }
                     "work_phone" => {
-                        input.work_phone = text;
-                        Ok(())
+                        if let Err(errors) = bilibi_person::validate_person_keeping(
+                            &bilibi_person::PersonInput {
+                                name: "Affiliation".into(),
+                                kind: bilibi_person::PersonKind::Human,
+                                email: None,
+                                phone: text.clone(),
+                            },
+                            current.affiliation.work_phone.as_deref(),
+                        ) {
+                            Err(errors
+                                .into_iter()
+                                .next()
+                                .map(|e| e.message)
+                                .unwrap_or("is not valid"))
+                        } else {
+                            input.work_phone = text;
+                            Ok(())
+                        }
                     }
                     "from" | "to" => match parse_date(Some(&submitted.to_owned())) {
                         Ok(date) => {
@@ -1329,7 +1420,7 @@ impl Panel {
                     _ => unreachable!(),
                 };
                 let status = match shaped {
-                    Err(reason) => CommitStatus::refusal(field, submitted, &[reason]),
+                    Err(reason) => CommitStatus::refusal(field_label, submitted, &[reason]),
                     Ok(()) => {
                         let mut facts = facts_json(&input);
                         facts.insert("affiliation_id".into(), json!(current.id.get()));
@@ -1370,13 +1461,13 @@ impl Panel {
                                     && matches!(error, ContractError::InvalidInput(_)) =>
                             {
                                 CommitStatus::refusal(
-                                    field,
+                                    field_label,
                                     echoed,
                                     &["is not in the accepted shape"],
                                 )
                             }
                             Err(error) if changed(&error) => CommitStatus::refusal(
-                                field,
+                                field_label,
                                 echoed,
                                 &["has changed since this edit began; reload before trying again"],
                             ),
