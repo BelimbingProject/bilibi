@@ -499,6 +499,12 @@
     adoptToasts();
     alignToastRails();
     window.addEventListener('resize', scheduleToastAlignment);
+    document.addEventListener('click', (event) => {
+      if (event.target?.closest?.('[data-print-button]')) {
+        event.preventDefault();
+        window.print();
+      }
+    });
     scan(document.documentElement);
     observer.observe(document.documentElement, {
       childList: true,

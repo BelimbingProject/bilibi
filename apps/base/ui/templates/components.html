@@ -218,8 +218,8 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     role/labelledby name a card as a landmark region: role="region" aria-labelledby="<heading id>".
     Askama refuses a macro nested in its own body, so a card inside a card
     renders the inner one through the typed `bilibi_ui::Card` model as Html. -#}
-{% macro card(id="", title="", class="", inner_class="", role="", labelledby="") %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="{% if !bilibi_ui::card_flat(inner_class) %}rounded-xl {% endif %}border border-line bg-surface shadow-xs{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() %}<div class="border-b border-line px-panel py-2"><h3 class="text-sm font-semibold text-ink">{{ title }}</h3></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
+{% macro card(id="", title="", card_actions="", class="", inner_class="", role="", labelledby="") %}
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="{% if !bilibi_ui::card_flat(inner_class) %}rounded-xl {% endif %}border border-line bg-surface shadow-xs{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
 {% endmacro %}
 
 {#- Numbered steps of a process (bilibi_ui::StepList, ADR 44): an ordered

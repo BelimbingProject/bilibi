@@ -1,0 +1,54 @@
+<div data-print-hide class="mb-3 flex flex-wrap items-center justify-between gap-2">
+<span class="text-xs text-ink-muted">Print preview</span>
+<div class="flex items-center gap-1.5">
+<button type="button" data-print-button class="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-action px-3 text-xs font-medium text-action-ink hover:opacity-90">Print</button>
+{% if !close_event.is_empty() %}
+<button type="button" data-event="{{ close_event }}" title="Close preview" aria-label="Close preview" class="inline-flex size-8 cursor-pointer items-center justify-center rounded-md border border-line bg-surface text-ink-muted hover:bg-surface-muted hover:text-ink"><svg class="size-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+{% endif %}
+</div>
+</div>
+<article data-print-sheet class="mx-auto max-w-3xl rounded-md border border-line bg-white p-8 shadow-sm">
+<div class="flex flex-wrap items-start justify-between gap-6 border-b pb-6">
+<div><p class="text-base font-semibold">{{ company_name }}</p></div>
+<div class="text-right"><h2 class="text-xl font-semibold tracking-tight">{{ doc_title }}</h2></div>
+</div>
+<dl class="mt-6 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+<div><dt class="text-xs">Customer</dt><dd class="mt-0.5 font-medium">{{ customer_name }}{% if !customer_code.is_empty() %} <span class="font-normal italic">{{ customer_code }}</span>{% endif %}</dd></div>
+{% if !reference.is_empty() %}<div><dt class="text-xs">Reference</dt><dd class="mt-0.5">{{ reference }}</dd></div>{% endif %}
+{% if !price_on.is_empty() %}<div><dt class="text-xs">Date</dt><dd class="mt-0.5 tabular-nums">{{ price_on }}</dd></div>{% endif %}
+{% if !valid_until.is_empty() %}<div><dt class="text-xs">Valid until</dt><dd class="mt-0.5 tabular-nums">{{ valid_until }}</dd></div>{% endif %}
+</dl>
+<table class="mt-6 w-full border-collapse text-sm">
+<thead>
+<tr class="border-y text-xs font-medium">
+<th class="py-2 pr-3 text-left">#</th>
+<th class="py-2 pr-3 text-left">Description</th>
+<th class="py-2 px-2 text-right">Qty</th>
+<th class="py-2 px-2 text-left">Unit</th>
+<th class="py-2 px-2 text-right">Unit price</th>
+<th class="py-2 px-2 text-right">Tax</th>
+<th class="py-2 pl-2 text-right">Total</th>
+</tr>
+</thead>
+<tbody class="divide-y">
+{% for line in lines %}
+<tr>
+<td class="py-2.5 pr-3 align-top tabular-nums">{{ loop.index }}</td>
+<td class="py-2.5 pr-3 align-top whitespace-pre-wrap">{{ line.description }}</td>
+<td class="py-2.5 px-2 align-top text-right tabular-nums">{{ line.qty }}</td>
+<td class="py-2.5 px-2 align-top">{{ line.unit }}</td>
+<td class="py-2.5 px-2 align-top text-right tabular-nums">{{ line.unit_price }}</td>
+<td class="py-2.5 px-2 align-top text-right tabular-nums">{{ line.tax }}</td>
+<td class="py-2.5 pl-2 align-top text-right tabular-nums font-medium">{{ line.total }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<div class="mt-6 flex justify-end">
+<dl class="min-w-60 space-y-1.5 text-sm">
+<div class="flex justify-between gap-6"><dt>Subtotal</dt><dd class="tabular-nums">{{ subtotal }}</dd></div>
+<div class="flex justify-between gap-6"><dt>Tax</dt><dd class="tabular-nums">{{ tax_total }}</dd></div>
+<div class="flex justify-between gap-6 border-t pt-2 text-base font-semibold"><dt>Total</dt><dd class="tabular-nums">{% if !currency.is_empty() %}{{ currency }} {% endif %}{{ grand_total }}</dd></div>
+</dl>
+</div>
+</article>
