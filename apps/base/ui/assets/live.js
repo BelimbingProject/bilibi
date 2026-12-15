@@ -254,11 +254,13 @@
   }
 
   // After a planned stop, say the page is back and, when the version changed,
-  // which one it now runs.
+  // which one it now runs. Framed workspace tiles skip this because the outer
+  // shell announces the return once in the shared toast rail.
   function reportReturn() {
     if (returnFromUpdate === null) return;
     const before = returnFromUpdate;
     returnFromUpdate = null;
+    if (framed && window.BilibiUI?.isToastDelegated?.()) return;
     const after = versionShown();
     showFlash('info', before && after && after !== before ? `Bilibi is back. Updated to ${after}.` : 'Bilibi is back.');
   }
@@ -422,15 +424,18 @@
     if (link) feedback.append(' ', link);
   }
 
-  // Render through the shared flash template. The outlet is outside #app,
-  // so a background refresh cannot remove a message before it is dismissed.
+  // Render through the shared flash outlet (which forwards to the outer shell's
+  // single toast rail when running inside a framed workspace tile).
   // False where the document has no flash group.
   function showFlash(kind, message, link = null) {
+    if (window.BilibiUI?.flash) return Boolean(window.BilibiUI.flash(kind, message, {link}));
     const region = document.getElementById('live-feedback');
     const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
     const outlet = region?.querySelector('[data-local-flash-outlet]');
     if (!template || !outlet) return false;
     const flash = template.content.cloneNode(true);
+    const root = flash.firstElementChild;
+    if (root) root.removeAttribute('id');
     const text = flash.querySelector('[data-flash-message]');
     text.textContent = message;
     if (link) text.append(' ', link);
@@ -451,7 +456,9 @@
     if (!message) return;
     const alreadyVisible = [...document.querySelectorAll('[data-flash-message], [role="alert"], [role="status"]')]
       .some((node) => node !== feedback && node.getClientRects().length && node.textContent.trim() === message);
-    if (alreadyVisible) return;
+    const inFlashGroup = [...document.querySelectorAll('#flash-group [data-flash]:not([hidden]) [data-flash-message]')]
+      .some((node) => node.textContent.trim() === message);
+    if (alreadyVisible || inFlashGroup) return;
     if (!showFlash(kind, message)) {
       feedback.setAttribute('role', kind === 'error' || kind === 'warning' ? 'alert' : 'status');
       feedback.textContent = message;

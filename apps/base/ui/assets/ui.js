@@ -25,6 +25,284 @@
   let disconnected = false;
   let updating = false;
 
+  const TOAST_SHOW = 'bilibi:toast:show';
+  const TOAST_CLEAR = 'bilibi:toast:clear';
+  const TOAST_DISMISS = 'bilibi:toast:dismiss';
+  const TOAST_KINDS = ['info', 'success', 'warning', 'error'];
+  const EVENT_NAME = /^[a-z0-9_-]+$/i;
+  const frameSourceId = crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const forwardedFlashes = new Map();
+  const dismissedFlashes = new Map();
+  const toastBindings = new WeakMap();
+
+  function framedHost() {
+    if (window.parent === window) return null;
+    if (!document.querySelector('[data-framed="true"]')) return null;
+    try {
+      if (window.parent.location.origin !== location.origin) return null;
+      if (!window.parent.document.getElementById('live-feedback')) return null;
+      return window.parent;
+    } catch {
+      return null;
+    }
+  }
+
+  function isToastDelegated() {
+    return Boolean(framedHost());
+  }
+
+  function safeToastHref(href) {
+    if (typeof href !== 'string' || !href.startsWith('/') || href.startsWith('//') || href.includes('\\')) return '';
+    try {
+      const url = new URL(href, location.origin);
+      return url.origin === location.origin ? url.pathname + url.search + url.hash : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function serializeToastLink(link) {
+    if (!link) return null;
+    if (link instanceof Element) {
+      const href = safeToastHref(link.getAttribute('href') || '');
+      const text = (link.textContent || '').trim();
+      return href && text ? {href, text} : null;
+    }
+    if (typeof link === 'object') {
+      const href = safeToastHref(link.href || '');
+      const text = typeof link.text === 'string' ? link.text.trim() : '';
+      return href && text ? {href, text} : null;
+    }
+    return null;
+  }
+
+  function toastDedupKey(kind, title, message, link) {
+    return `${kind}\0${title}\0${message}\0${link?.href || ''}\0${link?.text || ''}`;
+  }
+
+  function extractFlash(el) {
+    const rawKind = el.dataset.valueKey || (el.id.startsWith('flash-') ? el.id.slice(6) : '');
+    const kind = TOAST_KINDS.includes(rawKind) ? rawKind : 'info';
+    const messageEl = el.querySelector('[data-flash-message]');
+    if (!messageEl) return null;
+    const linkEl = messageEl.querySelector('a[href]');
+    const link = serializeToastLink(linkEl);
+    let message = messageEl.textContent.trim();
+    if (link && message.endsWith(link.text)) {
+      message = message.slice(0, -link.text.length).trim();
+    }
+    if (!message) return null;
+    const title = el.querySelector('p.font-semibold')?.textContent.trim() || '';
+    const clearEvent = el.hasAttribute('data-local-flash') ? '' : (el.dataset.event || 'clear-flash');
+    const clearKey = el.dataset.valueKey || kind;
+    return {
+      flashId: el.id || `flash-${kind}`,
+      kind,
+      title,
+      message,
+      link,
+      autoDismiss: el.dataset.hook === 'FlashAutoDismiss',
+      clearEvent,
+      clearKey,
+    };
+  }
+
+  function attachBinding(el, binding) {
+    if (!binding) return;
+    let list = toastBindings.get(el);
+    if (!list) {
+      list = [];
+      toastBindings.set(el, list);
+    }
+    const existing = list.find((b) => b.sourceId === binding.sourceId && b.flashId === binding.flashId);
+    if (existing) {
+      existing.win = binding.win;
+      existing.event = binding.event;
+      existing.key = binding.key;
+    } else {
+      list.push(binding);
+    }
+  }
+
+  function removeToastElement(el) {
+    if (!el || !el.isConnected || el.dataset.dismissing === 'true') return;
+    el.dataset.dismissing = 'true';
+    transition(el, false).then(() => {
+      el.remove();
+      scheduleToastAlignment();
+    });
+  }
+
+  function clearBindings(sourceId, flashId = '', exceptKey = '') {
+    const outlet = document.getElementById('live-feedback')?.querySelector('[data-local-flash-outlet]');
+    if (!outlet) return;
+    for (const node of [...outlet.querySelectorAll('[data-flash]')]) {
+      if (exceptKey && node.dataset.toastKey === exceptKey) continue;
+      const list = toastBindings.get(node);
+      if (!list) continue;
+      const next = list.filter((b) => b.sourceId !== sourceId || (flashId && b.flashId !== flashId));
+      if (next.length === list.length) continue;
+      if (next.length) toastBindings.set(node, next);
+      else {
+        toastBindings.delete(node);
+        if (node.dataset.forwarded === 'true') removeToastElement(node);
+      }
+    }
+  }
+
+  function clearFrameBindings(win, keepSourceId = '') {
+    const outlet = document.getElementById('live-feedback')?.querySelector('[data-local-flash-outlet]');
+    if (!outlet) return;
+    for (const node of [...outlet.querySelectorAll('[data-flash]')]) {
+      const list = toastBindings.get(node);
+      if (!list) continue;
+      const next = list.filter((b) => b.win !== win || (keepSourceId && b.sourceId === keepSourceId));
+      if (next.length === list.length) continue;
+      if (next.length) toastBindings.set(node, next);
+      else {
+        toastBindings.delete(node);
+        if (node.dataset.forwarded === 'true') removeToastElement(node);
+      }
+    }
+  }
+
+  function pruneClosedFrameBindings() {
+    const outlet = document.getElementById('live-feedback')?.querySelector('[data-local-flash-outlet]');
+    if (!outlet) return;
+    const liveWindows = new Set([...document.querySelectorAll('iframe')].map((f) => f.contentWindow).filter(Boolean));
+    for (const node of [...outlet.querySelectorAll('[data-flash]')]) {
+      const list = toastBindings.get(node);
+      if (!list) continue;
+      const next = list.filter((b) => {
+        try { return !b.win.closed && liveWindows.has(b.win); } catch { return false; }
+      });
+      if (next.length === list.length) continue;
+      if (next.length) toastBindings.set(node, next);
+      else {
+        toastBindings.delete(node);
+        if (node.dataset.forwarded === 'true') removeToastElement(node);
+      }
+    }
+  }
+
+  function showLocalFlash({kind = 'info', title = '', message = '', link = null, autoDismiss = null, binding = null, forwarded = false} = {}) {
+    const normalizedKind = TOAST_KINDS.includes(kind) ? kind : 'info';
+    const text = String(message || '').trim();
+    if (!text) return false;
+    const heading = String(title || '').trim();
+    const safeLink = serializeToastLink(link);
+    const dedupKey = toastDedupKey(normalizedKind, heading, text, safeLink);
+
+    const pageGroup = document.getElementById('flash-group');
+    if (pageGroup && !isToastDelegated()) {
+      for (const node of pageGroup.querySelectorAll('[data-flash]:not([hidden]):not([data-dismissing="true"])')) {
+        const info = extractFlash(node);
+        if (info && toastDedupKey(info.kind, info.title, info.message, info.link) === dedupKey) {
+          attachBinding(node, binding);
+          return true;
+        }
+      }
+    }
+
+    const region = document.getElementById('live-feedback');
+    const template = region?.querySelector(`[data-local-flash-template="${normalizedKind}"]`);
+    const outlet = region?.querySelector('[data-local-flash-outlet]');
+    if (!template || !outlet) return false;
+
+    for (const node of outlet.querySelectorAll('[data-flash]:not([hidden]):not([data-dismissing="true"])')) {
+      if (node.dataset.toastKey === dedupKey) {
+        attachBinding(node, binding);
+        return true;
+      }
+    }
+
+    const fragment = template.content.cloneNode(true);
+    const el = fragment.firstElementChild;
+    if (!el) return false;
+    el.removeAttribute('id');
+    el.dataset.toastKey = dedupKey;
+    if (forwarded && binding) el.dataset.forwarded = 'true';
+    if (autoDismiss === false && el.dataset.hook === 'FlashAutoDismiss') {
+      delete el.dataset.hook;
+      delete el.dataset.autoDismissMs;
+    }
+    const textEl = el.querySelector('[data-flash-message]');
+    if (heading && textEl) {
+      const titleEl = document.createElement('p');
+      titleEl.className = 'font-semibold';
+      titleEl.textContent = heading;
+      textEl.before(titleEl);
+    }
+    if (textEl) {
+      textEl.textContent = text;
+      if (safeLink) {
+        const anchor = document.createElement('a');
+        anchor.href = safeLink.href;
+        anchor.className = 'underline underline-offset-2';
+        anchor.textContent = safeLink.text;
+        textEl.append(' ', anchor);
+      }
+    }
+    attachBinding(el, binding);
+    outlet.append(el);
+    scheduleToastAlignment();
+    return true;
+  }
+
+  function postToastToHost(host, payload) {
+    try {
+      host.postMessage({type: TOAST_SHOW, sourceId: frameSourceId, ...payload}, location.origin);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function syncToastFallback() {
+    if (!document.querySelector('[data-framed="true"]')) return;
+    const delegated = isToastDelegated();
+    for (const rail of document.querySelectorAll('.ui-toast-rail')) {
+      if (delegated) rail.removeAttribute('data-toast-fallback');
+      else rail.setAttribute('data-toast-fallback', 'true');
+    }
+  }
+
+  function syncForwardedFlashes() {
+    const host = framedHost();
+    if (!host) return;
+    const modalOwnsFlash = Boolean(document.querySelector('dialog:modal[data-owns-flash]'));
+    const present = new Set();
+    const group = document.getElementById('flash-group');
+    if (group) {
+      for (const node of group.querySelectorAll('[data-flash]:not([data-connection]):not([data-updating])')) {
+        const info = extractFlash(node);
+        if (!info) continue;
+        present.add(info.flashId);
+        if (node.hidden) continue;
+        if (modalOwnsFlash && (node.id === 'flash-error' || node.id === 'flash-info')) continue;
+        const sig = `${info.kind}\0${info.title}\0${info.message}\0${info.link?.href || ''}\0${info.link?.text || ''}\0${info.clearEvent}\0${info.clearKey}`;
+        if (dismissedFlashes.get(info.flashId) === sig) continue;
+        dismissedFlashes.delete(info.flashId);
+        if (forwardedFlashes.get(info.flashId) === sig) continue;
+        forwardedFlashes.set(info.flashId, sig);
+        postToastToHost(host, info);
+      }
+    }
+    for (const flashId of [...forwardedFlashes.keys()]) {
+      if (present.has(flashId)) continue;
+      forwardedFlashes.delete(flashId);
+      dismissedFlashes.delete(flashId);
+      try {
+        host.postMessage({type: TOAST_CLEAR, sourceId: frameSourceId, flashId}, location.origin);
+      } catch { /* host gone */ }
+    }
+    for (const flashId of [...dismissedFlashes.keys()]) {
+      if (!present.has(flashId)) dismissedFlashes.delete(flashId);
+    }
+  }
+
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   function emit(el, event, detail = {}) {
@@ -48,23 +326,31 @@
   function reveal(el) {
     if (!el.hidden) return;
     el.hidden = false;
-    transition(el, true);
+    scheduleToastAlignment();
+    transition(el, true).then(scheduleToastAlignment);
   }
 
   function conceal(el) {
     if (el.hidden) return;
-    transition(el, false).then(() => { el.hidden = true; });
+    transition(el, false).then(() => {
+      el.hidden = true;
+      delete el.dataset.dismissing;
+      scheduleToastAlignment();
+    });
   }
 
   // A connection banner that appears while the drop is on (a dialog opened
   // during an outage) shows at once. A planned stop says so in the neutral
-  // banner instead of the error one.
+  // banner instead of the error one. Framed workspace tiles skip their own
+  // rail banners because the outer shell owns the connection banner once.
   function applyConnection(el) {
+    if (isToastDelegated() && el.closest('.ui-toast-rail')) return;
     if (disconnected && !updating) reveal(el);
     else conceal(el);
   }
 
   function applyUpdating(el) {
+    if (isToastDelegated() && el.closest('.ui-toast-rail')) return;
     if (updating) reveal(el);
     else conceal(el);
   }
@@ -84,12 +370,39 @@
     document.querySelectorAll('[data-updating]').forEach(applyUpdating);
   });
 
-  // Dismissing a flash hides it and tells the server to forget it. A connection
-  // banner or browser-owned preference flash only hides; neither is server state.
+  // Dismissing a flash hides it immediately (0ms optimistic) and tells the
+  // server (or source workspace tile) to forget it. A connection banner or
+  // browser-owned preference flash only hides; neither is server state.
   function dismissFlash(el) {
-    if (el.hidden) return;
-    if (!el.hasAttribute('data-connection') && !el.hasAttribute('data-updating') && !el.hasAttribute('data-local-flash')) emit(el, el.dataset.event || 'clear-flash', {key: el.dataset.valueKey});
-    conceal(el);
+    if (el.hidden || el.dataset.dismissing === 'true') return;
+    el.dataset.dismissing = 'true';
+    if (!el.hasAttribute('data-connection') && !el.hasAttribute('data-updating') && !el.hasAttribute('data-local-flash')) {
+      emit(el, el.dataset.event || 'clear-flash', {key: el.dataset.valueKey});
+    }
+    const bindings = toastBindings.get(el);
+    if (bindings) {
+      toastBindings.delete(el);
+      for (const b of bindings) {
+        if (!b.event) continue;
+        try {
+          b.win.postMessage({
+            type: TOAST_DISMISS,
+            sourceId: b.sourceId,
+            flashId: b.flashId,
+            event: b.event,
+            key: b.key,
+          }, location.origin);
+        } catch { /* iframe gone */ }
+      }
+    }
+    if (el.hasAttribute('data-local-flash')) {
+      transition(el, false).then(() => {
+        el.remove();
+        scheduleToastAlignment();
+      });
+    } else {
+      conceal(el);
+    }
   }
 
   document.addEventListener('click', (event) => {
@@ -414,6 +727,9 @@
   // timer. A timed dismissal and a clicked one leave the same state behind.
   hooks.FlashAutoDismiss = {
     mounted() {
+      // Framed workspace tiles forward flashes to the outer shell, which owns
+      // the single auto-dismiss timer and notifies the tile on dismiss.
+      if (isToastDelegated() && this.el.closest('.ui-toast-rail')) return;
       this.delay = Number(this.el.dataset.autoDismissMs);
       if (!(this.delay > 0)) return;
       this.timer = setTimeout(() => {
@@ -504,21 +820,32 @@
       const instance = instances.get(el);
       if (instance && instance.updated && el.isConnected) instance.updated();
     }
+    const initialHost = framedHost();
+    if (initialHost) {
+      try {
+        initialHost.postMessage({type: TOAST_CLEAR, sourceId: frameSourceId, replaceFrame: true}, location.origin);
+      } catch { /* host gone */ }
+    }
+    syncToastFallback();
+    adoptToasts();
+    if (isToastDelegated()) syncForwardedFlashes();
+    else pruneClosedFrameBindings();
     scheduleToastAlignment();
   }
 
   const observer = new MutationObserver((records) => process(records));
 
-  // The page flash and the browser-owned outlet are separate fixed rails in
-  // the same corner (templates/feedback.html). Lift the local rail by the page
-  // rail's height so two messages never paint over each other.
+  // The page flash and the browser-owned outlet share the same top-right rail
+  // (templates/feedback.html). Offset the local rail below the page rail's
+  // height so two messages never paint over each other.
   let toastFrame = 0;
   function alignToastRails() {
     const local = document.getElementById('live-feedback');
     if (!local) return;
     const page = document.getElementById('flash-group');
     const height = page ? Math.ceil(page.getBoundingClientRect().height) : 0;
-    local.style.bottom = height ? `calc(2rem + ${height}px + 0.5rem)` : '';
+    local.style.top = height ? `calc(1rem + ${height}px + 0.5rem)` : '';
+    local.style.bottom = '';
   }
   function scheduleToastAlignment() {
     if (toastFrame) return;
@@ -529,17 +856,106 @@
   }
 
   function adoptToasts() {
-    const outlet = document.getElementById('live-feedback')?.querySelector('[data-local-flash-outlet]');
     const redirect = document.getElementById('flash-redirect');
-    if (!outlet || !redirect) return;
-    for (const node of [...redirect.querySelectorAll('[data-flash]')]) {
-      if (!node.closest('template')) outlet.append(node);
+    if (!redirect) return;
+    const host = framedHost();
+    for (const node of [...redirect.querySelectorAll('[data-flash]:not([data-connection]):not([data-updating])')]) {
+      if (node.closest('template') || node.hidden) continue;
+      const info = extractFlash(node);
+      if (!info) continue;
+      if (host) {
+        postToastToHost(host, {...info, flashId: '', clearEvent: '', clearKey: ''});
+      } else {
+        showLocalFlash({
+          kind: info.kind,
+          title: info.title,
+          message: info.message,
+          link: info.link,
+          autoDismiss: info.autoDismiss,
+        });
+      }
     }
     redirect.remove();
   }
 
+  function handleToastMessage(event) {
+    if (event.origin !== location.origin) return;
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+
+    if (data.type === TOAST_DISMISS) {
+      if (event.source !== window.parent || data.sourceId !== frameSourceId) return;
+      const flashId = typeof data.flashId === 'string' ? data.flashId : '';
+      const eventName = typeof data.event === 'string' && EVENT_NAME.test(data.event) ? data.event : '';
+      const key = typeof data.key === 'string' ? data.key : '';
+      const el = flashId ? document.getElementById(flashId) : null;
+      if (flashId && forwardedFlashes.has(flashId)) {
+        dismissedFlashes.set(flashId, forwardedFlashes.get(flashId));
+      }
+      if (el) {
+        el.hidden = true;
+        if (eventName) emit(el, eventName, {key});
+      }
+      return;
+    }
+
+    if (data.type !== TOAST_SHOW && data.type !== TOAST_CLEAR) return;
+    const sourceId = typeof data.sourceId === 'string' ? data.sourceId : '';
+    const flashId = typeof data.flashId === 'string' ? data.flashId : '';
+    if (data.type === TOAST_CLEAR && !data.replaceFrame) {
+      if (sourceId) clearBindings(sourceId, flashId);
+      return;
+    }
+    if (!event.source || event.source === window) return;
+    const fromChild = [...document.querySelectorAll('iframe')].some((frame) => frame.contentWindow === event.source);
+    if (!fromChild) return;
+
+    if (data.type === TOAST_CLEAR) {
+      if (sourceId) clearFrameBindings(event.source, sourceId);
+      return;
+    }
+
+    const normalizedKind = TOAST_KINDS.includes(data.kind) ? data.kind : 'info';
+    const text = String(data.message || '').trim();
+    const heading = String(data.title || '').trim();
+    const safeLink = serializeToastLink(data.link);
+    const dedupKey = text ? toastDedupKey(normalizedKind, heading, text, safeLink) : '';
+    if (sourceId && flashId) clearBindings(sourceId, flashId, dedupKey);
+    const clearEvent = typeof data.clearEvent === 'string' && EVENT_NAME.test(data.clearEvent) ? data.clearEvent : '';
+    const clearKey = typeof data.clearKey === 'string' ? data.clearKey : '';
+    const binding = sourceId && flashId
+      ? {win: event.source, sourceId, flashId, event: clearEvent, key: clearKey}
+      : null;
+    showLocalFlash({
+      kind: normalizedKind,
+      title: heading,
+      message: text,
+      link: safeLink,
+      autoDismiss: typeof data.autoDismiss === 'boolean' ? data.autoDismiss : null,
+      binding,
+      forwarded: Boolean(binding),
+    });
+  }
+
+  window.addEventListener('message', handleToastMessage);
+
   function start() {
+    window.addEventListener('pagehide', () => {
+      const host = framedHost();
+      if (!host) return;
+      try {
+        host.postMessage({type: TOAST_CLEAR, sourceId: frameSourceId, flashId: ''}, location.origin);
+      } catch { /* host gone */ }
+    });
+    const initialHost = framedHost();
+    if (initialHost) {
+      try {
+        initialHost.postMessage({type: TOAST_CLEAR, sourceId: frameSourceId, replaceFrame: true}, location.origin);
+      } catch { /* host gone */ }
+    }
+    syncToastFallback();
     adoptToasts();
+    if (isToastDelegated()) syncForwardedFlashes();
     alignToastRails();
     window.addEventListener('resize', scheduleToastAlignment);
     document.addEventListener('click', (event) => {
@@ -560,20 +976,38 @@
   window.BilibiUI = {
     emit,
     settle,
+    isToastDelegated,
     // The live patcher reports the hooks whose attributes or subtree it rewrote.
     patched(touched) {
       process(observer.takeRecords(), touched);
     },
-    // A browser-raised message in the shared flash outlet (outside the page body, so a
-    // patch cannot remove it); success clears itself, error and info stay until closed.
-    flash(kind, message) {
-      const region = document.getElementById('live-feedback');
-      const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
-      const outlet = region?.querySelector('[data-local-flash-outlet]');
-      if (!template || !outlet) return;
-      const flash = template.content.cloneNode(true);
-      flash.querySelector('[data-flash-message]').textContent = message;
-      outlet.append(flash);
+    // A browser-raised message in the shared flash outlet (forwarded to the
+    // outer shell's single top-right rail when running inside a framed tile);
+    // success clears itself, error and info stay until closed.
+    flash(kind, message, options = {}) {
+      const normalizedKind = TOAST_KINDS.includes(kind) ? kind : 'info';
+      const text = String(message || '').trim();
+      if (!text) return false;
+      const host = framedHost();
+      if (host) {
+        return postToastToHost(host, {
+          flashId: '',
+          kind: normalizedKind,
+          title: typeof options.title === 'string' ? options.title : '',
+          message: text,
+          link: serializeToastLink(options.link),
+          autoDismiss: typeof options.autoDismiss === 'boolean' ? options.autoDismiss : normalizedKind === 'success',
+          clearEvent: '',
+          clearKey: '',
+        });
+      }
+      return showLocalFlash({
+        kind: normalizedKind,
+        title: typeof options.title === 'string' ? options.title : '',
+        message: text,
+        link: options.link || null,
+        autoDismiss: typeof options.autoDismiss === 'boolean' ? options.autoDismiss : null,
+      });
     },
     registerHook(name, hook) {
       hooks[name] = hook;
