@@ -305,6 +305,7 @@ pub async fn pages(
         return response;
     }
     let busy = response.extensions().get::<Busy>().is_some();
+    let mut effective_status = status;
     let document = if cfg!(debug_assertions) && status.is_server_error() && !busy {
         let mut report = describe(&app, &seen);
         report.status = status.as_u16();
@@ -349,6 +350,24 @@ pub async fn pages(
             && bilibi_module_registry::contributions::in_portal(seen.uri.path())
         {
             bilibi_ui::staff_portal_copy(false)
+        } else if status == StatusCode::UNAUTHORIZED {
+            // Never tell a visitor with a still-active staff session that
+            // their session has ended; carry the return URL when sign-in is
+            // genuinely required.
+            let active = match crate::token(&seen.headers) {
+                Ok(token) => {
+                    let db = app.pool.open();
+                    app.security.guard(&db, &token).await.ok()
+                }
+                Err(_) => None,
+            };
+            if let Some(scope) = active {
+                effective_status = StatusCode::FORBIDDEN;
+                let db = app.pool.open();
+                crate::page_outcome::active_unauthorized_copy(&db, &app, &scope).await
+            } else {
+                bilibi_ui::copy_for(401).with_href(crate::auth::sign_in_href(&app, &seen.uri))
+            }
         } else {
             bilibi_ui::copy_for(status.as_u16())
         };
@@ -362,6 +381,7 @@ pub async fn pages(
         return response;
     };
     let (mut parts, _) = response.into_parts();
+    parts.status = effective_status;
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.insert(
         header::CONTENT_TYPE,

@@ -740,7 +740,8 @@ async fn dispatch(
                 Some(&scope),
                 credential.as_deref(),
                 &headers,
-                uri.path(),
+                &uri,
+                false,
                 framed,
                 Error::Forbidden,
             )
@@ -761,7 +762,8 @@ async fn dispatch(
                 signed_in.as_ref(),
                 credential.as_deref(),
                 &headers,
-                uri.path(),
+                &uri,
+                bound.route.method == Method::Get,
                 framed,
                 error,
             )
@@ -777,7 +779,8 @@ async fn dispatch(
                 scope.as_ref(),
                 credential.as_deref(),
                 &headers,
-                uri.path(),
+                &uri,
+                false,
                 framed,
                 error,
             )
@@ -794,7 +797,8 @@ async fn dispatch(
                     Some(scope),
                     credential.as_deref(),
                     &headers,
-                    uri.path(),
+                    &uri,
+                    false,
                     framed,
                     Error::Forbidden,
                 )
@@ -869,7 +873,8 @@ async fn dispatch(
                             scope.as_ref(),
                             credential.as_deref(),
                             &headers,
-                            uri.path(),
+                            &uri,
+                            true,
                             framed,
                             Error::NotFound,
                         )
@@ -885,7 +890,8 @@ async fn dispatch(
                         scope.as_ref(),
                         credential.as_deref(),
                         &headers,
-                        uri.path(),
+                        &uri,
+                        true,
                         framed,
                         error,
                     )
@@ -951,7 +957,8 @@ async fn dispatch(
                     scope.as_ref(),
                     credential.as_deref(),
                     &headers,
-                    uri.path(),
+                    &uri,
+                    false,
                     framed,
                     error,
                 )
@@ -1087,7 +1094,7 @@ async fn download(
     let (Some(scope), Some(credential)) = (scope, credential) else {
         return Err(Error::Forbidden.into());
     };
-    let file = bound
+    let file = match bound
         .service
         .0
         .serve(DownloadRequest {
@@ -1097,7 +1104,22 @@ async fn download(
             path: &path,
             query: &query,
         })
-        .await?;
+        .await
+    {
+        Ok(file) => file,
+        Err(Error::Unauthorized) => {
+            if app.security.guard(db, &credential).await.is_ok() {
+                return Err(Error::Forbidden.into());
+            }
+            return Ok(crate::auth::sign_in_redirect_to(
+                &app,
+                &headers,
+                true,
+                uri.path_and_query().map(|value| value.as_str()),
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
     // A download is user activity; the guard above never renewed the session.
     let client = db.get().await.map_err(Error::from)?;
     app.security

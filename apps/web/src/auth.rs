@@ -250,12 +250,15 @@ pub(crate) fn secure(app: &App) -> &'static str {
     }
 }
 
+/// A signed-in visitor's proven scope, if the session cookie is still active.
+async fn active_scope(db: &Db, app: &App, headers: &HeaderMap) -> Option<bilibi_security::Scope> {
+    let token = token(headers).ok()?;
+    app.security.guard(db, &token).await.ok()
+}
+
 /// A signed-in visitor is forwarded from every anonymous page.
 async fn signed_in(db: &Db, app: &App, headers: &HeaderMap) -> bool {
-    match token(headers) {
-        Ok(token) => app.security.guard(db, &token).await.is_ok(),
-        Err(_) => false,
-    }
+    active_scope(db, app, headers).await.is_some()
 }
 
 /// Where an unauthenticated page request goes: the sign-in page, which says
@@ -300,7 +303,8 @@ pub(crate) fn set_return(app: &App, response: &mut Response, return_to: Option<&
 }
 
 fn safe_return_to(app: &App, address: &str) -> bool {
-    if address.len() > 4096
+    if address.is_empty()
+        || address.len() > 4096
         || !address.starts_with('/')
         || address.starts_with("//")
         || address.contains('\\')
@@ -313,6 +317,39 @@ fn safe_return_to(app: &App, address: &str) -> bool {
     };
     base.join(address)
         .is_ok_and(|target| target.origin() == base.origin())
+}
+
+/// Validates a caller-supplied `?next=` return destination: must be a safe
+/// same-origin relative path, never a credential link and never a sign-in
+/// or sign-out route that would loop.
+pub(crate) fn safe_next_return<'a>(app: &App, address: &'a str) -> Option<&'a str> {
+    if !safe_return_to(app, address) {
+        return None;
+    }
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    if path == "/"
+        || path == "/login"
+        || path.starts_with("/login/")
+        || path == "/logout"
+        || crate::credential_path(&app.credential_paths, path)
+    {
+        return None;
+    }
+    Some(address)
+}
+
+/// Builds `/login?next=<encoded>` for a safe return address, or plain
+/// `/login` when the address cannot or should not be resumed.
+pub(crate) fn sign_in_href(app: &App, uri: &axum::http::Uri) -> std::borrow::Cow<'static, str> {
+    let Some(target) = uri
+        .path_and_query()
+        .map(|value| value.as_str())
+        .and_then(|value| safe_next_return(app, value))
+    else {
+        return std::borrow::Cow::Borrowed("/login");
+    };
+    let encoded: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+    std::borrow::Cow::Owned(format!("/login?next={encoded}"))
 }
 
 fn return_destination(app: &App, headers: &HeaderMap) -> Option<String> {
@@ -493,20 +530,32 @@ pub async fn home(
     let mut unit = app.pool.open();
     let db = &mut unit;
     let raw_target = tenant_entry(&headers);
-    let signed_in = signed_in(db, &app, &headers).await;
+    let active = active_scope(db, &app, &headers).await;
+    let signed_in = active.is_some();
     let target = raw_target.filter(|_| signed_in);
     if target.is_some() && query.contains_key("cancel-tenant-entry") {
         let mut response = Redirect::to(WORKSPACE).into_response();
         clear_tenant_entry(&mut response);
         return Ok(response);
     }
-    if target.is_none() && signed_in {
-        return Ok(Redirect::to(WORKSPACE).into_response());
+    let requested_next = query
+        .get("next")
+        .map(String::as_str)
+        .and_then(|value| safe_next_return(&app, value));
+    if target.is_none() {
+        if let Some(scope) = active {
+            let destination = match requested_next {
+                Some(path) if crate::routes::may_resume(db, &app, &scope, path).await => path,
+                _ => WORKSPACE,
+            };
+            return Ok(Redirect::to(destination).into_response());
+        }
     }
     let key = flash_key(&headers);
     let mut form = LoginForm {
         session_expired: key == Some(FLASH_EXPIRED),
         reauthenticating: target.is_some(),
+        next: requested_next.unwrap_or("").to_owned(),
         ..LoginForm::default()
     };
     if let Some(public) = query.get("sso") {
@@ -524,6 +573,11 @@ pub async fn home(
     let mut response = login_card(db, &app, form, flash, StatusCode::OK).await?;
     if key.is_some() {
         clear_flash(&mut response);
+    }
+    if let Some(next) = requested_next {
+        set_return(&app, &mut response, Some(next));
+    } else if query.contains_key("next") {
+        clear_return(&app, &mut response);
     }
     if raw_target.is_some() && !signed_in {
         clear_tenant_entry(&mut response);
@@ -576,6 +630,8 @@ pub struct LoginSubmission {
     email: String,
     #[serde(rename = "login[password]", default)]
     password: String,
+    #[serde(rename = "login[next]", default)]
+    next: String,
 }
 pub async fn login(
     State(app): State<App>,
@@ -592,6 +648,13 @@ pub async fn login(
     let signed_in = signed_in(db, &app, &headers).await;
     let target = raw_target.filter(|_| signed_in);
     let stale_target = raw_target.is_some() && !signed_in;
+    let next_supplied = !submission.next.is_empty() || query.contains_key("next");
+    let explicit_next = [
+        submission.next.as_str(),
+        query.get("next").map_or("", String::as_str),
+    ]
+    .into_iter()
+    .find_map(|value| safe_next_return(&app, value));
     let finish_card = |mut response: Response| {
         if stale_target {
             clear_tenant_entry(&mut response);
@@ -601,6 +664,7 @@ pub async fn login(
     let mut form = LoginForm {
         email: bounded(&submission.email),
         reauthenticating: target.is_some(),
+        next: explicit_next.unwrap_or("").to_owned(),
         ..LoginForm::default()
     };
     if let Some(public) = query.get("sso") {
@@ -654,6 +718,11 @@ pub async fn login(
         Ok(session) if session.pending => {
             let mut response = Redirect::to("/login/challenge").into_response();
             set_pending(&app, &mut response, &session.token)?;
+            if let Some(next) = explicit_next {
+                set_return(&app, &mut response, Some(next));
+            } else if next_supplied {
+                clear_return(&app, &mut response);
+            }
             // Keep the old session cookie during target-bound
             // reauthentication so admission can retire that exact session.
             // A normal sign-in has no old session to preserve.
@@ -670,7 +739,14 @@ pub async fn login(
             }
             Ok(response)
         }
-        Ok(session) => admitted(db, &app, &headers, peer, session, true).await,
+        Ok(session) => {
+            let requested = if next_supplied {
+                Some(explicit_next)
+            } else {
+                None
+            };
+            admitted(db, &app, &headers, peer, session, true, requested).await
+        }
 
         Err(CredentialError::Rejected) => {
             // Reported twice over: the announced alert for
@@ -748,6 +824,7 @@ async fn admitted(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     session: bilibi_user::Login,
     resume: bool,
+    explicit_next: Option<Option<&str>>,
 ) -> std::result::Result<Response, HttpError> {
     let new_scope = app.security.guard(db, &session.token).await?;
     let active_target = match tenant_entry(headers).filter(|_| resume) {
@@ -805,7 +882,15 @@ async fn admitted(
         .landing_route(db, &session.token)
         .await?
         .unwrap_or_else(|| WORKSPACE.to_owned());
-    let destination = match return_destination(app, headers).filter(|_| resume) {
+    let requested_return = if resume {
+        match explicit_next {
+            Some(next) => next.map(str::to_owned),
+            None => return_destination(app, headers),
+        }
+    } else {
+        None
+    };
+    let destination = match requested_return {
         Some(path) if tenant_switched => {
             crate::shell::tenant_destination(db, app, &new_scope, Some(&path)).await
         }
@@ -939,7 +1024,7 @@ pub async fn challenge(
                 challenge_card(db, &app,token,&submission.method,&message,"").await
             }
             "verify" => match app.user.complete_sign_in(db, token,&submission.csrf,&submission.method,&submission.code).await? {
-                Some(session) => admitted(db, &app, &headers, peer, session, true).await,
+                Some(session) => admitted(db, &app, &headers, peer, session, true, None).await,
                 None => challenge_card(db, &app,token,&submission.method,"","The code was not accepted. Check it or wait if too many attempts were made.").await,
             },
             _ => Err(Error::Invalid.into()),
@@ -1405,7 +1490,7 @@ pub async fn accept_invitation(
             // Land on home, whatever this browser was doing before.
             match app.user.login(db, &email, &submission.password).await {
                 Ok(session) if !session.pending => {
-                    admitted(db, &app, &headers, peer, session, false).await
+                    admitted(db, &app, &headers, peer, session, false, None).await
                 }
                 Ok(session) => {
                     let mut response = Redirect::to("/login/challenge").into_response();
@@ -1581,7 +1666,7 @@ pub async fn sso_callback(
         .await;
     let mut response=match outcome{
         Ok(bilibi_user::IdentityOutcome::SignIn(login)) if login.pending=>{let mut response=Redirect::to("/login/challenge").into_response();set_pending(&app,&mut response,&login.token)?;response},
-        Ok(bilibi_user::IdentityOutcome::SignIn(login))=>admitted(db, &app,&headers,peer,login,true).await?,
+        Ok(bilibi_user::IdentityOutcome::SignIn(login))=>admitted(db, &app,&headers,peer,login,true,None).await?,
         Ok(bilibi_user::IdentityOutcome::Proof{code,back})=>{
             let secret=bilibi_ui::SecretInput::new("provider-proof","provider-proof","Confirmation code").label("Confirmation code").value(code).hint("Use this once for the access you requested. It expires in two minutes.");
             let link=bilibi_ui::Button{href:&back,body:Html::text("Continue"),..Default::default()};

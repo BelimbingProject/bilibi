@@ -22,19 +22,60 @@ use bilibi_ui::{ErrorCopy, Html, Page, PageVariant};
 /// The error card inside the shell when `scope` is signed in and the request
 /// asked for HTML. Anything else, including a server error in a debug build,
 /// returns `error` so the standalone document still explains it.
+///
+/// A page that answers `Error::Unauthorized` while the session is still active
+/// is never shown as "Your session has ended": a deskless account gets the
+/// desk-required notice, and any other active session gets 403 Access denied.
 pub(crate) async fn recover(
     db: &mut Db,
     app: &App,
     scope: Option<&Scope>,
     credential: Option<&str>,
     headers: &HeaderMap,
-    path: &str,
+    uri: &Uri,
+    is_get: bool,
     framed: bool,
     error: Error,
 ) -> Result<Response> {
     let Some(scope) = scope else {
         return Err(error);
     };
+    if matches!(error, Error::Unauthorized) {
+        let active = match credential {
+            Some(token) => app.security.guard(db, token).await.ok(),
+            None => None,
+        };
+        let Some(active) = active else {
+            if is_get && errors::accepts_html(headers) {
+                return Ok(crate::auth::sign_in_redirect_to(
+                    app,
+                    headers,
+                    credential.is_some(),
+                    uri.path_and_query().map(|value| value.as_str()),
+                ));
+            }
+            return Err(Error::Unauthorized);
+        };
+        if !errors::accepts_html(headers) {
+            return Err(Error::Forbidden);
+        }
+        let copy = active_unauthorized_copy(db, app, &active).await;
+        return match card(
+            db,
+            app,
+            &active,
+            credential,
+            uri.path(),
+            framed,
+            copy,
+            StatusCode::FORBIDDEN,
+        )
+        .await
+        {
+            Ok(response) => Ok(response),
+            Err(_) => Err(Error::Forbidden),
+        };
+    }
     let status = errors::status_of(&error);
     let busy = matches!(error, Error::Busy);
     if !errors::accepts_html(headers)
@@ -46,7 +87,7 @@ pub(crate) async fn recover(
     if busy {
         copy = errors::busy_copy(copy);
     }
-    match card(db, app, scope, credential, path, framed, copy, status).await {
+    match card(db, app, scope, credential, uri.path(), framed, copy, status).await {
         Ok(mut response) => {
             if busy {
                 crate::retry_shortly(response.headers_mut());
@@ -54,6 +95,24 @@ pub(crate) async fn recover(
             Ok(response)
         }
         Err(_) => Err(error),
+    }
+}
+
+/// Truthful copy for a still-active staff session that hit `Error::Unauthorized`:
+/// a deskless session gets the desk-required card (linking to `/tenant` when
+/// open to the account), and any other active session gets 403 Access denied.
+pub(crate) async fn active_unauthorized_copy(db: &Db, app: &App, scope: &Scope) -> ErrorCopy {
+    if scope.current_company().is_none() {
+        let can_open_tenant = crate::routes::may_open(
+            db,
+            app,
+            bilibi_module_registry::contributions::Access::Capability(bilibi_tenancy::VIEW),
+            scope,
+        )
+        .await;
+        bilibi_ui::desk_required_copy(can_open_tenant)
+    } else {
+        bilibi_ui::copy_for(StatusCode::FORBIDDEN.as_u16())
     }
 }
 
@@ -145,6 +204,7 @@ async fn card(
     copy: ErrorCopy,
     status: StatusCode,
 ) -> Result<Response> {
+    let heading = copy.heading;
     let card = bilibi_ui::error_card(copy).map_err(|_| Error::Internal)?;
     let body = Html::render(&Page {
         id: "staff-error",
@@ -160,7 +220,7 @@ async fn card(
         credential,
         path,
         framed,
-        copy.heading,
+        heading,
         body.as_str(),
         status,
     )

@@ -181,18 +181,29 @@ fn delivered(file: FileStream, private: bool, ranges: bool, player: bool) -> Res
 pub async fn attachment(
     State(app): State<App>,
     Path(public_id): Path<String>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> Response {
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let Ok(credential) = token(&headers) else {
-        return crate::auth::sign_in_redirect(&app, false);
+        return crate::auth::sign_in_redirect_to(
+            &app,
+            &headers,
+            false,
+            uri.path_and_query().map(|value| value.as_str()),
+        );
     };
     let scope = match app.security.guard(db, &credential).await {
         Ok(scope) => scope,
         Err(bilibi_database::Error::Unauthorized) => {
-            return crate::auth::sign_in_redirect(&app, true)
+            return crate::auth::sign_in_redirect_to(
+                &app,
+                &headers,
+                true,
+                uri.path_and_query().map(|value| value.as_str()),
+            );
         }
         Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, "Unavailable").into_response(),
     };
@@ -227,7 +238,16 @@ pub async fn attachment(
         Err(error) if held(&error) => held_response(&error),
         Err(Error::Postgres(_)) => (StatusCode::SERVICE_UNAVAILABLE, "Unavailable").into_response(),
         Err(Error::Database(bilibi_database::Error::Unauthorized)) => {
-            crate::auth::sign_in_redirect(&app, true)
+            if app.security.guard(db, &credential).await.is_ok() {
+                (StatusCode::FORBIDDEN, "Forbidden").into_response()
+            } else {
+                crate::auth::sign_in_redirect_to(
+                    &app,
+                    &headers,
+                    true,
+                    uri.path_and_query().map(|value| value.as_str()),
+                )
+            }
         }
         Err(Error::Database(bilibi_database::Error::Forbidden)) | Err(_) => {
             (StatusCode::FORBIDDEN, "Forbidden").into_response()

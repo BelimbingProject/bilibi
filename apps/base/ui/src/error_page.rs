@@ -7,17 +7,27 @@
 //! session cannot break a signed-out or non-page failure.
 use crate::{AuthLayout, Brand, Html, NO_FLASH};
 use askama::Template;
+use std::borrow::Cow;
 
 /// What a visitor is told about one status: the heading, the sentence and the
 /// way back. `slug` names the DOM ids (`error-<slug>`, `error-<slug>-home`),
 /// for the two statuses it words (404 and the rest as 500).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorCopy {
     pub slug: &'static str,
     pub heading: &'static str,
     pub message: &'static str,
     pub action: &'static str,
-    pub href: &'static str,
+    pub href: Cow<'static, str>,
+}
+
+impl ErrorCopy {
+    /// Replaces the card's way-back target (for example, to attach `?next=` to
+    /// `/login` on a genuine sign-in prompt).
+    pub fn with_href(mut self, href: impl Into<Cow<'static, str>>) -> Self {
+        self.href = href.into();
+        self
+    }
 }
 
 /// Names no product: an installation may carry its own brand.
@@ -98,7 +108,7 @@ pub fn copy_for(status: u16) -> ErrorCopy {
         heading,
         message,
         action,
-        href,
+        href: Cow::Borrowed(href),
     }
 }
 
@@ -115,8 +125,33 @@ pub fn portal_copy_for(status: u16, signed_in: bool) -> ErrorCopy {
     };
     ErrorCopy {
         action,
-        href,
+        href: Cow::Borrowed(href),
         ..copy_for(status)
+    }
+}
+
+/// The words for a signed-in staff page that needs a company desk when the
+/// account has none yet (ADR 19). Never pretends the session has ended.
+pub fn desk_required_copy(can_open_tenant: bool) -> ErrorCopy {
+    let (message, action, href) = if can_open_tenant {
+        (
+            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Open Tenant to assign a desk.",
+            "Open Tenant",
+            "/tenant",
+        )
+    } else {
+        (
+            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Ask an administrator to assign you a desk.",
+            HOME,
+            "/",
+        )
+    };
+    ErrorCopy {
+        slug: "desk-required",
+        heading: "No desk assigned yet",
+        message,
+        action,
+        href: Cow::Borrowed(href),
     }
 }
 
@@ -142,7 +177,7 @@ pub fn staff_portal_copy(signed_in: bool) -> ErrorCopy {
         heading: "Customer portal",
         message,
         action,
-        href,
+        href: Cow::Borrowed(href),
     }
 }
 
@@ -171,6 +206,7 @@ pub fn error_card(copy: ErrorCopy) -> askama::Result<Html> {
 /// The whole production document for `copy` (usually [`copy_for`]), under
 /// the installation's brand.
 pub fn error_document(copy: ErrorCopy, brand: &Brand) -> askama::Result<String> {
+    let heading = copy.heading;
     let card = Html::render(&ErrorCard { copy })?;
     let body = Html::render(&AuthLayout {
         body: card,
@@ -179,7 +215,7 @@ pub fn error_document(copy: ErrorCopy, brand: &Brand) -> askama::Result<String> 
         flash: NO_FLASH,
     })?;
     ErrorDocument {
-        title: &format!("{} · {}", copy.heading, brand.product()),
+        title: &format!("{heading} · {}", brand.product()),
         brand: Some(brand),
         body,
     }
@@ -196,6 +232,7 @@ pub fn portal_error_document(
     logo: Option<&str>,
 ) -> askama::Result<String> {
     let site = site.unwrap_or("Customer portal");
+    let heading = copy.heading;
     let card = Html::render(&ErrorCard { copy })?;
     let body = Html::render(&crate::PortalCard {
         title: site,
@@ -204,7 +241,7 @@ pub fn portal_error_document(
         flash: NO_FLASH,
     })?;
     ErrorDocument {
-        title: &format!("{} · {site}", copy.heading),
+        title: &format!("{heading} · {site}"),
         brand: None,
         body,
     }

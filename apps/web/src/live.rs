@@ -2996,6 +2996,13 @@ pub async fn run<S: Side>(
                 }
             }
         }
+        if !session.stale
+            && matches!(&result, Err(Error::Unauthorized))
+            && S::SHELL
+            && app.security.guard(db, &token).await.is_ok()
+        {
+            result = Err(Error::Forbidden);
+        }
         if session.stale || matches!(&result, Err(Error::Unauthorized)) {
             keep = false;
             drop(unit);
