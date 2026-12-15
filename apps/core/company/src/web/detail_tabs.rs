@@ -280,7 +280,7 @@ pub(super) async fn administration_tab(
         let href = format!("/system/settings?company={id}");
         let body = render(&SectionHeading {
             id: "company-settings-heading",
-            title: "Company settings",
+            title: "Settings",
             description:
                 "Branding, numbering, localization and other settings scoped to this company.",
             actions: render(&Button {
@@ -396,7 +396,7 @@ pub(super) async fn administration_tab(
             }
             let mut status_body = render(&SectionHeading {
                 id: "company-lifecycle-heading",
-                title: "Company status",
+                title: "Status",
                 title_actions: badge(&company.status)?,
                 description,
                 ..SectionHeading::default()

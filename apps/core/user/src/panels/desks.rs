@@ -482,7 +482,11 @@ impl Desks {
         let heading_id = format!("{}-heading", self.anchor);
         let mut card_body = render(&SectionHeading {
             id: &heading_id,
-            title: "Company access",
+            title: if self.company {
+                "Staff"
+            } else {
+                "Company access"
+            },
             count: Some(total as usize),
             description: if self.company {
                 "Staff who can work in this company."

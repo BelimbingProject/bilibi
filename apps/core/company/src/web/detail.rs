@@ -744,7 +744,7 @@ async fn overview_tab(
     };
     let mut details_body = render(&SectionHeading {
         id: "company-details-heading",
-        title: "Company details",
+        title: "Details",
         description: "Identity, registration and contact details.",
         title_actions,
         ..SectionHeading::default()
