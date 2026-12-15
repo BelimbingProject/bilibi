@@ -104,3 +104,18 @@ impl MentionInput {
         serde_json::to_string(&self.choices).unwrap_or_else(|_| "[]".into())
     }
 }
+
+/// Tells the open tab when an AI app replies: the `ReplyNotifier` hook shows a
+/// browser notification (the app's name, never the reply) when the newest
+/// reply changes while the person is not looking at the tab. The button asks
+/// for notification permission, and only a click ever does; the control stays
+/// hidden when the browser has no notifications or the person already
+/// answered, so a denial is quiet. Render it beside the thread; `latest` is
+/// the newest reply's message ID, empty when there is none.
+#[derive(Template, Clone, Debug)]
+#[template(path = "reply_notifier.html")]
+pub struct ReplyNotifier {
+    pub id: String,
+    pub latest: String,
+    pub author: String,
+}

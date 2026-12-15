@@ -2064,6 +2064,48 @@
   });
 })();
 
+// Shows a browser notification when an AI app replies in AI Chat while the
+// person is not looking at the tab. The notification names the app and never
+// carries the reply. Permission is asked only when the person presses the
+// button; the control stays hidden when the browser cannot notify or the
+// person already answered, so a denial is quiet.
+;(() => {
+  const supported = () => 'Notification' in window;
+  window.BilibiUI.registerHook('ReplyNotifier', {
+    mounted() {
+      this.abort = new AbortController();
+      // The reply already on the page is not news.
+      this.seen = this.el.dataset.latestReply || '';
+      this.el.addEventListener('click', (event) => {
+        if (!event.target.closest('button') || !supported()) return;
+        const done = () => this.paint();
+        try {
+          const asked = Notification.requestPermission(done);
+          if (asked && asked.then) asked.then(done, done);
+        } catch { done(); }
+      }, {signal: this.abort.signal});
+      this.paint();
+    },
+    updated() {
+      this.paint();
+      const latest = this.el.dataset.latestReply || '';
+      if (!latest || latest === this.seen) return;
+      this.seen = latest;
+      if (!supported() || Notification.permission !== 'granted') return;
+      if (document.visibilityState === 'visible' && document.hasFocus()) return;
+      try {
+        const notice = new Notification(`${this.el.dataset.latestAuthor || 'Your AI'} replied`, {
+          body: 'Open Bilibi to read it.',
+          tag: 'bilibi-chat-reply',
+        });
+        notice.onclick = () => { window.focus(); notice.close(); };
+      } catch { /* a refused notification changes nothing */ }
+    },
+    paint() { this.el.hidden = !(supported() && Notification.permission === 'default'); },
+    destroyed() { this.abort.abort(); },
+  });
+})();
+
 // Offers `@handle` autocomplete for the person's own switched-on AI apps in
 // the AI Chat composer, plus click-to-insert handle chips.
 ;(() => {

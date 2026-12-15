@@ -354,6 +354,30 @@ impl AgentAccess {
 }
 
 impl AgentAccess {
+    /// How many staff chat messages wait for the calling connection in
+    /// `scope.tenant()`: queued, not yet collected by `chat_next`. The edge
+    /// adds this count (never message text) to the answer of every other
+    /// `/mcp` and `/api/v1` call, so a busy bot collects the message without
+    /// polling. Best effort: a failed count is zero, so it can never fail the
+    /// call it rides on.
+    pub async fn chat_waiting(&self, db: &Db, scope: &Scope) -> i64 {
+        let Some(agent) = scope.agent() else {
+            return 0;
+        };
+        let Ok(client) = db.get().await else {
+            return 0;
+        };
+        client
+            .query_one(
+                "SELECT count(*) FROM core_agent_chat_messages \
+                 WHERE connection_id=$1 AND tenant_id=$2 AND user_id=$3 \
+                   AND direction='staff' AND status='queued' AND erased_at IS NULL",
+                &[&agent.connection(), &scope.tenant(), &scope.user()],
+            )
+            .await
+            .map_or(0, |row| row.get(0))
+    }
+
     /// Stamps `chat_heard_at` when this connection calls `chat_next`.
     /// Throttled to once per 20 seconds. Wakes the chat page only when the
     /// app enters the listening window ([`crate::chat::CHAT_LISTENING`]).

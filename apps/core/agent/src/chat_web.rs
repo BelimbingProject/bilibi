@@ -13,7 +13,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, Badge, BadgeKind, Button, ButtonVariant, EmptyState, Field, FlashMap, Html, InputKind,
-    MentionChoice, MentionInput, MessageThread, StatusKind, ThreadMessage, NO_FLASH,
+    MentionChoice, MentionInput, MessageThread, ReplyNotifier, StatusKind, ThreadMessage, NO_FLASH,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -682,6 +682,12 @@ fn render_thread(
         .map(|app| (app.connection_id, app.listening))
         .collect();
     let oldest_seq = raw_messages.first().map(|m| m.seq);
+    // The newest reply shown, for the open tab's notification (`ReplyNotifier`).
+    let latest_reply = raw_messages
+        .iter()
+        .rev()
+        .find(|msg| msg.direction != "staff")
+        .map(|msg| (msg.id.clone(), format!("@{}", msg.app_handle)));
     let messages = raw_messages
         .into_iter()
         .map(|msg| {
@@ -730,14 +736,24 @@ fn render_thread(
         .id("chat-thread-empty"),
     )
     .map_err(|_| Error::Internal)?;
-    Html::render(&MessageThread {
+    let mut thread = Html::render(&MessageThread {
         id: "chat-messages".into(),
         messages,
         empty: thread_empty,
         earlier_href,
         latest_href,
     })
-    .map_err(|_| Error::Internal)
+    .map_err(|_| Error::Internal)?;
+    let (latest, author) = latest_reply.unwrap_or_default();
+    thread.push(
+        &Html::render(&ReplyNotifier {
+            id: "chat-reply-notifier".into(),
+            latest,
+            author,
+        })
+        .map_err(|_| Error::Internal)?,
+    );
+    Ok(thread)
 }
 
 fn render_composer(
@@ -801,11 +817,12 @@ fn render_composer(
         }
         lines.push(line);
     }
-    let presence = if lines.is_empty() {
-        Html::EMPTY
-    } else {
-        Html::render(&AppPresence { lines }).map_err(|_| Error::Internal)?
-    };
+    // A message waits for an app that is not listening: say so and offer the
+    // next step above the presence list.
+    let mut presence = crate::chat_wake::lines(apps)?;
+    if !lines.is_empty() {
+        presence.push(&Html::render(&AppPresence { lines }).map_err(|_| Error::Internal)?);
+    }
     let choices = apps
         .iter()
         .map(|app| MentionChoice {

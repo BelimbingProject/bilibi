@@ -200,6 +200,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         scope,
         claims,
         trace,
+        ..
     } = agent;
     let scope = scope.over_mcp();
     let authority = Grant {
@@ -220,6 +221,16 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         outcome = page_hits(db, &app, &scope, &message, outcome).await;
     } else if operation == "mcp.commit" {
         outcome = step_up_confirm_link(db, &app, &scope, &message, outcome).await;
+    }
+    // A busy bot learns of waiting chat from any other call (ADR 40): a count
+    // only, and never on the chat tools themselves.
+    if operation != "mcp.chat_next" && operation != "mcp.chat_reply" {
+        if let Outcome::Reply(reply) = &mut outcome {
+            if reply.pointer("/result/structuredContent").is_some() {
+                let waiting = edge.access.chat_waiting(db, &scope).await;
+                protocol::note_chat_waiting(reply, waiting);
+            }
+        }
     }
     let targets = targets(&app, &message, &outcome);
     answer(
