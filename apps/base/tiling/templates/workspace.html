@@ -23,7 +23,12 @@
 <p id="workspace-announcement" data-live-ignore class="sr-only" role="status" aria-live="polite"></p>
 <div id="workspace-tiles" class="relative min-h-0 flex-1">
 {%- if let Some(empty) = empty %}
-<div id="workspace-empty" class="ui-inset flex h-full items-center justify-center">{% call lists::empty_state(e=empty) %}{% endcall %}</div>
+<div id="workspace-empty" class="flex h-full flex-col">
+{% call ui::header(pin=false) %}Workspace{% endcall %}
+<div class="ui-inset flex flex-1 items-center justify-center">{% call lists::empty_state(e=empty) %}{% endcall %}</div>
+</div>
+{%- else %}
+<h1 class="sr-only">Workspace</h1>
 {%- endif %}
 {%- for tile in tiles %}
 <div id="tile-{{ tile.id }}" class="workspace-tile group absolute p-0.5" data-place="{{ tile.place }}" data-tile="{{ tile.id }}" data-title="{{ tile.title }}" data-focused="{{ tile.focused }}"{% if let Some(follow) = tile.follow %} data-follow="{{ follow }}"{% endif %}{% if tile.hidden %} hidden{% endif %}>
@@ -45,11 +50,15 @@
 </div>
 </div>
 {%- if picker_open %}
-{% call dialog::modal(id="workspace-picker", title="Add a page", cancel_event="close_picker", description="The page opens in a new tile beside the selected one.", owns_flash=true, messages=flash) %}
-<div id="workspace-picker-pages" class="-mx-1 max-h-96 space-y-0.5 overflow-y-auto">
+{% call dialog::modal(id="workspace-picker", title="Add a page", cancel_event="close_picker", description="The page opens in a new tile beside the selected one.", owns_flash=true, messages=flash, close_icon=true) %}
+{%- if let Some(search) = picker_search %}
+<div class="relative mb-2">{% call ui::icon(name="search", class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-faint") %}{% endcall %}{% call form::input(field=search) %}{% endcall %}</div>
+{%- endif %}
+<div id="workspace-picker-pages" data-hook="WorkspacePicker" class="-mx-1 max-h-96 space-y-0.5 overflow-y-auto">
 {%- for page in pages %}
-<button type="button" id="workspace-pick-{{ page.id }}" data-event="add_tile" data-value-path="{{ page.route }}" class="block w-full rounded-md px-2 py-1.5 text-left transition hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40"><span class="block text-sm text-ink">{{ page.label }}</span>{% if !page.trail.is_empty() %}<span class="block text-xs text-ink-muted">{{ page.trail }}</span>{% endif %}</button>
+<button type="button" id="workspace-pick-{{ page.id }}" data-event="add_tile" data-value-path="{{ page.route }}" data-workspace-picker-option data-page-label="{{ page.label }}" data-page-trail="{{ page.trail }}" class="block w-full rounded-md px-2 py-1.5 text-left transition hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40"><span class="block text-sm text-ink">{{ page.label }}</span>{% if !page.trail.is_empty() %}<span class="block text-xs text-ink-muted">{{ page.trail }}</span>{% endif %}</button>
 {%- endfor %}
+<p id="workspace-picker-no-match" data-workspace-picker-empty hidden class="px-2 py-2 text-xs text-ink-subtle">No matching pages.</p>
 {%- if pages.is_empty() %}{% call lists::empty_state(e=picker_empty) %}{% endcall %}{% endif %}
 </div>
 {% endcall %}
