@@ -904,7 +904,6 @@ impl Departments {
         let mut table = FlexTable::new("company-departments", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Company Departments";
         table.framed = false;
         table.actions = true;

@@ -1192,7 +1192,6 @@ impl View {
         table.event = "grid_backups";
         table.zoom = self.backups.zoom;
         table.suggestions = self.backups.flex_suggestions();
-        table.add_query = &self.backups.add_query;
         table.caption = "Database backups";
         table.empty = Some(TableEmpty::Content(Html::text(
             "No backup has been recorded for the ten most recent jobs.",
@@ -1361,7 +1360,6 @@ impl View {
         let mut table = FlexTable::new("software-jobs", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Software jobs";
         table.framed = false;
         if jobs.is_empty() {

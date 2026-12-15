@@ -382,7 +382,6 @@ impl PortalPage {
         let mut table = FlexTable::new("customer-invitations", columns, flex_rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.actions = can_manage;
         table.caption = "Invitations";
@@ -581,7 +580,6 @@ impl PortalPage {
         .counts(counts);
         table.zoom = self.account_columns.zoom;
         table.suggestions = self.account_columns.flex_suggestions();
-        table.add_query = &self.account_columns.add_query;
         table.framed = false;
         table.actions = can_manage || !reset_requests.is_empty();
         table.caption = "Customer accounts";
@@ -668,7 +666,6 @@ impl PortalPage {
         .counts(counts);
         table.zoom = self.request_columns.zoom;
         table.suggestions = self.request_columns.flex_suggestions();
-        table.add_query = &self.request_columns.add_query;
         table.framed = false;
         table.actions = can_manage;
         table.caption = "Requests for an account";

@@ -305,9 +305,6 @@ struct Board {
     /// Each table's column arrangement and row height, kept while mounted.
     task_columns: ListColumns,
     run_columns: ListColumns,
-    /// Whether the rows are read anew for this render: the columns then forget
-    /// an unfinished add box.
-    rows_changed: bool,
     audience: Audience,
     browser_zone: Option<String>,
     /// A fresh server mount must obtain a report even if its DOM hook survives.
@@ -330,7 +327,6 @@ impl Board {
                 .with_record_fields(task_fields::ALL.iter().copied()),
             run_columns: columns("schedule-runs", run_builtins())?
                 .with_record_fields(run_fields::ALL.iter().copied()),
-            rows_changed: true,
             audience: Audience::Operator,
             browser_zone: None,
             timezone_request: uuid::Uuid::new_v4().to_string(),
@@ -457,7 +453,7 @@ impl Board {
                 ColumnsOutcome::Sort(column) => {
                     self.tasks.next_sort(&column);
                 }
-                ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
+                ColumnsOutcome::Update | ColumnsOutcome::Noop => {}
             },
             "filter_runs" => {
                 self.runs.apply_filters(
@@ -476,7 +472,7 @@ impl Board {
                 ColumnsOutcome::Sort(column) => {
                     self.runs.next_sort(&column);
                 }
-                ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
+                ColumnsOutcome::Update | ColumnsOutcome::Noop => {}
             },
             "page" => self.runs.put_page(get("page")),
             "clear-flash" => {
@@ -880,12 +876,6 @@ impl Board {
                 ("Disabled", "disabled"),
             ]))
             .class("rounded-md border border-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-brand-strong focus:outline-none");
-        if self.rows_changed {
-            self.task_columns
-                .load(shown.as_deref().unwrap_or_default(), |task| {
-                    task.key.to_owned()
-                });
-        }
         let compact = self.task_columns.mode() == RowMode::Compact;
         let mut rows = Vec::new();
         for task in shown.iter().flatten() {
@@ -981,7 +971,6 @@ impl Board {
             .sorted(self.tasks.sort_by.as_deref(), self.tasks.sort_dir);
         table.zoom = self.task_columns.zoom;
         table.suggestions = self.task_columns.flex_suggestions();
-        table.add_query = &self.task_columns.add_query;
         table.event = "grid_tasks";
         table.caption = "Scheduled tasks";
         table.framed = false;
@@ -1208,9 +1197,6 @@ impl Board {
         })?;
         let total = page.as_ref().map_or(0, |page| page.total);
         let entries: &[Run] = page.as_ref().map_or(&[], |page| page.entries.as_slice());
-        if self.rows_changed {
-            self.run_columns.load(entries, |run| run.id.to_string());
-        }
         let compact = self.run_columns.mode() == RowMode::Compact;
         // Names for the tenants on this page, read through Tenancy's own
         // contract (an operator proof); a miss shows the id alone.
@@ -1285,7 +1271,6 @@ impl Board {
         }
         table.zoom = self.run_columns.zoom;
         table.suggestions = self.run_columns.flex_suggestions();
-        table.add_query = &self.run_columns.add_query;
         table.event = "grid_runs";
         table.caption = "Schedule run history";
         table.framed = false;
@@ -1763,9 +1748,6 @@ impl LiveState<Scope, Error> for Board {
     fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let before = self.flash.clone();
-            // Every input reads the rows again except a column operation
-            // that only changes what is on screen, which `event` says.
-            self.rows_changed = true;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {

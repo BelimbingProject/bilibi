@@ -1362,7 +1362,6 @@ impl Editor {
             .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         let empty = if plan.fields.is_empty() && !plan.withheld.is_empty() {
             EmptyState::forbidden(withheld_wording(&plan.withheld))
         } else if !wanted.is_empty()

@@ -413,7 +413,6 @@ impl State {
         table.event = "work_grid";
         table.zoom = self.work_columns.zoom;
         table.suggestions = self.work_columns.flex_suggestions();
-        table.add_query = &self.work_columns.add_query;
         table.caption = "Pending work";
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No pending work",
@@ -451,7 +450,6 @@ impl State {
         table.event = "history_grid";
         table.zoom = self.history_columns.zoom;
         table.suggestions = self.history_columns.flex_suggestions();
-        table.add_query = &self.history_columns.add_query;
         table.caption = "Status history";
         table.empty = Some(TableEmpty::State(EmptyState::missing("No history yet", "")));
         render(table)

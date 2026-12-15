@@ -806,7 +806,6 @@ impl Record {
         table.event = "rules_grid";
         table.zoom = self.rules.zoom;
         table.suggestions = self.rules.flex_suggestions();
-        table.add_query = &self.rules.add_query;
         table.caption = "Weekly hours";
         table.framed = false;
         let actions = if manage {
@@ -878,7 +877,6 @@ impl Record {
         table.event = "sets_grid";
         table.zoom = self.included.zoom;
         table.suggestions = self.included.flex_suggestions();
-        table.add_query = &self.included.add_query;
         table.caption = "Holiday sets";
         table.framed = false;
         table.actions = manage;
@@ -971,7 +969,6 @@ impl Record {
         table.event = "exceptions_grid";
         table.zoom = self.exceptions.zoom;
         table.suggestions = self.exceptions.flex_suggestions();
-        table.add_query = &self.exceptions.add_query;
         table.caption = "Exceptions";
         table.framed = false;
         table.actions = manage;

@@ -435,7 +435,6 @@ impl Index {
         let mut table = FlexTable::new("imports", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Imports";
         table.framed = false;
         table.actions = may_create;
@@ -555,7 +554,6 @@ impl Index {
         let mut table = FlexTable::new(id, self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = self.history.title();
         table.framed = false;
         if total == 0 {

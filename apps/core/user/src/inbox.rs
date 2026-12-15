@@ -429,7 +429,6 @@ async fn render_inbox(
     let mut table = FlexTable::new("notifications-list", views, rows).counts(counts);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.actions = true;
     table.empty = Some(TableEmpty::State(
         EmptyState::missing("No notifications", "").id("notifications-empty"),

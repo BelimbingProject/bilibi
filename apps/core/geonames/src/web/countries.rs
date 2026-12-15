@@ -104,9 +104,6 @@ impl Countries {
                 .page_countries(db, &index_query(&self.list))
                 .await?;
         }
-        // The rows changed: ListColumns forgets an unfinished add box.
-        self.columns
-            .load(&page.entries, |country| country.id.to_string());
         self.shown = Some(Shown { page, reader });
         Ok(())
     }
@@ -267,7 +264,6 @@ impl Countries {
             .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.caption = "Countries";
         if shown.page.entries.is_empty() {

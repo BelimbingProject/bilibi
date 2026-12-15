@@ -94,7 +94,6 @@ pub(crate) fn render_section(columns: &ListColumns, entries: &[RoleCapEntry]) ->
     table.event = "role_caps_grid";
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.actions = true;
     table.empty = Some(TableEmpty::State(
         EmptyState::missing("No roles found", "").id("role-caps-empty"),

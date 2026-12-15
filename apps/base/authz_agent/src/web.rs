@@ -290,7 +290,6 @@ impl State {
         table.event = "schedule-grid";
         table.zoom = self.schedule_columns.zoom;
         table.suggestions = self.schedule_columns.flex_suggestions();
-        table.add_query = &self.schedule_columns.add_query;
         table.caption = "Shared schedules";
         table.framed = false;
         if entries.is_empty() {
@@ -356,7 +355,6 @@ impl State {
         table.event = "events-grid";
         table.zoom = self.event_columns.zoom;
         table.suggestions = self.event_columns.flex_suggestions();
-        table.add_query = &self.event_columns.add_query;
         table.caption = "Event subscriptions";
         table.framed = false;
         if entries.is_empty() {

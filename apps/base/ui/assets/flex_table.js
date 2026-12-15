@@ -12,9 +12,6 @@
 //   * The bar widths: the host CSP refuses a style attribute, and the patcher
 //     removes the style it did not render, so data-bar is written through the
 //     CSSOM after every patch, and only where it differs.
-//   * The add-a-column box: the arrow keys walk its suggestions, Escape clears
-//     what was typed, and Enter adds the best match (`add_typed`) instead of
-//     asking for suggestions again.
 //   * Choosing a lens closes its menu at once.
 //
 // The notch's aria-expanded is the one record of open (DisclosureDismiss owns
@@ -35,7 +32,6 @@
       this.onDragLeave = (event) => this.dragLeave(event)
       this.onDrop = (event) => this.drop(event)
       this.onDragEnd = () => this.dragEnd()
-      this.onKeyDown = (event) => this.addBarKeys(event)
       this.onClick = (event) => this.press(event)
 
       this.el.addEventListener('dragstart', this.onDragStart)
@@ -43,7 +39,6 @@
       this.el.addEventListener('dragleave', this.onDragLeave)
       this.el.addEventListener('drop', this.onDrop)
       this.el.addEventListener('dragend', this.onDragEnd)
-      this.el.addEventListener('keydown', this.onKeyDown)
       this.el.addEventListener('click', this.onClick)
 
       this.orderColumns()
@@ -60,13 +55,11 @@
     destroyed() {
       this.widths.disconnect()
       window.removeEventListener('bilibi:location', this.onLocation)
-      clearTimeout(this.opReset)
       this.el.removeEventListener('dragstart', this.onDragStart)
       this.el.removeEventListener('dragover', this.onDragOver)
       this.el.removeEventListener('dragleave', this.onDragLeave)
       this.el.removeEventListener('drop', this.onDrop)
       this.el.removeEventListener('dragend', this.onDragEnd)
-      this.el.removeEventListener('keydown', this.onKeyDown)
       this.el.removeEventListener('click', this.onClick)
     },
 
@@ -223,41 +216,211 @@
     clearDropMarks() {
       for (const el of this.el.querySelectorAll('[data-drop]')) delete el.dataset.drop
     },
+  }
 
-    // --- the add-a-column box --------------------------------------------
+  // A live patch replaces the scoped choices, while the browser owns the
+  // query, current branch and highlight. Only a selection goes to the server.
+  const ColumnPicker = {
+    mounted() {
+      this.input = this.el.querySelector('input')
+      this.panel = this.el.querySelector('.floating-list')
+      this.list = this.el.querySelector('[role=listbox]')
+      this.back = this.el.querySelector('[data-back]')
+      this.status = this.el.querySelector('[role=status]')
+      this.template = this.el.querySelector('template')
+      this.input.onfocus = () => {
+        if (this.panel.hidden) this.open()
+      }
+      this.input.onclick = () => {
+        this.input.focus({preventScroll: true})
+        if (this.panel.hidden) this.open()
+      }
+      this.input.oninput = () => this.open()
+      this.back.onclick = () => this.browse(this.branch.parent)
+      this.jump = this.el.querySelector('[data-links]')
+      this.jump.onclick = () => {
+        this.input.focus({preventScroll: true})
+        this.highlight(this.branch.fields.length)
+        this.list.querySelector('[role=presentation]').scrollIntoView({block: 'start', container: 'nearest'})
+      }
+      this.el.querySelector('[data-close]').onclick = () => this.close(true)
+      this.el.onkeydown = event => this.key(event)
+      this.el.addEventListener('focusout', event => {
+        if (!this.el.contains(event.relatedTarget)) this.close()
+      })
+      // Keep focus on the combobox when selecting or scrolling with a mouse.
+      this.panel.onmousedown = event => event.preventDefault()
+      this.outside = event => {
+        if (!this.el.contains(event.target)) this.close()
+      }
+    },
 
-    // The arrow keys walk the suggestions and Enter on one picks it (a
-    // button). Escape clears what was typed. Enter in the box submits the
-    // form, which the transport sends with its pending debounce cancelled;
-    // the form's op says `add_typed` for that one submission.
-    addBarKeys(event) {
-      const input = event.target.closest('input[name=add]')
-      const option = event.target.closest('[role=listbox] button')
-      if (!input && !option) return
-      const options = [...this.el.querySelectorAll('[role=listbox] button')]
-      const index = options.indexOf(document.activeElement)
-      if (event.key === 'ArrowDown' && options.length) {
+    updated() {
+      if (this.source !== this.el.dataset.choices) {
+        this.source = null
+        if (!this.panel.hidden) this.open()
+      }
+    },
+
+    destroyed() {
+      document.removeEventListener('click', this.outside, true)
+    },
+
+    open() {
+      if (!this.source) {
+        this.source = this.el.dataset.choices
+        this.root = {links: new Map(), fields: [], path: []}
+        this.branch = this.root
+        this.fields = JSON.parse(this.source).map(([spec, label]) => {
+          // Group by link key, never by a possibly repeated display name.
+          // A count ends at its link. Other paths end in a field.
+          const keys = spec.split(':')[0].split('.')
+          if (!spec.endsWith(':count')) keys.pop()
+          const words = label.split(' › ')
+          let node = this.root
+          for (const key of keys) {
+            if (words.length < 2) break
+            const name = words.shift()
+            if (!node.links.has(key)) {
+              node.links.set(key, {name, parent: node, links: new Map(), fields: [], path: [...node.path, name], count: 0})
+            }
+            node = node.links.get(key)
+            node.count++
+          }
+          const field = {spec, label, depth: node.path.length, name: words.join(' › '), search: (label + ' ' + spec).toLowerCase()}
+          node.fields.push(field)
+          return field
+        })
+      }
+      document.addEventListener('click', this.outside, true)
+      this.panel.hidden = false
+      this.input.setAttribute('aria-expanded', 'true')
+      this.render()
+    },
+
+    close(restore = false) {
+      if (this.panel.hidden) return
+      if (restore) this.input.focus({preventScroll: true})
+      this.panel.hidden = true
+      this.input.value = ''
+      this.input.setAttribute('aria-expanded', 'false')
+      this.input.removeAttribute('aria-activedescendant')
+      this.branch = this.root
+      this.list.replaceChildren()
+      document.removeEventListener('click', this.outside, true)
+    },
+
+    browse(node) {
+      this.input.focus({preventScroll: true})
+      this.branch = node
+      this.render()
+    },
+
+    render(limit = 50) {
+      const query = this.input.value.trim().toLowerCase()
+      const tokens = query.split(/[\s.:›>]+/).filter(Boolean)
+      const searching = tokens.length > 0
+      const {links, fields, path} = this.branch
+      this.back.hidden = searching || !path.length
+      this.options = []
+      this.active = -1
+      this.input.removeAttribute('aria-activedescendant')
+      const rows = document.createDocumentFragment()
+      const option = (name, detail, action, title) => {
+        const row = this.template.content.firstElementChild.cloneNode(true)
+        // Keep DOM focus on the input while exposing each active descendant
+        // to assistive technology without adding a tab stop per option.
+        row.tabIndex = -1
+        row.id = this.list.id + '-' + this.options.length
+        row.firstElementChild.textContent = name
+        row.lastElementChild.textContent = detail
+        if (title) row.title = title
+        row.onclick = action
+        this.options.push(row)
+        rows.append(row)
+      }
+      const add = field => option(searching ? field.label : field.name, '+', () => {
+        this.close(true)
+        const bar = this.el.closest('[data-table-customize]')
+        this.emit(this.el.dataset.gridEvent, {
+          op: 'add', spec: field.spec,
+          onReply: () => {
+            // The last choice removes the focused input. Leave a person who
+            // has already tabbed elsewhere where they are.
+            if (!this.el.isConnected && document.activeElement === document.body) {
+              bar.querySelector('button[aria-expanded]')?.focus({preventScroll: true})
+            }
+          },
+        })
+      }, field.spec)
+      if (searching) {
+        const matches = this.fields.filter(field => tokens.every(token => field.search.includes(token)))
+        // A pasted path wins. For the same field on several records,
+        // prefer the nearest record over the catalog's traversal order.
+        const rank = field => field.spec === query ? 0 : field.name.toLowerCase() === query ? 1 : 2
+        matches.sort((a, b) => rank(a) - rank(b) || a.depth - b.depth)
+        this.status.textContent = matches.length ? matches.length + (matches.length === 1 ? ' match' : ' matches') : 'No matching columns'
+        matches.slice(0, limit).forEach(add)
+        if (matches.length > limit) option('Show more', '', () => {
+          this.render(limit + 50)
+          this.highlight(limit)
+        })
+      } else {
+        this.status.textContent = path.length ? path.join(' › ') : fields.length ? 'This record' : 'Linked records'
+        fields.forEach(add)
+        if (links.size && fields.length) {
+          const heading = document.createElement('div')
+          heading.className = 'px-2 pb-1 pt-2 text-xs text-ink-muted'
+          heading.setAttribute('role', 'presentation')
+          heading.textContent = 'Linked records'
+          rows.append(heading)
+        }
+        for (const child of links.values()) {
+          const count = child.count + (child.count === 1 ? ' column' : ' columns')
+          option(child.name, child.count + '  ›', () => this.browse(child), 'Browse ' + count)
+        }
+      }
+      this.list.replaceChildren(rows)
+      this.list.scrollTop = 0
+      this.jump.hidden = searching || !links.size || !fields.length ||
+        this.options[fields.length].getBoundingClientRect().bottom <= this.list.getBoundingClientRect().bottom
+      if (searching && this.options.length) this.highlight(0)
+    },
+
+    highlight(index) {
+      this.options[this.active]?.setAttribute('aria-selected', 'false')
+      this.active = index
+      const row = this.options[index]
+      row.setAttribute('aria-selected', 'true')
+      this.input.setAttribute('aria-activedescendant', row.id)
+      row.scrollIntoView({block: 'nearest', container: 'nearest'})
+    },
+
+    key(event) {
+      if (event.isComposing) return
+      if (event.key === 'Escape' && !this.panel.hidden) {
         event.preventDefault()
-        options[Math.min(index + 1, options.length - 1)].focus()
-      } else if (event.key === 'ArrowUp' && options.length) {
-        event.preventDefault()
-        if (index <= 0) this.el.querySelector('input[name=add]').focus()
-        else options[index - 1].focus()
-      } else if (event.key === 'Escape' && input) {
-        event.preventDefault()
-        input.value = ''
-        input.dispatchEvent(new Event('input', {bubbles: true}))
-      } else if (event.key === 'Enter' && input && input.form) {
-        const op = input.form.querySelector('input[name=op]')
-        if (!op) return
-        op.value = 'add_typed'
-        // The implicit submission runs in this task; the next one restores
-        // the op the box's typing raises.
-        clearTimeout(this.opReset)
-        this.opReset = setTimeout(() => { if (op.isConnected) op.value = 'suggest' }, 0)
+        event.stopPropagation()
+        this.close(true)
+      } else if (event.target === this.input) {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (this.panel.hidden) this.open()
+          const length = this.options.length
+          const next = event.key === 'ArrowDown' ? this.active + 1 : this.active <= 0 ? length - 1 : this.active - 1
+          if (length) this.highlight(next % length)
+        } else if (event.key === 'Enter') {
+          event.preventDefault()
+          if (this.panel.hidden) this.open()
+          else this.options[this.active]?.click()
+        } else if (event.key === 'Backspace' && !this.input.value && this.branch.parent) {
+          event.preventDefault()
+          this.browse(this.branch.parent)
+        }
       }
     },
   }
 
   window.BilibiUI.registerHook('FlexTable', FlexTable)
+  window.BilibiUI.registerHook('ColumnPicker', ColumnPicker)
 })()

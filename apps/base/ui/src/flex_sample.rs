@@ -223,8 +223,6 @@ pub struct FlexSample {
     pub sort_by: String,
     pub sort_dir: SortDir,
     pub zoom: u16,
-    pub suggestions: Vec<FlexColumn>,
-    pub add_query: String,
     /// Opened rollups: row id → column id → lines.
     pub expanded: BTreeMap<u32, BTreeMap<String, Vec<ExpansionRow>>>,
 }
@@ -236,8 +234,6 @@ impl Default for FlexSample {
             sort_by: "region".into(),
             sort_dir: SortDir::Asc,
             zoom: DEFAULT_ZOOM,
-            suggestions: Vec::new(),
-            add_query: String::new(),
             expanded: BTreeMap::new(),
         }
     }
@@ -318,8 +314,11 @@ impl FlexSample {
             .phone_columns(&["name", "status"]);
         table.event = event;
         table.zoom = self.zoom;
-        table.suggestions = self.suggestions.clone();
-        table.add_query = &self.add_query;
+        table.suggestions = columns()
+            .into_iter()
+            .chain(extra())
+            .filter(|column| !self.columns.iter().any(|shown| shown.spec == column.spec))
+            .collect();
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No example companies",
             "The example set is empty.",
@@ -375,21 +374,6 @@ impl FlexSample {
                 }
             }
             Some("add") => self.add(&spec),
-            Some("add_typed") => {
-                if let Some(first) = self.suggest(&get("add").unwrap_or_default()).first() {
-                    let spec = first.spec.clone();
-                    self.add(&spec);
-                }
-            }
-            Some("suggest") => {
-                let text: String = get("add").unwrap_or_default().chars().take(120).collect();
-                self.suggestions = if text.is_empty() {
-                    Vec::new()
-                } else {
-                    self.suggest(&text)
-                };
-                self.add_query = text;
-            }
             Some("move") => {
                 let before = get("before");
                 if let Some(index) = self.columns.iter().position(|c| c.spec == spec) {
@@ -460,25 +444,13 @@ impl FlexSample {
         if self.columns.iter().any(|c| c.spec == spec) {
             return;
         }
-        if let Some(column) = extra().into_iter().find(|c| c.spec == spec) {
-            self.columns.push(column);
-            self.suggestions.clear();
-            self.add_query.clear();
-        }
-    }
-
-    fn suggest(&self, text: &str) -> Vec<FlexColumn> {
-        let down = text.to_lowercase();
-        extra()
+        if let Some(column) = columns()
             .into_iter()
-            .filter(|c| !self.columns.iter().any(|shown| shown.spec == c.spec))
-            .filter(|c| {
-                down.is_empty()
-                    || format!("{} {}", c.label, c.spec)
-                        .to_lowercase()
-                        .contains(&down)
-            })
-            .collect()
+            .chain(extra())
+            .find(|c| c.spec == spec)
+        {
+            self.columns.push(column);
+        }
     }
 }
 
@@ -578,7 +550,7 @@ fn preview(id: u32, name: &str) -> Html {
 
 /// The specimen page's flexible tables, rendered: the framed and plain
 /// Design Library samples, and the framed sample in compact rows with two
-/// rollups open and the customization bar's suggestions showing, and the
+/// rollups open, and the
 /// plain sample with every row of its page ticked for a bulk action, and
 /// with every matching row selected but one unticked.
 pub struct FlexSpecimens {
@@ -597,7 +569,6 @@ impl FlexSpecimens {
             [("op", "zoom_preset"), ("preset", "compact")],
             [("op", "expand"), ("spec", "employees:count")],
             [("op", "expand"), ("spec", "orders.amount:sum")],
-            [("op", "suggest"), ("add", "count")],
         ] {
             let mut values: BTreeMap<&str, &str> = op.into_iter().collect();
             values.entry("key").or_insert("3");

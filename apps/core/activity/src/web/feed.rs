@@ -648,7 +648,6 @@ impl Feed {
         table.sort_event = "sort";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Calendar feed links";
         table.actions = true;
         table.framed = false;

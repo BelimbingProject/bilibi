@@ -314,7 +314,6 @@ impl Pages {
             .counts(counts);
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.caption = "Roles";
         table.framed = false;
         if page.total_entries == 0 {
@@ -531,7 +530,6 @@ fn render_role(
     let mut principals = FlexTable::new("role-principals", columns.flex_columns(), rows);
     principals.zoom = columns.zoom;
     principals.suggestions = columns.flex_suggestions();
-    principals.add_query = &columns.add_query;
     principals.caption = "Principals";
     if details.principals.is_empty() {
         principals.empty = Some(TableEmpty::Content(Html::text("Nobody has this role yet.")));

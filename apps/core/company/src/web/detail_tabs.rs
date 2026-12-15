@@ -150,7 +150,6 @@ pub(super) async fn subsidiaries_card(
     table.event = "children_grid";
     table.zoom = children_columns.zoom;
     table.suggestions = children_columns.flex_suggestions();
-    table.add_query = &children_columns.add_query;
     table.framed = false;
     table.caption = "Subsidiaries";
     if empty {
@@ -235,7 +234,6 @@ pub(super) async fn departments_card(
     table.event = "departments_grid";
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = "Departments";
     table.framed = false;
     if departments.is_empty() {

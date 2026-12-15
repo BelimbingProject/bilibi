@@ -210,7 +210,6 @@ impl LiveState<Scope, Error> for People {
             let mut table = FlexTable::new("dashboard-users", self.columns.flex_columns(), rows);
             table.zoom = self.columns.zoom;
             table.suggestions = self.columns.flex_suggestions();
-            table.add_query = &self.columns.add_query;
             table.event = "people_grid";
             table.target = &id;
             table.caption = "People in this workspace";

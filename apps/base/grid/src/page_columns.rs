@@ -41,6 +41,7 @@
 //! since, a table the account lost) is pruned from what is shown and from the
 //! address, and leaves the account's memory on the next arrangement.
 use bilibi_database::Db;
+mod picker;
 mod views;
 use crate::page_views::PageViews;
 use crate::view::View;
@@ -55,16 +56,13 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// Characters of the add box's text that are read.
-const MAX_TYPED: usize = 120;
-
 /// What one `grid` op did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
     /// The arrangement changed and was remembered for the account: load
     /// the rows again and patch the URL with [`PageColumns::params`].
     Patch,
-    /// Only what is on screen changed (the add box's suggestions).
+    /// Only the on-screen state changed, for example the saved views bar.
     Update,
     /// A built-in column's sort, by the sort key the page declared; the page's
     /// own list state orders the rows.
@@ -97,7 +95,6 @@ pub struct PageColumns {
     pub cost: Option<Cost>,
     since: String,
     pub suggestions: Vec<FlexColumn>,
-    pub add_query: String,
     scalar_sorts: BTreeMap<String, String>,
     saved: views::Saved,
     named_views: bool,
@@ -155,7 +152,6 @@ impl PageColumns {
             cost: None,
             since: String::new(),
             suggestions: Vec::new(),
-            add_query: String::new(),
             scalar_sorts: BTreeMap::new(),
             saved: views::Saved::default(),
             named_views: false,
@@ -301,7 +297,7 @@ impl PageColumns {
                 .await?
                 .unwrap_or_else(|| View::new(&self.table))
         };
-        self.clear_suggestions();
+        self.suggestions.clear();
         self.refresh_views(db, scope).await?;
         Ok(())
     }
@@ -319,11 +315,6 @@ impl PageColumns {
             params.insert("z".into(), self.view.zoom.to_string());
         }
         params
-    }
-
-    fn clear_suggestions(&mut self) {
-        self.suggestions.clear();
-        self.add_query.clear();
     }
 
     /// Prepares the columns and rows for this page of keys (the owner's row
@@ -441,10 +432,7 @@ impl PageColumns {
         self.since = view.since().to_string();
         self.extras = extras;
         self.catalog = Some(catalog);
-        let query = self.add_query.clone();
-        if !query.is_empty() {
-            self.suggest(&query);
-        }
+        self.refresh_picker();
         self.label_record_columns();
         for column in &mut self.columns {
             let path = self
@@ -582,7 +570,7 @@ impl PageColumns {
 
     /// The flexible table over the page's rows (this state's [`Self::rows`]
     /// with the page's slots filled in), wearing the arranged zoom, lenses,
-    /// comparison date and the add box's state. The page still sets its
+    /// comparison date and the available columns. The page still sets its
     /// caption, frame, sort and empty state.
     pub fn flex_table<'a>(&'a self, id: &'a str, rows: Vec<FlexRow>) -> FlexTable<'a> {
         let mut table = FlexTable::new(id, self.columns.clone(), rows);
@@ -590,7 +578,6 @@ impl PageColumns {
         table.cost = self.cost;
         table.since = Some(&self.since);
         table.suggestions = self.suggestions.clone();
-        table.add_query = &self.add_query;
         if self.named_views {
             table.views = Some(self.views_bar());
         }
@@ -663,27 +650,9 @@ impl PageColumns {
             self.view.columns.clone_from(&builtin_ids);
         }
         let outcome = match get("op") {
-            // Against the spelled columns, so a built-in the page already
-            // draws is not offered as something to add.
-            "suggest" => {
-                let text = typed(get("add"));
-                self.suggest(&text);
-                self.unspell(&builtin_ids);
-                return Ok(Outcome::Update);
-            }
             "add" if !spec.is_empty() => {
                 self.view.add_column(spec);
                 true
-            }
-            "add_typed" => {
-                let text = typed(params.get("add").map_or(&self.add_query, String::as_str));
-                match self.resolve_typed(&text) {
-                    Some(spec) => {
-                        self.view.add_column(&spec);
-                        true
-                    }
-                    None => false,
-                }
             }
             "remove" if !spec.is_empty() => {
                 self.view.remove_column(spec);
@@ -736,7 +705,7 @@ impl PageColumns {
         if !outcome {
             return Ok(Outcome::Noop);
         }
-        self.clear_suggestions();
+        self.suggestions.clear();
         // Kept or not, the page goes on to show what was arranged; a write
         // the store refused costs the memory of it, not the arrangement.
         let _ = self.views.remember(db, scope, &self.view).await;
@@ -750,132 +719,6 @@ impl PageColumns {
             self.view.columns.clear();
         }
     }
-
-    /// A removed built-in comes first, by its label: it is the page's own
-    /// column, and the catalog may hold nothing by that name to bring it back.
-    fn suggest(&mut self, text: &str) {
-        if text.is_empty() {
-            self.clear_suggestions();
-            return;
-        }
-        let shown: Vec<String> = if self.view.columns.is_empty() {
-            self.catalog.as_ref().map_or_else(
-                || self.defaults.clone(),
-                |catalog| self.default_ids(catalog),
-            )
-        } else {
-            self.view.columns.clone()
-        };
-        let mut suggestions: Vec<FlexColumn> = self
-            .removed_builtins(&shown, text)
-            .into_iter()
-            .map(flex_column)
-            .collect();
-        // A catalog field the page draws itself is the page's column, shown
-        // or removed, so the catalog never offers it a second time under its id.
-        let mut taken: Vec<&str> = shown.iter().map(String::as_str).collect();
-        for builtin in &self.builtins {
-            if !taken.contains(&builtin.id.as_str()) {
-                taken.push(&builtin.id);
-            }
-        }
-        for builtin in &self.builtins {
-            if let Some(path) = self.builtin_field(builtin).and_then(|field| field.column) {
-                if !taken.contains(&path) {
-                    taken.push(path);
-                }
-            }
-        }
-        if let Some((catalog, root)) = self.root() {
-            // A removed default is a page column even when Grid projects it.
-            // Offer it before the wider catalog so a common label such as
-            // "company" cannot bury it under dozens of related fields.
-            let wanted = text.to_lowercase();
-            for spec in self
-                .defaults
-                .iter()
-                .map(String::as_str)
-                .chain(self.record_fields.iter().filter_map(|f| f.column))
-            {
-                if taken.contains(&spec) {
-                    continue;
-                }
-                if let Ok(column) = catalog.resolve(root, spec) {
-                    if column.label.to_lowercase().contains(&wanted)
-                        || spec.contains(&wanted)
-                        || self.record_fields.iter().any(|f| {
-                            f.column == Some(spec) && f.label.to_lowercase().contains(&wanted)
-                        })
-                    {
-                        let worn = lens::normalize(self.view.lens(spec), &column);
-                        suggestions.push(lens::flex_column(&column, worn));
-                        taken.push(spec);
-                    }
-                }
-            }
-            for column in catalog.suggest(root, text, &taken, 0) {
-                let worn = lens::normalize(self.view.lens(&column.spec), &column);
-                suggestions.push(lens::flex_column(&column, worn));
-            }
-        }
-        self.add_query = text.into();
-        self.suggestions = suggestions;
-        self.label_record_columns();
-    }
-
-    fn root(&self) -> Option<(&Catalog, &crate::Table)> {
-        let catalog = self.catalog.as_ref()?;
-        Some((catalog, catalog.table(&self.table)?))
-    }
-
-    fn removed_builtins(&self, shown: &[String], text: &str) -> Vec<&BuiltinColumn> {
-        let wanted = text.to_lowercase();
-        self.builtins
-            .iter()
-            .filter(|builtin| {
-                !shown.contains(&builtin.id)
-                    && self
-                        .catalog
-                        .as_ref()
-                        .is_none_or(|catalog| self.builtin_allowed(catalog, builtin))
-                    && (self
-                        .builtin_word(builtin)
-                        .as_deref()
-                        .unwrap_or(&builtin.label)
-                        .to_lowercase()
-                        .contains(&wanted)
-                        || builtin.id.contains(&wanted))
-            })
-            .collect()
-    }
-
-    /// What was typed and submitted: a removed built-in named by its label or
-    /// id, a spec the catalog resolves, or the first thing the box would offer.
-    fn resolve_typed(&mut self, text: &str) -> Option<String> {
-        if text.is_empty() {
-            return None;
-        }
-        let wanted = text.to_lowercase();
-        let shown = self.view.columns.clone();
-        if let Some(builtin) = self.removed_builtins(&shown, text).into_iter().find(|b| {
-            self.builtin_word(b)
-                .as_deref()
-                .unwrap_or(&b.label)
-                .to_lowercase()
-                == wanted
-                || b.id == wanted
-        }) {
-            return Some(builtin.id.clone());
-        }
-        if let Some(column) = self
-            .root()
-            .and_then(|(catalog, root)| catalog.resolve(root, text).ok())
-        {
-            return Some(column.spec);
-        }
-        self.suggest(text);
-        self.suggestions.first().map(|first| first.spec.clone())
-    }
 }
 
 /// The owner's key as the FlexTable names the row: a string as itself, a
@@ -885,10 +728,6 @@ pub fn key_text(key: &Value) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
-}
-
-fn typed(text: &str) -> String {
-    text.trim().chars().take(MAX_TYPED).collect()
 }
 
 fn cell(

@@ -1296,7 +1296,6 @@ impl Postcodes {
             table.event = "summary_grid";
             table.zoom = self.summary_columns.zoom;
             table.suggestions = self.summary_columns.flex_suggestions();
-            table.add_query = &self.summary_columns.add_query;
             table.framed = false;
             table.caption = "Postcodes by country";
             let mut body = Html::raw(
@@ -1398,7 +1397,6 @@ impl Postcodes {
             .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.actions = can_update;
         table.caption = "Postcodes";
