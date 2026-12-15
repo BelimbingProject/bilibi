@@ -302,6 +302,54 @@ pub(crate) fn set_return(app: &App, response: &mut Response, return_to: Option<&
     }
 }
 
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_once(input: &str) -> Result<Option<String>, ()> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut changed = false;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                changed = true;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    if !changed {
+        return Ok(None);
+    }
+    String::from_utf8(out).map(Some).map_err(|_| ())
+}
+
+fn contains_encoded_separator(value: &str) -> bool {
+    value.as_bytes().windows(3).any(|window| {
+        window[0] == b'%'
+            && (window[1..].eq_ignore_ascii_case(b"2f") || window[1..].eq_ignore_ascii_case(b"5c"))
+    })
+}
+
+fn safe_path_layer(path: &str) -> bool {
+    !path.is_empty()
+        && path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && !contains_encoded_separator(path)
+}
+
 fn safe_return_to(app: &App, address: &str) -> bool {
     if address.is_empty()
         || address.len() > 4096
@@ -310,6 +358,34 @@ fn safe_return_to(app: &App, address: &str) -> bool {
         || address.contains('\\')
         || address.chars().any(char::is_control)
     {
+        return false;
+    }
+    let mut path = address
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(address)
+        .to_owned();
+    if !safe_path_layer(&path) {
+        return false;
+    }
+    for _ in 0..8 {
+        match percent_decode_once(&path) {
+            Ok(Some(decoded)) => {
+                if !safe_path_layer(&decoded) {
+                    return false;
+                }
+                path = decoded;
+            }
+            Ok(None) => break,
+            Err(()) => return false,
+        }
+    }
+    if percent_decode_once(&path).is_err_and(|_| true)
+        || matches!(percent_decode_once(&path), Ok(Some(_)))
+    {
+        return false;
+    }
+    if path == "/" || path == "/login" || path.starts_with("/login/") || path == "/logout" {
         return false;
     }
     let Ok(base) = url::Url::parse(&app.origin) else {
@@ -327,24 +403,20 @@ pub(crate) fn safe_next_return<'a>(app: &App, address: &'a str) -> Option<&'a st
         return None;
     }
     let path = address.split(['?', '#']).next().unwrap_or(address);
-    if path == "/"
-        || path == "/login"
-        || path.starts_with("/login/")
-        || path == "/logout"
-        || crate::credential_path(&app.credential_paths, path)
-    {
+    if crate::credential_path(&app.credential_paths, path) {
         return None;
     }
     Some(address)
 }
 
-/// Builds `/login?next=<encoded>` for a safe return address, or plain
-/// `/login` when the address cannot or should not be resumed.
+/// Builds `/login?next=<encoded>` for a safe, resumable GET/download return
+/// address, or plain `/login` when the URI cannot be resumed via GET.
 pub(crate) fn sign_in_href(app: &App, uri: &axum::http::Uri) -> std::borrow::Cow<'static, str> {
     let Some(target) = uri
         .path_and_query()
         .map(|value| value.as_str())
         .and_then(|value| safe_next_return(app, value))
+        .filter(|value| crate::routes::has_get_or_download(app, value))
     else {
         return std::borrow::Cow::Borrowed("/login");
     };
@@ -545,7 +617,12 @@ pub async fn home(
     if target.is_none() {
         if let Some(scope) = active {
             let destination = match requested_next {
-                Some(path) if crate::routes::may_resume(db, &app, &scope, path).await => path,
+                Some(path)
+                    if safe_return_to(&app, path)
+                        && crate::routes::may_resume(db, &app, &scope, path).await =>
+                {
+                    path
+                }
                 _ => WORKSPACE,
             };
             return Ok(Redirect::to(destination).into_response());
@@ -889,13 +966,19 @@ async fn admitted(
         }
     } else {
         None
-    };
+    }
+    .filter(|path| safe_return_to(app, path));
     let destination = match requested_return {
         Some(path) if tenant_switched => {
             crate::shell::tenant_destination(db, app, &new_scope, Some(&path)).await
         }
         Some(path) if crate::routes::may_resume(db, app, &new_scope, &path).await => path,
         _ => home,
+    };
+    let destination = if safe_return_to(app, &destination) {
+        destination
+    } else {
+        WORKSPACE.to_owned()
     };
     let mut response = Redirect::to(&destination).into_response();
     response.headers_mut().insert(
