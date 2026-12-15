@@ -25,9 +25,9 @@ pub struct InvitationInput {
     pub email: String,
     /// Authorization roles to preassign to the pending tenant account.
     pub roles: Vec<i64>,
-    /// The company the new member works in once they accept. `None` stores
-    /// the default company when available.
-    pub company: Option<i64>,
+    /// The operating company desk(s) the new member starts with on acceptance.
+    /// Empty stores the sole or current eligible operating company.
+    pub companies: Vec<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -91,24 +91,13 @@ pub struct OpenInvitation {
     pub sent_at: String,
     pub expires_at: String,
     pub expired: bool,
-    /// The company the invitation will seat them at, when one was chosen.
+    /// The primary company the invitation seats them at, when one was chosen.
     pub company: Option<i64>,
+    /// All companies the invitation seats them at on acceptance.
+    pub companies: Vec<i64>,
 }
 
-const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp(),v.company_id FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
-
-fn open_invitation(row: &tokio_postgres::Row) -> OpenInvitation {
-    OpenInvitation {
-        id: row.get(0),
-        user: row.get(1),
-        name: row.get(2),
-        email: row.get(3),
-        sent_at: row.get(4),
-        expires_at: row.get(5),
-        expired: row.get(6),
-        company: row.get(7),
-    }
-}
+use crate::invitation_company::{open_invitation, OPEN_INVITATION};
 
 /// The operator console never invites the operator's own sign-in into
 /// another tenant (ADR 36).
@@ -125,9 +114,7 @@ fn operator_own_sign_in(scope: &Scope, email: &str) -> std::result::Result<(), I
     Ok(())
 }
 
-/// The checks an invitation passes before any read: no impersonation, a
-/// name and an address, and at most 100 distinct preassigned roles. Returns
-/// the normalised address.
+/// The checks an invitation passes before any read; returns the normalised address.
 fn invitation_shape(
     scope: &Scope,
     input: &InvitationInput,
@@ -379,7 +366,7 @@ impl UserService {
                 format!("include role {role}, which you cannot give"),
             )]));
         }
-        crate::invitation_company::resolve_company(client, &scope, input.company).await?;
+        crate::invitation_company::resolve_companies(client, &scope, &input.companies).await?;
         Ok(client
             .query_opt(
                 "SELECT 1 FROM user_invitations WHERE tenant_id=$1 AND email=$2 AND accepted_at IS NULL AND revoked_at IS NULL",
@@ -483,8 +470,11 @@ impl UserService {
                 "already belongs to this workspace",
             )]));
         }
-        let company =
-            crate::invitation_company::resolve_company(tx.sql(), &scope, input.company).await?;
+        let companies =
+            crate::invitation_company::resolve_companies(tx.sql(), &scope, &input.companies)
+                .await?;
+        let primary_company = companies[0];
+        let store_companies = companies.clone();
         let tenant_name: String = tx
             .sql()
             .query_one(
@@ -535,10 +525,12 @@ impl UserService {
                     let id: i64 = sql
                         .query_one(
                             "INSERT INTO user_invitations(tenant_id,user_id,email,token_hash,invited_by,expires_at,company_id) VALUES($1,$2,$3,$4,$5,now()+make_interval(days=>$6::int),$7) RETURNING id",
-                            &[&tenant, &user, &insert_email, &token_hash, &inviter, &days, &company],
+                            &[&tenant, &user, &insert_email, &token_hash, &inviter, &days, &primary_company],
                         )
                         .await?
                         .get(0);
+                    crate::invitation_company::store_companies_in(sql, tenant, id, &store_companies)
+                        .await?;
                     changes.push(Change {
                         kind: "user".into(),
                         id: user,
@@ -549,7 +541,7 @@ impl UserService {
                         kind: "user.invitation".into(),
                         id,
                         old: json!(null),
-                        new: json!({"user_id": user, "email": insert_email, "status": "pending", "company_id": company}),
+                        new: json!({"user_id": user, "email": insert_email, "status": "pending", "company_id": primary_company, "company_ids": store_companies}),
                     });
                     Ok((Invitation { id, user, email: insert_email }, changes))
                 })
@@ -605,7 +597,7 @@ impl UserService {
         bilibi_authz::authorize_key(&**client, &scope, INVITE).await?;
         let Some(row) = client
             .query_opt(
-                "SELECT u.name,inv.email,inv.company_id FROM users u JOIN user_invitations inv ON inv.tenant_id=u.tenant_id AND inv.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='invited' AND u.deleted_at IS NULL AND inv.accepted_at IS NULL AND inv.revoked_at IS NULL ORDER BY inv.id DESC LIMIT 1",
+                "SELECT inv.id,u.name,inv.email,inv.company_id FROM users u JOIN user_invitations inv ON inv.tenant_id=u.tenant_id AND inv.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='invited' AND u.deleted_at IS NULL AND inv.accepted_at IS NULL AND inv.revoked_at IS NULL ORDER BY inv.id DESC LIMIT 1",
                 &[&scope.tenant(), &user],
             )
             .await?
@@ -621,12 +613,19 @@ impl UserService {
         named.sort_unstable();
         named.dedup();
         let roles = named.iter().map(|(id, _)| *id).collect();
+        let companies = crate::invitation_company::load_companies(
+            &**client,
+            scope.tenant(),
+            row.get(0),
+            row.get(3),
+        )
+        .await?;
         Ok(Some((
             InvitationInput {
-                name: row.get(0),
-                email: row.get(1),
+                name: row.get(1),
+                email: row.get(2),
                 roles,
-                company: row.get(2),
+                companies,
             },
             named,
         )))

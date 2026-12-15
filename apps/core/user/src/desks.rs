@@ -1,9 +1,11 @@
 //! Staff desks: an extension to Core User's account panels and
 //! Core Company's directory. One operation serves company, person and agents.
+use crate::identity::{read_account, save_links_keeping, AccountLinks};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_party_ids::{OrganisationId, PersonId};
+use bilibi_person::{PersonInput, PersonKind};
+use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch, ProofClient, ProofFuture, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
@@ -99,6 +101,7 @@ pub(crate) async fn check(
     bilibi_company::authorize_target(client, scope, company, crate::DESK_MANAGE).await?;
     if assigned {
         writable(client, scope.tenant(), company, lock).await?;
+        require_operating(client, scope.tenant(), company).await?;
     } else {
         let suffix = if lock { " FOR NO KEY UPDATE" } else { "" };
         client
@@ -185,6 +188,127 @@ pub(crate) async fn is_own_first(
 ) -> Result<bool> {
     Ok(scope.actor().person().map(|own| own.get()) == Some(person)
         && (scope.current_company().is_none() || !seated(client, scope.tenant(), person).await?))
+}
+async fn require_operating(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+) -> Result<()> {
+    if !bilibi_company::is_operating_in(client, tenant, company).await? {
+        return Err(Error::Refused(
+            "Trading partners cannot hold a staff desk; choose one of your operating companies."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+/// Writable operating companies the actor may manage desks in (intersection of
+/// `Directory::selectable(..., DESK_MANAGE)` and `writable_operating_companies`).
+/// Excludes archived companies and trading partners (customers, vendors, prospects).
+pub(crate) async fn manageable_operating_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> Result<Vec<bilibi_company::OperatingCompany>> {
+    let selectable: std::collections::HashSet<i64> = bilibi_company::Directory
+        .selectable(
+            client,
+            scope,
+            crate::DESK_MANAGE,
+            OrganisationSearch::text("").limit(500),
+        )
+        .await?
+        .into_iter()
+        .map(|company| company.id.get())
+        .collect();
+    if selectable.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(bilibi_company::writable_operating_companies(client, scope)
+        .await?
+        .into_iter()
+        .filter(|company| selectable.contains(&company.id))
+        .collect())
+}
+/// Preview checks for giving a desk to a staff account by `user_id`, including
+/// auto-linking an existing unlinked Person by email or creating one when missing.
+pub(crate) async fn check_staff_desk(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    user_id: i64,
+) -> Result<()> {
+    bilibi_company::authorize_target(client, scope, company, crate::DESK_MANAGE).await?;
+    writable(client, scope.tenant(), company, false).await?;
+    require_operating(client, scope.tenant(), company).await?;
+    let account = read_account(client, scope, user_id, false)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if let Some(person) = account.links.person {
+        return check(client, scope, company, person.get(), false, true).await;
+    }
+    if scope.user() == user_id {
+        return Err(Error::Unauthorized);
+    }
+    crate::accounts::reject_impersonation(scope)
+        .map_err(|error| Error::Refused(error.to_string()))?;
+    bilibi_authz::authorize_key(client, scope, crate::contributions::UPDATE).await?;
+    if bilibi_authz::holds_owner_authority(client, scope, user_id).await? {
+        return Err(Error::Refused(crate::AccountError::Outranked.to_string()));
+    }
+    match crate::invitation_company::find_unlinked_person_by_email(
+        client,
+        scope.tenant(),
+        &account.email,
+        false,
+    )
+    .await?
+    {
+        Some(person) => {
+            crate::identity::authorize_person_link(client, scope).await?;
+            bilibi_person::check_account_binding(client, scope, person).await?;
+        }
+        None => {
+            bilibi_authz::authorize_key(client, scope, bilibi_person::CREATE).await?;
+        }
+    }
+    Ok(())
+}
+/// Maps a `bilibi_person::WriteError` inside a desk-assignment transaction.
+fn person_write_error(error: bilibi_person::WriteError) -> Error {
+    match error {
+        bilibi_person::WriteError::Backend(error) => error,
+        _ => Error::Invalid,
+    }
+}
+/// Resolves or creates a Person for a staff account that does not have one yet.
+async fn ensure_person_in(
+    service: &crate::UserService,
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    name: &str,
+    email: &str,
+    matched: Option<PersonId>,
+) -> Result<PersonId> {
+    if let Some(person) = matched {
+        crate::identity::authorize_person_link(tx.sql(), scope).await?;
+        bilibi_person::lock_for_account_binding(tx, scope, person).await?;
+        return Ok(person);
+    }
+    Ok(service
+        .persons
+        .create_in(
+            tx,
+            scope,
+            &PersonInput {
+                name: crate::invitation_company::contact_name(name),
+                kind: PersonKind::Human,
+                email: Some(email.to_owned()),
+                phone: None,
+            },
+        )
+        .await
+        .map_err(person_write_error)?
+        .id)
 }
 /// The one archived guard every new desk passes, whichever path creates it
 /// (assignment, a new account, provider provisioning): a desk is read access
@@ -323,6 +447,84 @@ impl crate::UserService {
         };
         Ok(result)
     }
+    /// Gives a desk to a staff account by `user_id` inside the caller's audited
+    /// transaction. When the account has no linked Person yet, links a unique
+    /// email-matched unlinked Person or creates one through `PersonService` in
+    /// the same transaction.
+    pub async fn set_staff_desk_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        user_id: i64,
+    ) -> Result<Value> {
+        let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        // Canonical lock order: Credentials -> Sessions -> Company -> Person -> User.
+        self.sessions
+            .lock_account_credentials(tx.sql(), scope.tenant(), user_id)
+            .await?;
+        bilibi_company::lock_work_context_and_target(tx.sql(), scope, target).await?;
+        let live = self.authentication.reprove(tx.sql(), scope).await?;
+        bilibi_company::authorize_target(tx.sql(), &live, company, crate::DESK_MANAGE).await?;
+        writable(tx.sql(), live.tenant(), company, true).await?;
+        require_operating(tx.sql(), live.tenant(), company).await?;
+        let peek = read_account(tx.sql(), &live, user_id, false)
+            .await?
+            .ok_or(Error::NotFound)?;
+        let matched = if peek.links.person.is_none() {
+            crate::invitation_company::find_unlinked_person_by_email(
+                tx.sql(),
+                live.tenant(),
+                &peek.email,
+                true,
+            )
+            .await?
+        } else {
+            None
+        };
+        let account = read_account(tx.sql(), &live, user_id, true)
+            .await?
+            .ok_or(Error::NotFound)?;
+        let person = if let Some(person) = account.links.person {
+            check(tx.sql(), &live, company, person.get(), true, true).await?;
+            if live.actor().person() == Some(person) {
+                if let Some(current) = live.current_company() {
+                    self.sessions
+                        .pin_default_company(tx.sql(), &live, current.get())
+                        .await?;
+                }
+            }
+            person
+        } else {
+            if live.user() == user_id {
+                return Err(Error::Unauthorized);
+            }
+            crate::accounts::reject_impersonation(&live)
+                .map_err(|error| Error::Refused(error.to_string()))?;
+            bilibi_authz::authorize_key(tx.sql(), &live, crate::contributions::UPDATE).await?;
+            if bilibi_authz::holds_owner_authority(tx.sql(), &live, user_id).await? {
+                return Err(Error::Refused(crate::AccountError::Outranked.to_string()));
+            }
+            let person =
+                ensure_person_in(self, tx, &live, &account.name, &account.email, matched).await?;
+            save_links_keeping(
+                self,
+                tx,
+                account.id,
+                account.links,
+                AccountLinks {
+                    person: Some(person),
+                },
+                None,
+            )
+            .await?;
+            person
+        };
+        write_in(tx, &live, company, person.get()).await?;
+        Ok(
+            json!({"user_id": user_id, "person_id": person.get(), "company_id": company, "assigned": true}),
+        )
+    }
 }
 
 impl crate::UserService {
@@ -330,12 +532,14 @@ impl crate::UserService {
     /// write refuses to change the identity that authorized it, and a first
     /// desk gives that identity its workplace. So this is a separate path, as
     /// linking one's own Person is: it names no account or Person, only works
-    /// while the caller has no desk, and takes the same company and
-    /// `admin.user.desk.manage` checks as any other desk.
+    /// while the caller has no desk, auto-links or creates their Person when
+    /// missing, and takes the same company and `admin.user.desk.manage` checks
+    /// as any other desk.
     pub(crate) async fn set_own_desk(
         &self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         company: i64,
     ) -> Result<()> {
         let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
@@ -344,22 +548,72 @@ impl crate::UserService {
             .mutations
             .begin(&mut *client, scope.mutation_context("user.desk.set"))
             .await?;
+        // Canonical lock order: Credentials -> Sessions -> Company -> Person -> User.
+        if scope.actor().person().is_none() {
+            self.sessions
+                .lock_account_credentials(tx.sql(), scope.tenant(), scope.user())
+                .await?;
+            self.sessions.hold_current(tx.sql(), scope).await?;
+        }
         bilibi_company::lock_work_context_and_target(tx.sql(), scope, target).await?;
         let live = self.authentication.reprove(tx.sql(), scope).await?;
         crate::accounts::reject_impersonation(&live).map_err(|_| Error::Forbidden)?;
-        let person = live.actor().person().ok_or(Error::Forbidden)?.get();
-        // Locks the Person, so two requests cannot both find no desk.
-        check(tx.sql(), &live, company, person, true, true).await?;
-        if self
-            .authentication
-            .reprove(tx.sql(), &live)
-            .await?
-            .current_company()
-            .is_some()
-        {
+        bilibi_company::authorize_target(tx.sql(), &live, company, crate::DESK_MANAGE).await?;
+        writable(tx.sql(), live.tenant(), company, true).await?;
+        require_operating(tx.sql(), live.tenant(), company).await?;
+        if live.current_company().is_some() {
             return Err(Error::Refused("You already have a desk.".into()));
         }
-        write_in(&mut tx, &live, company, person).await?;
+        let person = if let Some(person) = live.actor().person() {
+            // Locks the Person, so two requests cannot both find no desk.
+            check(tx.sql(), &live, company, person.get(), true, true).await?;
+            if self
+                .authentication
+                .reprove(tx.sql(), &live)
+                .await?
+                .current_company()
+                .is_some()
+            {
+                return Err(Error::Refused("You already have a desk.".into()));
+            }
+            person
+        } else {
+            bilibi_authz::authorize_key(tx.sql(), &live, crate::contributions::UPDATE).await?;
+            let matched = crate::invitation_company::find_unlinked_person_by_email(
+                tx.sql(),
+                live.tenant(),
+                &live.email,
+                true,
+            )
+            .await?;
+            let account = read_account(tx.sql(), &live, live.user(), true)
+                .await?
+                .ok_or(Error::NotFound)?;
+            if let Some(person) = account.links.person {
+                if seated(tx.sql(), live.tenant(), person.get()).await? {
+                    return Err(Error::Refused("You already have a desk.".into()));
+                }
+                person
+            } else {
+                let person =
+                    ensure_person_in(self, &mut tx, &live, &account.name, &account.email, matched)
+                        .await?;
+                let keep = (!credential.is_empty()).then_some(credential);
+                save_links_keeping(
+                    self,
+                    &mut tx,
+                    account.id,
+                    account.links,
+                    AccountLinks {
+                        person: Some(person),
+                    },
+                    keep,
+                )
+                .await?;
+                person
+            }
+        };
+        write_in(&mut tx, &live, company, person.get()).await?;
         tx.commit().await?;
         Ok(())
     }

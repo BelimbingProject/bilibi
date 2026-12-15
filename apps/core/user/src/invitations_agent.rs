@@ -122,24 +122,45 @@ async fn invitation(
             roles.push(role.clone());
         }
     }
-    let company = input["company_id"].as_i64();
-    if !input["company_id"].is_null() && !company.is_some_and(|id| id > 0) {
-        return Err(bilibi_agent_api::invalid(
-            "company_id",
-            "must be a positive id",
-        ));
+    let mut requested_companies = Vec::new();
+    if !input["company_id"].is_null() {
+        let Some(id) = input["company_id"].as_i64().filter(|id| *id > 0) else {
+            return Err(bilibi_agent_api::invalid(
+                "company_id",
+                "must be a positive id",
+            ));
+        };
+        requested_companies.push(id);
     }
-    let company = Some(
-        crate::invitation_company::resolve_company(client, scope, company)
+    if !input["company_ids"].is_null() {
+        let Some(values) = input["company_ids"].as_array() else {
+            return Err(bilibi_agent_api::invalid(
+                "company_ids",
+                "must be a list of positive ids",
+            ));
+        };
+        for (at, value) in values.iter().enumerate() {
+            let Some(id) = value.as_i64().filter(|id| *id > 0) else {
+                return Err(bilibi_agent_api::invalid(
+                    &format!("company_ids[{at}]"),
+                    "must be a positive id",
+                ));
+            };
+            if !requested_companies.contains(&id) {
+                requested_companies.push(id);
+            }
+        }
+    }
+    let companies =
+        crate::invitation_company::resolve_companies(client, scope, &requested_companies)
             .await
-            .map_err(refusal)?,
-    );
+            .map_err(refusal)?;
     Ok((
         InvitationInput {
             name: bilibi_agent_api::text_field(input, "name"),
             email: bilibi_agent_api::text_field(input, "email"),
             roles: roles.iter().map(|role| role.id).collect(),
-            company,
+            companies,
         },
         roles,
     ))
@@ -212,11 +233,18 @@ async fn review(
             if replaces {
                 facts["replaces_open_invitation"] = json!(true);
             }
-            if let Some(company) = invitation.company {
-                if let Some(name) =
-                    crate::invitation_company::company_name(client, scope.tenant(), company).await?
-                {
-                    facts["company"] = json!(name);
+            if !invitation.companies.is_empty() {
+                let company_names = crate::invitation_company::company_names(
+                    client,
+                    scope.tenant(),
+                    &invitation.companies,
+                )
+                .await?;
+                if let Some(first) = company_names.first() {
+                    facts["company"] = json!(first);
+                }
+                if company_names.len() > 1 {
+                    facts["companies"] = json!(company_names);
                 }
             }
             Ok(facts)
@@ -317,7 +345,7 @@ impl ReadHandler for List {
                 "invitations": open.iter().map(|open| json!({
                     "invitation_id": open.id, "user_id": open.user, "name": open.name,
                     "email": open.email, "sent_at": open.sent_at, "expires_at": open.expires_at,
-                    "expired": open.expired, "company_id": open.company,
+                    "expired": open.expired, "company_id": open.company, "company_ids": open.companies,
                 })).collect::<Vec<_>>(),
             }))))
         })
@@ -330,7 +358,8 @@ fn create_schema() -> Value {
         "email":{"type":"string","format":"email","maxLength":254,"description":"Where the invitation goes. An open invitation to the same address is replaced."},
         "roles":{"type":"array","items":{"type":"string","maxLength":255},"description":"Codes of the roles to give, such as sales_staff; the access starts when the invitation is accepted. Find them with base.authz_agent.role.list. You can only give a role whose every capability you hold. Leave both roles and role_ids out to give Staff (every Domain, no Administration) when you may give it, as Invite User starts with; pass an empty list to send without a role."},
         "role_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"IDs of roles to give, including custom roles without codes. Find them with base.authz_agent.role.list. Select each role once across roles and role_ids."},
-        "company_id":{"type":"integer","minimum":1,"nullable":true,"description":"The company the new member works in. Leave it blank to use the sole eligible company or your current eligible company. The desk is created when they accept."}
+        "company_id":{"type":"integer","minimum":1,"nullable":true,"description":"The operating company the new member works in. Leave both company_id and company_ids blank to use the sole eligible operating company or your current eligible operating company. The desk is created when they accept."},
+        "company_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"Operating companies to assign desks in on acceptance (useful in multi-company workspaces)."}
     }})
 }
 fn revoke_schema() -> Value {
@@ -343,7 +372,7 @@ fn write_output() -> Value {
     json!({"type":"object","description":"The invitation, its roles and the step-up keys it asks for; after commit also invitation_id, user_id and path."})
 }
 fn list_output() -> Value {
-    json!({"type":"object","description":"invitations: each open invitation, newest first, with invitation_id, user_id, name, email, sent_at, expires_at (UTC), expired and company_id (the company they will work in, or null)."})
+    json!({"type":"object","description":"invitations: each open invitation, newest first, with invitation_id, user_id, name, email, sent_at, expires_at (UTC), expired, company_id (primary company, or null) and company_ids."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/user.invitations", Provenance { module: "core/user", source: file!(), line: line!() }, &Definitions {

@@ -1430,7 +1430,7 @@ async fn main() -> Result<()> {
                 name: MEMBER_NAME.into(),
                 email: MEMBER_EMAIL.into(),
                 roles: vec![role_id],
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await

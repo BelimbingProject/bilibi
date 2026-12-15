@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
                 name: "Fresh Member".into(),
                 email: MEMBER.into(),
                 roles: Vec::new(),
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await
@@ -98,7 +98,7 @@ async fn main() -> Result<()> {
                 name: "Held Member".into(),
                 email: HELD_MEMBER.into(),
                 roles: Vec::new(),
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await
@@ -113,7 +113,7 @@ async fn main() -> Result<()> {
                 name: "Locked Member".into(),
                 email: LOCKED_MEMBER.into(),
                 roles: Vec::new(),
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await
@@ -128,7 +128,7 @@ async fn main() -> Result<()> {
                 name: "Joining Viewer".into(),
                 email: "viewer@example.test".into(),
                 roles: Vec::new(),
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await
