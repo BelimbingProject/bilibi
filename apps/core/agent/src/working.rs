@@ -424,6 +424,7 @@ impl WriteHandler for SwitchTenant {
                         agent.trace().to_owned(),
                         agent.self_report().cloned(),
                     )
+                    .with_agent_handle(connection.handle.clone())
                     .with_agent_permission(agent.permission());
                 if let Some(code) = scope.step_up_code() {
                     entering = entering.presenting_step_up(code.expose());

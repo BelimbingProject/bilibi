@@ -281,7 +281,13 @@ async fn commit(
             let (kind, area, summary, details) = parse_feedback(input)?;
             let tenant_id = scope.tenant();
             let user_id = scope.user();
-            let actor_name = scope.user_name.chars().take(120).collect::<String>();
+            // The AI connection's `@handle`, not the account it works for;
+            // blank when the connection has none, which the inbox shows as "AI".
+            let actor_name = scope
+                .agent()
+                .and_then(|agent| agent.handle())
+                .map(|handle| format!("@{handle}"))
+                .unwrap_or_default();
             let kind_out = kind.clone();
             let summary_out = summary.clone();
             let id = tx

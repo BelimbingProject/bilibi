@@ -378,6 +378,7 @@ inventory::submit! {
                             services.get(INSTANCES_SERVICE)?,
                             services.get(bilibi_mail::SERVICE)?,
                             services.get("base/locale.locales")?,
+                            services.get("base/datetime.display")?,
                             services.get("base/perf.recorder")?,
                             &catalog,
                             &modules,
