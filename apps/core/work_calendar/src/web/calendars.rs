@@ -8,7 +8,7 @@ use bilibi_ui::{
     list_state::FILTERS_FORM, params, Badge, BadgeKind, BuiltinColumn, Card, ColumnsOutcome,
     CreateButton, Field, FilterToolbar, FlexRow, FlexTable, Header, InputKind, ListColumns,
     ListSpec, ListState, Modal, ModalWidth, PageCounts, Pagination, RecordLink, SortDir,
-    TableEmpty, ToolbarControl,
+    TableEmpty, TimeZoneField, ToolbarControl,
 };
 use serde_json::json;
 use std::sync::LazyLock;
@@ -184,6 +184,16 @@ impl Calendars {
                 });
             }
             "close_new" => self.draft = None,
+            // The open dialog follows its values: typing in the zone box
+            // searches the zones. A change arriving after Cancel opens nothing.
+            "calendar_draft" => {
+                if self.draft.is_some() {
+                    self.draft = Some(Draft {
+                        values: form(value, "calendar")?,
+                        errors: BTreeMap::new(),
+                    });
+                }
+            }
             "create_calendar" => self.create(db, scope, credential, value).await?,
             _ => return Err(Error::Invalid),
         }
@@ -267,6 +277,14 @@ impl Calendars {
                 .value(value(key))
                 .errors(errors(key))
         };
+        let zone = value("timezone");
+        let offset =
+            bilibi_datetime::utc_offset_label(&zone, jiff::Timestamp::now()).unwrap_or_default();
+        let hits = if zone.is_empty() {
+            bilibi_datetime::timezone_hits(&value("timezone_search"), None)
+        } else {
+            Vec::new()
+        };
         let mut code = field("code", "Code")
             .hint("Lowercase letters, digits, _ and -; it cannot change later.")
             .attr("maxlength", "64")
@@ -283,12 +301,19 @@ impl Calendars {
                 )?,
             ],
             vec![
-                zone_field(
-                    "work-calendar-new-timezone",
-                    "calendar[timezone]",
-                    words.field("timezone", "Zone"),
-                    value("timezone"),
-                    errors("timezone"),
+                render(
+                    TimeZoneField::new(
+                        "work-calendar-new-timezone",
+                        "calendar",
+                        "timezone",
+                        words.field("timezone", "Zone"),
+                        &value("timezone_search"),
+                        hits,
+                    )
+                    .chosen(&zone, &offset)
+                    .in_form(errors("timezone"))
+                    .hint("Opening hours are read in this time zone.")
+                    .required(),
                 )?,
                 render(
                     field("effective_from", "Applies from")
@@ -307,13 +332,14 @@ impl Calendars {
         let actions = dialog_actions("Create calendar", "Creating…", "close_new")?;
         let body = render(DialogForm {
             id: "work-calendar-new-form",
-            event: "create_calendar",
+            event: "calendar_draft",
+            change: true,
+            submit: "create_calendar",
             rows,
             week_heading: "work-calendar-new-week",
             week_description: week::description(),
             week: week::editor("calendar", &draft.values, &draft.errors)?,
             actions,
-            ..DialogForm::default()
         })?;
         render(Modal {
             id: "work-calendar-new-dialog",
