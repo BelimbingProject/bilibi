@@ -82,6 +82,7 @@ pub fn pack() -> Value {
             ("label".into(), json!({"type": "string", "maxLength": bilibi_custom_fields::LABEL_MAX})),
             ("help".into(), json!({"type": "string", "maxLength": bilibi_custom_fields::HELP_MAX})),
             ("kind".into(), json!({"type": "string", "enum": bilibi_custom_fields::Kind::ALL.map(bilibi_custom_fields::Kind::as_str)})),
+            ("parent_field".into(), json!({"type":"string","maxLength":bilibi_custom_fields::KEY_MAX})),
             ("picklist".into(), list_key()),
             ("target".into(), list_key()),
             ("watcher_condition".into(), json!({"type": "boolean"})),

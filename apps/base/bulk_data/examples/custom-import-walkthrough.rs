@@ -435,10 +435,12 @@ async fn main() -> Result<(), Failure> {
         let client = db.get().await?;
         bilibi_picklists::provision_deployment(&**client, 1).await?;
         fields
-            .choice_lists()
-            .first()
+            .choice_lists(&**client, &admin.scope)
+            .await?
+            .into_iter()
+            .find(|list| list.parent.is_none())
             .ok_or("no standalone pick-list")?
-            .0
+            .key
     };
     let choice = admin
         .write(

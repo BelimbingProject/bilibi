@@ -5,7 +5,11 @@
 //! a retired value refuses new use and keeps old use, and every change is
 //! one audited `Change` on `picklist_value`.
 use crate::{
-    declaration::{code_shaped, PickList, Reach, CODE_MAX, HINT_MAX, LABEL_MAX, VALUES_MAX},
+    declaration::{
+        code_candidates, code_from, code_shaped, PickList, Reach, CODE_MAX, HINT_MAX, LABEL_MAX,
+        VALUES_MAX,
+    },
+    tenant::ListInfo,
     INSTALLATION_MANAGE, MANAGE, VIEW,
 };
 use bilibi_authz::{authorize_key, authorize_operator};
@@ -43,12 +47,12 @@ pub struct PickValue {
     pub version: i64,
 }
 impl PickValue {
-    pub(crate) fn from_row(row: &Row, list: &PickList) -> Result<Self> {
+    pub(crate) fn from_row(row: &Row, declaration: Option<&PickList>) -> Result<Self> {
         let code: String = row.get("code");
         Ok(Self {
             id: row.get("id"),
             list: row.get("list"),
-            locked: list.locked(&code),
+            locked: declaration.is_some_and(|list| list.locked(&code)),
             code,
             label: row.get("label"),
             labels: serde_json::from_value(row.get("labels")).map_err(|_| Error::Internal)?,
@@ -167,7 +171,7 @@ pub(crate) struct Required {
     pub operator: bool,
     pub list_capability: Option<&'static str>,
 }
-pub(crate) fn required(list: &PickList) -> Required {
+pub(crate) fn required(list: &ListInfo) -> Required {
     let (capability, operator) = match list.reach {
         Reach::Tenant => (MANAGE, false),
         Reach::Installation => (INSTALLATION_MANAGE, true),
@@ -198,7 +202,7 @@ pub(crate) async fn lock_list(client: &impl GenericClient, tenant: i64, list: &s
 pub(crate) async fn home(
     client: &impl GenericClient,
     scope: &Scope,
-    list: &PickList,
+    list: &ListInfo,
 ) -> Result<Option<i64>> {
     Ok(match list.reach {
         Reach::Tenant => Some(scope.tenant()),
@@ -221,11 +225,14 @@ pub struct ActiveChoice {
 }
 
 impl PickLists {
-    /// The mounted lists, by key.
+    /// The lists modules declare in code, by key. A tenant's own lists
+    /// (`tenant.*`) are data: read them with [`PickLists::resolve`].
     pub fn lists(&self) -> impl Iterator<Item = &'static PickList> + '_ {
         self.lists.values().copied()
     }
-    /// A declared list; an unknown key is a programming error (`NotFound`).
+    /// A list a module declares in code; an unknown key is a programming
+    /// error (`NotFound`). A key that may name a tenant's own list goes
+    /// through [`PickLists::resolve`] instead.
     pub fn list(&self, key: &str) -> Result<&'static PickList> {
         self.lists.get(key).copied().ok_or(Error::NotFound)
     }
@@ -242,7 +249,7 @@ impl PickLists {
         &self,
         client: &impl GenericClient,
         scope: &Scope,
-        list: &PickList,
+        list: &ListInfo,
         lock: &str,
     ) -> Result<Vec<PickValue>> {
         let Some(tenant) = home(client, scope, list).await? else {
@@ -255,14 +262,14 @@ impl PickLists {
             )
             .await?
             .iter()
-            .map(|row| PickValue::from_row(row, list))
+            .map(|row| PickValue::from_row(row, list.declaration))
             .collect()
     }
     async fn one(
         &self,
         client: &impl GenericClient,
         tenant: i64,
-        list: &PickList,
+        list: &ListInfo,
         code: &str,
         lock: &str,
     ) -> Result<Option<PickValue>> {
@@ -273,7 +280,7 @@ impl PickLists {
             )
             .await?
             .as_ref()
-            .map(|row| PickValue::from_row(row, list))
+            .map(|row| PickValue::from_row(row, list.declaration))
             .transpose()
     }
 
@@ -287,7 +294,7 @@ impl PickLists {
         list: &str,
         parent: Option<&str>,
     ) -> Result<Vec<Choice>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         if list.parent.is_some() && parent.is_none() {
             return Ok(Vec::new());
         }
@@ -311,7 +318,7 @@ impl PickLists {
         scope: &Scope,
         list: &str,
     ) -> Result<Vec<ActiveChoice>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         let language = self.locales.resolve(client, scope, None).await?.language;
         Ok(self
             .rows(client, scope, list, "")
@@ -334,7 +341,7 @@ impl PickLists {
         scope: &Scope,
         list: &str,
     ) -> Result<Vec<String>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         Ok(self
             .rows(client, scope, list, "")
             .await?
@@ -354,7 +361,7 @@ impl PickLists {
         code: &str,
         parent: Option<&str>,
     ) -> Result<bool> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         if list.parent.is_some() && parent.is_none() {
             return Ok(false);
         }
@@ -383,11 +390,11 @@ impl PickLists {
     /// The code that pre-fills a new record, if the operator kept one.
     pub async fn default(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         list: &str,
     ) -> Result<Option<String>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         let Some(tenant) = home(client, scope, list).await? else {
             return Ok(None);
         };
@@ -408,7 +415,7 @@ impl PickLists {
         list: &str,
         code: &str,
     ) -> Result<Option<Label>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         let Some(tenant) = home(client, scope, list).await? else {
             return Ok(None);
         };
@@ -447,7 +454,7 @@ impl PickLists {
         code: &str,
         parent: Option<&str>,
     ) -> Result<std::result::Result<(), Refusal>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         let Some(tenant) = home(client, scope, list).await? else {
             return Ok(Err(Refusal::Unknown));
         };
@@ -469,12 +476,12 @@ impl PickLists {
     /// `base.picklists.view` (and the list's own capability).
     pub async fn values(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         list: &str,
         include_retired: bool,
     ) -> Result<Vec<PickValue>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         authorize_key(client, scope, VIEW).await?;
         if let Some(capability) = list.capability {
             authorize_key(client, scope, capability).await?;
@@ -493,7 +500,7 @@ impl PickLists {
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
-        list: &PickList,
+        list: &ListInfo,
     ) -> Result<i64> {
         let required = required(list);
         if required.operator {
@@ -506,24 +513,28 @@ impl PickLists {
         }
         Ok(scope.tenant())
     }
+    fn parent_codes(parents: &[String]) -> Vec<String> {
+        parents
+            .iter()
+            .map(|code| code.trim().to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// The parent codes a value may name: active codes of the parent list,
     /// held `FOR SHARE` by a write so a concurrent retirement waits.
     async fn check_parents(
         &self,
         client: &impl GenericClient,
         tenant: i64,
-        list: &PickList,
+        list: &ListInfo,
         parents: &[String],
         lock: bool,
         errors: &mut Vec<FieldError>,
     ) -> Result<Vec<String>> {
-        let parents: Vec<String> = parents
-            .iter()
-            .map(|code| code.trim().to_owned())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let Some(parent) = list.parent.and_then(|key| self.lists.get(key)) else {
+        let parents = Self::parent_codes(parents);
+        let Some(parent) = list.parent.as_deref() else {
             if !parents.is_empty() {
                 errors.push(FieldError::new("parents", "this list has no parent list"));
             }
@@ -539,7 +550,7 @@ impl PickLists {
         let active: BTreeSet<String> = client
             .query(
                 &format!("SELECT code FROM base_picklist_values WHERE tenant_id=$1 AND list=$2 AND code=ANY($3) AND retired_on IS NULL{}", if lock { " FOR SHARE" } else { "" }),
-                &[&tenant, &parent.key, &parents],
+                &[&tenant, &parent, &parents],
             )
             .await?
             .iter()
@@ -559,7 +570,7 @@ impl PickLists {
         &self,
         client: &impl GenericClient,
         tenant: i64,
-        list: &PickList,
+        list: &ListInfo,
         code: &str,
         version: Option<i64>,
         lock: bool,
@@ -591,13 +602,21 @@ impl PickLists {
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
-        list: &'static PickList,
+        list: &ListInfo,
         input: &NewValue,
         lock: bool,
     ) -> Result<Checked<(i64, NewValue)>> {
         let tenant = self.manage(client, scope, list).await?;
         let mut errors = Vec::new();
-        let code = input.code.trim().to_ascii_lowercase();
+        let mut code = input.code.trim().to_ascii_lowercase();
+        // No code given: make one from the label, as a person would.
+        let derived = code.is_empty();
+        if derived {
+            code = code_from(&input.label, CODE_MAX);
+            if code.is_empty() {
+                code = "value".into();
+            }
+        }
         if !code_shaped(&code, CODE_MAX) {
             errors.push(FieldError::new(
                 "code",
@@ -610,7 +629,7 @@ impl PickLists {
             .await?;
         if lock {
             // Two creates of one code (or past the cap) cannot both pass.
-            lock_list(client, tenant, list.key).await?;
+            lock_list(client, tenant, &list.key).await?;
         }
         let count: i64 = client
             .query_one(
@@ -625,7 +644,21 @@ impl PickLists {
                 format!("a list holds at most {VALUES_MAX} values"),
             ));
         }
-        if errors.is_empty() && self.one(client, tenant, list, &code, "").await?.is_some() {
+        if errors.is_empty() && derived {
+            let taken: BTreeSet<String> = client
+                .query(
+                    "SELECT code FROM base_picklist_values WHERE tenant_id=$1 AND list=$2",
+                    &[&tenant, &list.key],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let free = code_candidates(&code, CODE_MAX)
+                .find(|candidate| !taken.contains(candidate))
+                .ok_or(Error::Internal)?;
+            code = free;
+        } else if errors.is_empty() && self.one(client, tenant, list, &code, "").await?.is_some() {
             errors.push(FieldError::new("code", "has already been taken"));
         }
         if !errors.is_empty() {
@@ -650,7 +683,7 @@ impl PickLists {
         list: &str,
         input: &NewValue,
     ) -> Result<Checked<NewValue>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         Ok(self
             .check_create(client, scope, list, input, false)
             .await?
@@ -665,7 +698,7 @@ impl PickLists {
         list: &str,
         input: &NewValue,
     ) -> Result<Checked<PickValue>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(tx.sql(), scope, list).await?;
         let (tenant, value) = match self
             .check_create(tx.sql(), scope, list, input, true)
             .await?
@@ -673,14 +706,16 @@ impl PickLists {
             Ok(checked) => checked,
             Err(errors) => return Ok(Err(errors)),
         };
+        let declaration = list.declaration;
+        let list_key = list.key.clone();
         let created = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let row = sql.query_one(
                         &format!("INSERT INTO base_picklist_values(tenant_id,list,code,label,labels,hint,position,parent_codes) VALUES($1,$2,$3,$4,$5,$6,(SELECT coalesce(max(position),0)+10 FROM base_picklist_values WHERE tenant_id=$1 AND list=$2),$7) RETURNING {COLUMNS}"),
-                        &[&tenant, &list.key, &value.code, &value.label, &json!(value.labels), &value.hint, &value.parents],
+                        &[&tenant, &list_key, &value.code, &value.label, &json!(value.labels), &value.hint, &value.parents],
                     ).await?;
-                    let created = PickValue::from_row(&row, list)?;
+                    let created = PickValue::from_row(&row, declaration)?;
                     // An empty `old` records a create.
                     let change = change(json!({}), &created);
                     Ok((created, vec![change]))
@@ -693,7 +728,7 @@ impl PickLists {
     async fn save(
         tx: &mut MutationTransaction<'_>,
         tenant: i64,
-        list: &'static PickList,
+        declaration: Option<&'static PickList>,
         before: PickValue,
         set: &'static str,
         params: Vec<Box<dyn tokio_postgres::types::ToSql + Send + Sync>>,
@@ -709,7 +744,7 @@ impl PickLists {
                         &all,
                     )
                     .await?;
-                let saved = PickValue::from_row(&row, list)?;
+                let saved = PickValue::from_row(&row, declaration)?;
                 let change = change(before.to_json(), &saved);
                 Ok((saved, vec![change]))
             })
@@ -721,7 +756,7 @@ impl PickLists {
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
-        list: &'static PickList,
+        list: &ListInfo,
         code: &str,
         input: &ValueUpdate,
         lock: bool,
@@ -736,9 +771,13 @@ impl PickLists {
         };
         let mut errors = Vec::new();
         let (label, labels, hint) = texts(&mut errors, &input.label, &input.labels, &input.hint);
-        let parents = self
-            .check_parents(client, tenant, list, &input.parents, lock, &mut errors)
-            .await?;
+        let parents = Self::parent_codes(&input.parents);
+        let parents = if parents == Self::parent_codes(&before.parents) {
+            before.parents.clone()
+        } else {
+            self.check_parents(client, tenant, list, &parents, lock, &mut errors)
+                .await?
+        };
         if !errors.is_empty() {
             return Ok(Err(errors));
         }
@@ -762,7 +801,7 @@ impl PickLists {
         code: &str,
         input: &ValueUpdate,
     ) -> Result<Checked<(PickValue, ValueUpdate)>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         self.check_update(client, scope, list, code, input, false)
             .await
     }
@@ -776,7 +815,7 @@ impl PickLists {
         code: &str,
         input: &ValueUpdate,
     ) -> Result<Checked<PickValue>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(tx.sql(), scope, list).await?;
         let (before, update) = match self
             .check_update(tx.sql(), scope, list, code, input, true)
             .await?
@@ -787,7 +826,7 @@ impl PickLists {
         let saved = Self::save(
             tx,
             scope.tenant(),
-            list,
+            list.declaration,
             before,
             "label=$3,labels=$4,hint=$5,parent_codes=$6",
             vec![
@@ -805,13 +844,13 @@ impl PickLists {
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
-        list: &'static PickList,
+        list: &ListInfo,
         codes: &[String],
         lock: bool,
     ) -> Result<Checked<Vec<(PickValue, i32)>>> {
         let tenant = self.manage(client, scope, list).await?;
         if lock {
-            lock_list(client, tenant, list.key).await?;
+            lock_list(client, tenant, &list.key).await?;
         }
         let current = self
             .rows(client, scope, list, if lock { " FOR UPDATE" } else { "" })
@@ -848,7 +887,7 @@ impl PickLists {
         list: &str,
         codes: &[String],
     ) -> Result<Checked<Vec<(String, i32, i32)>>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         Ok(self
             .check_reorder(client, scope, list, codes, false)
             .await?
@@ -868,7 +907,7 @@ impl PickLists {
         list: &str,
         codes: &[String],
     ) -> Result<Checked<Vec<PickValue>>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(tx.sql(), scope, list).await?;
         let moves = match self
             .check_reorder(tx.sql(), scope, list, codes, true)
             .await?
@@ -878,6 +917,7 @@ impl PickLists {
         };
         if !moves.is_empty() {
             let tenant = scope.tenant();
+            let declaration = list.declaration;
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     let mut changes = Vec::with_capacity(moves.len());
@@ -888,7 +928,7 @@ impl PickLists {
                                 &[&tenant, &before.id, &position],
                             )
                             .await?;
-                        let saved = PickValue::from_row(&row, list)?;
+                        let saved = PickValue::from_row(&row, declaration)?;
                         changes.push(change(before.to_json(), &saved));
                     }
                     Ok(((), changes))
@@ -904,7 +944,7 @@ impl PickLists {
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
-        list: &'static PickList,
+        list: &ListInfo,
         code: Option<&str>,
         lock: bool,
     ) -> Result<Checked<(Option<PickValue>, Option<PickValue>)>> {
@@ -912,7 +952,7 @@ impl PickLists {
         if lock {
             // Before reading the default: a concurrent change, including the
             // first default of a list that has none, waits for this one.
-            lock_list(client, tenant, list.key).await?;
+            lock_list(client, tenant, &list.key).await?;
         }
         let previous = client
             .query_opt(
@@ -921,7 +961,7 @@ impl PickLists {
             )
             .await?
             .as_ref()
-            .map(|row| PickValue::from_row(row, list))
+            .map(|row| PickValue::from_row(row, list.declaration))
             .transpose()?;
         let chosen = match code {
             Some(code) => match self.current(client, tenant, list, code, None, lock).await? {
@@ -943,7 +983,7 @@ impl PickLists {
         list: &str,
         code: Option<&str>,
     ) -> Result<Checked<(Option<String>, Option<String>)>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         Ok(self
             .check_default(client, scope, list, code, false)
             .await?
@@ -963,7 +1003,7 @@ impl PickLists {
         list: &str,
         code: Option<&str>,
     ) -> Result<Checked<Option<PickValue>>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(tx.sql(), scope, list).await?;
         let (previous, chosen) = match self
             .check_default(tx.sql(), scope, list, code, true)
             .await?
@@ -976,12 +1016,28 @@ impl PickLists {
         }
         let tenant = scope.tenant();
         if let Some(previous) = previous {
-            Self::save(tx, tenant, list, previous, "is_default=false", Vec::new()).await?;
+            Self::save(
+                tx,
+                tenant,
+                list.declaration,
+                previous,
+                "is_default=false",
+                Vec::new(),
+            )
+            .await?;
         }
         Ok(Ok(match chosen {
-            Some(before) => {
-                Some(Self::save(tx, tenant, list, before, "is_default=true", Vec::new()).await?)
-            }
+            Some(before) => Some(
+                Self::save(
+                    tx,
+                    tenant,
+                    list.declaration,
+                    before,
+                    "is_default=true",
+                    Vec::new(),
+                )
+                .await?,
+            ),
             None => None,
         }))
     }
@@ -991,7 +1047,7 @@ impl PickLists {
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
-        list: &'static PickList,
+        list: &ListInfo,
         code: &str,
         step: Step,
         lock: bool,
@@ -1030,7 +1086,7 @@ impl PickLists {
         code: &str,
         version: i64,
     ) -> Result<Checked<PickValue>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         self.check_status(client, scope, list, code, Step::Retire(version), false)
             .await
     }
@@ -1045,7 +1101,7 @@ impl PickLists {
         code: &str,
         version: i64,
     ) -> Result<Checked<PickValue>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(tx.sql(), scope, list).await?;
         let before = match self
             .check_status(tx.sql(), scope, list, code, Step::Retire(version), true)
             .await?
@@ -1056,7 +1112,7 @@ impl PickLists {
         let saved = Self::save(
             tx,
             scope.tenant(),
-            list,
+            list.declaration,
             before,
             "retired_on=CURRENT_DATE,is_default=false",
             Vec::new(),
@@ -1073,7 +1129,7 @@ impl PickLists {
         code: &str,
         version: i64,
     ) -> Result<Checked<PickValue>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         self.check_status(client, scope, list, code, Step::Restore(version), false)
             .await
     }
@@ -1086,7 +1142,7 @@ impl PickLists {
         code: &str,
         version: i64,
     ) -> Result<Checked<PickValue>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(tx.sql(), scope, list).await?;
         let before = match self
             .check_status(tx.sql(), scope, list, code, Step::Restore(version), true)
             .await?
@@ -1097,7 +1153,7 @@ impl PickLists {
         let saved = Self::save(
             tx,
             scope.tenant(),
-            list,
+            list.declaration,
             before,
             "retired_on=NULL",
             Vec::new(),

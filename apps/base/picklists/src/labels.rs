@@ -13,7 +13,7 @@ impl PickLists {
         scope: &Scope,
         list: &str,
     ) -> Result<std::collections::HashMap<String, String>> {
-        let list = self.list(list)?;
+        let list = &self.resolve(client, scope, list).await?;
         let language = self.locales.resolve(client, scope, None).await?.language;
         Ok(self
             .rows(client, scope, list, "")

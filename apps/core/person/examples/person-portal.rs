@@ -100,10 +100,13 @@ async fn main() -> Result<(), Failure> {
     // Fixture setup: the fixture tenant gets its pick-lists as a new tenant
     // would; then two contact fields, a text and a choice.
     bilibi_picklists::provision_deployment(&**client, manager.tenant()).await?;
-    let (list, _) = *fields
-        .choice_lists()
-        .first()
-        .ok_or("no standalone pick-list to choose from")?;
+    let choices = fields.choice_lists(&**client, &admin).await?;
+    let list = choices
+        .iter()
+        .find(|list| list.parent.is_none())
+        .ok_or("no standalone pick-list to choose from")?
+        .key
+        .as_str();
     let values = lists.values(&**client, &admin, list, false).await?;
     let (first, second) = match values.as_slice() {
         [first, second, ..] => (first.code.clone(), second.code.clone()),

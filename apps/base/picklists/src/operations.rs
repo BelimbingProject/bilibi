@@ -127,7 +127,7 @@ impl ReadHandler for Read {
                 Self::Lists => {
                     // Only the lists whose own capability the caller holds.
                     let mut lists = Vec::new();
-                    for list in bound.lists.lists() {
+                    for list in bound.lists.available(client, scope).await? {
                         if let Some(capability) = list.capability {
                             match bilibi_authz::authorize_key(client, scope, capability).await {
                                 Ok(()) => {}
@@ -141,7 +141,7 @@ impl ReadHandler for Read {
                             "reach": match list.reach { Reach::Tenant => "tenant", Reach::Installation => "installation" },
                             "parent": list.parent,
                             "capability": list.capability,
-                            "locked": list.values.iter().filter(|value| value.locked).map(|value| value.code).collect::<Vec<_>>(),
+                            "locked": list.declaration.into_iter().flat_map(|list| list.values).filter(|value| value.locked).map(|value| value.code).collect::<Vec<_>>(),
                         }));
                     }
                     Value::Array(lists)
@@ -165,6 +165,8 @@ impl ReadHandler for Read {
 }
 
 enum Write {
+    CreateList,
+    RenameList,
     Create,
     Update,
     Reorder,
@@ -181,9 +183,43 @@ impl Write {
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
         let bound = bound()?;
         let lists = &bound.lists;
-        let list = input["list"].as_str().ok_or(Error::Invalid)?;
+        let list = match self {
+            Self::CreateList => input["list"].as_str().unwrap_or_default(),
+            _ => input["list"].as_str().ok_or(Error::Invalid)?,
+        };
         let code = input["code"].as_str();
         let value = match self {
+            Self::CreateList => {
+                let after = checked(
+                    lists
+                        .check_list(
+                            client,
+                            scope,
+                            list,
+                            input["label"].as_str().ok_or(Error::Invalid)?,
+                            input["parent"].as_str(),
+                            false,
+                        )
+                        .await
+                        .map_err(found)?,
+                )?;
+                json!({"summary":format!("Create pick-list “{}”", after.label), "after":after})
+            }
+            Self::RenameList => {
+                let (before, after) = checked(
+                    lists
+                        .check_rename_list(
+                            client,
+                            scope,
+                            list,
+                            input["label"].as_str().ok_or(Error::Invalid)?,
+                            false,
+                        )
+                        .await
+                        .map_err(found)?,
+                )?;
+                json!({"summary":format!("Rename pick-list “{}” to “{}”", before.label, after.label), "before":before, "after":after})
+            }
             Self::Create => {
                 let value = checked(
                     lists
@@ -276,9 +312,35 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let lists = &bound()?.lists;
-            let list = input["list"].as_str().ok_or(Error::Invalid)?;
+            let list = match self {
+                Self::CreateList => input["list"].as_str().unwrap_or_default(),
+                _ => input["list"].as_str().ok_or(Error::Invalid)?,
+            };
             let code = input["code"].as_str();
             let value = match self {
+                Self::CreateList => to_json(checked(
+                    lists
+                        .create_list(
+                            tx,
+                            scope,
+                            list,
+                            input["label"].as_str().ok_or(Error::Invalid)?,
+                            input["parent"].as_str(),
+                        )
+                        .await
+                        .map_err(found)?,
+                )?),
+                Self::RenameList => to_json(checked(
+                    lists
+                        .rename_list(
+                            tx,
+                            scope,
+                            list,
+                            input["label"].as_str().ok_or(Error::Invalid)?,
+                        )
+                        .await
+                        .map_err(found)?,
+                )?),
                 Self::Create => to_json(checked(
                     lists
                         .create(tx, scope, list, &new_value(input))
@@ -343,7 +405,7 @@ fn list_key() -> Value {
     json!({"type":"string","maxLength":128,"description":"The list's key, from base.picklists.lists."})
 }
 fn code() -> Value {
-    json!({"type":"string","maxLength":CODE_MAX,"description":"The value's stable code."})
+    json!({"type":"string","maxLength":CODE_MAX,"description":"The value's stable code. When adding a value, leave it out and the code is made from the label."})
 }
 fn version_schema() -> Value {
     json!({"type":"integer","minimum":1,"description":"The version you read; a changed value is refused."})
@@ -382,6 +444,19 @@ fn value_fields(required: &[&str], update: bool) -> Value {
     }
     json!({"type":"object","required":required,"properties":properties})
 }
+fn create_list_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["label"],"properties":{
+        "list":{"type":"string","maxLength":71,"description":"Optional stable key for the list: letters, digits, underscores or hyphens. Leave it out and the key is made from the label. The saved key starts with tenant. and never changes."},
+        "label":{"type":"string","maxLength":120},
+        "parent":list_key()
+    }})
+}
+fn rename_list_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["list","label"],"properties":{
+        "list":list_key(),
+        "label":{"type":"string","maxLength":120,"description":"The new name. The key and the values stay as they are."}
+    }})
+}
 fn lists_schema() -> Value {
     json!({"type":"object","properties":{}})
 }
@@ -389,7 +464,7 @@ fn values_schema() -> Value {
     json!({"type":"object","required":["list"],"properties":{"list":list_key(),"include_retired":{"type":"boolean"}}})
 }
 fn create_schema() -> Value {
-    value_fields(&["list", "code", "label"], false)
+    value_fields(&["list", "label"], false)
 }
 fn update_schema() -> Value {
     value_fields(&["list", "code", "label", "version"], true)
@@ -405,6 +480,9 @@ fn status_schema() -> Value {
 }
 fn lists_output() -> Value {
     json!({"type":"array","description":"The mounted lists you may see: key, label, reach (tenant or installation), parent list, extra capability and locked codes."})
+}
+fn list_output() -> Value {
+    json!({"type":"object","description":"The pick-list's key, label and optional parent."})
 }
 fn value_output() -> Value {
     json!({"type":"object","description":"A value: id, list, code, label, labels, hint, position, default, parents, locked, retired_on and version."})
@@ -423,9 +501,11 @@ const MODULE: &str = "base/picklists";
 const WRITE: &str = VIEW;
 inventory::submit! { Contribution::new(DEFINITIONS, "base/picklists.agent", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
-        Operation { key: "base.picklists.lists", title: "List pick-lists", summary: "The value lists mounted modules offer (categories, reasons, sources), with their reach, parent list and locked codes.", keywords: &["dropdown", "category", "reference", "options"], capability: VIEW, input: lists_schema, output: lists_output, handler: Handler::Read(&Read::Lists), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.picklists.lists", title: "List pick-lists", summary: "Tenant-created and mounted pick-lists, with their reach, parent list and locked codes.", keywords: &["dropdown", "category", "reference", "options"], capability: VIEW, input: lists_schema, output: lists_output, handler: Handler::Read(&Read::Lists), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.picklists.values", title: "Read a pick-list's values", summary: "One list's values in order, with labels, translations, parents, default and status; retired values on request.", keywords: &["dropdown", "category", "options", "values"], capability: VIEW, input: values_schema, output: values_output, handler: Handler::Read(&Read::Values), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.picklists.value.create", title: "Add a pick-list value", summary: "Add a value with a new stable code, a label, optional translations, hint and parent codes. It goes after the list's other values.", keywords: &["dropdown", "option", "add"], capability: WRITE, input: create_schema, output: value_output, handler: Handler::SafeWrite(&Write::Create), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.picklists.list.create", title: "Create a pick-list", summary: "Create a list for this tenant, optionally under an existing list. Use its returned key when adding values or defining custom fields.", keywords: &["list", "choice", "dropdown", "custom field"], capability: WRITE, input: create_list_schema, output: list_output, handler: Handler::SafeWrite(&Write::CreateList), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.picklists.list.rename", title: "Rename a pick-list", summary: "Give a list this tenant created a new name. Its key, its values and the records that use it stay as they are.", keywords: &["list", "rename", "label", "dropdown"], capability: WRITE, input: rename_list_schema, output: list_output, handler: Handler::SafeWrite(&Write::RenameList), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.picklists.value.create", title: "Add a pick-list value", summary: "Add a value with a label, a stable code (made from the label when left out), optional translations, hint and parent codes. It goes after the list's other values.", keywords: &["dropdown", "option", "add"], capability: WRITE, input: create_schema, output: value_output, handler: Handler::SafeWrite(&Write::Create), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.picklists.value.update", title: "Change a pick-list value", summary: "Rename, translate, re-hint or re-parent a value using its current version; its code never changes.", keywords: &["rename", "translate", "option"], capability: WRITE, input: update_schema, output: value_output, handler: Handler::SafeWrite(&Write::Update), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.picklists.value.reorder", title: "Reorder a pick-list", summary: "Put a list in a new order by naming every code, retired ones included, once each.", keywords: &["order", "sort", "option"], capability: WRITE, input: reorder_schema, output: values_output, handler: Handler::SafeWrite(&Write::Reorder), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.picklists.value.default", title: "Set a pick-list's default", summary: "Choose the active value that pre-fills a new record, or omit code to clear the default.", keywords: &["default", "option"], capability: WRITE, input: default_schema, output: value_output, handler: Handler::SafeWrite(&Write::Default), channels: Channels::Every, step_up: &[] },
@@ -433,5 +513,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/picklists.agent", Prov
         Operation { key: "base.picklists.value.restore", title: "Restore a pick-list value", summary: "Bring a retired value back into new choices.", keywords: &["restore", "option"], capability: WRITE, input: status_schema, output: value_output, handler: Handler::SafeWrite(&Write::Restore), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "base.picklists", title: "Pick-lists", summary: "How the value lists modules offer are curated: stable codes, retirement, locked values, dependent lists and translations.", keywords: &["dropdown", "category", "reference", "options"], capability: VIEW,
-        body: "A pick-list is a list of values a module offers in a dropdown, such as case categories or loss reasons; your tenant's administrators curate it. Find lists with base.picklists.lists and read one with base.picklists.values before changing it.\n\nRecords store a value's code, so a code never changes: rename or translate a value with base.picklists.value.update, never by creating a new code for the same meaning. Values are retired, never deleted (base.picklists.value.retire): new records cannot choose a retired value, records holding it keep it, and base.picklists.value.restore brings it back. A value listed as locked is one the module's own code relies on; it can be relabelled, translated and reordered but not retired.\n\nIn a dependent list (one with a parent list), every value names at least one active parent code. Translations are keyed by language (ms, zh, …) and a blank one removes it. Reorder by naming every code of the list once. Updates, retirements and restorations need the version you read. Changing a value needs base.picklists.manage for your tenant's lists; an installation-wide list belongs to the platform operator, needs base.picklists.installation.manage there, and is read-only to other tenants. A list may also need its own capability. For each write, run the dry-run check, show the complete preview, wait for explicit approval, then commit the unchanged operations." }],
+        body: "A pick-list is a list of choices for a record field. Use base.picklists.list.create to create a list for your tenant, such as Company stages. The saved key starts with tenant. and is made from the label unless you give one. Add values using the saved key; a value's code is made from its label unless you give one. Then choose the list when defining a custom field. Rename a list your tenant created with base.picklists.list.rename; its key never changes. Find lists with base.picklists.lists and read one with base.picklists.values before changing it.\n\nRecords store a value's code, so a code never changes: rename or translate a value with base.picklists.value.update, never by creating a new code for the same meaning. Values are retired, never deleted (base.picklists.value.retire): new records cannot choose a retired value, records holding it keep it, and base.picklists.value.restore brings it back. A value listed as locked is one the module's own code relies on; it can be relabelled, translated and reordered but not retired.\n\nIn a dependent list (one with a parent list), every value names at least one active parent code. Translations are keyed by language (ms, zh, …) and a blank one removes it. Reorder by naming every code of the list once. Updates, retirements and restorations need the version you read. Changing a value needs base.picklists.manage for your tenant's lists; an installation-wide list belongs to the platform operator, needs base.picklists.installation.manage there, and is read-only to other tenants. A list may also need its own capability. For each write, run the dry-run check, show the complete preview, wait for explicit approval, then commit the unchanged operations." }],
 }) }

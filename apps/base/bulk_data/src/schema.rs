@@ -121,7 +121,7 @@ impl BulkData {
                 input_schema["properties"][&field] = property;
                 custom_fields_json.push(json!({
                     "key": def.key, "csv_field": field, "label": def.label,
-                    "kind": def.kind.as_str(), "help":def.help, "picklist": def.picklist,
+                    "kind": def.kind.as_str(), "help":def.help, "picklist": def.picklist, "parent_field": def.parent_field,
                 }));
             }
         }
@@ -130,8 +130,10 @@ impl BulkData {
         let mut resolved_picklists = BTreeMap::new();
         let mut choice_codes: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for list_key in picklist_keys {
-            let Ok(list) = self.picklists.list(&list_key) else {
-                continue;
+            let list = match self.picklists.resolve(client, &at, &list_key).await {
+                Ok(list) => list,
+                Err(Error::NotFound) => continue,
+                Err(error) => return Err(error),
             };
             let values = self
                 .picklists
@@ -282,16 +284,17 @@ impl BulkData {
             .collect();
         keys.extend(custom_lists.values().map(|list| (*list).to_owned()));
         for key in keys {
-            if codes.contains_key(&key) || self.picklists.list(&key).is_err() {
+            if codes.contains_key(&key) {
                 continue;
             }
-            let active = self
-                .picklists
-                .active_choices(client, scope, &key)
-                .await?
-                .into_iter()
-                .map(|choice| (choice.code, choice.label))
-                .collect();
+            let active = match self.picklists.active_choices(client, scope, &key).await {
+                Ok(values) => values,
+                Err(Error::NotFound) => continue,
+                Err(error) => return Err(error),
+            }
+            .into_iter()
+            .map(|choice| (choice.code, choice.label))
+            .collect();
             codes.insert(key, active);
         }
         assign_listed_choices(fields, &registered.input_schema, codes);

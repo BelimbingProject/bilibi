@@ -146,9 +146,14 @@ fn outcome(
         Err(ContractError::InvalidInput(fields)) => Err(fields
             .iter()
             .flat_map(|(field, messages)| {
-                messages
-                    .iter()
-                    .map(move |message| format!("{} {message}", field.replace('_', " ")))
+                // A whole sentence stands alone; a fragment follows its field.
+                messages.iter().map(move |message| {
+                    if message.starts_with(char::is_uppercase) {
+                        message.clone()
+                    } else {
+                        format!("{} {message}", field.replace('_', " "))
+                    }
+                })
             })
             .collect::<Vec<_>>()
             .join("; ")),
@@ -252,6 +257,26 @@ impl Index {
             "clear-flash" => clear_flash(&mut self.flash, get("key")),
             "new" => self.draft = Some(Draft::default()),
             "close_new" => self.draft = None,
+            "field_draft" => {
+                let mut values = params::form_values_checked(value, "field", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(before) = &self.draft {
+                    if before.values.get("record_type") != values.get("record_type")
+                        || before.values.get("picklist") != values.get("picklist")
+                    {
+                        values.remove("parent_field");
+                    }
+                    if before.values.get("kind") != values.get("kind") {
+                        values.remove("picklist");
+                        values.remove("parent_field");
+                        values.remove("target");
+                    }
+                }
+                self.draft = Some(Draft {
+                    values,
+                    errors: BTreeMap::new(),
+                });
+            }
             "create" => {
                 let posted = params::form_values_checked(value, "field", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -267,6 +292,9 @@ impl Index {
                 }
                 if !text("picklist").is_empty() {
                     input["picklist"] = json!(text("picklist"));
+                }
+                if !text("parent_field").is_empty() {
+                    input["parent_field"] = json!(text("parent_field"));
                 }
                 if !text("target").is_empty() {
                     input["target"] = json!(text("target"));
@@ -718,7 +746,7 @@ impl Index {
                 confirm_event: "restore",
                 cancel_event: "cancel_confirm",
             })?,
-            (None, Some(draft)) => self.new_dialog(draft)?,
+            (None, Some(draft)) => self.new_dialog(&**client, scope, draft).await?,
             (None, None) => Html::EMPTY,
         };
         View {
@@ -764,7 +792,12 @@ impl Index {
         })
     }
 
-    fn new_dialog(&self, draft: &Draft) -> Result<Html> {
+    async fn new_dialog(
+        &self,
+        client: &dyn bilibi_tenancy::ReadClient,
+        scope: &Scope,
+        draft: &Draft,
+    ) -> Result<Html> {
         let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
         let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
         let fields = &self.pages.fields;
@@ -821,42 +854,78 @@ impl Index {
                 .errors(errors("kind"))
                 .required(),
         )?);
-        body.push(&render(
-            Field::in_form("field", "picklist")
-                .id("custom-field-new-picklist")
-                .label("Pick-list")
-                .kind(InputKind::Select)
-                .prompt("Choose…")
-                .options(
-                    fields
-                        .choice_lists()
-                        .into_iter()
-                        .map(|(key, label)| Choice::new(label, key))
-                        .collect(),
-                )
-                .value(value("picklist"))
-                .hint(
-                    "Only for a Pick-list or Several choices field: the values people choose from.",
-                )
-                .errors(errors("picklist")),
-        )?);
-        body.push(&render(
-            Field::in_form("field", "target")
-                .id("custom-field-new-target")
-                .label("Kind of record")
-                .kind(InputKind::Select)
-                .prompt("Choose…")
-                .options(
-                    fields
-                        .reference_kinds()
-                        .into_iter()
-                        .map(|(key, label)| Choice::new(label, key))
-                        .collect(),
-                )
-                .value(value("target"))
-                .hint("Only for a Record field: what it points at. It never changes.")
-                .errors(errors("target")),
-        )?);
+        let kind = Kind::parse(&value("kind"));
+        if kind.is_some_and(Kind::takes_picklist) {
+            let lists = fields.choice_lists(client, scope).await?;
+            let selected = value("picklist");
+            body.push(&render(
+                bilibi_ui::Combobox::new("custom-field-new-picklist", "field[picklist]")
+                    .label("Pick-list")
+                    .options(
+                        lists
+                            .iter()
+                            .map(|list| Choice::new(&list.label, &list.key).detail(&list.key))
+                            .collect(),
+                    )
+                    .value(&selected)
+                    .hint("The values people choose from. Make or change a list in Pick-lists.")
+                    .errors(errors("picklist")),
+            )?);
+            if let Some(parent) = lists
+                .iter()
+                .find(|list| list.key == selected)
+                .and_then(|list| list.parent.as_deref())
+            {
+                let record = value("record_type");
+                let choices = self
+                    .definitions
+                    .iter()
+                    .filter(|field| {
+                        !field.archived()
+                            && field.record_type == record
+                            && field.kind == Kind::Choice
+                            && field.picklist.as_deref() == Some(parent)
+                    })
+                    .map(|field| Choice::new(&field.label, &field.key).detail(&field.key))
+                    .collect::<Vec<_>>();
+                // One field can control it: choose it for the person.
+                let controlling = match (value("parent_field"), choices.as_slice()) {
+                    (chosen, [only]) if chosen.is_empty() => only.value.clone(),
+                    (chosen, _) => chosen,
+                };
+                let hint = if choices.is_empty() {
+                    "This list depends on another list. First add a Pick-list field that uses that list to this record."
+                } else {
+                    "The field whose value decides which of these choices appear."
+                };
+                body.push(&render(
+                    bilibi_ui::Combobox::new("custom-field-new-parent", "field[parent_field]")
+                        .label("Depends on")
+                        .options(choices)
+                        .value(controlling)
+                        .hint(hint)
+                        .errors(errors("parent_field")),
+                )?);
+            }
+        }
+        if kind == Some(Kind::Reference) {
+            body.push(&render(
+                Field::in_form("field", "target")
+                    .id("custom-field-new-target")
+                    .label("Kind of record")
+                    .kind(InputKind::Select)
+                    .prompt("Choose…")
+                    .options(
+                        fields
+                            .reference_kinds()
+                            .into_iter()
+                            .map(|(key, label)| Choice::new(label, key))
+                            .collect(),
+                    )
+                    .value(value("target"))
+                    .errors(errors("target")),
+            )?);
+        }
         body.push(&render(
             Field::in_form("field", "help")
                 .id("custom-field-new-help")
@@ -887,13 +956,16 @@ impl Index {
             body: Html::text("Add field"),
             ..Button::default()
         })?);
-        let form = render(Form {
+        let form = Form {
             id: "custom-field-new-form",
-            event: "create",
+            event: "field_draft",
+            change: true,
             body,
             actions,
             ..Form::default()
-        })?;
+        }
+        .submit_event("create")
+        .map_err(|_| Error::Internal)?;
         render(Modal {
             id: "custom-field-new-dialog",
             title: "New custom field",

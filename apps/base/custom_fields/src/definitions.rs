@@ -9,7 +9,7 @@ use crate::{
 };
 use bilibi_authz::authorize_key;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_picklists::{PickLists, Reach};
+use bilibi_picklists::{ListInfo, PickLists};
 use bilibi_records::Records;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -22,7 +22,7 @@ pub const KEY_MAX: usize = 40;
 pub const HELP_MAX: usize = 255;
 
 const COLUMNS: &str =
-    "id,record_type,key,label,help,kind,picklist,target,position,archived_on::text AS archived_on,version,watcher_condition";
+    "id,record_type,key,label,help,kind,picklist,target,parent_field,position,archived_on::text AS archived_on,version,watcher_condition";
 
 /// What a field holds. Fixed when the field is defined.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -35,7 +35,7 @@ pub enum Kind {
     Number,
     /// A calendar date, kept as `YYYY-MM-DD`.
     Date,
-    /// A code of a standalone tenant pick-list (`Definition::picklist`).
+    /// A code of a tenant pick-list (`Definition::picklist`).
     Choice,
     /// Yes or no, stored as the stable text true or false.
     Boolean,
@@ -123,6 +123,8 @@ pub struct Definition {
     pub kind: Kind,
     /// For a choice or several-choices field, the pick-list its values come from.
     pub picklist: Option<String>,
+    /// The key of the choice field controlling this field on the same record.
+    pub parent_field: Option<String>,
     /// For a record field, the Base Records kind it points at (`company`).
     pub target: Option<String>,
     pub position: i32,
@@ -142,6 +144,7 @@ impl Definition {
             help: row.get("help"),
             kind: Kind::parse(row.get::<_, &str>("kind")).ok_or(Error::Internal)?,
             picklist: row.get("picklist"),
+            parent_field: row.get("parent_field"),
             target: row.get("target"),
             position: row.get("position"),
             archived_on: row.get("archived_on"),
@@ -185,6 +188,8 @@ pub struct NewField {
     pub help: Option<String>,
     pub kind: String,
     pub picklist: Option<String>,
+    /// The key of the choice field controlling this field on the same record.
+    pub parent_field: Option<String>,
     /// For a record field, the kind of record it points at.
     pub target: Option<String>,
     /// Offer it to Base Watchers conditions (text, number, date, pick-list and
@@ -278,16 +283,13 @@ impl CustomFields {
         self.record_types.get(id).copied().ok_or(Error::NotFound)
     }
 
-    /// The pick-lists a choice field may use: the tenant's own, standalone,
-    /// with no capability of their own beyond the pick-list page's.
-    pub fn choice_lists(&self) -> Vec<(&'static str, &'static str)> {
-        self.picklists
-            .lists()
-            .filter(|list| {
-                list.reach == Reach::Tenant && list.parent.is_none() && list.capability.is_none()
-            })
-            .map(|list| (list.key, list.label))
-            .collect()
+    /// The pick-lists a choice or several-choices field may use.
+    pub async fn choice_lists(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+    ) -> Result<Vec<ListInfo>> {
+        self.picklists.custom_field_lists(client, scope).await
     }
 
     /// The kinds of record a record field may point at: every mounted Base
@@ -360,13 +362,27 @@ impl CustomFields {
         record_type: &str,
     ) -> Result<Vec<Definition>> {
         let mut fields = self.defined(client, scope, record_type).await?;
+        self.retain_visible(client, scope, record_type, &mut fields)
+            .await?;
+        Ok(fields)
+    }
+
+    pub(crate) async fn retain_visible(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        record_type: &str,
+        fields: &mut Vec<Definition>,
+    ) -> Result<()> {
         if let Some(source) = self.sources.iter().find(|s| s.record_type == record_type) {
             let restricted = bilibi_authz::fields::restricted_read(client, scope).await?;
             if let Some(withheld) = restricted.get(source.table) {
                 fields.retain(|field| !withheld.contains(bilibi_grid::custom_field_id(&field.key)));
+                // Choices must never reveal the value of a withheld parent.
+                retain_with_parents(fields);
             }
         }
-        Ok(fields)
+        Ok(())
     }
 
     /// The tenant's active fields of `record_type` whatever the reader's
@@ -388,21 +404,27 @@ impl CustomFields {
         // A choice field whose pick-list is no longer offered, or a record
         // field whose kind is no longer mounted, leaves forms, lists and
         // agents with its module; its definition and the values stay.
-        rows.iter()
+        let mut fields = rows
+            .iter()
             .map(Definition::from_row)
-            .filter(|definition| {
-                definition.as_ref().map_or(true, |definition| {
-                    definition
-                        .picklist
-                        .as_deref()
-                        .is_none_or(|list| self.picklists.list(list).is_ok())
-                        && definition
-                            .target
-                            .as_deref()
-                            .is_none_or(|kind| self.records.kind(kind).is_some())
-                })
-            })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        let lists = if fields.iter().any(|field| field.picklist.is_some()) {
+            self.choice_lists(client, scope).await?
+        } else {
+            Vec::new()
+        };
+        fields.retain(|field| {
+            field
+                .picklist
+                .as_deref()
+                .is_none_or(|key| lists.iter().any(|list| list.key == key))
+                && field
+                    .target
+                    .as_deref()
+                    .is_none_or(|kind| self.records.kind(kind).is_some())
+        });
+        retain_with_parents(&mut fields);
+        Ok(fields)
     }
 
     async fn one(
@@ -511,16 +533,51 @@ impl CustomFields {
             .as_deref()
             .map(str::trim)
             .filter(|key| !key.is_empty());
+        let parent_field = input
+            .parent_field
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty());
+        if write {
+            lock(client, tenant, record_type).await?;
+        }
         match (kind, picklist) {
             (Some(kind), None) if kind.takes_picklist() => {
                 errors.push(FieldError::new("picklist", "choose the pick-list to use"))
             }
             (Some(kind), Some(key)) if kind.takes_picklist() => {
-                if !self.choice_lists().iter().any(|(list, _)| *list == key) {
-                    errors.push(FieldError::new(
+                match self.picklists.resolve(client, scope, key).await {
+                    Ok(list) if list.usable_in_custom_fields() => {
+                        match (list.parent.as_deref(), parent_field) {
+                            (Some(parent), Some(field)) => {
+                                let matches = self
+                                    .one(client, tenant, record_type, field, "")
+                                    .await?
+                                    .is_some_and(|field| {
+                                        !field.archived()
+                                            && field.kind == Kind::Choice
+                                            && field.picklist.as_deref() == Some(parent)
+                                    });
+                                if !matches {
+                                    errors.push(FieldError::new("parent_field", "choose an active Pick-list field on this record type that uses the parent list"));
+                                }
+                            }
+                            (Some(_), None) => errors.push(FieldError::new(
+                                "parent_field",
+                                "choose which Pick-list field controls these choices",
+                            )),
+                            (None, Some(_)) => errors.push(FieldError::new(
+                                "parent_field",
+                                "the selected pick-list has no parent list",
+                            )),
+                            (None, None) => {}
+                        }
+                    }
+                    Ok(_) | Err(Error::NotFound) => errors.push(FieldError::new(
                         "picklist",
                         "is not a pick-list this organisation can use",
-                    ));
+                    )),
+                    Err(error) => return Err(error),
                 }
             }
             (Some(_), Some(_)) => errors.push(FieldError::new(
@@ -528,6 +585,12 @@ impl CustomFields {
                 "only a pick-list or several-choices field takes a pick-list",
             )),
             _ => {}
+        }
+        if picklist.is_none() && parent_field.is_some() {
+            errors.push(FieldError::new(
+                "parent_field",
+                "choose a dependent pick-list first",
+            ));
         }
         let target = input
             .target
@@ -558,9 +621,6 @@ impl CustomFields {
                 "watcher_condition",
                 "only a text, number, date, pick-list or yes/no field can be a watcher condition",
             ));
-        }
-        if write {
-            lock(client, tenant, record_type).await?;
         }
         if errors.is_empty() {
             if self
@@ -604,6 +664,7 @@ impl CustomFields {
                 .map(|kind| kind.as_str().to_owned())
                 .unwrap_or_default(),
             picklist: picklist.map(str::to_owned),
+            parent_field: parent_field.map(str::to_owned),
             target: target.map(str::to_owned),
             watcher_condition: input.watcher_condition,
         }))
@@ -647,8 +708,8 @@ impl CustomFields {
                 Box::pin(async move {
                     let row = sql
                         .query_one(
-                            &format!("INSERT INTO base_custom_fields(tenant_id,record_type,key,label,help,kind,picklist,target,position,watcher_condition) VALUES($1,$2,$3,$4,$5,$6,$7,$8,(SELECT coalesce(max(position),0)+10 FROM base_custom_fields WHERE tenant_id=$1 AND record_type=$2),$9) RETURNING {COLUMNS}"),
-                            &[&tenant, &field.record_type, &field.key, &field.label, &field.help, &field.kind, &field.picklist, &field.target, &field.watcher_condition],
+                            &format!("INSERT INTO base_custom_fields(tenant_id,record_type,key,label,help,kind,picklist,target,position,watcher_condition,parent_field) VALUES($1,$2,$3,$4,$5,$6,$7,$8,(SELECT coalesce(max(position),0)+10 FROM base_custom_fields WHERE tenant_id=$1 AND record_type=$2),$9,$10) RETURNING {COLUMNS}"),
+                            &[&tenant, &field.record_type, &field.key, &field.label, &field.help, &field.kind, &field.picklist, &field.target, &field.watcher_condition, &field.parent_field],
                         )
                         .await?;
                     let created = Definition::from_row(&row)?;
@@ -765,7 +826,7 @@ impl CustomFields {
     ) -> Result<Checked<Definition>> {
         authorize_key(client, scope, MANAGE).await?;
         let tenant = scope.tenant();
-        if write && step == Step::Restore {
+        if write {
             lock(client, tenant, record_type).await?;
         }
         let before = match self
@@ -783,6 +844,16 @@ impl CustomFields {
                 Ok(Err(vec![FieldError::new("key", "is not archived")]))
             }
             Step::Restore => {
+                if let Some(parent) = &before.parent_field {
+                    let controlling = self.one(client, tenant, record_type, parent, "").await?;
+                    if !controlling.as_ref().is_some_and(|field| !field.archived()) {
+                        let label = controlling.map_or_else(|| parent.clone(), |field| field.label);
+                        return Ok(Err(vec![FieldError::new(
+                            "key",
+                            format!("Restore “{label}” first. This field depends on it."),
+                        )]));
+                    }
+                }
                 let active: i64 = client
                     .query_one(
                         "SELECT count(*) FROM base_custom_fields WHERE tenant_id=$1 AND record_type=$2 AND archived_on IS NULL",
@@ -799,7 +870,16 @@ impl CustomFields {
                 }
                 Ok(Ok(before))
             }
-            Step::Archive => Ok(Ok(before)),
+            Step::Archive => {
+                if let Some(child) = client.query_opt(
+                    "SELECT label FROM base_custom_fields WHERE tenant_id=$1 AND record_type=$2 AND parent_field=$3 AND archived_on IS NULL ORDER BY position,id LIMIT 1",
+                    &[&tenant, &record_type, &key],
+                ).await? {
+                    let label: String = child.get(0);
+                    return Ok(Err(vec![FieldError::new("key", format!("Archive “{label}” first. It depends on this field."))]));
+                }
+                Ok(Ok(before))
+            }
         }
     }
     async fn set_status(
@@ -921,5 +1001,22 @@ impl CustomFields {
             Step::Restore,
         )
         .await?))
+    }
+}
+
+fn retain_with_parents(fields: &mut Vec<Definition>) {
+    loop {
+        let keys: std::collections::HashSet<_> =
+            fields.iter().map(|field| field.key.clone()).collect();
+        let before = fields.len();
+        fields.retain(|field| {
+            field
+                .parent_field
+                .as_ref()
+                .is_none_or(|parent| keys.contains(parent))
+        });
+        if fields.len() == before {
+            break;
+        }
     }
 }

@@ -971,6 +971,11 @@ impl Detail {
         for definition in &definitions {
             let name = crate::custom::name(&definition.key);
             let stored = d.custom.get(&definition.key);
+            let parent = definition
+                .parent_field
+                .as_deref()
+                .and_then(|key| d.custom.get(key))
+                .and_then(Value::as_str);
             let codes = bilibi_custom_fields::codes_of(stored);
             let value = match definition.kind {
                 Kind::Choices => codes.join(","),
@@ -1007,7 +1012,7 @@ impl Detail {
                         .in_fact()
                         .options(
                             values
-                                .choice_options(&**client, scope, definition, &codes)
+                                .choice_options(&**client, scope, definition, &codes, parent)
                                 .await?,
                         )
                         .values(codes.iter().map(|code| (*code).to_owned()).collect())
@@ -1029,11 +1034,18 @@ impl Detail {
                     )
                     .await?
                 }
-                (Kind::Choice, Some(list)) => {
-                    let shown = self.pages.label(db, scope, list, Some(&value)).await?;
+                (Kind::Choice, Some(_)) => {
+                    let client = db.get().await?;
+                    let shown = values
+                        .choice_text(&**client, scope, definition, stored)
+                        .await?;
                     let editor = bilibi_ui::Combobox::new(format!("{name}-input"), &name)
                         .value(&value)
-                        .options(self.pages.choices(db, scope, list, None).await?)
+                        .options(
+                            values
+                                .choice_options(&**client, scope, definition, &[&value], parent)
+                                .await?,
+                        )
                         .wrapper_class("mb-0");
                     render(InlineChoice {
                         field,

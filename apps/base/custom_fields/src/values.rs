@@ -159,7 +159,10 @@ impl CustomFields {
         if patch.is_empty() {
             return Ok(Ok(Map::new()));
         }
-        let active = self.active(client, scope, record_type).await?;
+        let definitions = self.defined(client, scope, record_type).await?;
+        let mut active = definitions.clone();
+        self.retain_visible(client, scope, record_type, &mut active)
+            .await?;
         let max_text = self.max_text_length(client, scope).await?;
         let mut errors = Vec::new();
         let mut stored = Map::new();
@@ -177,18 +180,10 @@ impl CustomFields {
                     stored.insert(key.clone(), Value::Null);
                     continue;
                 };
-                match self
-                    .check_codes(client, scope, definition, &codes, current, lock)
-                    .await?
-                {
-                    Ok(()) => {
-                        stored.insert(
-                            key.clone(),
-                            Value::Array(codes.into_iter().map(Value::String).collect()),
-                        );
-                    }
-                    Err(message) => errors.push(FieldError::new(key, message)),
-                }
+                stored.insert(
+                    key.clone(),
+                    Value::Array(codes.into_iter().map(Value::String).collect()),
+                );
                 continue;
             }
             let Ok(text) = submitted(value) else {
@@ -200,7 +195,7 @@ impl CustomFields {
                 continue;
             };
             match self
-                .check_one(client, scope, definition, &text, max_text, current, lock)
+                .check_one(client, scope, definition, &text, max_text, current)
                 .await?
             {
                 Ok(text) => {
@@ -209,6 +204,15 @@ impl CustomFields {
                 Err(message) => errors.push(FieldError::new(key, message)),
             }
         }
+        // Always, so one answer names every refused field, a choice among them.
+        let pairs = Pairs {
+            definitions: &definitions,
+            active: &active,
+            current,
+            lock,
+        };
+        self.check_choices(client, scope, &pairs, &mut stored, &mut errors)
+            .await?;
         Ok(if errors.is_empty() {
             Ok(stored)
         } else {
@@ -224,7 +228,6 @@ impl CustomFields {
         text: &str,
         max_text: usize,
         current: &Map<String, Value>,
-        lock: Option<&Transaction<'_>>,
     ) -> Result<std::result::Result<String, String>> {
         let owned = || Ok(text.to_owned());
         Ok(match definition.kind {
@@ -279,15 +282,7 @@ impl CustomFields {
             }
             Kind::Date if valid_date(text) => owned(),
             Kind::Date => Err("must be a date written YYYY-MM-DD".into()),
-            Kind::Choice => {
-                let list = definition.picklist.as_deref().ok_or(Error::Internal)?;
-                if current.get(&definition.key).and_then(Value::as_str) == Some(text) {
-                    return Ok(Ok(text.to_owned()));
-                }
-                self.check_code(client, scope, list, text, lock)
-                    .await?
-                    .map(|()| text.to_owned())
-            }
+            Kind::Choice => owned(),
             Kind::Reference => {
                 let kind = definition.target.as_deref().ok_or(Error::Internal)?;
                 // The record already held stays, even when this reader may no
@@ -308,54 +303,118 @@ impl CustomFields {
         })
     }
 
-    /// One pick-list code a write may newly hold: active in `list`. On the
-    /// owner's transaction it is held `FOR SHARE`.
-    async fn check_code(
+    /// Checks the final record for each affected pair. A patch may supply
+    /// both sides in either order or change only one side of the dependency.
+    /// When only the parent changes, a dependent value that no longer fits
+    /// is cleared in the same write, as a form does.
+    async fn check_choices(
         &self,
         client: &dyn ReadClient,
         scope: &Scope,
-        list: &str,
-        code: &str,
-        lock: Option<&Transaction<'_>>,
-    ) -> Result<std::result::Result<(), String>> {
-        Ok(match lock {
-            Some(sql) => self
-                .picklists
-                .check_in(sql, scope, list, code, None)
-                .await?
-                .map_err(|refusal| refusal.message().to_string()),
-            None => {
-                if self
-                    .picklists
-                    .contains_choice(client, scope, list, code, None)
-                    .await?
-                {
-                    Ok(())
-                } else {
-                    Err("is not an active choice".into())
+        pairs: &Pairs<'_, '_>,
+        stored: &mut Map<String, Value>,
+        errors: &mut Vec<FieldError>,
+    ) -> Result<()> {
+        let current = pairs.current;
+        let supplied: Vec<String> = stored.keys().cloned().collect();
+        // Parents first, so a cleared parent also clears what depends on it.
+        let depth = |definition: &Definition| {
+            let mut depth = 0;
+            let mut parent = definition.parent_field.as_deref();
+            while let Some(key) = parent.filter(|_| depth < pairs.definitions.len()) {
+                depth += 1;
+                parent = pairs
+                    .definitions
+                    .iter()
+                    .find(|definition| definition.key == key)
+                    .and_then(|definition| definition.parent_field.as_deref());
+            }
+            depth
+        };
+        let mut ordered: Vec<&Definition> = pairs.definitions.iter().collect();
+        ordered.sort_by_key(|definition| depth(definition));
+        for definition in ordered {
+            let Some(list) = definition.picklist.as_deref() else {
+                continue;
+            };
+            let key = &definition.key;
+            let after = |key: &str| stored.get(key).or_else(|| current.get(key));
+            let parent_key = definition.parent_field.as_deref();
+            let parent = parent_key
+                .and_then(after)
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let parent_changed = parent_key
+                .is_some_and(|key| current.get(key).and_then(Value::as_str) != parent.as_deref());
+            if !stored.contains_key(key) && !parent_changed {
+                continue;
+            }
+            let codes = |value: Option<&Value>| match definition.kind {
+                Kind::Choice => value
+                    .and_then(Value::as_str)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                Kind::Choices => codes_of(value)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            };
+            let previous = codes(current.get(key));
+            let mut fits = true;
+            for code in codes(after(key)) {
+                if !parent_changed && previous.contains(&code) {
+                    continue;
+                }
+                fits = match pairs.lock {
+                    Some(sql) => self
+                        .picklists
+                        .check_in(sql, scope, list, &code, parent.as_deref())
+                        .await?
+                        .is_ok(),
+                    None => {
+                        self.picklists
+                            .contains_choice(client, scope, list, &code, parent.as_deref())
+                            .await?
+                    }
+                };
+                if !fits {
+                    break;
                 }
             }
-        })
-    }
-
-    /// Several choices: each code the record does not already hold must be an
-    /// active value of the field's pick-list; a held one stays even retired.
-    async fn check_codes(
-        &self,
-        client: &dyn ReadClient,
-        scope: &Scope,
-        definition: &Definition,
-        codes: &[String],
-        current: &Map<String, Value>,
-        lock: Option<&Transaction<'_>>,
-    ) -> Result<std::result::Result<(), String>> {
-        let list = definition.picklist.as_deref().ok_or(Error::Internal)?;
-        let held = codes_of(current.get(&definition.key));
-        for code in codes.iter().filter(|code| !held.contains(&code.as_str())) {
-            if let Err(message) = self.check_code(client, scope, list, code, lock).await? {
-                return Ok(Err(format!("{code} {message}")));
+            if fits {
+                continue;
+            }
+            if supplied.contains(key) {
+                errors.push(FieldError::new(
+                    key,
+                    if parent_key.is_some() {
+                        "Choose an active value that belongs to the selected parent."
+                    } else {
+                        "Choose an active value from this list."
+                    },
+                ));
+            } else if pairs.active.iter().any(|field| &field.key == key) {
+                stored.insert(key.clone(), Value::Null);
+            } else {
+                // A withheld dependent field still constrains its parent.
+                // Refuse on the parent without naming the hidden field.
+                errors.push(FieldError::new(
+                    parent_key.unwrap_or(key),
+                    "A field you cannot see depends on this choice. Ask an administrator to change it.",
+                ));
             }
         }
-        Ok(Ok(()))
+        Ok(())
     }
+}
+
+/// What the pair check reads: every defined field, the ones this writer may
+/// see, the record's saved values and the write transaction when there is one.
+struct Pairs<'a, 't> {
+    definitions: &'a [Definition],
+    active: &'a [Definition],
+    current: &'a Map<String, Value>,
+    lock: Option<&'a Transaction<'t>>,
 }

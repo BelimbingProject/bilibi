@@ -10,10 +10,12 @@
 //! the page, a refused inline edit an outcome on its field. Retire and
 //! restore confirm through the shared dialog, which holds the value the
 //! person picked, never a client value.
+mod index;
+
 use crate::{
-    declaration::{PickList, Reach},
+    declaration::Reach,
     values::{home, required, PickLists, PickValue},
-    PAGES,
+    ListInfo, PAGES,
 };
 use askama::Template;
 use bilibi_agent_api::{
@@ -25,17 +27,17 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
-    lists::RecordLink,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ColumnsOutcome, CommitStates, CommitStatus, ConfirmDialog, CreateButton, Field, FilterToolbar,
-    FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton, IconKind, InlineEdit,
-    InlineField, InputKind, ListColumns, ListSpec, ListState, Modal, Pagination, RowMode,
-    StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    ColumnsOutcome, Combobox, CommitStates, CommitStatus, ConfirmDialog, CreateButton, Field,
+    FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton, IconKind,
+    InlineChoice, InlineEdit, InlineField, ListColumns, ListSpec, ListState, Modal, MultiSelect,
+    Pagination, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
+use index::Index;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -49,18 +51,6 @@ const DENIED: &str = "You do not have permission to change this list.";
 /// The translation column shows no language until the person picks one.
 const NO_LANGUAGE: &str = "none";
 
-static LISTS_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
-    ListSpec {
-        page_sizes: PAGE_SIZES.to_vec(),
-        default_page_size: 25,
-        page_size_param: "per_page".into(),
-        omit_blank: vec!["search".into()],
-        omit_defaults: true,
-        ..ListSpec::default()
-    }
-    .shared()
-    .expect("pick-list list spec")
-});
 fn languages() -> Vec<&'static str> {
     bilibi_locale::SUPPORTED
         .iter()
@@ -191,206 +181,20 @@ impl Standing {
             tenant: scope.tenant(),
         })
     }
-    fn sees(&self, list: &PickList) -> bool {
+    fn sees(&self, list: &ListInfo) -> bool {
         list.capability
             .is_none_or(|capability| self.capabilities.contains(capability))
     }
     /// The facade's rule (`values::required`) read against the effective
     /// set: hides the editors only, the contract decides in its transaction.
     /// The installation list's home is the operator's tenant.
-    fn edits(&self, list: &PickList, home: Option<i64>) -> bool {
+    fn edits(&self, list: &ListInfo, home: Option<i64>) -> bool {
         let required = required(list);
         self.capabilities.contains(required.capability)
             && required
                 .list_capability
                 .is_none_or(|capability| self.capabilities.contains(capability))
             && (!required.operator || home == Some(self.tenant))
-    }
-}
-
-// ---------------------------------------------------------------- the lists
-
-/// One mounted list as the index shows it.
-struct Summary {
-    list: &'static PickList,
-    parent: Option<&'static str>,
-    active: usize,
-    retired: usize,
-}
-
-fn index_columns() -> Vec<BuiltinColumn> {
-    vec![
-        BuiltinColumn::new("list", "List"),
-        BuiltinColumn::new("key", "Key"),
-        BuiltinColumn::new("reach", "Kept by"),
-        BuiltinColumn::new("parent", "Depends on"),
-        BuiltinColumn::new("values", "Values"),
-    ]
-}
-
-struct Index {
-    pages: Pages,
-    state: ListState,
-    columns: ListColumns,
-    rows_changed: bool,
-    framed: bool,
-    rows: usize,
-    flash: Option<(StatusKind, String)>,
-}
-impl Index {
-    fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
-        Ok(Self {
-            pages,
-            state: ListState::parse(query, LISTS_SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount("picklists", index_columns())
-                .map_err(|_| Error::Internal)?,
-            rows_changed: true,
-            framed,
-            rows: 0,
-            flash: None,
-        })
-    }
-    fn event(&mut self, value: &Value) -> Result<()> {
-        let get = |key: &str| value.get(key).and_then(Value::as_str);
-        match get("type").ok_or(Error::Invalid)? {
-            "filters" => self.state.apply_filters(
-                &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ),
-            "page" => self.state.put_page(get("page")),
-            "grid" => match self.columns.handle(
-                &params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ) {
-                ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
-                ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
-            },
-            "clear-flash" => clear_flash(&mut self.flash, get("key")),
-            _ => return Err(Error::Invalid),
-        }
-        Ok(())
-    }
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
-        let pages = self.pages.clone();
-        let client = db.get().await?;
-        let standing = Standing::load(&**client, scope).await?;
-        let search = self.state.search.to_lowercase();
-        let mut all = Vec::new();
-        for list in pages.lists.lists() {
-            if !standing.sees(list)
-                || !(search.is_empty()
-                    || list.label.to_lowercase().contains(&search)
-                    || list.key.contains(&search))
-            {
-                continue;
-            }
-            let values = pages.lists.rows(&**client, scope, list, "").await?;
-            let retired = values.iter().filter(|value| value.retired()).count();
-            all.push(Summary {
-                list,
-                parent: list
-                    .parent
-                    .and_then(|key| pages.lists.list(key).ok())
-                    .map(|parent| parent.label),
-                active: values.len() - retired,
-                retired,
-            });
-        }
-        let page = self.state.paginate(&all);
-        let (entries, counts) = (page.entries, page.counts);
-        self.rows = entries.len();
-        if self.rows_changed {
-            self.columns
-                .load(entries, |summary| summary.list.key.to_owned());
-        }
-        let header = render(Header {
-            title: Html::text("Pick-lists"),
-            subtitle: DESCRIPTION,
-            ..Header::default()
-        })?;
-        let form = self.state.filters_form();
-        let toolbar = render(FilterToolbar::new(
-            "picklists-filters",
-            vec![ToolbarControl::search(
-                "picklists-search",
-                "search",
-                "Search lists",
-                &form["search"],
-                "Search by label...",
-            )],
-        ))?;
-        let compact = self.columns.mode() == RowMode::Compact;
-        let mut rows = Vec::with_capacity(entries.len());
-        for summary in entries {
-            let list = summary.list;
-            let href = INDEX.to_owned() + "/" + list.key;
-            let mut row = FlexRow::new(list.key)
-                .slot(
-                    "list",
-                    render(RecordLink {
-                        workspace: self.framed,
-                        kind: "base/picklists",
-                        record_id: list.key,
-                        href: &href,
-                        class: "",
-                        body: Html::text(list.label),
-                    })?,
-                )
-                .slot("key", render(KeyCell { text: list.key })?)
-                .slot(
-                    "reach",
-                    Html::text(match list.reach {
-                        Reach::Tenant => "Each organisation",
-                        Reach::Installation => "The platform operator",
-                    }),
-                )
-                .slot("parent", Html::text(summary.parent.unwrap_or("—")))
-                .slot(
-                    "values",
-                    Html::text(&if compact || summary.retired == 0 {
-                        summary.active.to_string()
-                    } else {
-                        format!("{} ({} retired)", summary.active, summary.retired)
-                    }),
-                );
-            row.dom_id = Some(format!("picklist-{}", dom(list.key)));
-            rows.push(row);
-        }
-        let mut table =
-            FlexTable::new("picklists", self.columns.flex_columns(), rows).counts(counts);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
-        table.caption = "Pick-lists";
-        table.framed = false;
-        if counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No installed module offers a pick-list yet."
-            } else {
-                "No pick-list matches this search."
-            })));
-        }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "picklists-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
-        let card = render(Card {
-            id: "picklists-card",
-            inner_class: "p-0",
-            body,
-            ..Card::default()
-        })?;
-        View {
-            id: "picklists-index",
-            flash: flash_map(&self.flash),
-            header,
-            toolbar,
-            card,
-            dialog: Html::EMPTY,
-        }
-        .render()
-        .map_err(|_| Error::Internal)
     }
 }
 
@@ -410,7 +214,7 @@ struct Draft {
 
 struct Values {
     pages: Pages,
-    list: &'static PickList,
+    list: ListInfo,
     state: ListState,
     columns: ListColumns,
     rows_changed: bool,
@@ -420,11 +224,13 @@ struct Values {
     statuses: CommitStates,
     notice: Option<(StatusKind, String)>,
     draft: Option<Draft>,
+    /// The rename dialog of a list the organisation created.
+    rename: Option<Draft>,
     confirm: Option<(Confirm, PickValue)>,
     flash: Option<(StatusKind, String)>,
 }
 
-fn values_columns(list: &PickList) -> Vec<BuiltinColumn> {
+fn values_columns(list: &ListInfo) -> Vec<BuiltinColumn> {
     let mut columns = vec![
         BuiltinColumn::new("code", "Code"),
         BuiltinColumn::new("label", "Label"),
@@ -471,12 +277,12 @@ fn outcome(
 }
 
 impl Values {
-    fn new(pages: Pages, list: &'static PickList, query: &HashMap<String, String>) -> Result<Self> {
+    fn new(pages: Pages, list: ListInfo, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
             pages,
-            list,
+            list: list.clone(),
             state: ListState::parse(query, VALUES_SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount("picklist-values", values_columns(list))
+            columns: ListColumns::mount("picklist-values", values_columns(&list))
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
             values: Vec::new(),
@@ -484,6 +290,7 @@ impl Values {
             statuses: CommitStates::default(),
             notice: None,
             draft: None,
+            rename: None,
             confirm: None,
             flash: None,
         })
@@ -503,7 +310,7 @@ impl Values {
         self.values = self
             .pages
             .lists
-            .rows(&**client, scope, self.list, "")
+            .rows(&**client, scope, &self.list, "")
             .await?;
         Ok(())
     }
@@ -545,7 +352,7 @@ impl Values {
         value: &Value,
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
-        let key = self.list.key;
+        let key = self.list.key.clone();
         self.notice = None;
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -568,9 +375,11 @@ impl Values {
                     .map_err(Error::refused)?;
                 let mut input = json!({
                     "list": key,
-                    "code": posted.get("code").cloned().unwrap_or_default(),
                     "label": posted.get("label").cloned().unwrap_or_default(),
                 });
+                if let Some(code) = posted.get("code").filter(|code| !code.trim().is_empty()) {
+                    input["code"] = json!(code);
+                }
                 if let Some(hint) = posted.get("hint").filter(|hint| !hint.trim().is_empty()) {
                     input["hint"] = json!(hint);
                 }
@@ -620,6 +429,55 @@ impl Values {
                     }
                     other => {
                         self.draft = Some(draft);
+                        if let Err(message) = outcome(other)? {
+                            self.flash = Some((StatusKind::Error, message));
+                        }
+                    }
+                }
+            }
+            "rename" => {
+                self.rename = Some(Draft {
+                    values: HashMap::from([("label".to_owned(), self.list.label.clone())]),
+                    errors: BTreeMap::new(),
+                })
+            }
+            "close_rename" => self.rename = None,
+            "rename_list" => {
+                let posted = params::form_values_checked(value, "list", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                let result = self
+                    .pages
+                    .contracts
+                    .submit(
+                        db,
+                        &Self::call(
+                            scope,
+                            credential,
+                            "rename_list",
+                            "base.picklists.list.rename",
+                        ),
+                        json!({"list": key, "label": posted.get("label").cloned().unwrap_or_default()}),
+                    )
+                    .await;
+                match result {
+                    Ok(saved) => {
+                        if let Some(label) = saved["result"]["label"].as_str() {
+                            self.list.label = label.to_owned();
+                        }
+                        self.rename = None;
+                        self.flash = Some((StatusKind::Success, "Pick-list renamed.".into()));
+                    }
+                    Err(ContractError::InvalidInput(errors)) => {
+                        self.rename = Some(Draft {
+                            values: posted,
+                            errors,
+                        });
+                    }
+                    other => {
+                        self.rename = Some(Draft {
+                            values: posted,
+                            errors: BTreeMap::new(),
+                        });
                         if let Err(message) = outcome(other)? {
                             self.flash = Some((StatusKind::Error, message));
                         }
@@ -826,7 +684,7 @@ impl Values {
     }
 
     async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
-        let list = self.list;
+        let list = &self.list.clone();
         let client = db.get().await?;
         let standing = Standing::load(&**client, scope).await?;
         if !standing.sees(list) {
@@ -876,11 +734,25 @@ impl Values {
                 "This list is shared across organisations and managed by the platform operator."
             }
         };
+        // A list the organisation created can be renamed; a mounted list
+        // keeps the name its module declares.
+        let renames = edits && list.declaration.is_none();
+        let title_actions = if renames {
+            render(IconButton {
+                id: "picklist-rename",
+                event: "rename",
+                button_type: "button",
+                context: bilibi_ui::IconContext::Inline,
+                ..IconButton::new("pencil", "Rename this pick-list")
+            })?
+        } else {
+            Html::EMPTY
+        };
         let header = render(Header {
-            title: Html::text(list.label),
+            title: Html::text(&list.label),
+            title_actions,
             subtitle,
             actions,
-            ..Header::default()
         })?;
         let form = self.state.filters_form();
         let mut languages = vec![Choice::new("No translation", NO_LANGUAGE)];
@@ -919,6 +791,10 @@ impl Values {
             None => "Translation".into(),
         };
         let last = self.values.len().saturating_sub(1);
+        let parents = match list.parent.as_deref() {
+            Some(parent) => self.parent_options(&**client, scope, parent).await?,
+            None => Vec::new(),
+        };
         let mut rows = Vec::with_capacity(entries.len());
         for value in entries {
             let position = self
@@ -979,15 +855,37 @@ impl Values {
                 )
                 .slot("status", render(Badges { badges })?);
             if list.parent.is_some() {
-                let mut parents = self.inline(
+                let field = self.inline(
                     value,
                     "parents",
                     "Belongs to",
-                    &value.parents.join(", "),
+                    &value.parents.join(","),
                     edits,
                 );
-                parents.hint = "Parent codes, separated by commas.".into();
-                row = row.slot("parents", render(InlineEdit { field: parents })?);
+                let mut options = Vec::new();
+                let mut labels = Vec::new();
+                for (choice, retired) in &parents {
+                    let held = value.parents.contains(&choice.value);
+                    if held {
+                        labels.push(choice.label.as_str());
+                    }
+                    if held || !retired {
+                        options.push(choice.clone());
+                    }
+                }
+                let editor = MultiSelect::new(format!("picklist-parents-{}", value.id), "parents")
+                    .label("Belongs to")
+                    .in_fact()
+                    .options(options)
+                    .values(value.parents.clone());
+                row = row.slot(
+                    "parents",
+                    render(InlineChoice {
+                        field,
+                        display: Html::text(&labels.join(", ")),
+                        editor: render(editor)?,
+                    })?,
+                );
             }
             if edits {
                 row.actions = self.actions(value, position, last)?;
@@ -999,12 +897,14 @@ impl Values {
             FlexTable::new("picklist-values", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.caption = list.label;
+        table.caption = &list.label;
         table.framed = false;
         table.actions = edits;
         if counts.total_entries == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(
-                if search.is_empty() && all_status {
+                if search.is_empty() && self.values.is_empty() && edits {
+                    "No values yet. Use + Value to add the first."
+                } else if search.is_empty() && (all_status || self.values.is_empty()) {
                     "This list has no values."
                 } else if search.is_empty() {
                     "No active values. Include retired values to see them."
@@ -1043,7 +943,10 @@ impl Values {
                 cancel_event: "cancel_confirm",
             })?,
             (None, Some(draft)) => self.new_dialog(db, scope, draft).await?,
-            (None, None) => Html::EMPTY,
+            (None, None) => match &self.rename {
+                Some(draft) if renames => self.rename_dialog(draft)?,
+                _ => Html::EMPTY,
+            },
         };
         View {
             id: "picklist-values-page",
@@ -1113,14 +1016,23 @@ impl Values {
     /// parent: curation has no chosen ancestor, so a list two levels down
     /// would get no options. When the parent list is itself dependent, each
     /// option names its own parents, so equal labels stay apart.
-    async fn parent_options(&self, db: &Db, scope: &Scope, parent: &str) -> Result<Vec<Choice>> {
+    async fn parent_options(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        parent: &str,
+    ) -> Result<Vec<(Choice, bool)>> {
         let lists = &self.pages.lists;
-        let parent = lists.list(parent)?;
-        let client = db.get().await?;
-        let language = lists.language(&**client, scope).await?;
-        let above: HashMap<String, String> = match parent.parent {
+        let parent = lists.resolve(client, scope, parent).await?;
+        let language = lists.language(client, scope).await?;
+        let above: HashMap<String, String> = match parent.parent.as_deref() {
             Some(grandparent) => lists
-                .rows(&**client, scope, lists.list(grandparent)?, "")
+                .rows(
+                    client,
+                    scope,
+                    &lists.resolve(client, scope, grandparent).await?,
+                    "",
+                )
                 .await?
                 .into_iter()
                 .map(|value| (value.code.clone(), value.label_in(language).to_owned()))
@@ -1128,10 +1040,9 @@ impl Values {
             None => HashMap::new(),
         };
         Ok(lists
-            .rows(&**client, scope, parent, "")
+            .rows(client, scope, &parent, "")
             .await?
             .into_iter()
-            .filter(|value| !value.retired())
             .map(|value| {
                 let mut label = value.label_in(language).to_owned();
                 if !value.parents.is_empty() && parent.parent.is_some() {
@@ -1142,25 +1053,59 @@ impl Values {
                         .collect();
                     label = format!("{label} — under {}", under.join(", "));
                 }
-                Choice::new(label, value.code)
+                let retired = value.retired();
+                if retired {
+                    label.push_str(" (Retired)");
+                }
+                (Choice::new(label, &value.code).detail(value.code), retired)
             })
             .collect())
+    }
+
+    fn rename_dialog(&self, draft: &Draft) -> Result<Html> {
+        let body = render(
+            Field::in_form("list", "label")
+                .id("picklist-rename-name")
+                .label("Name")
+                .value(draft.values.get("label").cloned().unwrap_or_default())
+                .attr("maxlength", "120")
+                .errors(draft.errors.get("label").cloned().unwrap_or_default())
+                .required(),
+        )?;
+        let mut actions = render(Button {
+            event: "close_rename",
+            button_type: "button",
+            body: Html::text("Cancel"),
+            ..Button::default()
+        })?;
+        actions.push(&render(Button {
+            variant: ButtonVariant::Primary,
+            button_type: "submit",
+            working: "Saving…",
+            body: Html::text("Rename"),
+            ..Button::default()
+        })?);
+        render(Modal {
+            id: "picklist-rename-dialog",
+            title: "Rename pick-list",
+            description: "Only the name changes. The key and the values stay the same.",
+            cancel_event: "close_rename",
+            flash: Some(flash_map(&self.flash)),
+            body: render(Form {
+                id: "picklist-rename-form",
+                event: "rename_list",
+                body,
+                actions,
+                ..Form::default()
+            })?,
+            ..Modal::default()
+        })
     }
 
     async fn new_dialog(&self, db: &Db, scope: &Scope, draft: &Draft) -> Result<Html> {
         let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
         let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
         let mut body = Html::EMPTY;
-        body.push(&render(
-            Field::in_form("value", "code")
-                .id("picklist-new-code")
-                .label("Code")
-                .value(value("code"))
-                .hint("Lower-case letters, digits, '_', '-' and '.'; it never changes.")
-                .attr("maxlength", "64")
-                .errors(errors("code"))
-                .required(),
-        )?);
         body.push(&render(
             Field::in_form("value", "label")
                 .id("picklist-new-label")
@@ -1170,19 +1115,31 @@ impl Values {
                 .errors(errors("label"))
                 .required(),
         )?);
-        if let Some(parent) = self.list.parent {
-            let options = self.parent_options(db, scope, parent).await?;
+        body.push(&render(
+            Field::in_form("value", "code")
+                .id("picklist-new-code")
+                .label("Code")
+                .value(value("code"))
+                .hint("Leave blank to make it from the label. It never changes.")
+                .attr("maxlength", "64")
+                .errors(errors("code")),
+        )?);
+        if let Some(parent) = self.list.parent.as_deref() {
+            let client = db.get().await?;
+            let options = self
+                .parent_options(&**client, scope, parent)
+                .await?
+                .into_iter()
+                .filter_map(|(choice, retired)| (!retired).then_some(choice))
+                .collect();
             body.push(&render(
-                Field::in_form("value", "parent")
-                    .id("picklist-new-parent")
+                Combobox::new("picklist-new-parent", "value[parent]")
                     .label("Belongs to")
-                    .kind(InputKind::Select)
-                    .prompt("Choose…")
+                    .placeholder("Choose…")
                     .options(options)
                     .value(value("parent"))
                     .hint("Add more parents after saving.")
-                    .errors(errors("parent"))
-                    .required(),
+                    .errors(errors("parent")),
             )?);
         }
         body.push(&render(
@@ -1234,29 +1191,6 @@ fn languages_choices() -> Vec<Choice> {
 
 // ------------------------------------------------------------- live adapters
 
-impl LiveState<Scope, Error> for Index {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
-        Box::pin(async move {
-            self.rows_changed = true;
-            match request.input {
-                LiveInput::Refresh => {}
-                LiveInput::Params(values) => {
-                    self.state =
-                        ListState::parse(values, LISTS_SPEC.clone()).map_err(|_| Error::Internal)?
-                }
-                LiveInput::Event(value) => self.event(value)?,
-            }
-            let html = self.render(request.db, request.scope).await?;
-            Ok(LiveBody {
-                html,
-                query: self.state.to_params(),
-                rows: self.rows,
-                ..LiveBody::default()
-            })
-        })
-    }
-}
-
 impl LiveState<Scope, Error> for Values {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
@@ -1285,9 +1219,11 @@ impl LiveState<Scope, Error> for Values {
 }
 
 impl Pages {
-    fn list(&self, request: &PageRequest<'_, Scope>) -> Result<&'static PickList> {
+    async fn list(&self, request: &PageRequest<'_, Scope>) -> Result<ListInfo> {
         let key = request.path.get("key").ok_or(Error::NotFound)?;
-        self.lists.list(key)
+        let client = request.db.get().await?;
+        let scope = request.scope.ok_or(Error::Unauthorized)?;
+        self.lists.resolve(&**client, scope, key).await
     }
 }
 
@@ -1314,9 +1250,9 @@ impl Page<Scope, Error> for Pages {
                     None,
                 ),
                 "values" => {
-                    let list = self.list(&request)?;
+                    let list = self.list(&request).await?;
                     (
-                        Values::new(self.clone(), list, request.query)?
+                        Values::new(self.clone(), list.clone(), request.query)?
                             .render(request.db, scope)
                             .await?,
                         Some(list.label.to_owned()),
@@ -1337,7 +1273,7 @@ impl Page<Scope, Error> for Pages {
                 "index" => Box::new(Index::new(self.clone(), request.query, request.framed)?),
                 "values" => Box::new(Values::new(
                     self.clone(),
-                    self.list(&request)?,
+                    self.list(&request).await?,
                     request.query,
                 )?),
                 _ => return Ok(None),

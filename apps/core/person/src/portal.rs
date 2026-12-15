@@ -278,9 +278,16 @@ async fn view(
                 }
             }
             if editable {
+                // A dependent field offers the choices under the contact's
+                // saved value of its controlling field.
+                let parent = definition
+                    .parent_field
+                    .as_deref()
+                    .and_then(|key| person.custom.get(key))
+                    .and_then(Value::as_str);
                 choices = service
                     .picklists
-                    .choices(client, scope, list, None)
+                    .choices(client, scope, list, parent)
                     .await?
                     .into_iter()
                     .map(|choice| PortalChoice {

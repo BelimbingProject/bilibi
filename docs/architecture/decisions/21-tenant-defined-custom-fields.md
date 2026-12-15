@@ -12,7 +12,7 @@ A hosted Bilibi with many customers cannot ship a release for every attribute a 
 
 **Opting in is a contribution.** An owner declares a `RecordType` to `base/custom_fields.record_types`. Nothing becomes extensible by accident, and a module that is not mounted offers nothing.
 
-**Choice fields reuse governed pick-lists.** A choice field names a standalone tenant pick-list (`base/picklists`, ADR 07) instead of keeping options of its own, so renaming, retiring and translating values has one door. A retired value stays valid on records that hold it.
+**Choice fields reuse governed pick-lists.** A choice field names a tenant pick-list (`base/picklists`, ADR 07). [ADR 45, slice 1](./45-tenant-defined-record-types.md#build-slices) lets tenants create lists and link a dependent choice field to a parent choice field on the same record type. Pick-lists owns renaming, retiring and translating values. A record keeps its retired choice.
 
 **Values have stable text representations.** A number is stored as a decimal string, never a float, so no digit is lost; dates are `YYYY-MM-DD` and yes/no uses `"true"` or `"false"`. The additional scalar types use strings and the same owner validation and JSON storage.
 

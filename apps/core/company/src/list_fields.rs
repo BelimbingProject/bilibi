@@ -141,14 +141,16 @@ pub(crate) async fn available(
                 ListKind::Choice {
                     picklist: list.into(),
                 },
-                field_contributions::picklists()?
-                    .choices(client, scope, list, None)
+                // Every active value: a list filter has no parent to narrow by.
+                field_contributions::custom_fields()?
+                    .choice_filter_options(client, scope, &definition)
                     .await?,
             ),
-            (bilibi_custom_fields::Kind::Choices, Some(list)) => (
+            (bilibi_custom_fields::Kind::Choices, Some(_)) => (
                 ListKind::Choices,
-                field_contributions::picklists()?
-                    .choices(client, scope, list, None)
+                // Every active value: a list filter has no parent to narrow by.
+                field_contributions::custom_fields()?
+                    .choice_filter_options(client, scope, &definition)
                     .await?,
             ),
             (bilibi_custom_fields::Kind::Reference, _) => (ListKind::Reference, Vec::new()),

@@ -4,7 +4,7 @@
 
 **Not for:** values your logic branches on (a Rust enum or a `base/workflow` status), or a lookup table or admin page of your own.
 
-Value lists a module declares and each tenant curates: case categories, industries, loss reasons, lead sources. A record stores a value's stable code, so renaming or retiring the value never breaks it. The rules generalise `core/company` relationship roles.
+A tenant can make its own lists, such as sales stages. Modules declare lists for the fields they own, such as case categories and loss reasons. A record stores a value's stable code, so renaming or retiring the value never breaks it. The rules generalise `core/company` relationship roles.
 
 - **The module builds no table, seed logic or admin page for a list.** It declares the list and calls the facade.
 - **Values a module's logic branches on stay in code** (a Rust enum or a `base/workflow` status). See [ADR 07](../../../docs/architecture/decisions/07-hard-coded-values-and-operator-pick-lists.md).
@@ -108,19 +108,28 @@ Each write runs on the caller's `MutationTransaction` and records one `Change` o
 
 | Write | Rule |
 | --- | --- |
-| `create` | New code, label, translations, hint, parent codes. Takes the next position. |
+| `create` | Label, translations, hint, parent codes and a new code; a blank code is made from the label (`Closed won` becomes `closed_won`, then `closed_won_2`). Takes the next position. |
 | `update` | Label, translations, hint, parent codes. Version-checked. |
 | `reorder` | The full list of codes, retired ones included, in the new order. Only moved values change. |
 | `set_default` | Any active value, or `None` to clear. |
 | `retire` / `restore` | Version-checked. A locked value cannot be retired; a retired default stops being the default. |
 
 - A refusal is `Ok(Err(Vec<FieldError>))`. A stale version is a refusal on `version`.
+- The Tenant Owner role holds `base.picklists.view` and `base.picklists.manage`, so a tenant's owner opens Pick-lists, makes lists and can give either permission to another role. A site installed before this grant receives it on its next upgrade (`seed-production` runs the role reconcile once more, as `picklists-tenant-owner-v1`).
 - Reading every value (`values`) needs `base.picklists.view`. **Changing a list** follows one rule (`values::required`), which the facade enforces in the write's transaction and the page reads to show its editors: a tenant list needs `base.picklists.manage`; an installation-wide list needs `base.picklists.installation.manage` in the platform-operator tenant; a list's `.requires(key)` capability applies to both.
 - **Installation-wide lists** keep their rows on the platform-operator tenant. Every tenant reads them; only the platform operator writes them, with `base.picklists.installation.manage`.
 
+## Tenant-created lists
+
+Use **+ Pick-list** in Pick-lists to create a list for your organisation. The page opens the new list so you can add values. Use that list in a choice or several-choices custom field.
+
+To make choices depend on another field, choose a parent list when you create the child list. For each child value, choose the parent values it belongs to. In Custom fields, add a Pick-list field for the parent list, then choose that field under **Depends on** when you add the dependent field. See [Custom Fields](../custom_fields/README.md#behaviour) for record and import rules.
+
+Tenant-created keys start with `tenant.` and resolve in the current tenant. Mounted declarations keep their module prefix, starting values and access rules. A list key and its optional parent stay fixed. Use the pencil beside the list's name on its page to rename it; a mounted list keeps the name its module declares. Creating or renaming a list records one `picklist` change and uses the same access and review as editing values.
+
 ## Operator page
 
-**Administration › Customisations › Pick-lists** (`/admin/picklists`, `base.picklists.view`) lists the mounted lists the person may see; `/admin/picklists/{key}` shows one list's values (`src/web.rs`).
+**Administration › Customisations › Pick-lists** (`/admin/picklists`, `base.picklists.view`) lists the tenant-created and mounted lists the person may see; `/admin/picklists/{key}` shows one list's values (`src/web.rs`).
 
 - Label, translation (pick the language in the toolbar), hint and parent codes are edited in place. Move up and down, make or clear the default, retire and restore sit on each row; retire and restore confirm first.
 - Every change goes through the `base.picklists.value.*` contracts below (`PAGE_WRITES` names each event), so the page and agents share one check and one audit trail.
@@ -132,7 +141,9 @@ Agents curate through `base.picklists.*` (`src/operations.rs`). Each write is a 
 
 | Key | Capability | Does |
 | --- | --- | --- |
-| `base.picklists.lists` | `base.picklists.view` | The mounted lists the caller may see: key, label, reach, parent list, extra capability, locked codes. |
+| `base.picklists.lists` | `base.picklists.view` | The lists the caller may see: key, label, reach, parent list, extra capability, locked codes. |
+| `base.picklists.list.create` | `base.picklists.view` and `base.picklists.manage` | Create a tenant list with a label, an optional parent list and a stable key; a key left out is made from the label. |
+| `base.picklists.list.rename` | `base.picklists.view` and `base.picklists.manage` | Rename a tenant-created list. Its key, parent and values stay. A mounted list is refused. |
 | `base.picklists.values` | `base.picklists.view` | One list's values in order; retired ones with `include_retired`. |
 | `base.picklists.value.create` | `base.picklists.view`, then by reach | Add a value. |
 | `base.picklists.value.update` | `base.picklists.view`, then by reach | Rename, translate, re-hint or re-parent; needs `version`. |
@@ -146,7 +157,7 @@ Agents curate through `base.picklists.*` (`src/operations.rs`). Each write is a 
 
 ## Storage
 
-`base_picklist_values` (migration `base-picklists-001-values`): one row per tenant, list and code, with the default label, translations (`labels`, keyed by language), hint, position, default flag, parent codes, `retired_on` and `version`. Whether a value is locked comes from its declaration. Every statement binds the tenant.
+`base_picklist_lists` (migration `base-picklists-002-tenant-lists`) stores tenant-created definitions: one row per tenant and key, with the name and the optional parent list. `base_picklist_values` (migration `base-picklists-001-values`): one row per tenant, list and code, with the default label, translations (`labels`, keyed by language), hint, position, default flag, parent codes, `retired_on` and `version`. Whether a value is locked comes from its declaration. Every statement binds the tenant.
 
 ## Runtime check
 
