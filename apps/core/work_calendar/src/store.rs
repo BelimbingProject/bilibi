@@ -13,8 +13,8 @@
 use crate::{
     model::{
         date, day_entry, invalid, name, valid_code, Calendar, CalendarEntry, Choice, Exception,
-        FieldError, Holiday, HolidaySet, HolidaySetEntry, Listing, Rows, Rule, Substitute, Week,
-        WeekDay, WriteError, WriteResult, MAX_CHOICES, MAX_ROWS,
+        FieldError, Holiday, HolidaySet, HolidaySetEntry, Listing, Order, Rows, Rule, Substitute,
+        Week, WeekDay, WriteError, WriteResult, MAX_CHOICES, MAX_ROWS,
     },
     timetable::{exception, reach},
     WorkCalendars, CHANGED, INSTALLATION_MANAGE, MANAGE,
@@ -75,6 +75,14 @@ pub(crate) async fn calendars(
     if !listing.valid() {
         return Err(Error::Invalid);
     }
+    let order = match listing.order {
+        Order::Code => "c.code",
+        Order::Name => "c.name",
+        Order::Status => "c.status",
+        Order::Zone => "4",
+        Order::Country => return Err(Error::Invalid),
+    };
+    let direction = if listing.descending { "DESC" } else { "ASC" };
     let pattern = pattern(&listing.search);
     let total: i64 = client
         .query_one(
@@ -83,17 +91,29 @@ pub(crate) async fn calendars(
         )
         .await?
         .get(0);
+    // The order and direction are fixed words chosen above, never input.
+    let statement = format!(
+        concat!(
+            "SELECT c.code,c.name,c.status,",
+            zone_in_force!(),
+            ",\
+             ARRAY(SELECT s.code FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT $5),\
+             (SELECT count(*) FROM core_work_calendar_includes i WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id),\
+             ARRAY(SELECT s.name FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT $5) \
+             FROM core_work_calendars c WHERE c.tenant_id=$1 AND (c.code ILIKE $2 OR c.name ILIKE $2) ORDER BY {} {} NULLS LAST,c.code {} LIMIT $3 OFFSET $4"
+        ),
+        order, direction, direction
+    );
     let rows = client
         .query(
-            concat!(
-                "SELECT c.code,c.name,c.status,",
-                zone_in_force!(),
-                ",\
-             ARRAY(SELECT s.code FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id ORDER BY s.code LIMIT $5),\
-             (SELECT count(*) FROM core_work_calendar_includes i WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id) \
-             FROM core_work_calendars c WHERE c.tenant_id=$1 AND (c.code ILIKE $2 OR c.name ILIKE $2) ORDER BY c.code LIMIT $3 OFFSET $4"
-            ),
-            &[&tenant, &pattern, &listing.page_size, &offset(listing.page, listing.page_size), &MAX_ROWS],
+            &statement,
+            &[
+                &tenant,
+                &pattern,
+                &listing.page_size,
+                &offset(listing.page, listing.page_size),
+                &MAX_ROWS,
+            ],
         )
         .await?
         .iter()
@@ -106,6 +126,7 @@ pub(crate) async fn calendars(
                 rows: row.get(4),
                 total: row.get(5),
             },
+            holiday_set_names: row.get(6),
         })
         .collect();
     Ok(Rows { rows, total })
@@ -120,6 +141,13 @@ pub(crate) async fn holiday_sets(
     if !listing.valid() {
         return Err(Error::Invalid);
     }
+    let order = match listing.order {
+        Order::Code => "code",
+        Order::Name => "name",
+        Order::Country => "country_iso",
+        Order::Status | Order::Zone => return Err(Error::Invalid),
+    };
+    let direction = if listing.descending { "DESC" } else { "ASC" };
     let pattern = pattern(&listing.search);
     let total: i64 = client
         .query_one(
@@ -130,7 +158,7 @@ pub(crate) async fn holiday_sets(
         .get(0);
     let rows = client
         .query(
-            "SELECT code,name,country_iso,admin1_code,installation FROM core_work_calendar_holiday_sets WHERE (tenant_id=$1 OR installation) AND (code ILIKE $2 OR name ILIKE $2) ORDER BY code,tenant_id LIMIT $3 OFFSET $4",
+            &format!("SELECT code,name,country_iso,admin1_code,installation FROM core_work_calendar_holiday_sets WHERE (tenant_id=$1 OR installation) AND (code ILIKE $2 OR name ILIKE $2) ORDER BY {order} {direction} NULLS LAST,code {direction},tenant_id LIMIT $3 OFFSET $4"),
             &[&tenant, &pattern, &listing.page_size, &offset(listing.page, listing.page_size)],
         )
         .await?
@@ -653,7 +681,7 @@ fn timezone(value: &Value, errors: &mut Vec<FieldError>) -> Option<String> {
         _ => {
             errors.push(FieldError::new(
                 "timezone",
-                "must be an IANA time zone, such as Asia/Kuala_Lumpur",
+                "must be a time zone, such as Asia/Kuala_Lumpur",
             ));
             None
         }
@@ -841,11 +869,11 @@ impl WorkCalendars {
             Action::CreateSet => {
                 let code = code(input, "code", &mut errors);
                 let name = name(&input["name"], "name", &mut errors);
-                let (country_iso, admin1_code) = place(input, &mut errors);
+                let (country_iso, mut admin1_code) = place(input, &mut errors);
                 self.check_place(
                     client,
                     country_iso.as_deref(),
-                    admin1_code.as_deref(),
+                    &mut admin1_code,
                     &mut errors,
                 )
                 .await?;
@@ -904,14 +932,9 @@ impl WorkCalendars {
                     .flatten();
                 let place = match input.get("country_iso") {
                     Some(_) => {
-                        let (country, admin1) = place(input, &mut errors);
-                        self.check_place(
-                            client,
-                            country.as_deref(),
-                            admin1.as_deref(),
-                            &mut errors,
-                        )
-                        .await?;
+                        let (country, mut admin1) = place(input, &mut errors);
+                        self.check_place(client, country.as_deref(), &mut admin1, &mut errors)
+                            .await?;
                         Some((country, admin1))
                     }
                     None => None,
@@ -1034,7 +1057,7 @@ impl WorkCalendars {
         &self,
         client: &(impl GenericClient + Sync),
         country: Option<&str>,
-        admin1: Option<&str>,
+        admin1: &mut Option<String>,
         errors: &mut Vec<FieldError>,
     ) -> Result<()> {
         let Some(country) = country else {
@@ -1049,13 +1072,27 @@ impl WorkCalendars {
                 "is not a known country (import countries first)",
             ));
         }
-        if let Some(code) = admin1 {
-            match self.geonames.get_admin1_on(client, code).await? {
-                Some(division) if division.country_iso == country => {}
-                Some(_) => {
+        if let Some(raw) = admin1.as_deref() {
+            match self
+                .geonames
+                .resolve_admin1_on(client, Some(country), raw)
+                .await?
+            {
+                bilibi_geonames::Admin1Resolution::Resolved(division) => {
+                    *admin1 = Some(division.code);
+                }
+                bilibi_geonames::Admin1Resolution::WrongCountry(_) => {
                     errors.push(FieldError::new("admin1_code", "belongs to another country"))
                 }
-                None => errors.push(FieldError::new("admin1_code", "is not a known division")),
+                bilibi_geonames::Admin1Resolution::Ambiguous(matches) => {
+                    errors.push(FieldError::new(
+                        "admin1_code",
+                        bilibi_geonames::format_ambiguous_admin1(&matches),
+                    ))
+                }
+                bilibi_geonames::Admin1Resolution::NotFound => {
+                    errors.push(FieldError::new("admin1_code", "is not a known division"))
+                }
             }
         }
         Ok(())
@@ -1072,13 +1109,6 @@ impl WorkCalendars {
         read: Option<i64>,
     ) -> WriteResult<Value> {
         let tenant = scope.tenant();
-        let fenced = |stored: i64, version: i64| {
-            if read.unwrap_or(stored) == version {
-                Ok(())
-            } else {
-                Err(WriteError::Stale)
-            }
-        };
         Ok(match prepared {
             Prepared::Create {
                 code,
@@ -1107,7 +1137,15 @@ impl WorkCalendars {
                 status,
             } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 let mut changes = Vec::new();
                 if let Some(name) = name {
                     changes.push(format!("name {name}"));
@@ -1127,7 +1165,15 @@ impl WorkCalendars {
                 ..
             } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 let replaces = client
                     .query_opt(
                         "SELECT 1 FROM core_work_calendar_rules WHERE tenant_id=$1 AND calendar_id=$2 AND effective_from=$3::text::date",
@@ -1146,7 +1192,15 @@ impl WorkCalendars {
                 day,
             } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 if let Some(other) = client
                     .query_opt(
                         "SELECT name,starts_on::text,ends_on::text FROM core_work_calendar_exceptions WHERE tenant_id=$1 AND calendar_id=$2 AND starts_on<=$4::text::date AND ends_on>=$3::text::date ORDER BY starts_on LIMIT 1",
@@ -1168,7 +1222,15 @@ impl WorkCalendars {
             }
             Prepared::RemoveException { code, version, id } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 let Some(found) = exception_row(client, tenant, calendar.id, *id).await? else {
                     return Err(invalid(
                         "exception_id",
@@ -1192,7 +1254,7 @@ impl WorkCalendars {
             Prepared::UpdateSet { code, version, .. } => {
                 let set = known(set_row(client, tenant, code).await)?;
                 keep(client, scope, &set).await?;
-                fenced(set.version, *version)?;
+                fenced(client, read, "set", set.id, set.version, *version).await?;
                 let calendars = including(client, tenant, set.id).await?;
                 json!({"summary": format!("Update holiday set {code}"), "calendars": calendars.rows, "calendars_total": calendars.total})
             }
@@ -1204,7 +1266,7 @@ impl WorkCalendars {
             } => {
                 let set = known(set_row(client, tenant, code).await)?;
                 keep(client, scope, &set).await?;
-                fenced(set.version, *version)?;
+                fenced(client, read, "set", set.id, set.version, *version).await?;
                 // A removal names a date the set holds: one it does not would
                 // remove nothing.
                 let wanted: Vec<String> = remove.iter().map(Date::to_string).collect();
@@ -1251,7 +1313,15 @@ impl WorkCalendars {
                 included,
             } => {
                 let calendar = known(calendar_row(client, tenant, code).await)?;
-                fenced(calendar.version, *version)?;
+                fenced(
+                    client,
+                    read,
+                    "calendar",
+                    calendar.id,
+                    calendar.version,
+                    *version,
+                )
+                .await?;
                 let found = named_set(client, tenant, set, "holiday_set").await?;
                 let kind = if found.installation {
                     "installation-wide holiday set"
@@ -1692,6 +1762,43 @@ fn substitute(value: &Value, errors: &mut Vec<FieldError>) -> Option<Substitute>
     }
     parsed
 }
+async fn plan_read_map(
+    client: &(impl GenericClient + Sync),
+) -> Result<serde_json::Map<String, Value>> {
+    let setting: Option<String> = client
+        .query_one(
+            "SELECT current_setting('bilibi_work_calendar.plan_read',true)",
+            &[],
+        )
+        .await?
+        .get(0);
+    // Empty (or absent) when no write of this transaction has locked one.
+    Ok(setting
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default())
+}
+async fn fenced(
+    client: &(impl GenericClient + Sync),
+    read: Option<i64>,
+    kind: &str,
+    id: i64,
+    stored: i64,
+    version: i64,
+) -> WriteResult<()> {
+    let expected = match read {
+        Some(version) => version,
+        None => plan_read_map(client)
+            .await?
+            .get(&format!("{kind}:{id}"))
+            .and_then(Value::as_i64)
+            .unwrap_or(stored),
+    };
+    if expected == version {
+        Ok(())
+    } else {
+        Err(WriteError::Stale)
+    }
+}
 /// The version of a calendar or set its plan read: the one stored when this
 /// transaction first locked it for a write. A plan commits its operations in
 /// one transaction, each reviewed against the version read before the plan,
@@ -1706,17 +1813,7 @@ async fn plan_read(
     stored: i64,
 ) -> Result<i64> {
     let key = format!("{kind}:{id}");
-    let setting: Option<String> = client
-        .query_one(
-            "SELECT current_setting('bilibi_work_calendar.plan_read',true)",
-            &[],
-        )
-        .await?
-        .get(0);
-    // Empty (or absent) when no write of this transaction has locked one.
-    let mut read: serde_json::Map<String, Value> = setting
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let mut read = plan_read_map(client).await?;
     if let Some(version) = read.get(&key).and_then(Value::as_i64) {
         return Ok(version);
     }

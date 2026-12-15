@@ -1107,11 +1107,13 @@ impl Detail {
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
             ),
-            Err(ContractError::Backend(Error::Conflict)) => CommitStatus::refusal(
-                label,
-                submitted,
-                &["has changed since this edit began; reload before trying again"],
-            ),
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
+                CommitStatus::refusal(
+                    label,
+                    submitted,
+                    &["has changed since this edit began; reload before trying again"],
+                )
+            }
             Err(ContractError::Backend(Error::NotFound)) => {
                 CommitStatus::refusal(label, submitted, &["is not in this workspace"])
             }

@@ -186,7 +186,7 @@ impl SharedPage {
                         let message = fields.into_values().flatten().collect::<Vec<_>>().join(". ");
                         self.flash(StatusKind::Error, message);
                     }
-                    Err(ContractError::Backend(Error::Conflict)) => {
+                    Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                         self.reload(db, core, scope).await?;
                         self.flash(StatusKind::Error, "The workspace changed. Review it and try again.");
                     }
@@ -230,7 +230,10 @@ impl SharedPage {
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, "You cannot manage shared workspaces.");
                     }
-                    Err(ContractError::Backend(Error::Conflict) | ContractError::NotFound) => {
+                    Err(
+                        ContractError::Backend(Error::Conflict | Error::Stale { .. })
+                        | ContractError::NotFound,
+                    ) => {
                         self.reload(db, core, scope).await?;
                         self.flash(
                             StatusKind::Error,

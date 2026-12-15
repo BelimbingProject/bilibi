@@ -165,3 +165,30 @@ pub(crate) fn diagnostics_clear_output() -> Value {
         "required": ["cleared_groups", "cleared_errors", "cleared_warnings"]
     })
 }
+
+pub(crate) fn feedback_submit_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "kind": { "type": "string", "enum": ["bug", "friction", "idea"] },
+            "area": { "type": "string", "description": "Optional page path, module, or tool key where the issue happened." },
+            "summary": { "type": "string", "description": "Short one-line summary (1 to 200 characters)." },
+            "details": { "type": "string", "description": "What you tried, what broke or felt clunky, and any suggested fix. Do not include private customer names or secrets." }
+        },
+        "required": ["kind", "summary"]
+    })
+}
+
+pub(crate) fn feedback_submit_output() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "integer", "minimum": 1 },
+            "kind": { "type": "string" },
+            "summary": { "type": "string" },
+            "status": { "type": "string" }
+        },
+        "required": ["id", "kind", "summary", "status"]
+    })
+}

@@ -2979,6 +2979,107 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err("the device grant did not hold a registered client to its own code".into());
     }
 
+    println!("\n== Claude's published client metadata ==");
+    // Claude lists a jwt-bearer grant Bilibi does not offer. Both ways in keep
+    // the grants Bilibi supports and drop that one (#1513).
+    let claude_id = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+    let claude: serde_json::Value =
+        serde_json::from_str(include_str!("agent-access/claude-client-metadata.json"))?;
+    let fetched = ClientRegistration::from_document(claude_id, claude.clone())?;
+    println!(
+        "metadata document:    grant_types={}",
+        fetched["grant_types"]
+    );
+    let registered = grants
+        .register_client(db, &serde_json::from_value(claude.clone())?)
+        .await?;
+    println!(
+        "dynamic registration: grant_types={}",
+        registered["grant_types"]
+    );
+    let mut unsupported = claude.clone();
+    unsupported["grant_types"] = json!(["urn:ietf:params:oauth:grant-type:jwt-bearer"]);
+    let unsupported_document = ClientRegistration::from_document(claude_id, unsupported.clone());
+    let unsupported_registration = grants
+        .register_client(db, &serde_json::from_value(unsupported)?)
+        .await;
+    let Err(OAuthError::ClientDocument(why)) = unsupported_document else {
+        return Err("a document with no supported grant was not refused".into());
+    };
+    println!("no supported grant:   document {why}");
+    println!(
+        "no supported grant:   registration {}",
+        outcome(&unsupported_registration)
+    );
+    let supported = json!(["authorization_code", "refresh_token"]);
+    if fetched["grant_types"] != supported
+        || registered["grant_types"] != supported
+        || !matches!(
+            unsupported_registration,
+            Err(OAuthError::InvalidClientMetadata)
+        )
+    {
+        return Err("Claude's metadata was not reduced to the supported grants".into());
+    }
+
+    println!("\n== AI Connect in the audit log ==");
+    // Every step leaves one action record; a refusal keeps its plain reason
+    // and no record holds a code, verifier or token.
+    let steps: Vec<(String, String, String, i64)> = db
+        .get()
+        .await?
+        .query(
+            "SELECT event, payload->>'result', coalesce(payload->>'reason',''), count(*) \
+             FROM base_audit_actions WHERE event LIKE 'agent\\_access.%' \
+             GROUP BY 1,2,3 ORDER BY 1,2,3",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    for (event, result, reason, count) in &steps {
+        println!("{event:<34}{result:<10}{count:>3}  {reason}");
+    }
+    for (event, result, reason) in [
+        ("agent_access.client.register", "ok", ""),
+        (
+            "agent_access.client.register",
+            "refused",
+            "the registration lists no grant_types that Bilibi supports",
+        ),
+        (
+            "agent_access.code.exchange",
+            "refused",
+            "the PKCE code verifier does not match",
+        ),
+        (
+            "agent_access.code.exchange",
+            "refused",
+            "the code was used twice, so the connection was ended",
+        ),
+        ("agent_access.connection.authorize", "committed", ""),
+        ("agent_access.connection.end", "committed", ""),
+        ("agent_access.device.start", "ok", ""),
+    ] {
+        if !steps
+            .iter()
+            .any(|step| step.0 == event && step.1 == result && step.2 == reason)
+        {
+            return Err(format!("no {result} audit record for {event} {reason}").into());
+        }
+    }
+    for secret in [
+        code.as_str(),
+        verifier,
+        &mcp.access_token,
+        &mcp.refresh_token,
+    ] {
+        if stored_plaintext(&**db.get().await?, "base_audit_actions", secret).await? {
+            return Err("an audit record holds a code, verifier or token".into());
+        }
+    }
+
     println!("\n== user-code guessing ==");
     // One account's lookups in a minute are bounded, so a signed-in person
     // cannot search for someone else's pending code.

@@ -335,6 +335,7 @@ dependencies = [
  "bilibi-company",
  "bilibi-database",
  "bilibi-database-pool",
+ "bilibi-datetime",
  "bilibi-geonames",
  "bilibi-grid",
  "bilibi-locale",
@@ -378,6 +379,7 @@ dependencies = [
  "bilibi-person",
  "bilibi-personal-data",
  "bilibi-principal-directory",
+ "bilibi-search",
  "bilibi-tenancy",
  "bilibi-ui",
  "bilibi-walkthrough-fixture",
@@ -446,6 +448,7 @@ dependencies = [
 name = "bilibi-agent-api"
 version = "0.2.1"
 dependencies = [
+ "base64 0.23.1",
  "bilibi-authz",
  "bilibi-database",
  "bilibi-database-pool",
@@ -466,6 +469,7 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "thiserror",
  "tokio",
  "tokio-postgres",
@@ -1646,11 +1650,17 @@ dependencies = [
 name = "bilibi-ports"
 version = "0.2.1"
 dependencies = [
+ "bilibi-base",
+ "bilibi-core",
  "bilibi-database",
+ "bilibi-database-pool",
  "bilibi-module-registry",
  "bilibi-tenancy",
+ "bilibi-walkthrough-fixture",
+ "bilibi-web",
  "futures-util",
  "inventory",
+ "rust_decimal",
  "serde",
  "serde_json",
  "thiserror",

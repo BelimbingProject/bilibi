@@ -43,6 +43,7 @@ pub const LOCALE_READ: &str = "base.system_agent.locale.read";
 pub const INSTANCE_READ: &str = "base.system_agent.instance.read";
 pub const INSTALLATION_MODE_READ: &str = "base.system_agent.installation_mode.read";
 pub const DIAGNOSTICS_LIST: &str = "base.system_agent.diagnostics.list";
+pub const FEEDBACK_SUBMIT: &str = "base.system_agent.feedback.submit";
 
 pub(crate) struct Bound {
     pub locales: Arc<Locales>,
@@ -220,6 +221,18 @@ inventory::submit! { Contribution::new(DEFINITIONS, ID, provenance!(), &Definiti
             channels: Channels::Every,
             step_up: &[],
         },
+        Operation {
+            key: FEEDBACK_SUBMIT,
+            title: "Submit platform feedback",
+            summary: "Send a bug report, API/UX friction note, or feature idea to the operator's private Feedback inbox. Only call when hitting real friction, a bug, or when the user asks; never include private customer names or secrets.",
+            keywords: &["feedback", "bug", "friction", "idea", "report", "issue"],
+            capability: SIGNED_IN,
+            input: schemas::feedback_submit_schema,
+            output: schemas::feedback_submit_output,
+            handler: Handler::SafeWrite(&writes::Write::Feedback),
+            channels: Channels::Every,
+            step_up: &[],
+        },
     ],
     guides: &[
         Guide {
@@ -281,6 +294,7 @@ inventory::submit! { Contribution::new(ROUTES, "base/system.installation", prove
     framed: true,
 }) }
 page!("info", "/system/info", INFO_VIEW);
+page!("feedback", "/system/feedback", INFO_VIEW);
 page!("localization", "/system/localization", LOCALIZATION_MANAGE);
 page!("inspector", "/system/menu-inspector", MENU_VIEW);
 

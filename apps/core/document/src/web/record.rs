@@ -5,7 +5,7 @@
 use super::{
     customers::{self, Sharing},
     dialog::{self, NewRevision},
-    event, file_path, path, render, size, store_refusal, Clock, Pages, Refusal, Region, INDEX,
+    event, file_path, path, render, size, Clock, Pages, Refusal, Region, INDEX,
 };
 use crate::{
     AccessGrant, Document, Duplicate, Link, Marks, Reference, Revision, Source, LIST_CATEGORY,
@@ -517,18 +517,7 @@ impl Detail {
                     self.flash = Some((StatusKind::Error, refusal.text()));
                 }
             }
-            "copy_file" => {
-                let document = self.pages.documents.get(db, scope, self.id).await?;
-                let mut input = json!({"id": self.id});
-                if document.source == Source::Internal {
-                    match self.pages.documents.copy_file(db, scope, self.id).await {
-                        Ok(stored) => input["artifact_id"] = json!(stored.artifact_id),
-                        Err(error) => {
-                            self.flash = Some((StatusKind::Error, store_refusal(error)?));
-                            return Ok(None);
-                        }
-                    }
-                }
+            "copy" => {
                 match self
                     .pages
                     .submit(
@@ -537,7 +526,7 @@ impl Detail {
                         credential,
                         "copy",
                         "core.document.copy",
-                        input,
+                        json!({"id": self.id}),
                         "The document was not copied. Try again.",
                     )
                     .await?
@@ -732,7 +721,9 @@ impl Detail {
             }
             "new_revision" => {
                 let document = self.pages.documents.get(db, scope, self.id).await?;
-                if self
+                if document.source == Source::Internal && scope.current_company().is_none() {
+                    self.flash = Some((StatusKind::Error, crate::model::NO_DESK.into()));
+                } else if self
                     .pages
                     .documents
                     .may_change(db, scope, &document)
@@ -1522,18 +1513,19 @@ impl Detail {
             row.dom_id = Some(format!("document-revision-{number}"));
             rows.push(row);
         }
-        let actions = if editable {
-            render(Button {
-                id: "document-new-revision",
-                button_type: "button",
-                event: "new_revision",
-                variant: ButtonVariant::Primary,
-                body: Html::text("New revision"),
-                ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
+        let actions =
+            if editable && (d.source == Source::External || scope.current_company().is_some()) {
+                render(Button {
+                    id: "document-new-revision",
+                    button_type: "button",
+                    event: "new_revision",
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("New revision"),
+                    ..Button::default()
+                })?
+            } else {
+                Html::EMPTY
+            };
         let mut body = render(SectionHeading {
             id: "document-revisions-heading",
             title: "Revisions",
@@ -1811,10 +1803,10 @@ impl Detail {
                 ..Button::default()
             })?);
         }
-        if self.pages.documents.may_manage(db, scope).await? {
+        if self.pages.documents.may_manage(db, scope).await? && scope.current_company().is_some() {
             actions.push(&render(IconButton {
                 id: "document-copy",
-                event: "copy_file",
+                event: "copy",
                 ..IconButton::new("duplicate", "Copy document")
             })?);
         }

@@ -45,7 +45,7 @@ pub fn status_of(error: &Error) -> StatusCode {
         Error::Forbidden | Error::StepUpRequired { .. } => StatusCode::FORBIDDEN,
         Error::NotFound => StatusCode::NOT_FOUND,
         Error::Invalid | Error::Refused(_) => StatusCode::BAD_REQUEST,
-        Error::Conflict => StatusCode::CONFLICT,
+        Error::Conflict | Error::Stale { .. } => StatusCode::CONFLICT,
         // The pool could not hand out a connection: retry later.
         Error::Pool(_) | Error::Busy => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,

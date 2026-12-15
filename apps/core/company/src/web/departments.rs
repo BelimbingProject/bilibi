@@ -85,11 +85,22 @@ struct HeadFormView {
     head: Field,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoTypes {
+    /// No department types exist in the catalog yet.
+    NoneExist,
+    /// At least one department type exists, but none is active.
+    NoneActive,
+    /// Active department types exist and this company already has all of them.
+    AllUsed,
+}
+
 enum Dialog {
     New {
         values: HashMap<String, String>,
         errors: Vec<FieldError>,
         types: Vec<DepartmentType>,
+        no_types: Option<NoTypes>,
     },
     Head {
         department: Department,
@@ -103,8 +114,10 @@ struct Shown {
     code: String,
     archived: bool,
     can_update: bool,
-    /// Whether the reader may open the department types page and add one.
+    /// Whether the reader may open Department Types and add one.
     can_add_types: bool,
+    /// Whether the reader may open Department Types and activate one.
+    can_activate_types: bool,
     departments: Vec<Department>,
     heads: HashMap<i64, String>,
     /// Whether the reader is restricted from a department's status.
@@ -158,9 +171,10 @@ impl Departments {
             || crate::organisation::reaches_without_tenant_wide(scope, self.company_id);
         let can_update =
             allowed(&**client, scope, crate::UPDATE).await? && can_target && !company.archived();
-        let can_add_types = bilibi_authz::in_operator_tenant(&**client, scope.tenant()).await?
-            && allowed(&**client, scope, crate::CREATE).await?
-            && allowed(&**client, scope, crate::LIST).await?;
+        let in_operator = bilibi_authz::in_operator_tenant(&**client, scope.tenant()).await?;
+        let can_list_types = in_operator && allowed(&**client, scope, crate::LIST).await?;
+        let can_add_types = can_list_types && allowed(&**client, scope, crate::CREATE).await?;
+        let can_activate_types = can_list_types && allowed(&**client, scope, crate::UPDATE).await?;
         let departments = departments::list(
             &**client,
             scope,
@@ -176,11 +190,12 @@ impl Departments {
         self.columns
             .load(&departments, |department| department.id.to_string());
         self.shown = Some(Shown {
-            name: company.display_name(),
+            name: company.trading_name(),
             archived: company.archived(),
             code: company.code,
             can_update,
             can_add_types,
+            can_activate_types,
             departments,
             heads,
             status_restricted,
@@ -239,11 +254,31 @@ impl Departments {
             Err(WriteError::Access(error)) => return Err(error),
             Err(_) => return Err(Error::Internal),
         };
+        let no_types = if types.is_empty() {
+            let all = crate::reference_types::list_department_types(
+                &**client,
+                None,
+                false,
+                crate::reference_types::TypeSort::Name,
+                crate::reference_types::Direction::Asc,
+            )
+            .await?;
+            Some(if all.is_empty() {
+                NoTypes::NoneExist
+            } else if !all.iter().any(|department_type| department_type.is_active) {
+                NoTypes::NoneActive
+            } else {
+                NoTypes::AllUsed
+            })
+        } else {
+            None
+        };
         self.flash.clear();
         self.dialog = Some(Dialog::New {
             values: HashMap::from([("status".into(), "active".into())]),
             errors: Vec::new(),
             types,
+            no_types,
         });
         Ok(())
     }
@@ -270,6 +305,7 @@ impl Departments {
             values,
             errors,
             types,
+            ..
         }) = &mut self.dialog
         {
             values.extend(posted);
@@ -288,6 +324,7 @@ impl Departments {
             values,
             errors,
             types,
+            ..
         }) = &mut self.dialog
         else {
             return Ok(());
@@ -552,6 +589,7 @@ impl Departments {
         values: &HashMap<String, String>,
         errors: &[FieldError],
         types: &[DepartmentType],
+        no_types: Option<NoTypes>,
     ) -> Result<Html> {
         let status_restricted = self
             .shown
@@ -603,29 +641,54 @@ impl Departments {
                 )?
             },
             no_types: if types.is_empty() {
-                // No type is left to pick: none exists yet, or the company
-                // already has a department of each.
-                let none_yet = self
+                let can_add_types = self.shown.as_ref().is_some_and(|shown| shown.can_add_types);
+                let can_activate_types = self
                     .shown
                     .as_ref()
-                    .is_none_or(|shown| shown.departments.is_empty());
-                let can_add_types = self.shown.as_ref().is_some_and(|shown| shown.can_add_types);
-                let empty = if none_yet {
-                    EmptyState::missing(
-                        "No department types yet",
-                        "Add a department type first, then add the department.",
-                    )
-                } else {
-                    EmptyState::missing(
-                        "No department types left",
-                        "Every department type is already in this company. Add a new type to add another department.",
-                    )
+                    .is_some_and(|shown| shown.can_activate_types);
+                let (empty, action) = match no_types.unwrap_or(NoTypes::NoneExist) {
+                    NoTypes::NoneExist => (
+                        EmptyState::missing(
+                            "No department types yet",
+                            "Add a department type first, then add the department.",
+                        ),
+                        can_add_types.then_some((
+                            "/companies/department-types?new=1",
+                            "Add a department type",
+                        )),
+                    ),
+                    NoTypes::NoneActive => (
+                        EmptyState::missing(
+                            "No active department types",
+                            "Department types exist, but none is active. Activate one in Department Types, then add the department.",
+                        ),
+                        if can_activate_types {
+                            Some(("/companies/department-types", "Open Department Types"))
+                        } else if can_add_types {
+                            Some((
+                                "/companies/department-types?new=1",
+                                "Add a department type",
+                            ))
+                        } else {
+                            None
+                        },
+                    ),
+                    NoTypes::AllUsed => (
+                        EmptyState::missing(
+                            "No department types left",
+                            "Every active department type is already in this company. Add a new type to add another department.",
+                        ),
+                        can_add_types.then_some((
+                            "/companies/department-types?new=1",
+                            "Add a department type",
+                        )),
+                    ),
                 };
-                render(&if can_add_types {
+                render(&if let Some((href, label)) = action {
                     empty.action(render(&Button {
                         id: "department-types-link",
-                        href: "/companies/department-types",
-                        body: Html::text("Add a department type"),
+                        href,
+                        body: Html::text(label),
                         ..Button::default()
                     })?)
                 } else {
@@ -864,6 +927,7 @@ impl Departments {
                 values,
                 errors,
                 types,
+                no_types,
             }) => {
                 let description = if types.is_empty() {
                     format!("Add a department to {}.", shown.name)
@@ -876,7 +940,7 @@ impl Departments {
                     cancel_event: "close_modal",
                     description: &description,
                     flash: Some(self.flash.map()),
-                    body: self.form(values, errors, types)?,
+                    body: self.form(values, errors, types, *no_types)?,
                     ..Modal::default()
                 })?
             }

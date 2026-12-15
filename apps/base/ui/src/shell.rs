@@ -317,6 +317,36 @@ impl ShellContext<'_> {
             .collect::<String>()
             .to_uppercase()
     }
+    pub fn feedback_kind(&self) -> crate::Field {
+        crate::Field::named("kind")
+            .id("app-feedback-kind")
+            .label("Kind")
+            .kind(crate::InputKind::Select)
+            .value("friction")
+            .options(vec![
+                crate::Choice::new("Bug", "bug"),
+                crate::Choice::new("Friction", "friction"),
+                crate::Choice::new("Idea", "idea"),
+            ])
+    }
+    pub fn feedback_summary(&self) -> crate::Field {
+        crate::Field::named("summary")
+            .id("app-feedback-summary")
+            .label("Summary")
+            .required()
+    }
+    pub fn feedback_details(&self) -> crate::Field {
+        crate::Field::named("details")
+            .id("app-feedback-details")
+            .label("Details (optional)")
+            .kind(crate::InputKind::Textarea)
+    }
+}
+
+/// One component row in the status-bar build info popover (e.g. `Platform` / `6d68a07`).
+pub struct VersionComponent {
+    pub name: String,
+    pub commit: String,
 }
 
 /// The status bar version. `text` is the short form; `title` describes the build.
@@ -326,6 +356,7 @@ pub struct VersionBadge {
     pub text: String,
     pub title: String,
     pub built: Option<BuildTime>,
+    pub components: Vec<VersionComponent>,
 }
 
 /// When a build was made. The badge shows it as `mmdd-hhmm` (`build`) or

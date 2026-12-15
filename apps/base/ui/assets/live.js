@@ -672,6 +672,10 @@
     if (options.flash) next.insertAdjacentHTML('beforeend', options.flash);
     const focus = captureFocus();
     const scroll = captureScroll(root);
+    // A submit keeps the focused button in view. A warning inserted above
+    // the form then stays off screen, so the press looks ignored.
+    const revealId = "company-duplicates";
+    const hadReveal = !!root.querySelector("#" + revealId);
     const context = {
       submitted: options.submitted,
       touched: new Set(),
@@ -697,6 +701,16 @@
     const anchor = options.anchor && document.getElementById(options.anchor);
     restoreScroll(scroll, options.navigation, anchor && root.contains(anchor) ? anchor : null);
     restoreFocus(focus);
+    // A navigation replaces the page without parsing it, so the browser never
+    // honours autofocus. Focus that control when the new page has none.
+    if (options.navigation) focusAutofocus(root);
+    if (!hadReveal) {
+      const reveal = document.getElementById(revealId);
+      if (reveal) {
+        const box = reveal.getBoundingClientRect();
+        if (box.bottom < 0 || box.top > window.innerHeight) reveal.scrollIntoView({block: "center"});
+      }
+    }
     if (window.BilibiUI) window.BilibiUI.patched(context.touched);
   }
 
@@ -885,6 +899,13 @@
     return saved;
   }
 
+  function focusAutofocus(root) {
+    const active = document.activeElement;
+    if (active && active !== document.body && root.contains(active)) return;
+    const target = root.querySelector("[autofocus]");
+    if (target && typeof target.focus === "function") target.focus();
+  }
+
   function restoreFocus(saved) {
     if (!saved) return;
     const active = document.activeElement;
@@ -1065,11 +1086,28 @@
     event.preventDefault();
     sendChange(form);
   });
+  // A field the person changes after a refusal no longer shows that refusal:
+  // its error lines hide and its box leaves the invalid state until the
+  // server answers again, so a fixed value never sits under an old error
+  // while it saves. A hidden value (the date box's) clears the visible
+  // control beside it. The classes are `field_state_class` (src/forms.rs).
+  function clearFieldErrors(control) {
+    const field = control.matches('[aria-invalid="true"]') ? control
+      : control.parentElement?.querySelector(':scope > [aria-invalid="true"]');
+    if (!field) return;
+    field.setAttribute('aria-invalid', 'false');
+    field.classList.remove('border-danger', 'focus:border-danger', 'focus:ring-danger/20');
+    field.classList.add('border-control-line');
+    for (const id of (field.getAttribute('aria-describedby') || '').split(/\s+/)) {
+      if (/-error-\d+$/.test(id)) document.getElementById(id)?.setAttribute('hidden', '');
+    }
+  }
   for (const kind of ['input', 'change']) {
     document.addEventListener(kind, (event) => {
       const control = event.target;
       const form = control.form;
       if (!form || !form.dataset.event) return;
+      clearFieldErrors(control);
       if (kind === 'input' && control.dataset.editedMarker) {
         if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());
         editedMarkers.get(form).add(control.dataset.editedMarker);

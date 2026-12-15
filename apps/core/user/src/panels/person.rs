@@ -382,7 +382,7 @@ impl PersonAccounts {
                 "You do not have permission to edit users."
             }
             ContractError::InvalidInput(_) => "That account or person is no longer available.",
-            ContractError::Backend(Error::Conflict) => {
+            ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
                 "That account has changed. Review the link and try again."
             }
             ContractError::Backend(Error::Refused(reason)) => {

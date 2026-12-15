@@ -91,8 +91,28 @@ impl Upload {
                     .value(self.record_type.clone())
                     .errors(self.error.iter().cloned().collect()),
             )?;
-            if companies.len() > 1 {
-                let desk = scope.current_company().map(|id| id.get().to_string());
+            let show_company = companies.len() > 1
+                || (companies.len() == 1
+                    && scope.current_company().is_some()
+                    && scope.current_company() != Some(companies[0].id));
+            if show_company {
+                let desk = scope
+                    .current_company()
+                    .filter(|desk| companies.iter().any(|company| company.id == *desk))
+                    .map(|id| id.get().to_string());
+                let selected = if !self.company.is_empty()
+                    && companies
+                        .iter()
+                        .any(|company| company.id.get().to_string() == self.company)
+                {
+                    Some(self.company.clone())
+                } else if let Some(desk) = desk {
+                    Some(desk)
+                } else if companies.len() == 1 {
+                    Some(companies[0].id.get().to_string())
+                } else {
+                    None
+                };
                 let mut company = Combobox::new("import-company", "import[company]")
                     .label("Company")
                     .placeholder("Find a company")
@@ -102,10 +122,8 @@ impl Upload {
                             .map(|company| Choice::new(&company.name, company.id.get().to_string()))
                             .collect(),
                     );
-                if !self.company.is_empty() {
-                    company = company.value(self.company.clone());
-                } else if let Some(desk) = desk {
-                    company = company.value(desk);
+                if let Some(selected) = selected {
+                    company = company.value(selected);
                 }
                 fields.push(&render(company)?);
             }

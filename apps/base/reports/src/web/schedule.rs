@@ -7,7 +7,7 @@ use crate::{Report, Subscription};
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
-    choices, error_sentence, BuiltinColumn, Button, ButtonVariant, Card, ErrorSummary, Field,
+    choices, summary_sentence, BuiltinColumn, Button, ButtonVariant, Card, ErrorSummary, Field,
     FlexRow, FlexTable, Html, IconButton, IconKind, InputKind, ListColumns, Modal, MultiSelect,
 };
 use serde_json::{json, Value};
@@ -267,7 +267,10 @@ fn form(
         let mut summary = ErrorSummary::new("report-schedule-errors");
         for (key, messages) in &draft.errors {
             for message in messages {
-                summary.push(format!("sched-{key}"), error_sentence(&label(key), message));
+                summary.push(
+                    format!("sched-{key}"),
+                    summary_sentence(&label(key), message),
+                );
             }
         }
         body.push(&render(summary)?);

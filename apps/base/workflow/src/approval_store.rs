@@ -947,12 +947,9 @@ impl Engine {
                         entries.push(item);
                     }
                     Err(
-                        Error::Forbidden
-                        | Error::NotFound
-                        | Error::Invalid
-                        | Error::Conflict
-                        | Error::Unauthorized,
+                        Error::Forbidden | Error::NotFound | Error::Invalid | Error::Unauthorized,
                     ) => continue,
+                    Err(e) if e.is_conflict() => continue,
                     Err(e) => return Err(e),
                 }
                 if entries.len() >= query.limit as usize {
@@ -1616,7 +1613,8 @@ impl Engine {
                         | Error::NotFound
                         | Error::Invalid
                         | Error::Unauthorized
-                        | Error::Conflict,
+                        | Error::Conflict
+                        | Error::Stale { .. },
                     ) => bilibi_module_registry::server_log!(Warning,
                         "workflow approval maintenance deferred request {id}: permission, owner or routing unavailable"
                     ),

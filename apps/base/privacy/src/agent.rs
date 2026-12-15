@@ -6,16 +6,17 @@
 //! `base.privacy.erasure.decide`, which an independent person's agent may call
 //! with that person's Step-up code.
 use crate::{
-    ConfirmedRecord, HoldTarget, NewRequest, Privacy, RequestKind, RequestView, FIELD_REVEAL,
-    HOLD_MANAGE, HOLD_VIEW, REQUEST_APPROVE, REQUEST_RECEIVE, REQUEST_VIEW, RETENTION_VIEW,
-    STEP_UP_REVEAL,
+    documents::RequestDocumentError, ConfirmedRecord, HoldTarget, NewRequest, Privacy, RequestKind,
+    RequestView, FIELD_REVEAL, HOLD_MANAGE, HOLD_VIEW, REQUEST_APPROVE, REQUEST_RECEIVE,
+    REQUEST_VIEW, RETENTION_VIEW, STEP_UP_REVEAL,
 };
 use bilibi_agent_api::{
+    inline_file, inline_file_output,
     json::{Data, Output},
-    Channels, Definitions, Error as AgentError, Guide, Handler, Operation, OperationClient,
-    OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
+    Channels, Definitions, Error as AgentError, Guide, Handler, InlineFile, Operation,
+    OperationClient, OperationFuture, ReadHandler, WriteHandler, DEFINITIONS, INLINE_READ_BYTES,
 };
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::Identifier;
@@ -146,6 +147,54 @@ impl ReadHandler for Read {
     }
 }
 
+struct ReadDocument;
+impl ReadHandler for ReadDocument {
+    fn owner(&self) -> &'static str {
+        "base/privacy"
+    }
+    fn on_unit(&self) -> bool {
+        true
+    }
+    fn call_unit<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let request_id = id(input, "id")?;
+            let reason = bilibi_agent_api::optional_text_field(input, "reason");
+            let (content_type, bytes, file_name, sha256) = privacy()?
+                .request_document_within(
+                    db,
+                    scope,
+                    request_id,
+                    reason.as_deref(),
+                    INLINE_READ_BYTES,
+                )
+                .await
+                .map_err(|error| match error {
+                    RequestDocumentError::TooLarge {
+                        max_bytes,
+                        byte_size,
+                    } => bilibi_agent_api::file_too_large(max_bytes, byte_size),
+                    RequestDocumentError::Backend(error) => error.into(),
+                })?;
+            let mut value = inline_file(
+                InlineFile {
+                    file_name: &file_name,
+                    content_type: &content_type,
+                    bytes: &bytes,
+                    sha256: Some(&sha256),
+                },
+                INLINE_READ_BYTES,
+            )?;
+            value["request_id"] = json!(request_id);
+            Ok(value.into())
+        })
+    }
+}
+
 fn kind(input: &Value) -> bilibi_agent_api::Result<RequestKind> {
     match input["kind"].as_str() {
         Some("access") => Ok(RequestKind::Access),
@@ -206,7 +255,7 @@ fn hold_target(input: &Value) -> bilibi_agent_api::Result<HoldTarget> {
 }
 fn refusal(error: Error) -> AgentError {
     match error {
-        Error::Conflict => {
+        error if error.is_conflict() => {
             bilibi_agent_api::invalid("version", "the request or hold changed; read it again")
         }
         error => error.into(),
@@ -408,6 +457,15 @@ fn retention_list_schema() -> Value {
 fn id_schema() -> Value {
     json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}})
 }
+fn read_document_schema() -> Value {
+    json!({"type":"object","required":["id"],"properties":{
+        "id":{"type":"integer","minimum":1,"description":"The completed request's ID."},
+        "reason":{"type":"string","maxLength":255,"description":"Case or ticket reference, required to read an access or portability export when any personal field is masked or withheld for your account."}
+    }})
+}
+fn read_document_output() -> Value {
+    inline_file_output("A completed request's access/portability ZIP package or erasure PDF certificate, with request_id.")
+}
 fn receive_schema() -> Value {
     json!({"type":"object","required":["kind","person_id","company_id"],"properties":{
         "kind":{"type":"string","enum":["access","portability","erasure"]},
@@ -509,6 +567,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/privacy", Provenance {
     operations: &[
         read!("base.privacy.request.list", "List data-subject requests", "This tenant's access, portability and erasure requests with their progress.", REQUEST_VIEW, list_schema, requests_output, &Read::Requests),
         read!("base.privacy.request.get", "Read a data-subject request", "One request and each store's answer.", REQUEST_VIEW, id_schema, request_output, &Read::Request),
+        read!("base.privacy.request.read_document", "Read a request's export or certificate", "Read a completed request's access/portability ZIP package or erasure PDF certificate inline (base64, up to 4 MiB). Needs privacy.request.view; when any personal field is masked or withheld for you, an export also needs reason, privacy.field.reveal and Step-up.", REQUEST_VIEW, read_document_schema, read_document_output, &ReadDocument),
         read!("base.privacy.request.locate", "Find a request's personal data", "What every store holds about the request's person, including matches found only by email or phone, which verifying confirms.", REQUEST_VIEW, id_schema, locate_output, &Read::Locate),
         read!("base.privacy.hold.list", "List legal holds", "One page of this tenant's legal holds on people and records, active first, with the total.", HOLD_VIEW, holds_schema, holds_output, &Read::Holds),
         Operation {
@@ -534,5 +593,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/privacy", Provenance {
         write!("base.privacy.hold.release", "Release a legal hold", "Release an active legal hold; the next erasure or sweep acts on what it kept.", HOLD_MANAGE, release_schema, &Write::ReleaseHold, &[]),
     ],
     guides: &[Guide { key: "base.privacy", title: "Data-subject requests", summary: "Answer a person's access or erasure request in every store.", keywords: &["privacy", "pdpa", "gdpr", "erasure", "access request", "legal hold"], capability: REQUEST_VIEW,
-        body: "Record the request with base.privacy.request.receive (kind, person_id, company_id, and the emails or phones the person gave). Read base.privacy.request.locate to see what every store holds; records found only by email or phone are listed as candidates. Record how the person's identity was checked with base.privacy.request.verify, passing in confirm only the candidates that are this person's; nothing else found only by an identifier is touched. A person with privacy.request.approve, or you as their agent, then approves an access or portability request with base.privacy.request.approve. An erasure is sent for approval with base.privacy.erasure.submit and decided on Waiting for my approval or with base.privacy.erasure.decide, by someone independent of it: not the data subject or any account linked to them, not whoever received or verified it, and never while impersonating. Each decision asks for that person's Step-up code: when a commit answers step_up_required, ask them for their current authenticator code. A rejected or recalled erasure returns to whoever received it, to send again or refuse. Running answers each store in the background; read base.privacy.request.get until status is completed. A store that fails is retried and the request shows late; once its retries run out, or its approver can no longer run it, the request becomes failed with a failure code, and a person who may approve runs it again with base.privacy.request.run_again. Legal holds (base.privacy.hold.place) keep what they name through erasure; the certificate lists every store, what was kept and why." }],
+        body: "Record the request with base.privacy.request.receive (kind, person_id, company_id, and the emails or phones the person gave). Read base.privacy.request.locate to see what every store holds; records found only by email or phone are listed as candidates. Record how the person's identity was checked with base.privacy.request.verify, passing in confirm only the candidates that are this person's; nothing else found only by an identifier is touched. A person with privacy.request.approve, or you as their agent, then approves an access or portability request with base.privacy.request.approve. An erasure is sent for approval with base.privacy.erasure.submit and decided on Waiting for my approval or with base.privacy.erasure.decide, by someone independent of it: not the data subject or any account linked to them, not whoever received or verified it, and never while impersonating. Each decision asks for that person's Step-up code: when a commit answers step_up_required, ask them for their current authenticator code. A rejected or recalled erasure returns to whoever received it, to send again or refuse. Running answers each store in the background; read base.privacy.request.get until status is completed, then read the access/portability ZIP package or erasure PDF certificate inline with base.privacy.request.read_document (up to 4 MiB; larger files download in Bilibi). A store that fails is retried and the request shows late; once its retries run out, or its approver can no longer run it, the request becomes failed with a failure code, and a person who may approve runs it again with base.privacy.request.run_again. Legal holds (base.privacy.hold.place) keep what they name through erasure; the certificate lists every store, what was kept and why." }],
 }) }

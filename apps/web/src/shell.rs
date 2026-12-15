@@ -334,7 +334,13 @@ async fn context<'a>(
             bilibi_company::platform_operator_company(&**client).await,
             Ok(None)
         );
-    let pins = bilibi_user::list_pins(&**client, scope).await?;
+    let local_pin_urls: std::collections::HashSet<String> =
+        bilibi_user::list_pins(&**client, scope)
+            .await?
+            .into_iter()
+            .map(|pin| pin.url)
+            .collect();
+    let pins = app.user.list_portable_pins(&**client, scope).await?;
     let profile_image_url = app.user.profile_image_url(&**client, scope).await;
     let session_security = if scope.impersonator().is_none() {
         let sessions = app
@@ -394,10 +400,15 @@ async fn context<'a>(
         operator_company_missing,
     );
     let served = app.user.pin_routes();
-    let pins: Vec<_> = pins
+    let mut pins: Vec<_> = pins
         .into_iter()
-        .filter(|pin| bilibi_user::pin_route_is_served(served, &pin.url))
+        .filter(|pin| {
+            bilibi_user::pin_route_is_served(served, &pin.url)
+                && (local_pin_urls.contains(&pin.url)
+                    || pages.iter().any(|page| page.href == pin.url))
+        })
         .collect();
+    fill_pin_icons(&app.menu, &mut pins);
     let mut pin_icons: Vec<String> = pins
         .iter()
         .filter_map(|pin| pin.icon.clone())
@@ -1015,14 +1026,127 @@ pub async fn pins(
     let mut unit = app.pool.open();
     let db = &mut unit;
     let scope = app.security.guard(db, &token(&headers)?).await?;
-    let client = db.get().await.map_err(Error::from)?;
-    let served = app.user.pin_routes();
-    let pins: Vec<_> = bilibi_user::list_pins(&**client, &scope)
-        .await?
-        .into_iter()
-        .filter(|pin| bilibi_user::pin_route_is_served(served, &pin.url))
-        .collect();
+    let pins = {
+        let client = db.get().await.map_err(Error::from)?;
+        app.user.list_portable_pins(&**client, &scope).await?
+    };
+    let pins = visible_api_pins(db, &app, &scope, pins).await?;
     Ok(json_response(StatusCode::OK, json!({"pins": pins})))
+}
+
+async fn visible_api_pins(
+    db: &Db,
+    app: &App,
+    scope: &Scope,
+    pins: Vec<bilibi_user::Pin>,
+) -> Result<Vec<bilibi_user::Pin>> {
+    let served = app.user.pin_routes();
+    let local_pin_urls: std::collections::HashSet<String> = {
+        let client = db.get().await?;
+        bilibi_user::list_pins(&**client, scope)
+            .await?
+            .into_iter()
+            .map(|pin| pin.url)
+            .collect()
+    };
+    let carried: Vec<&str> = pins
+        .iter()
+        .filter(|pin| {
+            bilibi_user::pin_route_is_served(served, &pin.url) && !local_pin_urls.contains(&pin.url)
+        })
+        .map(|pin| pin.url.as_str())
+        .collect();
+    let allowed = crate::page_search::permitted_static_routes(db, app, scope, &carried).await?;
+    let mut pins: Vec<_> = pins
+        .into_iter()
+        .filter(|pin| {
+            bilibi_user::pin_route_is_served(served, &pin.url)
+                && (local_pin_urls.contains(&pin.url) || allowed.contains(&pin.url))
+        })
+        .collect();
+    fill_pin_icons(&app.menu, &mut pins);
+    Ok(pins)
+}
+
+fn fallback_pin_icon(menu: &menu::Menu, url: &str) -> Option<String> {
+    let path = url.split('?').next().unwrap_or(url);
+    menu.items().iter().find_map(|entry| {
+        let route = entry.item.route?;
+        let icon = entry.item.icon?;
+        (path == route).then(|| icon.to_owned())
+    })
+}
+
+fn fill_pin_icons(menu: &menu::Menu, pins: &mut [bilibi_user::Pin]) {
+    for pin in pins {
+        if pin.icon.as_deref().is_none_or(str::is_empty) {
+            pin.icon = fallback_pin_icon(menu, &pin.url);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct FeedbackDraft {
+    kind: String,
+    #[serde(default)]
+    area: String,
+    summary: String,
+    #[serde(default)]
+    details: String,
+}
+
+/// `POST /api/feedback`: lets any signed-in user send feedback from the
+/// status-bar version popover into the operator's private Feedback inbox.
+pub async fn submit_feedback(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> std::result::Result<Response, HttpError> {
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let (_credential, scope) = writer(db, &app, &headers).await?;
+    let Ok(draft) = serde_json::from_slice::<FeedbackDraft>(&body) else {
+        return Ok(json_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": "invalid_parameters"}),
+        ));
+    };
+    let boundary = app
+        .services
+        .get::<bilibi_database::MutationBoundary>("base/database.mutations")
+        .map_err(|_| Error::Internal)?;
+    let composition = crate::composition();
+    let app_version = match composition.commit {
+        Some(commit) => format!(
+            "v{} ({})",
+            composition.version,
+            &commit[..commit.len().min(7)]
+        ),
+        None => format!("v{}", composition.version),
+    };
+    match bilibi_base::system::feedback::submit(
+        db,
+        &boundary,
+        &scope,
+        bilibi_base::system::feedback::NewFeedback {
+            source: "human".into(),
+            actor_name: scope.user_name.clone(),
+            kind: draft.kind,
+            area: draft.area,
+            summary: draft.summary,
+            details: draft.details,
+            app_version,
+        },
+    )
+    .await
+    {
+        Ok(id) => Ok(json_response(StatusCode::CREATED, json!({"id": id}))),
+        Err(Error::Invalid) => Ok(json_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": "invalid_feedback"}),
+        )),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1049,6 +1173,12 @@ pub async fn toggle_pin(
             json!({"error": "invalid_parameters"}),
         ));
     };
+    let icon = toggle
+        .icon
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| fallback_pin_icon(&app.menu, &toggle.url));
     match app
         .user
         .toggle_pin(
@@ -1057,16 +1187,12 @@ pub async fn toggle_pin(
             &scope.csrf,
             &toggle.label,
             &toggle.url,
-            toggle.icon.as_deref(),
+            icon.as_deref(),
         )
         .await
     {
         Ok((pinned, pins)) => {
-            let served = app.user.pin_routes();
-            let pins: Vec<_> = pins
-                .into_iter()
-                .filter(|pin| bilibi_user::pin_route_is_served(served, &pin.url))
-                .collect();
+            let pins = visible_api_pins(db, &app, &scope, pins).await?;
             Ok(json_response(
                 StatusCode::OK,
                 json!({"pinned": pinned, "pins": pins}),
@@ -1121,11 +1247,7 @@ pub async fn reorder_pins(
         .await
     {
         Ok(pins) => {
-            let served = app.user.pin_routes();
-            let pins: Vec<_> = pins
-                .into_iter()
-                .filter(|pin| bilibi_user::pin_route_is_served(served, &pin.url))
-                .collect();
+            let pins = visible_api_pins(db, &app, &scope, pins).await?;
             Ok(json_response(StatusCode::OK, json!({"pins": pins})))
         }
         Err(error) => refusal(error, "invalid_parameters"),

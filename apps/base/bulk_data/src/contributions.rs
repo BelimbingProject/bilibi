@@ -87,7 +87,6 @@ bilibi_menu::contribute!(
 bilibi_menu::contribute!(
     "base/bulk_data",
     bilibi_menu::MenuItem::page("admin.exports", "Exports", crate::web::EXPORTS)
-        .company_scoped()
         .under("admin.bulk_data")
         .icon("arrow-down-tray")
         .requires(bilibi_menu::Requirement::Capability(EXPORT_VIEW))
@@ -96,7 +95,6 @@ bilibi_menu::contribute!(
 bilibi_menu::contribute!(
     "base/bulk_data",
     bilibi_menu::MenuItem::page("admin.bulk_updates", "Bulk updates", crate::web::UPDATES)
-        .company_scoped()
         .under("admin.bulk_data")
         .icon("pencil-square")
         .requires(bilibi_menu::Requirement::Capability(UPDATE_VIEW))

@@ -58,6 +58,8 @@ Contacts shows Work email, Role and Company from current affiliations by default
 
 The owner contributes Grid's `persons.work` many-link and `person_affiliations.company` one-link. The work link excludes unlinked, upcoming and ended affiliations, using inclusive dates on the UTC calendar. Multiple current affiliations roll up distinct values rather than choosing one. Grid checks affiliation and company list access and work-contact restrictions for both columns and search. History remains available in the record's Affiliations panel.
 
+The owner also contributes a `base/search` subline for `persons` (`core/affiliation.person_search_subline`) so contact search results show `Company · Role` (or whichever part is present and visible) from the contact's latest current affiliation without `core/person` depending on `core/affiliation` or `core/company`. Reading affiliations requires `admin.affiliation.list` and `admin.affiliation.view`, erased contacts and soft-deleted companies are excluded, and the company name is resolved per reader through `base/records` (`admin.company.list` and `admin.company.view`). When no visible affiliation part resolves, the hit keeps `persons`'s fallback subtitle.
+
 ## Exact current work contact lookup
 
 `AffiliationService::match_contact_in(client, scope, &bilibi_person::ContactAddress, limit)` returns `bilibi_person::ContactMatches<WorkContactMatch>`. Each entry identifies the exact affiliation and its Person. Combine it with Person's personal-contact lookup through the two public facades, without joining their tables outside the owners.

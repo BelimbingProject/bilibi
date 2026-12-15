@@ -603,10 +603,11 @@ pub const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"
 /// "Mon 31"), the kind as a tint and a word, and the owner's `lines` of plain
 /// text (opening hours, a holiday's name). `description` is the whole day in
 /// words for the tooltip and assistive technology, so it repeats what the
-/// lines say; `outside` dims a neighbouring month's date in a month grid.
+/// lines say; `outside` dims a neighbouring month's date in a month grid, and
+/// `today` marks the current date as the activity calendar does.
 #[derive(Template, Debug, Default)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::day_tile(id=id, kind=kind, date=date, description=description, outside=outside, lines=lines) %}{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::day_tile(id=id, kind=kind, date=date, description=description, outside=outside, lines=lines, today=today) %}{% endcall %}"#,
     ext = "html"
 )]
 pub struct DayTile<'a> {
@@ -615,6 +616,7 @@ pub struct DayTile<'a> {
     pub date: &'a str,
     pub description: &'a str,
     pub outside: bool,
+    pub today: bool,
     pub lines: Vec<String>,
 }
 

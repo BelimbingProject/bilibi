@@ -393,7 +393,7 @@ impl Board {
             Ok(()) => self.flash(StatusKind::Success, success),
             Err(Error::Forbidden) => self.flash(StatusKind::Error, DENIED),
             Err(Error::Refused(message)) => self.flash(StatusKind::Error, message),
-            Err(Error::Conflict) => self.flash(
+            Err(Error::Conflict | Error::Stale { .. }) => self.flash(
                 StatusKind::Error,
                 "This schedule changed. Reopen the action and try again.",
             ),
@@ -564,7 +564,7 @@ impl Board {
                         CommitStatus::Error("Time must be a valid hour and minute.".into())
                     }
                     Err(Error::Refused(message)) => CommitStatus::Error(message),
-                    Err(Error::Conflict) => CommitStatus::Error(
+                    Err(Error::Conflict | Error::Stale { .. }) => CommitStatus::Error(
                         "This schedule changed. Cancel and reopen the time picker.".into(),
                     ),
                     Err(Error::Forbidden) => CommitStatus::Error(DENIED.into()),

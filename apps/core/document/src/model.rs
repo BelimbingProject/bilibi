@@ -5,6 +5,10 @@ use crate::Reference;
 use jiff::civil::Date;
 use serde_json::{Map, Value};
 
+/// Refusal when a write needs a filing company and the account has no desk.
+pub(crate) const NO_DESK: &str =
+    "Documents cannot be added yet because your account has no desk. Ask a tenant owner for a desk in a company.";
+
 /// The tenant's custom field values of one document: key to value. In a
 /// `Draft` or `Patch` it is a patch (an empty or null value clears a key);
 /// on a `Document` it is what is stored.

@@ -546,7 +546,7 @@ pub(super) async fn versioned(
 ) -> Result<SavedQuery> {
     let query = fetch(client, actor, key, lock).await?;
     if version.is_some_and(|version| version != query.version) {
-        return Err(Error::Conflict.into());
+        return Err(Error::stale(query.version).into());
     }
     Ok(query)
 }

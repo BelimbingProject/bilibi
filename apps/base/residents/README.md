@@ -156,8 +156,8 @@ It migrates the database, installs the walkthrough fixture, starts private serve
 | Step | Proves |
 | --- | --- |
 | A refused principal | A reading whose principal holds no grant does not start (`actor_refused`); it starts once the grant is given |
-| One owner per key | Two processes, four keys: every key has one owner, and the reader's own fenced, audited writes come from that process alone |
-| Takeover | The owning process is killed; the other takes its keys after the lease, with `owner_lost` recorded and no overlap in the writes |
+| One owner per key | Two processes, four keys: the worker capped at two holds two live readings and the other holds the rest; every key has one owner, and that owner's fenced, audited writes are the only ones for its lease |
+| Takeover | The owning process is killed; the other takes the keys that process still holds, within one lease, and the killed process's last write on each is before the new lease |
 | Fenced write | A reader whose lease was taken is refused by `Reading::begin` and cancelled; the unowned lease runs out and the reading starts again |
 | Failure and backoff | A reader that fails, then panics, is restarted after its backoff and then runs; one whose connection closes is restarted without a failure |
 | Release and keep | Two processes keep running while a released key is kept again; connection lifetime events prove the old reader stops before its replacement starts. The row is reused, then removed after final release; operator status excludes it |

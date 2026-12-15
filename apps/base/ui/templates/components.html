@@ -53,9 +53,9 @@
     the tint is never the only signal. outside dims a neighbouring month's
     date that fills a month grid's first or last week (a phone's list of the
     month leaves it out). Rendered through the typed DayTile. -#}
-{% macro day_tile(id, kind, date, description, outside, lines) %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-day-tile data-day-type="{{ kind.name() }}"{% if outside %} data-outside{% endif %} title="{{ description }}" class="flex h-full min-h-16 min-w-0 flex-1 flex-col gap-0.5 rounded-sm border border-low-contrast-line px-1.5 py-1 text-xs max-sm:min-h-0 {{ kind.class() }}{% if outside %} opacity-50{% endif %}">
-<div aria-hidden="true" class="flex items-baseline justify-between gap-1"><span class="text-sm font-medium tabular-nums">{{ date }}</span><span class="truncate font-medium">{{ kind.label() }}</span></div>
+{% macro day_tile(id, kind, date, description, outside, lines, today=false) %}
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-day-tile data-day-type="{{ kind.name() }}"{% if outside %} data-outside{% endif %}{% if today %} aria-current="date"{% endif %} title="{{ description }}" class="flex h-full min-h-16 min-w-0 flex-1 flex-col gap-0.5 rounded-sm border border-low-contrast-line px-1.5 py-1 text-xs max-sm:min-h-0 {{ kind.class() }}{% if outside %} opacity-50{% endif %}">
+<div aria-hidden="true" class="flex items-baseline justify-between gap-1"><span class="text-sm font-medium tabular-nums{% if today %} rounded-full bg-action px-1.5 text-action-ink{% endif %}">{{ date }}</span><span class="truncate font-medium">{{ kind.label() }}</span></div>
 <span class="sr-only">{{ description }}</span>
 {%- for line in lines %}
 <span aria-hidden="true" class="block truncate">{{ line }}</span>

@@ -516,6 +516,13 @@
           const value = option.dataset.value.toLocaleLowerCase()
           option.hidden = query !== "" && !label.includes(query) && !value.includes(query)
         })
+        // A group heading shows while one of its options does. Write only
+        // on change: a hook's own writes report `updated` back to it.
+        this.listbox.querySelectorAll("[data-option-group]").forEach(heading => {
+          const hidden = !options.some(option => !option.hidden
+            && option.dataset.group === heading.dataset.optionGroup)
+          if (heading.hidden !== hidden) heading.hidden = hidden
+        })
 
         if (create) {
           // The typed name becomes a choice only when no option already

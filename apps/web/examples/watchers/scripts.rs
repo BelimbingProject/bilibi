@@ -1,5 +1,5 @@
 //! Run with the watcher_cases fixture mounted and --scripts on a disposable database.
-use super::{check, Proof, DELIVER, DELIVERY_PRINCIPAL, OPENED, WATCHER_CAPABILITIES};
+use super::{check, Proof, OPENED, WATCHER_CAPABILITIES};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use serde_json::{json, Value};
@@ -30,9 +30,6 @@ pub(super) async fn walkthrough(db: &mut Db, proof: &Proof) -> Result<()> {
     // operations within the script budget. The infinite loop still times out.
     proof
         .setting(db, one, "watchers.script_milliseconds", json!(1000))
-        .await?;
-    proof
-        .grant(db, one, DELIVERY_PRINCIPAL, DELIVER, Some(true))
         .await?;
     for key in WATCHER_CAPABILITIES
         .into_iter()

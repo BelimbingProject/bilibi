@@ -13,8 +13,8 @@ use super::{
 };
 use crate::{contributions::CREATE, model, AddressInput, FieldError, Location};
 use bilibi_ui::{
-    error_sentence, AddMore, BackLink, Button, ButtonVariant, Choice, ErrorSummary, Field, Header,
-    InputKind, RestrictedField,
+    error_sentence, summary_sentence, AddMore, BackLink, Button, ButtonVariant, Choice,
+    ErrorSummary, Field, Header, InputKind, RestrictedField,
 };
 
 const IDS: Ids = Ids {
@@ -211,7 +211,7 @@ impl Create {
         if self.attempted {
             for (key, id, _) in FIELDS {
                 for error in self.errors.iter().filter(|e| e.field == *key) {
-                    summary.push(*id, error_sentence(label_of(key), &error.message));
+                    summary.push(*id, summary_sentence(label_of(key), &error.message));
                 }
             }
         }
@@ -229,7 +229,9 @@ impl Create {
             f
         };
         let i = &self.input;
-        let mut contact = vec![bounded(field("label", &i.label))];
+        let mut label = bounded(field("label", &i.label));
+        label.attrs.autofocus = true;
+        let mut contact = vec![label];
         let mut restricted = Vec::new();
         // A restricted phone renders no input and is never written.
         if masked.contains("phone") {
@@ -273,7 +275,9 @@ impl Create {
         let status = i.verification_status.as_deref().unwrap_or_default();
         let provenance_summary = [
             match i.source.as_deref().map(str::trim) {
-                Some(source) if !source.is_empty() => format!("Source: {source}"),
+                Some(source) if !source.is_empty() => {
+                    format!("Source: {}", super::source_label(source))
+                }
                 _ => "No source".to_owned(),
             },
             VERIFICATION

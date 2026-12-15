@@ -5,7 +5,7 @@
 //! disposable database's geography and demonstrates empty and sample lookups,
 //! including hostile input and the Grid catalog entry.
 use bilibi_database::{Error, Result};
-use bilibi_geonames::{Geonames, IndexQuery, SERVICE};
+use bilibi_geonames::{format_ambiguous_admin1, Admin1Resolution, Geonames, IndexQuery, SERVICE};
 use bilibi_module_registry::Services;
 
 fn show(label: &str, value: impl std::fmt::Debug) {
@@ -46,6 +46,54 @@ async fn main() -> Result<()> {
     show("presence", geo.presence(db).await?);
     show("get_country(MY)", geo.get_country(db, "MY").await?);
     show("get_admin1(MY.14)", geo.get_admin1(db, "MY.14").await?);
+    // Division resolution on the bundled snapshot: canonical codes,
+    // country-scoped names/suffixes, diacritics, wrong country and ambiguity.
+    match geo.resolve_admin1(db, Some("my"), "  selangor  ").await? {
+        Admin1Resolution::Resolved(d) => assert_eq!(d.code, "MY.12"),
+        other => panic!("expected MY.12 for MY + Selangor, got {other:?}"),
+    }
+    match geo.resolve_admin1(db, Some("MY"), "MY.12").await? {
+        Admin1Resolution::Resolved(d) => assert_eq!(d.code, "MY.12"),
+        other => panic!("expected MY.12 for MY + MY.12, got {other:?}"),
+    }
+    match geo.resolve_admin1(db, Some("MY"), "my.12").await? {
+        Admin1Resolution::Resolved(d) => assert_eq!(d.code, "MY.12"),
+        other => panic!("expected MY.12 for MY + my.12, got {other:?}"),
+    }
+    match geo.resolve_admin1(db, Some("MY"), "12").await? {
+        Admin1Resolution::Resolved(d) => assert_eq!(d.code, "MY.12"),
+        other => panic!("expected MY.12 for MY + 12, got {other:?}"),
+    }
+    match geo.resolve_admin1(db, Some("FR"), "Ile-de-France").await? {
+        Admin1Resolution::Resolved(d) => assert_eq!(d.code, "FR.11"),
+        other => panic!("expected FR.11 for FR + Ile-de-France, got {other:?}"),
+    }
+    match geo.resolve_admin1(db, Some("SG"), "MY.14").await? {
+        Admin1Resolution::WrongCountry(d) => assert_eq!(d.code, "MY.14"),
+        other => panic!("expected WrongCountry for SG + MY.14, got {other:?}"),
+    }
+    match geo.resolve_admin1(db, None, "Selangor").await? {
+        Admin1Resolution::Resolved(d) => assert_eq!(d.code, "MY.12"),
+        other => panic!("expected MY.12 for unscoped Selangor, got {other:?}"),
+    }
+    assert_eq!(
+        geo.resolve_admin1(db, None, "12").await?,
+        Admin1Resolution::NotFound
+    );
+    assert_eq!(
+        geo.resolve_admin1(db, Some("MY"), "Atlantis").await?,
+        Admin1Resolution::NotFound
+    );
+    match geo.resolve_admin1(db, None, "San Juan").await? {
+        Admin1Resolution::Ambiguous(matches) => {
+            let codes: Vec<&str> = matches.iter().map(|d| d.code.as_str()).collect();
+            assert!(codes.contains(&"AR.18") && codes.contains(&"PR.127"));
+            let message = format_ambiguous_admin1(&matches);
+            assert!(message.contains("AR.18") && message.contains("PR.127"));
+            show("resolve_admin1(None, San Juan)", message);
+        }
+        other => panic!("expected Ambiguous for unscoped San Juan, got {other:?}"),
+    }
     // Clear geography only for this disposable lookup walkthrough. A repeat
     // migrate does not replay the snapshot after deliberate deletion.
     client
@@ -98,6 +146,23 @@ async fn main() -> Result<()> {
         geo.admin1_filter_countries(db).await?,
     );
     show("get_admin1(MY.14)", geo.get_admin1(db, "MY.14").await?);
+    // Diacritic folding when alt_name is NULL and alt_name alias matching.
+    match geo.resolve_admin1(db, Some("FR"), "ile-de-france").await? {
+        Admin1Resolution::Resolved(d) => assert_eq!(d.code, "FR.11"),
+        other => panic!("expected FR.11 with NULL alt_name, got {other:?}"),
+    }
+    match geo
+        .resolve_admin1(db, Some("MY"), "Wilayah Persekutuan")
+        .await?
+    {
+        Admin1Resolution::Resolved(d) => assert_eq!(d.code, "MY.14"),
+        other => panic!("expected MY.14 via alt_name, got {other:?}"),
+    }
+    assert_eq!(
+        geo.search_city_names(db, "MY", "sha", Some("Selangor"))
+            .await?,
+        vec!["Shah Alam".to_owned()]
+    );
     show(
         "search_postcodes(MY, '5')",
         geo.search_postcodes(db, "MY", "5").await?,

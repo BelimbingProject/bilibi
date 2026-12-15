@@ -176,6 +176,7 @@ pub struct FormControls {
     pub combobox_inline: Combobox,
     pub combobox_account: Combobox,
     pub combobox_account_inline: Combobox,
+    pub combobox_grouped: Combobox,
     pub restricted: Restricted,
     pub restricted_reason: Restricted,
     pub restricted_field: RestrictedField,
@@ -467,6 +468,22 @@ impl FormControls {
                 .value("1100")
                 .cancel_event("preview-combobox-cancel")
                 .options(accounts()),
+            combobox_grouped: Combobox::new("specimen-combobox-grouped", "example_grouped_country")
+                .label("Grouped country")
+                .placeholder("Search countries…")
+                .options(
+                    choices(&COUNTRIES)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, choice)| {
+                            choice.group(if index < 2 {
+                                "Already used"
+                            } else {
+                                "Other countries"
+                            })
+                        })
+                        .collect(),
+                ),
             restricted: Restricted::new("specimen-restricted"),
             restricted_reason: Restricted::new("specimen-restricted-reason")
                 .reason("Bonuses are shown to payroll only."),
@@ -906,6 +923,7 @@ fn specimen_day_tiles() -> askama::Result<Html> {
             date,
             description,
             outside: false,
+            today: false,
             lines: lines.into_iter().map(str::to_owned).collect(),
         })?);
     }
@@ -913,8 +931,8 @@ fn specimen_day_tiles() -> askama::Result<Html> {
 }
 
 /// A sample September starting on a Tuesday: Monday to Friday working with a
-/// lunch break, Saturday off, Sunday rest, one holiday, and the neighbouring
-/// months' dates filling the first and last weeks.
+/// lunch break, Saturday off, Sunday rest, one holiday, the 10th as today,
+/// and the neighbouring months' dates filling the first and last weeks.
 fn specimen_day_month() -> askama::Result<Html> {
     let mut tiles = Vec::with_capacity(35);
     // One leading date of August, 30 of September, four of October.
@@ -939,6 +957,7 @@ fn specimen_day_month() -> askama::Result<Html> {
             date: &date,
             description: &description,
             outside,
+            today: day == 10 && !outside,
             lines,
         })?);
     }

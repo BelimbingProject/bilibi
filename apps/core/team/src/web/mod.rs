@@ -32,6 +32,7 @@ static LIST_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         sortable: [
             ("name".into(), SortDir::Asc),
             ("kind".into(), SortDir::Asc),
+            ("leads".into(), SortDir::Asc),
             ("members".into(), SortDir::Asc),
             ("parent".into(), SortDir::Asc),
             ("company".into(), SortDir::Asc),
@@ -94,7 +95,7 @@ impl Pages {
         let (table, builtins) = if id.is_some() {
             ("team-members", record::member_columns())
         } else {
-            ("teams", list::columns())
+            ("teams", list::columns(true))
         };
         Ok(State {
             pages: self.clone(),
@@ -103,8 +104,12 @@ impl Pages {
             list: ListState::parse(r.query, spec).map_err(|_| Error::Invalid)?,
             columns: PageColumns::mount(self.views.clone(), table, builtins)
                 .map_err(|_| Error::Internal)?,
-            sub_columns: PageColumns::mount(self.views.clone(), "team-subteams", list::columns())
-                .map_err(|_| Error::Internal)?,
+            sub_columns: PageColumns::mount(
+                self.views.clone(),
+                "team-subteams",
+                list::columns(false),
+            )
+            .map_err(|_| Error::Internal)?,
             rows: Vec::new(),
             total: 0,
             record: None,
@@ -190,6 +195,8 @@ pub(crate) struct Record {
     can_change: bool,
     archived: bool,
     companies: Vec<Choice>,
+    /// The team and its sub-teams, never offered as its parent.
+    not_parents: BTreeSet<i64>,
     history: bool,
     /// When each member on the page joined, as the reader reads dates.
     added: BTreeMap<i64, bilibi_ui::flex_table::Instant>,
@@ -272,12 +279,20 @@ fn permitted<T>(result: Result<T>) -> Result<bool> {
     }
 }
 pub(crate) fn summary(prefix: &str, errors: &BTreeMap<String, Vec<String>>) -> Result<Html> {
+    summary_named(prefix, errors, label_of)
+}
+/// The error summary of a dialog whose fields carry the tenant's words.
+pub(crate) fn summary_named(
+    prefix: &str,
+    errors: &BTreeMap<String, Vec<String>>,
+    label: impl Fn(&str) -> String,
+) -> Result<Html> {
     let mut summary = ErrorSummary::new(format!("{prefix}-errors"));
     for (field, messages) in errors {
         for message in messages {
             summary.push(
                 format!("{prefix}-{}", field.replace('_', "-")),
-                error_sentence(&label_of(field), message),
+                error_sentence(&label(field), message),
             );
         }
     }
@@ -285,6 +300,7 @@ pub(crate) fn summary(prefix: &str, errors: &BTreeMap<String, Vec<String>>) -> R
 }
 fn label_of(field: &str) -> String {
     match field {
+        "name" => "Label".into(),
         "parent_id" => "Parent team".into(),
         "company_id" => "Company".into(),
         "user_ids" => "People".into(),
@@ -482,7 +498,7 @@ impl State {
                 bilibi_agent_api::Error::NotFound
                 | bilibi_agent_api::Error::Backend(Error::NotFound),
             ) => "This team or person no longer exists. Reload the page.".to_owned(),
-            Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
                 "Someone else changed this team at the same moment. Try again.".to_owned()
             }
             Err(e) => e.to_string(),
@@ -724,7 +740,7 @@ fn agent_columns<'a>(
     views: Arc<bilibi_grid::PageViews>,
 ) -> bilibi_grid::PageColumnsFuture<'a> {
     Box::pin(async move {
-        PageColumns::mount(views, "teams", list::columns()).map_err(|_| Error::Internal)
+        PageColumns::mount(views, "teams", list::columns(true)).map_err(|_| Error::Internal)
     })
 }
 

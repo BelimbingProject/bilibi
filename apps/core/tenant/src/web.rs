@@ -986,7 +986,12 @@ impl TenantsPage {
                             serde_json::json!({"tenant_id":id,"name":submitted,"version":version}),
                         )
                         .await;
-                    if !matches!(outcome, Err(ContractError::Backend(Error::Conflict))) {
+                    if !matches!(
+                        outcome,
+                        Err(ContractError::Backend(
+                            Error::Conflict | Error::Stale { .. }
+                        ))
+                    ) {
                         break;
                     }
                 }
@@ -1001,11 +1006,13 @@ impl TenantsPage {
                             .collect();
                         CommitStatus::refusal("Name", submitted, &messages)
                     }
-                    Err(ContractError::Backend(Error::Conflict)) => CommitStatus::refusal(
-                        "Name",
-                        submitted,
-                        &["has changed since this edit began; cancel and try again"],
-                    ),
+                    Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
+                        CommitStatus::refusal(
+                            "Name",
+                            submitted,
+                            &["has changed since this edit began; cancel and try again"],
+                        )
+                    }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         let message = "You do not have permission to rename this tenant.";
                         self.notice = Some((StatusKind::Error, message.into()));

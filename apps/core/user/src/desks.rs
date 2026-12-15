@@ -176,14 +176,15 @@ async fn seated(client: &(impl GenericClient + Sync), tenant: i64, person: i64) 
         .get(0))
 }
 /// Whether giving `person` a desk is the signed-in person taking their own
-/// first one, which only [`crate::UserService::set_own_desk`] can write.
+/// first reachable one, which only [`crate::UserService::set_own_desk`] can
+/// write.
 pub(crate) async fn is_own_first(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     person: i64,
 ) -> Result<bool> {
     Ok(scope.actor().person().map(|own| own.get()) == Some(person)
-        && !seated(client, scope.tenant(), person).await?)
+        && (scope.current_company().is_none() || !seated(client, scope.tenant(), person).await?))
 }
 /// The one archived guard every new desk passes, whichever path creates it
 /// (assignment, a new account, provider provisioning): a desk is read access
@@ -305,6 +306,13 @@ impl crate::UserService {
         let live = self.authentication.reprove(tx.sql(), scope).await?;
         check(tx.sql(), &live, company, person, true, assigned).await?;
         let result = if assigned {
+            if live.actor().person().map(|own| own.get()) == Some(person) {
+                if let Some(current) = live.current_company() {
+                    self.sessions
+                        .pin_default_company(tx.sql(), &live, current.get())
+                        .await?;
+                }
+            }
             write_in(tx, &live, company, person).await?
         } else {
             let removed = remove_desk_in(tx, self, &live, target, person).await?;
@@ -342,7 +350,13 @@ impl crate::UserService {
         let person = live.actor().person().ok_or(Error::Forbidden)?.get();
         // Locks the Person, so two requests cannot both find no desk.
         check(tx.sql(), &live, company, person, true, true).await?;
-        if seated(tx.sql(), live.tenant(), person).await? {
+        if self
+            .authentication
+            .reprove(tx.sql(), &live)
+            .await?
+            .current_company()
+            .is_some()
+        {
             return Err(Error::Refused("You already have a desk.".into()));
         }
         write_in(&mut tx, &live, company, person).await?;

@@ -595,7 +595,7 @@ async fn main() -> Result<()> {
                 target(&browser_query),
             )
             .await,
-        Err(AgentError::Backend(Error::Conflict))
+        Err(ref error) if error.is_conflict() && error.current_revision() == Some(&json!(updated_browser["version"]))
     ));
     let browser_copy = doors
         .browser(db, "duplicate", DUPLICATE, target(&updated_browser))

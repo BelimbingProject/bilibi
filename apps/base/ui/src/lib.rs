@@ -91,7 +91,7 @@ pub use portal::{
 pub use shell::{
     company_bar, navigation, navigation_unpinned, tenant_bar, AppShell, BuildTime, CompanyChoice,
     DisplayPreferences, Framed, NavNode, ShellContext, StandaloneReview, TenantChoice,
-    TenantSwitchButton, VersionBadge,
+    TenantSwitchButton, VersionBadge, VersionComponent,
 };
 
 pub use auth::{
@@ -129,9 +129,9 @@ pub use flex_table::{
 };
 pub use forms::{
     choices, described_by, error_sentence, field_base_class, field_class, field_inset_class,
-    field_state_class, translate_error, AddMore, Attrs, Choice, CodeInput, Combobox, Field, Form,
-    InputKind, LabelPlacement, LocationAction, LocationReport, MultiSelect, ProofInput,
-    ProofMethod, RadioGroup, Restricted, RestrictedField, Reveal, SecretInput, StepUp,
+    field_state_class, summary_sentence, translate_error, AddMore, Attrs, Choice, CodeInput,
+    Combobox, Field, Form, InputKind, LabelPlacement, LocationAction, LocationReport, MultiSelect,
+    ProofInput, ProofMethod, RadioGroup, Restricted, RestrictedField, Reveal, SecretInput, StepUp,
     StoredReveal, RESTRICTED_REASON, SECRET_MASK,
 };
 pub use html::Html;

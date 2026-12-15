@@ -24,7 +24,7 @@
 use bilibi_authz::{grants::Grants, SystemScope};
 use bilibi_base::events::{
     Event, EventType, Events, NewEvent, On, ReplayFrom, Subscribe, Subscriber, SubscriberFuture,
-    DELIVER, EVENTS, PRINCIPAL, RETENTION_DAYS, SERVICE, SUBSCRIBERS,
+    EVENTS, RETENTION_DAYS, SERVICE, SUBSCRIBERS,
 };
 use bilibi_base::queue::{Config, Executor};
 use bilibi_base::schedule::Schedule;
@@ -275,10 +275,6 @@ async fn main() -> Result<()> {
         .authenticate(&**client, 1, 4, "events".into())
         .await?;
     db.release();
-    // Declaration grants nothing: the tenant admin grants delivery once.
-    grants
-        .set_system(db, &admin, PRINCIPAL, DELIVER, Some(true))
-        .await?;
     let registered = services
         .get::<Schedule>("base/schedule.store")?
         .definition("base/events-retention")

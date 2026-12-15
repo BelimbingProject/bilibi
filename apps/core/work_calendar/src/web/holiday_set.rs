@@ -297,10 +297,31 @@ impl Record {
                     "code": code, "version": self.set()?.version,
                     "add": [{"date": field("date"), "name": field("name")}],
                 });
-                let added = format!("{} is added.", field("name"));
-                let year = field("date")
-                    .parse::<Date>()
-                    .ok()
+                let date = field("date").parse::<Date>().ok();
+                // A date the set already holds is renamed: say so, with the
+                // name it had.
+                let before = match date {
+                    Some(date) => self
+                        .pages
+                        .calendars
+                        .holiday_set(db, scope, &code, Some(date), Some(date), 1)
+                        .await?
+                        .holidays
+                        .rows
+                        .into_iter()
+                        .next(),
+                    None => None,
+                };
+                let added = match before {
+                    Some(old) => format!(
+                        "“{}” on {} is renamed “{}”.",
+                        old.name,
+                        long_date(old.date),
+                        field("name")
+                    ),
+                    None => format!("{} is added.", field("name")),
+                };
+                let year = date
                     .map(|date| date.year())
                     .filter(|year| YEARS.contains(year));
                 match self
@@ -498,8 +519,7 @@ impl Record {
                     title: "Label",
                     id: "holiday-set-name-fact",
                     value: render(InlineEdit {
-                        field: inline("holiday-set-name", "name", "Edit label", &set.name)
-                            .hint("Example: Malaysia holidays"),
+                        field: inline("holiday-set-name", "name", "Edit label", &set.name),
                     })?,
                 },
                 Fact {
@@ -753,6 +773,8 @@ impl Record {
                 .value(draft.values.get(key).cloned().unwrap_or_default())
                 .errors(draft.errors.get(key).cloned().unwrap_or_default())
         };
+        let mut code = field("code", "Code").attr("maxlength", "64").required();
+        code.attrs.autofocus = true;
         render(Modal {
             id: "holiday-set-copy-dialog",
             title: "Copy holiday set",
@@ -763,7 +785,7 @@ impl Record {
                 id: "holiday-set-copy-form",
                 event: "copy_holiday_set",
                 rows: vec![
-                    vec![render(field("code", "Code").attr("maxlength", "64").required())?, render(field("name", "Label").hint("Example: Malaysia holidays").attr("maxlength", "120").required())?],
+                    vec![render(code)?, render(field("name", "Label").hint("Example: Malaysia holidays").attr("maxlength", "120").required())?],
                     vec![render(field("from", "From").kind(InputKind::Date))?, render(field("to", "To").kind(InputKind::Date).hint("Optional dates. Copy at most 400 holidays; narrow the dates for a larger set."))?],
                 ],
                 actions: dialog_actions("Copy set", "Copying…", "close_copy")?,

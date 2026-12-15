@@ -75,6 +75,25 @@ pub struct Presentation {
     pub capture_timezone: bool,
 }
 
+/// One appearance write for the signed-in account. Omitted fields stay as
+/// they are. `system` removes a saved theme, and an empty locale follows the
+/// installation.
+pub(crate) struct AppearanceDraft<'a> {
+    pub theme: Option<&'a str>,
+    pub timezone: Option<&'a str>,
+    pub locale: Option<&'a str>,
+}
+
+pub(crate) fn appearance_supported(draft: &AppearanceDraft<'_>) -> bool {
+    draft.theme.is_none_or(|value| THEMES.contains(&value))
+        && draft
+            .timezone
+            .is_none_or(|value| Mode::parse(value).is_some())
+        && draft
+            .locale
+            .is_none_or(|value| value.is_empty() || bilibi_locale::supports(value))
+}
+
 /// The account's resolved theme, time display and locale. The locale is
 /// resolved once and handed to the display policy.
 pub async fn presentation(
@@ -173,7 +192,6 @@ impl UserService {
         if scope.impersonator().is_some() {
             return Err(PreferenceError::Impersonating);
         }
-        let own = Target::User { company: None };
         match kind {
             "theme" if THEMES.contains(&value) => {
                 let mut tx = self
@@ -183,15 +201,16 @@ impl UserService {
                         scope.mutation_context("user.preference.theme"),
                     )
                     .await?;
-                if value == "system" {
-                    self.settings
-                        .delete(&mut tx, &scope, own, THEME_KEY)
-                        .await?;
-                } else {
-                    self.settings
-                        .put(&mut tx, &scope, own, THEME_KEY, json!(value))
-                        .await?;
-                }
+                self.apply_appearance(
+                    &mut tx,
+                    &scope,
+                    &AppearanceDraft {
+                        theme: Some(value),
+                        timezone: None,
+                        locale: None,
+                    },
+                )
+                .await?;
                 tx.commit().await?;
             }
             "timezone" => {
@@ -202,17 +221,23 @@ impl UserService {
                         scope.mutation_context("user.preference.timezone"),
                     )
                     .await?;
-                match if only_if_unset {
-                    self.display.put_mode_if_unset(&mut tx, &scope, value).await
+                if only_if_unset {
+                    match self.display.put_mode_if_unset(&mut tx, &scope, value).await {
+                        Ok(_) => {}
+                        Err(Error::Invalid) => return Err(PreferenceError::Invalid),
+                        Err(error) => return Err(error.into()),
+                    }
                 } else {
-                    self.display
-                        .put_mode(&mut tx, &scope, value)
-                        .await
-                        .map(|_| true)
-                } {
-                    Ok(_) => {}
-                    Err(Error::Invalid) => return Err(PreferenceError::Invalid),
-                    Err(error) => return Err(error.into()),
+                    self.apply_appearance(
+                        &mut tx,
+                        &scope,
+                        &AppearanceDraft {
+                            theme: None,
+                            timezone: Some(value),
+                            locale: None,
+                        },
+                    )
+                    .await?;
                 }
                 tx.commit().await?;
             }
@@ -224,14 +249,64 @@ impl UserService {
                         scope.mutation_context("user.preference.locale"),
                     )
                     .await?;
-                if value.is_empty() {
-                    self.locales.delete_user(&mut tx, &scope).await?;
-                } else {
-                    self.locales.put_user(&mut tx, &scope, value).await?;
-                }
+                self.apply_appearance(
+                    &mut tx,
+                    &scope,
+                    &AppearanceDraft {
+                        theme: None,
+                        timezone: None,
+                        locale: Some(value),
+                    },
+                )
+                .await?;
                 tx.commit().await?;
             }
             _ => return Err(PreferenceError::Invalid),
+        }
+        Ok(())
+    }
+
+    /// Writes the signed-in account's appearance on the caller's transaction.
+    /// The appearance page and `core.user.appearance.set` both use this.
+    pub(crate) async fn apply_appearance(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        draft: &AppearanceDraft<'_>,
+    ) -> std::result::Result<(), PreferenceError> {
+        if scope.impersonator().is_some() {
+            return Err(PreferenceError::Impersonating);
+        }
+        if !appearance_supported(draft) {
+            return Err(PreferenceError::Invalid);
+        }
+        let own = Target::User { company: None };
+        if let Some(value) = draft.theme {
+            if value == "system" {
+                self.settings.delete(tx, scope, own, THEME_KEY).await?;
+            } else {
+                self.settings
+                    .put(tx, scope, own, THEME_KEY, json!(value))
+                    .await?;
+            }
+        }
+        if let Some(value) = draft.timezone {
+            match self.display.put_mode(tx, scope, value).await {
+                Ok(_) => {}
+                Err(Error::Invalid) => return Err(PreferenceError::Invalid),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if let Some(value) = draft.locale {
+            if value.is_empty() {
+                self.locales.delete_user(tx, scope).await?;
+            } else {
+                match self.locales.put_user(tx, scope, value).await {
+                    Ok(_) => {}
+                    Err(Error::Invalid) => return Err(PreferenceError::Invalid),
+                    Err(error) => return Err(error.into()),
+                }
+            }
         }
         Ok(())
     }
@@ -321,6 +396,16 @@ pub async fn list_pins(client: &impl GenericClient, scope: &Scope) -> Result<Vec
             sort_order: row.get(4),
         })
         .collect())
+}
+
+/// Whether a normalized pin URL is a generic static page (no path parameters
+/// and no query string) that is safe to carry across tenants of the same
+/// portable staff identity without leaking tenant-specific records.
+pub fn pin_route_is_portable(routes: &[&str], url: &str) -> bool {
+    !url.contains('?')
+        && routes
+            .iter()
+            .any(|route| !route.contains('{') && *route == url)
 }
 
 /// Whether a normalized pin URL names a page this deployment serves; a route
@@ -467,6 +552,63 @@ impl UserService {
         &self.pin_routes
     }
 
+    /// The account's pins in the current tenant, plus generic (non-record) pins
+    /// carried over from other active staff memberships of the same portable
+    /// identity. Record-specific pins never cross tenants.
+    pub async fn list_portable_pins(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Vec<Pin>> {
+        let mut pins = list_pins(client, scope).await?;
+        if scope.impersonator().is_some() {
+            return Ok(pins);
+        }
+        let max_pins = usize::try_from(MAX_PINS).map_err(|_| Error::Internal)?;
+        if pins.len() >= max_pins {
+            return Ok(pins);
+        }
+        let Some(identity) = self
+            .portable_identity_of(client, scope.tenant(), scope.user())
+            .await?
+        else {
+            return Ok(pins);
+        };
+        let rows = client
+            .query(
+                "SELECT p.id,p.label,p.url,p.icon,p.sort_order \
+                 FROM user_pins p \
+                 JOIN users u ON u.tenant_id=p.tenant_id AND u.id=p.user_id \
+                 JOIN user_identities i ON i.id=u.identity_id \
+                 JOIN tenants t ON t.id=u.tenant_id \
+                 WHERE u.identity_id=$1 AND NOT (p.tenant_id=$2 AND p.user_id=$3) \
+                   AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL \
+                   AND i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL \
+                   AND t.status='active' AND t.deleted_at IS NULL \
+                 ORDER BY (u.tenant_id=i.last_tenant_id) DESC NULLS LAST,p.sort_order,p.id",
+                &[&identity, &scope.tenant(), &scope.user()],
+            )
+            .await?;
+        let routes = self.pin_routes();
+        for row in rows {
+            if pins.len() >= max_pins {
+                break;
+            }
+            let url: String = row.get(2);
+            if !pin_route_is_portable(routes, &url) || pins.iter().any(|p| p.url == url) {
+                continue;
+            }
+            pins.push(Pin {
+                id: row.get(0),
+                label: row.get(1),
+                url,
+                icon: row.get(3),
+                sort_order: row.get(4),
+            });
+        }
+        Ok(pins)
+    }
+
     /// Toggle the signed-in account's pin and return the resulting list.
     pub async fn toggle_pin(
         &self,
@@ -478,29 +620,99 @@ impl UserService {
         icon: Option<&str>,
     ) -> std::result::Result<(bool, Vec<Pin>), PreferenceError> {
         let draft = PinDraft::clean(label, url, icon).map_err(|_| PreferenceError::Invalid)?;
+        let portable_url = pin_route_is_portable(self.pin_routes(), &draft.url);
         let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         check_pin_session(&scope, csrf)?;
+        let identity = if portable_url {
+            self.portable_identity_of(&**client, scope.tenant(), scope.user())
+                .await?
+        } else {
+            None
+        };
         let mut tx = self
             .mutations
             .begin_view_state(&mut *client, scope.mutation_context("user.pin.toggle"))
             .await?;
         lock_pins(&tx, &scope).await?;
         let before = list_pins(tx.sql(), &scope).await?;
+        let visible = if portable_url {
+            self.list_portable_pins(tx.sql(), &scope).await?
+        } else {
+            before.clone()
+        };
         let mut after: Vec<_> = before.iter().map(PinDraft::from).collect();
-        let pinned = if let Some(index) = after.iter().position(|pin| pin.url == draft.url) {
-            after.remove(index);
+        let pinned = if visible.iter().any(|pin| pin.url == draft.url) {
+            if let Some(index) = after.iter().position(|pin| pin.url == draft.url) {
+                after.remove(index);
+            }
             false
         } else {
-            if after.len() as i64 >= MAX_PINS || !pin_route_is_served(self.pin_routes(), &draft.url)
+            if visible.len() as i64 >= MAX_PINS
+                || !pin_route_is_served(self.pin_routes(), &draft.url)
             {
                 return Err(PreferenceError::Invalid);
             }
-            after.push(draft);
+            after.push(draft.clone());
             true
         };
-        let pins = apply_pins(&mut tx, &scope, before, after).await?;
+        let _ = apply_pins(&mut tx, &scope, before, after).await?;
         tx.commit().await?;
+        if !pinned {
+            if let Some(identity) = identity {
+                let members = self.identity_memberships(&**client, identity).await?;
+                for (other_tenant, other_user) in members {
+                    if other_tenant == scope.tenant() && other_user == scope.user() {
+                        continue;
+                    }
+                    let mut other_tx = self
+                        .mutations
+                        .begin_view_state(
+                            &mut *client,
+                            bilibi_database::Context::system(
+                                other_tenant,
+                                "core/user.pins",
+                                "user.pin.toggle",
+                            ),
+                        )
+                        .await?;
+                    let target_url = draft.url.clone();
+                    other_tx
+                        .mutate(move |sql| {
+                            Box::pin(async move {
+                                let deleted = sql
+                                    .query(
+                                        "DELETE FROM user_pins WHERE tenant_id=$1 AND user_id=$2 AND url=$3 RETURNING id,label,url,icon,sort_order",
+                                        &[&other_tenant, &other_user, &target_url],
+                                    )
+                                    .await?;
+                                let changes = deleted
+                                    .into_iter()
+                                    .map(|row| {
+                                        let pin = Pin {
+                                            id: row.get(0),
+                                            label: row.get(1),
+                                            url: row.get(2),
+                                            icon: row.get(3),
+                                            sort_order: row.get(4),
+                                        };
+                                        Change {
+                                            kind: "user_pin".into(),
+                                            id: pin.id,
+                                            old: json!(pin),
+                                            new: Value::Null,
+                                        }
+                                    })
+                                    .collect();
+                                Ok(((), changes))
+                            })
+                        })
+                        .await?;
+                    other_tx.commit().await?;
+                }
+            }
+        }
+        let pins = self.list_portable_pins(&**client, &scope).await?;
         Ok((pinned, pins))
     }
 
@@ -524,16 +736,17 @@ impl UserService {
             .await?;
         lock_pins(&tx, &scope).await?;
         let before = list_pins(tx.sql(), &scope).await?;
+        let visible = self.list_portable_pins(tx.sql(), &scope).await?;
         let mut seen = std::collections::HashSet::new();
         let after = ordered
             .iter()
-            .filter_map(|id| before.iter().find(|pin| pin.id == *id))
+            .filter_map(|id| visible.iter().find(|pin| pin.id == *id))
             .chain(before.iter())
-            .filter(|pin| seen.insert(pin.id))
+            .filter(|pin| seen.insert(pin.url.clone()))
             .map(PinDraft::from)
             .collect();
-        let pins = apply_pins(&mut tx, &scope, before, after).await?;
+        let _ = apply_pins(&mut tx, &scope, before, after).await?;
         tx.commit().await?;
-        Ok(pins)
+        Ok(self.list_portable_pins(&**client, &scope).await?)
     }
 }

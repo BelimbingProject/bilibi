@@ -17,7 +17,10 @@
 //! through mutation capture; the materialized compatible row does not, as
 //! the reference tables are excluded from audit.
 use crate::{
-    importer::ImportFailure, lookup::Geonames, model::PostcodeIndex, normalize_iso, UPDATE,
+    importer::ImportFailure,
+    lookup::{format_ambiguous_admin1, resolve_admin1_using, Admin1Resolution, Geonames},
+    model::PostcodeIndex,
+    normalize_iso, UPDATE,
 };
 use bilibi_database::Db;
 use bilibi_database::{Change, Error};
@@ -600,7 +603,7 @@ fn number<T: Copy + PartialOrd + std::fmt::Display + std::str::FromStr>(
 /// correction of an upstream row whose admin code is not an Admin1 identity
 /// (GeoNames publishes such rows) keeps that row's admin facts.
 async fn validated(
-    sql: &impl GenericClient,
+    sql: &(impl GenericClient + Sync),
     draft: &PostcodeDraft,
     base: Option<&Record>,
     division: DivisionReview<'_>,
@@ -661,6 +664,14 @@ async fn validated(
             refuse(field, "must be on one line".into());
         } else if let Some(message) = too_long(slot, max) {
             refuse(field, message);
+        } else if field == "postcode"
+            && (base.is_none() || draft.postcode.is_some())
+            && !crate::is_valid_postcode(slot)
+        {
+            refuse(
+                field,
+                "must use only letters, numbers, spaces or hyphens".into(),
+            );
         }
     }
     let mut admin1_touched = country_changed;
@@ -668,66 +679,76 @@ async fn validated(
         record.admin1_code = None;
     }
     if let Some(text) = value(&draft.admin1_code) {
-        let code = text.map(|code| code.to_ascii_uppercase());
         let identity = |code: Option<&str>| {
             code.map(|code| {
                 raw_admin1(code, &record.country_iso).unwrap_or_else(|| code.to_ascii_uppercase())
             })
         };
-        if code.is_none()
+        if text.is_none()
             || country_changed
-            || identity(code.as_deref()) != identity(record.admin1_code.as_deref())
+            || identity(text.as_deref()) != identity(record.admin1_code.as_deref())
         {
-            record.admin1_code = code;
+            record.admin1_code = text;
             admin1_touched = true;
         }
     }
     if admin1_touched {
+        let mut admin1_too_long = false;
         if let Some(code) = &record.admin1_code {
-            if let Some(message) = too_long(code, 20) {
+            if let Some(message) = too_long(code, 255) {
                 refuse("admin1_code", message);
+                admin1_too_long = true;
             }
         }
-        if country_valid {
-            match record
-                .admin1_code
-                .as_deref()
-                .map(|code| raw_admin1(code, &record.country_iso))
-            {
+        if country_valid && !admin1_too_long {
+            match record.admin1_code.clone() {
                 None => clear_admin(&mut record),
-                Some(None) => refuse("admin1_code", ADMIN1_UNAVAILABLE.into()),
-                Some(Some(raw)) if raw.contains('\0') => {
+                Some(text) if text.contains('\0') => {
                     refuse("admin1_code", "must not contain a NUL character".into());
                 }
-                Some(Some(raw)) => {
-                    let full = format!("{}.{raw}", record.country_iso);
-                    let query = if lock_division {
-                        "SELECT name FROM geonames_admin1 WHERE code=$1 FOR SHARE"
-                    } else {
-                        "SELECT name FROM geonames_admin1 WHERE code=$1"
-                    };
-                    let name = sql
-                        .query_opt(query, &[&full])
-                        .await?
-                        .map(|row| row.get::<_, String>("name"));
-                    match name {
-                        None => refuse("admin1_code", ADMIN1_UNAVAILABLE.into()),
-                        Some(name) if name.chars().count() > 100 => refuse(
-                            "admin1_code",
-                            "the division name must be at most 100 characters".into(),
-                        ),
-                        Some(name) if matches!(division, DivisionReview::Expected(expected) if expected != Some(name.as_str())) =>
-                        {
-                            refuse(
-                                EXPECTED_ADMIN1_NAME,
-                                "Use the current division name from GeoNames.".into(),
-                            );
+                Some(text) => {
+                    match resolve_admin1_using(sql, Some(&record.country_iso), &text).await? {
+                        Admin1Resolution::Resolved(resolved) => {
+                            if let Some(raw) = raw_admin1(&resolved.code, &record.country_iso) {
+                                let name = if lock_division {
+                                    sql.query_opt(
+                                        "SELECT name FROM geonames_admin1 WHERE id=$1 FOR SHARE",
+                                        &[&resolved.id],
+                                    )
+                                    .await?
+                                    .map(|row| row.get::<_, String>("name"))
+                                } else {
+                                    Some(resolved.name)
+                                };
+                                match name {
+                                    None => refuse("admin1_code", ADMIN1_UNAVAILABLE.into()),
+                                    Some(name) if name.chars().count() > 100 => refuse(
+                                        "admin1_code",
+                                        "the division name must be at most 100 characters".into(),
+                                    ),
+                                    Some(name) if matches!(division, DivisionReview::Expected(expected) if expected != Some(name.as_str())) =>
+                                    {
+                                        refuse(
+                                            EXPECTED_ADMIN1_NAME,
+                                            "Use the current division name from GeoNames.".into(),
+                                        );
+                                    }
+                                    Some(name) => {
+                                        clear_admin(&mut record);
+                                        record.admin1_code = Some(raw.clone());
+                                        record.admin_code1 = Some(raw);
+                                        record.admin_name1 = Some(name);
+                                    }
+                                }
+                            } else {
+                                refuse("admin1_code", ADMIN1_UNAVAILABLE.into());
+                            }
                         }
-                        Some(name) => {
-                            clear_admin(&mut record);
-                            record.admin1_code = Some(raw.clone());
-                            record.admin_code1 = Some(raw);
-                            record.admin_name1 = Some(name);
+                        Admin1Resolution::Ambiguous(matches) => {
+                            refuse("admin1_code", format_ambiguous_admin1(&matches));
+                        }
+                        Admin1Resolution::WrongCountry(_) | Admin1Resolution::NotFound => {
+                            refuse("admin1_code", ADMIN1_UNAVAILABLE.into());
                         }
                     }
                 }

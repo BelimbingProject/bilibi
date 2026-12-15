@@ -529,6 +529,13 @@ pub(crate) fn artifact_error(error: bilibi_artifacts::Error) -> WriteError {
         A::Database(error) => WriteError::Access(error),
         A::LegalHold => WriteError::LegalHold,
         A::Retained => WriteError::Retained,
+        A::TooLarge {
+            max_bytes,
+            byte_size,
+        } => WriteError::ReadTooLarge {
+            max_bytes,
+            byte_size,
+        },
         error => {
             bilibi_module_registry::server_log!(
                 Error,
@@ -610,10 +617,9 @@ pub(crate) async fn store(
     let (company, file_name, max_bytes, content_type, sha256, byte_size, reserved, subject) = {
         let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
         authorize_proof(&*client, scope, MANAGE).await?;
-        let company = scope.current_company().ok_or(WriteError::field(
-            "file",
-            "can only be stored by someone signed in to a company",
-        ))?;
+        let company = scope
+            .current_company()
+            .ok_or(WriteError::field("company", model::NO_DESK))?;
         let mut errors = Vec::new();
         let file_name = model::file_name(&mut errors, upload.file_name);
         if upload.bytes.is_empty() {
@@ -730,10 +736,9 @@ pub(crate) async fn store_stream<R: AsyncRead + Unpin + Send>(
     let (company, file_name, max_bytes, content_type, types) = {
         let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
         authorize_proof(&*client, scope, MANAGE).await?;
-        let company = scope.current_company().ok_or(WriteError::field(
-            "file",
-            "can only be stored by someone signed in to a company",
-        ))?;
+        let company = scope
+            .current_company()
+            .ok_or(WriteError::field("company", model::NO_DESK))?;
         let mut errors = Vec::new();
         let file_name = model::file_name(&mut errors, &file_name);
         if !errors.is_empty() {
@@ -1211,10 +1216,9 @@ async fn upload_link_terms<C: tokio_postgres::GenericClient + Sync>(
             "an upload link can only be made by an AI connection",
         )
     })?;
-    let company = scope.current_company().ok_or(WriteError::field(
-        "file",
-        "can only be uploaded by someone signed in to a company",
-    ))?;
+    let company = scope
+        .current_company()
+        .ok_or(WriteError::field("company", model::NO_DESK))?;
     let mut errors = Vec::new();
     let file_name = model::file_name(&mut errors, file_name);
     if !errors.is_empty() {
@@ -1718,9 +1722,23 @@ pub(crate) async fn read(
     document: &Document,
     revision: i32,
 ) -> WriteResult<File> {
+    read_bounded(db, scope, artifacts, document, revision, None).await
+}
+
+pub(crate) async fn read_bounded(
+    db: &mut Db,
+    scope: &Scope,
+    artifacts: &Artifacts,
+    document: &Document,
+    revision: i32,
+    max_bytes: Option<usize>,
+) -> WriteResult<File> {
     let (artifact_id, file_name) = {
         let client = db.get().await.map_err(Error::from)?;
         authorize_proof(&**client, scope, DOWNLOAD).await?;
+        if !store::permission(&**client, scope, document.id, "download").await? {
+            return Err(WriteError::Forbidden);
+        }
         if document.deleting_at.is_some() {
             return Err(WriteError::NotFound);
         }
@@ -1744,14 +1762,16 @@ pub(crate) async fn read(
         (artifact_id, file_name)
     };
     let company = OrganisationId::new(document.company_id).map_err(|_| Error::Internal)?;
-    let file = artifacts
-        .for_owner(scope, company, &FILES)
-        .read(db, &artifact_id)
-        .await
-        .map_err(artifact_error)?;
+    let owned = artifacts.for_owner(scope, company, &FILES);
+    let file = match max_bytes {
+        Some(limit) => owned.read_within(db, &artifact_id, limit).await,
+        None => owned.read(db, &artifact_id).await,
+    }
+    .map_err(artifact_error)?;
     Ok(File {
         file_name,
         content_type: file.metadata.content_type.clone(),
+        sha256: file.metadata.sha256.clone(),
         bytes: file.bytes,
     })
 }

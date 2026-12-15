@@ -876,7 +876,7 @@ async fn update_state<S: Side>(
         ))
         .await;
         match result {
-            Err(Error::Conflict) => {}
+            Err(error) if error.is_conflict() => {}
             Ok(body) if write.stale && body.redirect.is_none() => {}
             result => return result,
         }
@@ -1261,6 +1261,8 @@ impl<S: Side> Session<S> {
                 // live error view. Reload through HTTP, whose route guard sends
                 // the browser to sign-in and preserves the expiry feedback.
                 self.path = address;
+                self.canonical.clear();
+                self.query.clear();
                 self.stale = true;
                 Err(Error::Unauthorized)
             }
@@ -1268,11 +1270,15 @@ impl<S: Side> Session<S> {
             Ok(Gate::Open(scope)) => scope.ok_or(Error::Forbidden),
             Ok(Gate::Reload(destination)) => {
                 self.path = destination;
+                self.canonical.clear();
+                self.query.clear();
                 self.stale = true;
                 Err(Error::Unauthorized)
             }
             Ok(Gate::StepUp) => {
                 self.path = address;
+                self.canonical.clear();
+                self.query.clear();
                 self.stale = true;
                 Err(Error::Unauthorized)
             }
@@ -1306,6 +1312,17 @@ impl<S: Side> Session<S> {
     /// a refusal, since a panel has no prompt to send anyone to.
     async fn check(db: &Db, app: &App, access: Access, scope: &S::Context) -> Result<()> {
         S::check_scope(db, app, access, scope).await
+    }
+    /// The address a reload returns the browser to, keeping query parameters
+    /// such as the active tab unless an admission gate replaced `path`.
+    fn reload_address(&self) -> String {
+        if !self.canonical.is_empty() {
+            self.canonical.clone()
+        } else if self.query.is_empty() {
+            self.path.clone()
+        } else {
+            bilibi_ui::params::address(&self.path, &self.query)
+        }
     }
     /// Refuses a scope the socket was not opened for; nothing acts on it.
     fn bound(&mut self, scope: S::Context) -> Result<S::Context> {
@@ -2907,8 +2924,12 @@ pub async fn run<S: Side>(
                         if event.tenant_switch {
                             reconnect_tenant_switch(&mut socket).await;
                         } else {
-                            let destination = if S::SHELL && event.signed_out { "/" } else { &session.path };
-                            reload(&mut socket, destination).await;
+                            let destination = if S::SHELL && event.signed_out {
+                                "/".to_owned()
+                            } else {
+                                session.reload_address()
+                            };
+                            reload(&mut socket, &destination).await;
                         }
                         break;
                     },
@@ -2953,7 +2974,7 @@ pub async fn run<S: Side>(
         if session.stale || matches!(&result, Err(Error::Unauthorized)) {
             keep = false;
             drop(unit);
-            reload(&mut socket, &session.path).await;
+            reload(&mut socket, &session.reload_address()).await;
             break;
         }
         let (mut messages, close) = match result {
@@ -2973,7 +2994,7 @@ pub async fn run<S: Side>(
                 if session.stale {
                     keep = false;
                     drop(unit);
-                    reload(&mut socket, &session.path).await;
+                    reload(&mut socket, &session.reload_address()).await;
                     break;
                 }
                 let close = clear && (!panel || parent_denied);

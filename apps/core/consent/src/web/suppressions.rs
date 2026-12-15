@@ -423,20 +423,29 @@ impl Index {
                     .id("consent-suppressions-no-desk"),
                 ));
             } else {
-                let clear = render(Button {
-                    id: "consent-suppressions-clear",
-                    button_type: "button",
-                    event: "clear",
-                    body: Html::text("Clear filters"),
-                    ..Button::default()
-                })?;
-                table.empty = Some(TableEmpty::State(
+                let filtered = !self.list.search.trim().is_empty()
+                    || self.list.filters["channel"] != "all"
+                    || self.list.filters["reason"] != "all"
+                    || !self.list.filters["company"].is_empty()
+                    || self.list.filters["state"] == "lifted";
+                table.empty = Some(TableEmpty::State(if filtered {
+                    let clear = render(Button {
+                        id: "consent-suppressions-clear",
+                        button_type: "button",
+                        event: "clear",
+                        body: Html::text("Clear filters"),
+                        ..Button::default()
+                    })?;
                     EmptyState::missing(
                         "No suppressions match",
                         "Clear the filters to see every suppression, lifted ones included.",
                     )
-                    .action(clear),
-                ));
+                    .action(clear)
+                } else if self.list.filters["state"] == "active" {
+                    EmptyState::missing("No active suppressions", "")
+                } else {
+                    EmptyState::missing("No suppressions yet", "")
+                }));
             }
         }
         let mut card = render(table)?;

@@ -427,7 +427,7 @@ impl Detail {
             format!("address-{}", name.replace('_', "-")),
             name,
             label,
-            value,
+            &value,
         )
         .version(a.version)
         .status(self.statuses.get(name))
@@ -435,6 +435,8 @@ impl Detail {
         field.id_value = self.id.to_string();
         if name == "label" {
             field.class = "font-medium".into();
+        } else if name == "source" && !value.is_empty() {
+            field = field.display_value(super::source_label(&value));
         }
         if !editable {
             field = field.readonly();

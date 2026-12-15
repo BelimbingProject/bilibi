@@ -119,6 +119,7 @@ fn listing(input: &Value) -> bilibi_agent_api::Result<Listing> {
         search,
         page: page(input)?,
         page_size: number(input, "page_size", 1, MAX_PAGE_SIZE, MAX_PAGE_SIZE)?,
+        ..Listing::default()
     })
 }
 /// The UTC date of an instant: a window around it covers its civil date in
@@ -481,7 +482,7 @@ fn write_schema(action: Action) -> Value {
             "code":code_schema("Stable key: lowercase letters, digits, _ and -; not one an installation-wide set uses"),
             "name":{"type":"string","maxLength":120},
             "country_iso":{"type":"string","maxLength":2,"description":"Optional ISO country, checked against Geonames countries"},
-            "admin1_code":{"type":"string","maxLength":20,"description":"Optional division (state), such as MY.14; needs country_iso"},
+            "admin1_code":{"type":"string","maxLength":255,"description":"Optional division (state) code or name, such as MY.14 or Selangor; needs country_iso"},
             "installation":{"type":"boolean","description":"Default false. True: an installation-wide set every tenant may include and only the platform operator changes (needs admin.work-calendar.holiday-sets.manage in the operator's tenant); its code must be unused in every tenant"}
         }}),
         Action::CopySet => {
@@ -496,7 +497,7 @@ fn write_schema(action: Action) -> Value {
         Action::UpdateSet => json!({"type":"object","required":["code","version"],"properties":{
             "code":code_schema("A holiday set code"),"version":version,"name":{"type":"string","maxLength":120},
             "country_iso":{"type":"string","maxLength":2,"description":"Give it to change the place; an empty string clears it"},
-            "admin1_code":{"type":"string","maxLength":20,"description":"With country_iso; empty or omitted for none"}
+            "admin1_code":{"type":"string","maxLength":255,"description":"Code or name with country_iso; empty or omitted for none"}
         }}),
         Action::Holidays => json!({"type":"object","required":["code","version"],"properties":{
             "code":code_schema("A holiday set code"),"version":version,

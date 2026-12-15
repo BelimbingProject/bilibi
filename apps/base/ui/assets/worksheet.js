@@ -77,9 +77,38 @@
     return i === len && Number.isFinite(result) ? result : NaN;
   }
 
+  // Same convention as `bilibi_locale::money` (apps/base/locale/src/money.rs):
+  // comma thousands groups, a period decimal point, ASCII digits. The browser
+  // locale is never consulted. A comma counts as grouping only inside groups
+  // of three (1,234 or 1,234.50). A comma decimal such as 12,50 is left as
+  // typed so the server can refuse it, and it is not turned into 1250.
+  function ungroupValidCommas(text) {
+    const trimmed = String(text).trim();
+    if (!trimmed.includes(',')) return {ok: true, value: trimmed};
+    let out = '';
+    for (let i = 0; i < trimmed.length;) {
+      const match = /^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?/.exec(trimmed.slice(i));
+      const token = match ? match[0] : '';
+      const after = i + token.length;
+      const boundaryBefore = i === 0 || !/[\d.]/.test(trimmed[i - 1]);
+      const boundaryAfter = after >= trimmed.length || !/[\d.]/.test(trimmed[after]);
+      if (token && boundaryBefore && boundaryAfter) {
+        out += token.replace(/,/g, '');
+        i = after;
+        continue;
+      }
+      if (trimmed[i] === ',') return {ok: false, value: trimmed};
+      out += trimmed[i];
+      i += 1;
+    }
+    return {ok: true, value: out};
+  }
+
   function parseNumber(text) {
     if (typeof text !== 'string') return 0;
-    const cleaned = text.replace(/,/g, '').trim();
+    const grouped = ungroupValidCommas(text);
+    if (!grouped.ok) return NaN;
+    const cleaned = grouped.value;
     if (!cleaned) return 0;
     if (/^[=+\-*/().0-9\s]+$/.test(cleaned)) {
       const evaluated = evalExpr(cleaned, null);
@@ -91,21 +120,59 @@
 
   function formatNumber(value, decimals, grouping = true) {
     const num = Number.isFinite(value) ? value : 0;
-    const dp = Math.max(0, Math.min(6, Number.isFinite(decimals) ? decimals : 2));
-    try {
-      return new Intl.NumberFormat(undefined, {
-        useGrouping: grouping,
-        minimumFractionDigits: dp,
-        maximumFractionDigits: dp,
-      }).format(num);
-    } catch {
-      return num.toFixed(dp);
+    const dp = Math.max(0, Math.min(6, Number.isFinite(decimals) ? Math.trunc(decimals) : 2));
+    const fixed = Math.abs(num).toFixed(dp);
+    const dot = fixed.indexOf('.');
+    const whole = dot === -1 ? fixed : fixed.slice(0, dot);
+    const fraction = dot === -1 ? '' : fixed.slice(dot + 1);
+    let grouped = '';
+    if (grouping) {
+      for (let i = 0; i < whole.length; i += 1) {
+        if (i > 0 && (whole.length - i) % 3 === 0) grouped += ',';
+        grouped += whole[i];
+      }
+    } else {
+      grouped = whole;
     }
+    let out = fraction ? `${grouped}.${fraction}` : grouped;
+    if (num < 0 && !/^0(?:\.0+)?$/.test(fixed)) out = `-${out}`;
+    return out;
   }
 
   function formatRawFixed(value, decimals) {
     if (!Number.isFinite(value)) return (0).toFixed(decimals);
     return value.toFixed(decimals);
+  }
+
+  function normalizeRowMeta(meta) {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+    const keys = Object.keys(meta)
+      .filter((k) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && typeof meta[k] === 'string')
+      .sort();
+    if (keys.length === 0) return null;
+    const out = {};
+    for (const k of keys) out[k] = meta[k];
+    return out;
+  }
+
+  function readRowMeta(tr) {
+    const raw = tr?.getAttribute?.('data-row-meta');
+    if (!raw) return null;
+    try {
+      return normalizeRowMeta(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  }
+
+  function writeRowMeta(tr, meta) {
+    if (!tr) return;
+    const clean = normalizeRowMeta(meta);
+    if (clean) {
+      tr.setAttribute('data-row-meta', JSON.stringify(clean));
+    } else {
+      tr.removeAttribute('data-row-meta');
+    }
   }
 
   const CELL_SELECTOR = '[data-grid-cell]';
@@ -430,6 +497,7 @@
         tr.className = 'bg-surface-sunken/20 hover:bg-surface-muted/30';
       } else {
         tr.className = 'group hover:bg-surface-muted/40';
+        writeRowMeta(tr, rowData?._meta);
       }
 
       const idxTd = document.createElement('td');
@@ -745,6 +813,7 @@
       if (!tr || !tr.hasAttribute('data-grid-ghost')) return;
       if (this.realRows().length >= this.maxRows) return;
       tr.removeAttribute('data-grid-ghost');
+      tr.removeAttribute('data-row-meta');
       tr.classList.remove('bg-surface-sunken/20');
       tr.classList.add('group');
       // Populate defaults on untouched cells of the newly promoted row.
@@ -805,6 +874,7 @@
       if (!tr || !tr.isConnected || tr.hasAttribute('data-grid-ghost')) return;
       if (this.realRows().length >= this.maxRows) return;
       const clone = tr.cloneNode(true);
+      writeRowMeta(clone, readRowMeta(tr));
       const origFields = tr.querySelectorAll(CELL_SELECTOR);
       const cloneFields = clone.querySelectorAll(CELL_SELECTOR);
       origFields.forEach((orig, idx) => {
@@ -970,7 +1040,8 @@
       const field = event.target.closest?.(CELL_SELECTOR);
       if (!field) return;
       if (field.dataset.cellKind === 'number' && field.value.includes(',')) {
-        field.value = field.value.replace(/,/g, '');
+        const grouped = ungroupValidCommas(field.value);
+        if (grouped.ok) field.value = grouped.value;
       }
       field.dataset.prevValue = field.value;
       this.activeRow = field.closest('tr[data-grid-row]');
@@ -1228,16 +1299,23 @@
           const field = tr.querySelector(`[data-grid-cell="${col.key}"]`);
           let val = field ? field.value.trim() : '';
           if (col.kind === 'number') {
-            val = val.replace(/,/g, '');
-            if (val && (val.startsWith('=') || /[+\-*/()]/.test(val.slice(1)))) {
-              const evaluated = evalExpr(val, null);
-              if (Number.isFinite(evaluated)) {
-                const decimals = col.decimals ?? 2;
-                val = Number.isInteger(evaluated) && decimals === 0 ? String(evaluated) : formatRawFixed(evaluated, decimals);
+            const grouped = ungroupValidCommas(val);
+            if (grouped.ok) {
+              val = grouped.value;
+              if (val && (val.startsWith('=') || /[+\-*/()]/.test(val.slice(1)))) {
+                const evaluated = evalExpr(val, null);
+                if (Number.isFinite(evaluated)) {
+                  const decimals = col.decimals ?? 2;
+                  val = Number.isInteger(evaluated) && decimals === 0 ? String(evaluated) : formatRawFixed(evaluated, decimals);
+                }
               }
             }
           }
           obj[col.key] = val;
+        }
+        const meta = readRowMeta(tr);
+        if (meta) {
+          obj._meta = meta;
         }
         return obj;
       });

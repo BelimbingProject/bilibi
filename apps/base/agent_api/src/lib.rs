@@ -10,6 +10,8 @@ pub use chat::{
     valid_chat_id, ChatError, ChatFuture, ChatNextInput, ChatRefusal, ChatReplyInput,
     ChatTransport, CHAT_MESSAGE_ID_ARGUMENT, CHAT_MESSAGE_ID_HEADER,
 };
+mod file;
+pub use file::{file_too_large, inline_file, inline_file_output, InlineFile, INLINE_READ_BYTES};
 mod hello;
 pub use hello::{hello, HELLO_MESSAGE_LIMIT};
 mod input;
@@ -17,12 +19,16 @@ pub mod job;
 pub mod json;
 pub use input::{invalid, optional_text_field, text_field};
 pub mod mcp;
+mod missing_capability;
+pub use missing_capability::{DoorError, MissingCapability};
 pub mod page;
 mod plan_prepare;
+mod plan_preview;
 /// The largest file a write's input may carry inline, decoded and as base64.
 pub const INLINE_FILE_BYTES: usize = 8 << 20;
 pub const INLINE_FILE_BASE64: usize = INLINE_FILE_BYTES.div_ceil(3) * 4;
 mod plan_references;
+mod plan_work_company;
 pub mod plans;
 /// The door argument (MCP `read`, `plan`, `commit`; the HTTP body of
 /// `/operations/{key}/call`, `/plans` and `/plans/commit`) that runs the call
@@ -136,11 +142,21 @@ pub struct PreviewReservations<'a> {
     prior: Option<&'a ReservedValues>,
     added: Mutex<BTreeMap<(String, String), bool>>,
     rows: Mutex<PlanLocks>,
+    plan_locks_touched: std::sync::atomic::AtomicBool,
     account_credentials: Mutex<BTreeSet<(i64, i64)>>,
+    account_credentials_touched: std::sync::atomic::AtomicBool,
     links: Mutex<PreviewLinks>,
 }
 
 impl PreviewReservations<'_> {
+    pub(crate) fn take_plan_locks_touched(&self) -> bool {
+        self.plan_locks_touched
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+    pub(crate) fn take_account_credentials_touched(&self) -> bool {
+        self.account_credentials_touched
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
     pub(crate) fn take_account_credentials(&self) -> Result<Vec<(i64, i64)>> {
         let mut guard = self
             .account_credentials
@@ -230,12 +246,18 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
     }
     fn reserve_plan_lock(&self, owner: &'static str, group: String, id: i64, lock: PlanLock) {
         self.1
+            .plan_locks_touched
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.1
             .rows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((owner, group, id), lock);
     }
     fn reserve_account_credentials(&self, tenant: i64, user: i64) {
+        self.1
+            .account_credentials_touched
+            .store(true, std::sync::atomic::Ordering::Release);
         self.1
             .account_credentials
             .lock()
@@ -333,6 +355,29 @@ pub enum Error {
     NotFound,
     #[error(transparent)]
     Backend(#[from] bilibi_database::Error),
+}
+
+impl Error {
+    /// Whether this error is a conflict (`Conflict` or `Stale`).
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Backend(error) if error.is_conflict())
+    }
+    /// The authorized record's live revision when this is a stale-revision
+    /// conflict.
+    pub fn current_revision(&self) -> Option<&Value> {
+        match self {
+            Self::Backend(error) => error.current_revision(),
+            _ => None,
+        }
+    }
+}
+
+/// Optimistic-concurrency conflict carrying the authorized record's live
+/// revision for `record_changed` refusals. Call only after tenant scoping and
+/// authorization have succeeded, so callers never learn revisions of records
+/// they cannot see.
+pub fn record_changed(current_revision: impl Into<Value>) -> Error {
+    Error::Backend(bilibi_database::Error::stale(current_revision))
 }
 
 /// Wire description returned with every `403 ai_tenant_off` refusal.
@@ -446,6 +491,24 @@ pub trait ReadHandler: Send + Sync {
 /// Include versions/defaults/reference facts; commit must lock and revalidate
 /// them, enforce owner field policy, and record every mutation through the
 /// supplied transaction. Never open or commit a separate transaction.
+///
+/// Multi-step plan dry runs (`Plans::preview`) and chained multi-step commits
+/// run intermediate steps' [`WriteHandler::commit_prepared`] inside a
+/// rolled-back savepoint (and in a separate rolled-back preview transaction
+/// during `commit` so no simulation lock outlives the preview) so later steps
+/// preview against the updated database state (with all `after_commit`
+/// callbacks discarded). Steps that reserve plan row locks
+/// (`reserve_plan_row` / `reserve_plan_lock`) or account credentials are
+/// skipped from intermediate simulation:
+/// - Keep all `commit`/`commit_prepared` effects transactional on `tx` (no
+///   external side effects or `Independent` writes without declaring them).
+/// - Any handler whose `commit` invokes `StepUp::require` MUST declare those
+///   step-up operation keys in [`Operation::step_up`], or it will fire during a
+///   multi-step dry run.
+/// - Handlers checking same-plan [`OperationClient`] preview reservations
+///   (`reserve_preview_value`, `preview_value_reserved`, `preview_writable_company`)
+///   must check those reservations before database conflict, stale-version or
+///   archived checks.
 pub trait WriteHandler: Send + Sync {
     /// Select a different tenant for this operation's mutation boundary.
     ///
@@ -571,6 +634,12 @@ pub trait WriteHandler: Send + Sync {
     /// as a plan or review card is built, so the person approves, and commit
     /// saves, those exact values.
     fn bind_defaults(&self, _input: &mut Value) {}
+    /// Removes owner-specific secret fields from `input` before it is returned
+    /// in a dry-run review or stored in a review record. Schema-marked
+    /// `writeOnly` fields are already removed by the platform; override this
+    /// only when sensitivity depends on another field (such as an encrypted
+    /// setting key).
+    fn scrub_input(&self, _input: &mut Value) {}
     /// The characters of an inline base64 file in `input`, which a plan admits
     /// on top of its own size bound, up to [`INLINE_FILE_BASE64`].
     fn inline_file_len(&self, _input: &Value) -> usize {
@@ -707,6 +776,12 @@ pub trait WriteHandler: Send + Sync {
     }
     /// `commit` with what `prepare` staged. It revalidates the staged work
     /// inside `tx` as it binds it. The default ignores it and commits.
+    ///
+    /// Also invoked inside a rolled-back savepoint after each valid
+    /// intermediate step of a multi-step plan preview (unless the operation
+    /// declares `step_up`, `prepares()`, `simulates_preview()`, reserves
+    /// account credentials, or must run alone); all `after_commit` callbacks
+    /// are dropped on rollback.
     fn commit_prepared<'a>(
         &'a self,
         tx: &'a mut bilibi_database::MutationTransaction<'_>,
@@ -763,8 +838,10 @@ pub struct Operation {
     pub channels: Channels,
     /// The Base Step-up operations its commit may ask for (declared with
     /// `bilibi_step_up::declare!`, checked at boot). The owner's write calls
-    /// `StepUp::require`; listing them here lets every caller know a code
-    /// may be needed. The tenant's policy decides whether one is.
+    /// `StepUp::require`; listing them here tells every caller a code may be
+    /// needed and keeps multi-step dry-run previews from executing
+    /// `commit_prepared` (and firing `StepUp::require` on its independent
+    /// connection). The tenant's policy decides whether one is.
     pub step_up: &'static [&'static str],
 }
 impl Operation {
@@ -1389,14 +1466,29 @@ impl Registry {
         scope: &Scope,
         key: &str,
     ) -> Result<Value> {
+        self.describe_for_door(client, scope, key)
+            .await
+            .map_err(DoorError::into_error)
+    }
+    /// Like [`Registry::describe`], carrying structured [`MissingCapability`]
+    /// context for agent doors (`/mcp` and `/api/v1`).
+    pub async fn describe_for_door(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        key: &str,
+    ) -> std::result::Result<Value, DoorError> {
         let registered = self.operations.get(key).ok_or(Error::UnknownOperation)?;
         let op = registered.definition;
         if !op.channels.allows(scope.channel()) {
-            return Err(Error::ChannelNotAllowed);
+            return Err(Error::ChannelNotAllowed.into());
         }
         let reach = reach::capabilities(client, scope).await?;
         if !reach::allows(op.capability, scope, &reach) {
-            return Err(Error::Forbidden);
+            return Err(DoorError::missing(
+                MissingCapability::for_discovery(op.capability, scope),
+                Error::Forbidden,
+            ));
         }
         let guides: Vec<_> = self
             .guides
@@ -1417,10 +1509,25 @@ impl Registry {
         scope: &Scope,
         key: &str,
     ) -> Result<Value> {
+        self.guide_for_door(client, scope, key)
+            .await
+            .map_err(DoorError::into_error)
+    }
+    /// Like [`Registry::guide`], carrying structured [`MissingCapability`]
+    /// context for agent doors (`/mcp` and `/api/v1`).
+    pub async fn guide_for_door(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        key: &str,
+    ) -> std::result::Result<Value, DoorError> {
         let guide = self.guides.get(key).ok_or(Error::UnknownGuide)?.definition;
         let capabilities = reach::capabilities(client, scope).await?;
         if !capabilities.contains(guide.capability) {
-            return Err(Error::Forbidden);
+            return Err(DoorError::missing(
+                MissingCapability::for_discovery(guide.capability, scope),
+                Error::Forbidden,
+            ));
         }
         let mut body = guide.body.to_owned();
         // Expand only explicitly requested contracts, using the same reach and
@@ -1508,13 +1615,27 @@ impl Registry {
         key: &str,
         input: &Value,
     ) -> Result<Value> {
+        self.read_for_door(db, scope, key, input)
+            .await
+            .map_err(DoorError::into_error)
+    }
+
+    /// Like [`Registry::read`], carrying structured [`MissingCapability`]
+    /// context for agent doors (`/mcp` and `/api/v1`).
+    pub async fn read_for_door(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        key: &str,
+        input: &Value,
+    ) -> std::result::Result<Value, DoorError> {
         let op = self.admitted(key, scope, input)?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            authorize_read(&**client, scope, op.capability, input).await?;
+            authorize_read_detailed(&**client, scope, op.capability, input).await?;
         }
         let Handler::Read(handler) = op.handler else {
-            return Err(Error::WritesNotEnabled);
+            return Err(Error::WritesNotEnabled.into());
         };
         let output = if handler.requires_transaction() {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
@@ -1527,10 +1648,19 @@ impl Registry {
             ) {
                 db.discard();
             }
-            result?
+            result
         } else {
-            handler.call_unit(db, scope, input).await?
+            handler.call_unit(db, scope, input).await
         };
+        let output = output.map_err(|error| match error {
+            source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
+                DoorError::missing(
+                    MissingCapability::for_owner_refusal(op.key, op.capability, Some(input), scope),
+                    source,
+                )
+            }
+            other => DoorError::Other(other),
+        })?;
         Ok(output.envelope(key))
     }
     /// Operation `key` when `scope`'s channel may call it and `input` fits
@@ -1600,6 +1730,7 @@ async fn finish_read_transaction<T>(
                         | bilibi_database::Error::Invalid
                         | bilibi_database::Error::Refused(_)
                         | bilibi_database::Error::Conflict
+                        | bilibi_database::Error::Stale { .. }
                         | bilibi_database::Error::StepUpRequired { .. }
                 ))
     ) {
@@ -1614,40 +1745,80 @@ async fn finish_read_transaction<T>(
 /// commits, and jobs all decide here. Only owner-opted-in company keys can use
 /// a targeted role assignment; the handler must still prove company reach
 /// through its ordinary owner facade.
-pub(crate) async fn authorize_target(
+pub(crate) async fn authorize_target_detailed(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
-    capability: &str,
+    capability: &'static str,
     input: &Value,
-) -> bilibi_database::Result<()> {
+) -> std::result::Result<(), DoorError> {
     if capability == SIGNED_IN {
         return if reach::signed_in(scope) {
             Ok(())
         } else {
-            Err(bilibi_database::Error::Forbidden)
+            Err(DoorError::missing(
+                MissingCapability::for_signed_in(scope),
+                Error::Backend(bilibi_database::Error::Forbidden),
+            ))
         };
     }
     let company = input
         .get("company_id")
         .and_then(Value::as_i64)
         .or_else(|| scope.current_company().map(|id| id.get()));
-    bilibi_authz::decide_in_company(client, scope, capability, company)
-        .await?
-        .require()
+    let decision = bilibi_authz::decide_in_company(client, scope, capability, company).await?;
+    if decision.allowed {
+        Ok(())
+    } else {
+        Err(DoorError::missing(
+            MissingCapability::from_decision(capability, decision.reason, Some(input), scope),
+            Error::Backend(bilibi_database::Error::Forbidden),
+        ))
+    }
+}
+pub(crate) async fn authorize_target(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    capability: &'static str,
+    input: &Value,
+) -> bilibi_database::Result<()> {
+    match authorize_target_detailed(client, scope, capability, input).await {
+        Ok(()) => Ok(()),
+        Err(DoorError::MissingCapability { .. }) => Err(bilibi_database::Error::Forbidden),
+        Err(DoorError::Other(Error::Backend(error))) => Err(error),
+        Err(DoorError::Other(_)) => Err(bilibi_database::Error::Forbidden),
+    }
+}
+/// The operation's capability for `scope`, as a read refuses it, carrying
+/// structured refusal context for agent doors.
+async fn authorize_read_detailed(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    capability: &'static str,
+    input: &Value,
+) -> std::result::Result<(), DoorError> {
+    authorize_target_detailed(client, scope, capability, input)
+        .await
+        .map_err(|error| match error {
+            DoorError::MissingCapability { details, .. } => DoorError::MissingCapability {
+                details,
+                source: Box::new(Error::Forbidden),
+            },
+            DoorError::Other(Error::Backend(bilibi_database::Error::Forbidden)) => {
+                DoorError::Other(Error::Forbidden)
+            }
+            other => other,
+        })
 }
 /// The operation's capability for `scope`, as a read refuses it.
 async fn authorize_read(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
-    capability: &str,
+    capability: &'static str,
     input: &Value,
 ) -> Result<()> {
-    authorize_target(client, scope, capability, input)
+    authorize_read_detailed(client, scope, capability, input)
         .await
-        .map_err(|error| match error {
-            bilibi_database::Error::Forbidden => Error::Forbidden,
-            other => Error::Backend(other),
-        })
+        .map_err(DoorError::into_error)
 }
 inventory::submit! { Consumer::new::<Definitions>(DEFINITIONS,"base/agent_api",|entries|RegisteredDefinitions::from_entries(entries).map(|_|())) }
 inventory::submit! { Consumer::new::<App>(APPS,"base/agent_api",Registry::validate_apps) }
@@ -1660,7 +1831,7 @@ inventory::submit! { bilibi_module_registry::Module {
         let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
         Ok(Arc::new(Registry::from_catalog(&catalog, services.get("base/settings.store")?)?))
     }},
-    bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?,services.get("base/session.sessions")?)))},
+    bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?,services.get("base/tenancy.parties")?,services.get("base/session.sessions")?)))},
     bilibi_module_registry::Service {id:"base/agent_api.reviews",factory:|services|{
         let reviews = Arc::new(Reviews::new());
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(reviews.clone())?;

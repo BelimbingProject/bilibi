@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     contributions::{RETIRE, UPDATE},
-    model::kind_key,
+    model::{kind_key, kind_label},
     Person, PersonInput, PersonKind,
 };
 use bilibi_agent_api::Error as ContractError;
@@ -265,7 +265,7 @@ impl Detail {
                 value: render(InlineChoice {
                     field: kind_field,
                     display: render(Badge {
-                        body: Html::text(kind),
+                        body: Html::text(kind_label(person.kind)),
                         ..Badge::default()
                     })?,
                     editor: kind_editor,
@@ -511,17 +511,19 @@ impl Detail {
                     )
                 }
             }
-            Err(ContractError::Backend(Error::Conflict)) if record => {
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) if record => {
                 CommitStatus::Error(bilibi_ui::error_sentence(
                     label,
                     "has changed since this edit began; reload before trying again",
                 ))
             }
-            Err(ContractError::Backend(Error::Conflict)) => CommitStatus::refusal(
-                label,
-                submitted,
-                &["has changed since this edit began; reload before trying again"],
-            ),
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
+                CommitStatus::refusal(
+                    label,
+                    submitted,
+                    &["has changed since this edit began; reload before trying again"],
+                )
+            }
             Err(_) => CommitStatus::failure(),
         };
         let saved = status == CommitStatus::Saved;
@@ -611,7 +613,7 @@ impl Detail {
                             .flat_map(|(_, messages)| messages.iter().map(String::as_str))
                             .collect();
                         CommitStatus::refusal(
-                            field,
+                            super::create::label_for(field),
                             if masked { "" } else { submitted },
                             if messages.is_empty() {
                                 &["is not valid"]
@@ -620,11 +622,13 @@ impl Detail {
                             },
                         )
                     }
-                    Err(ContractError::Backend(Error::Conflict)) => CommitStatus::refusal(
-                        field,
-                        if masked { "" } else { submitted },
-                        &["has changed since this edit began; reload before trying again"],
-                    ),
+                    Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
+                        CommitStatus::refusal(
+                            super::create::label_for(field),
+                            if masked { "" } else { submitted },
+                            &["has changed since this edit began; reload before trying again"],
+                        )
+                    }
                     Err(_) => CommitStatus::failure(),
                 };
                 self.statuses.put(field, status);
@@ -779,12 +783,18 @@ impl Detail {
                         )
                         .await;
                     self.notice = Some(match result {
-                        Ok(_) => (
-                            bilibi_ui::StatusKind::Success,
-                            "Contact retired; history preserved.".into(),
-                        ),
+                        Ok(_) => {
+                            self.statuses.clear();
+                            (
+                                bilibi_ui::StatusKind::Success,
+                                "Contact retired; history preserved.".into(),
+                            )
+                        }
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                        Err(ContractError::Backend(Error::Conflict) | ContractError::PlanRejected(_)) => (
+                        Err(
+                            ContractError::Backend(Error::Conflict | Error::Stale { .. })
+                            | ContractError::PlanRejected(_),
+                        ) => (
                             bilibi_ui::StatusKind::Error,
                             "The contact changed while confirmation was open. Review it before trying again.".into(),
                         ),

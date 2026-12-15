@@ -117,7 +117,7 @@ pub struct TeamQuery<'a> {
     pub kind: &'a str,
     /// Only the direct sub-teams of this team.
     pub parent: Option<i64>,
-    /// A column to order by: name, kind, members, parent or company.
+    /// A column to order by: name, kind, leads, members, parent or company.
     pub sort: &'a str,
     pub desc: bool,
     pub limit: i64,
@@ -200,6 +200,8 @@ impl Teams {
             .get(0);
         let order = match query.sort {
             "kind" => "t.kind",
+            // By the first lead's name, as the Leads column lists them.
+            "leads" => "(SELECT min(lower(u.name)) FROM core_team_members m JOIN users u ON u.tenant_id=m.tenant_id AND u.id=m.user_id WHERE m.tenant_id=t.tenant_id AND m.team_id=t.id AND m.lead)",
             "members" => "(SELECT count(*) FROM core_team_members m WHERE m.tenant_id=t.tenant_id AND m.team_id=t.id)",
             "parent" => "lower((SELECT p.name FROM core_teams p WHERE p.tenant_id=t.tenant_id AND p.id=t.parent_id))",
             "company" => "lower((SELECT c.name FROM companies c WHERE c.tenant_id=t.tenant_id AND c.id=t.company_id))",
@@ -432,7 +434,7 @@ impl Teams {
         let mut after = input.clone();
         match checked_text(&input.name, 200) {
             Some(name) => after.name = name,
-            None => errors.extend(invalid("name", "Use 1 to 200 characters.")),
+            None => errors.extend(invalid("name", "must be 1 to 200 characters")),
         }
         if after.kind.trim().is_empty() {
             after.kind = self
@@ -619,7 +621,7 @@ impl Teams {
             match field.as_str() {
                 "name" => match value.as_str().and_then(|v| checked_text(v, 200)) {
                     Some(name) => after.name = name,
-                    None => return Ok(Err(invalid("name", "Use 1 to 200 characters."))),
+                    None => return Ok(Err(invalid("name", "must be 1 to 200 characters"))),
                 },
                 "kind" => {
                     let kind = value.as_str().unwrap_or_default().trim().to_owned();

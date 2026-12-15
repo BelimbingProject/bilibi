@@ -7,7 +7,7 @@
 //! (`privacy`), which also lets that erasure delete it.
 //! Everyone in the tenant holding the import capability reaches a run's file,
 //! with no desk in the company it is filed under. Only the person who started an export reaches its
-//! file, with a desk in its company. Both kinds expire after `bulk_data.file_days`;
+//! file, with no desk required when they hold the export capability for its company. Both kinds expire after `bulk_data.file_days`;
 //! each upload and each export first purges the company's expired ones
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
 //! scheduled sweep purges the rest in every tenant, so expired bytes go even
@@ -62,13 +62,34 @@ pub(crate) fn bind(parties: Arc<PartyProofs>) -> bilibi_module_registry::Result<
     })
 }
 
+/// Every live company of the tenant, archived included, for read-only exports.
+pub(crate) async fn live_companies(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> bilibi_database::Result<Vec<NamedOrganisation>> {
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    parties.organisations_in_scope(client, scope).await
+}
+
+/// Whether `company` is a live company of the tenant (archived included).
+pub(crate) async fn has_live_company(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: OrganisationId,
+) -> bilibi_database::Result<bool> {
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    Ok(parties
+        .organisation_name(client, scope, company)
+        .await?
+        .is_some())
+}
+
 /// The tenant's companies a run of a company-scoped record type may be for.
 pub(crate) async fn companies(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
 ) -> bilibi_database::Result<Vec<NamedOrganisation>> {
-    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
-    let mut companies = parties.organisations_in_scope(client, scope).await?;
+    let mut companies = live_companies(client, scope).await?;
     companies.retain(|company| !company.archived);
     Ok(companies)
 }
@@ -143,10 +164,9 @@ impl Owner for RunFiles {
     fn owner_id(&self) -> &'static str {
         ARTIFACT_OWNER
     }
-    // ADR 19: the import capability is tenant-wide, so a desk in a run file's
-    // company grants nothing. `authorize` proves the live company, the
-    // capability and the run or export on every operation, and an export's
-    // desk.
+    // ADR 19: Bulk Data proves its own grants and operating-company access in
+    // `authorize`, so a desk in the filing company is never required for
+    // imports or exports.
     fn requires_desk(&self, _operation: Operation) -> bool {
         false
     }
@@ -224,12 +244,6 @@ impl Owner for RunFiles {
                         .ok_or(Error::NotFound)?;
                 }
             }
-            if reference.is_some_and(|reference| reference.kind == EXPORTED)
-                && scope.principal().is_none()
-                && !bilibi_tenancy::reaches_work_company(client, scope, company).await?
-            {
-                return Err(Error::Forbidden);
-            }
             if operation == Operation::Purge {
                 let capability = match reference.map(|reference| reference.kind.as_str()) {
                     Some(EXPORTED) => EXPORT_VIEW,
@@ -237,6 +251,14 @@ impl Owner for RunFiles {
                     None => VIEW,
                     _ => return Err(Error::NotFound),
                 };
+                if reference.is_some_and(|reference| reference.kind == EXPORTED)
+                    && scope.principal().is_none()
+                {
+                    parties
+                        .work_target(client, scope, company, capability)
+                        .await?;
+                    return Ok(());
+                }
                 return authorize_proof(client, scope, capability).await;
             }
             let reference = reference.ok_or(Error::NotFound)?;
@@ -261,7 +283,13 @@ impl Owner for RunFiles {
                 ),
                 _ => return Err(Error::NotFound),
             };
-            authorize_proof(client, scope, capability).await?;
+            if reference.kind == EXPORTED && scope.principal().is_none() {
+                parties
+                    .work_target(client, scope, company, capability)
+                    .await?;
+            } else {
+                authorize_proof(client, scope, capability).await?;
+            }
             let id = id.map_err(|_| Error::NotFound)?;
             let live = operation == Operation::Read
                 || (reference.kind == SOURCE && operation == Operation::Create);

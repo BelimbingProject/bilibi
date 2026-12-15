@@ -215,7 +215,22 @@ impl AddressService {
         match action {
             Action::Create | Action::Update | Action::CreateAttached(_) => {
                 let address: AddressInput = parse(&input["address"])?;
-                let mut valid = self.validate_on(client, &address).await.map_err(invalid)?;
+                let existing = if matches!(action, Action::Update) {
+                    store::read(client, &scope, address_id(input)?).await.ok()
+                } else {
+                    None
+                };
+                let mut valid = self
+                    .validate_keeping_on(
+                        client,
+                        &address,
+                        existing.as_ref().and_then(|a| a.address.phone.as_deref()),
+                        existing
+                            .as_ref()
+                            .and_then(|a| a.address.postcode.as_deref()),
+                    )
+                    .await
+                    .map_err(invalid)?;
                 store::preview_input(client, &scope, &valid)
                     .await
                     .map_err(invalid)?;
@@ -267,10 +282,21 @@ impl AddressService {
                         }
                     }
                     for company in companies {
-                        bilibi_company::require_writable(client, &scope, company, false)
-                            .await
-                            .map_err(store::company_error)
-                            .map_err(invalid)?;
+                        match bilibi_company::require_writable(client, &scope, company, false).await
+                        {
+                            Ok(_) => {}
+                            Err(bilibi_company::WriteError::Archived) => {
+                                bilibi_company::preview_writable_company(
+                                    plan,
+                                    company,
+                                    "address_id",
+                                )?;
+                                return Err(invalid(store::company_error(
+                                    bilibi_company::WriteError::Archived,
+                                )));
+                            }
+                            Err(error) => return Err(invalid(store::company_error(error))),
+                        }
                         bilibi_company::preview_writable_company(plan, company, "address_id")?;
                     }
                 }
@@ -300,13 +326,14 @@ impl AddressService {
                         OwnerKind::Person => input["person_id"].clone(),
                     };
                 } else {
+                    if let Some(PartyId::Organisation(id)) = party {
+                        bilibi_authz::authorize_key(client, &scope, bilibi_company::UPDATE).await?;
+                        bilibi_company::preview_writable_company(plan, id.get(), "company_id")?;
+                    }
                     review["owner"] =
                         store::preview_owner(client, &scope, party.ok_or(Error::Internal)?)
                             .await
                             .map_err(invalid)?;
-                    if let Some(PartyId::Organisation(id)) = party {
-                        bilibi_company::preview_writable_company(plan, id.get(), "company_id")?;
-                    }
                 }
                 if !matches!(action, Action::Detach(_)) {
                     let link: AttachmentInput = parse(&input["attachment"])?;
@@ -383,8 +410,20 @@ impl AddressService {
         let scope = self.fresh(tx.sql(), scope).await?;
         match action {
             Action::Create | Action::Update | Action::CreateAttached(_) => {
+                let existing = if matches!(action, Action::Update) {
+                    store::read(tx.sql(), &scope, address_id(input)?).await.ok()
+                } else {
+                    None
+                };
                 let valid = self
-                    .validate_on(tx.sql(), &parse::<AddressInput>(&input["address"])?)
+                    .validate_keeping_on(
+                        tx.sql(),
+                        &parse::<AddressInput>(&input["address"])?,
+                        existing.as_ref().and_then(|a| a.address.phone.as_deref()),
+                        existing
+                            .as_ref()
+                            .and_then(|a| a.address.postcode.as_deref()),
+                    )
                     .await
                     .map_err(invalid)?;
                 match action {
@@ -569,7 +608,7 @@ fn address_schema() -> Value {
         ("locality", 255),
         ("postcode", 255),
         ("country_iso", 2),
-        ("admin1_code", 20),
+        ("admin1_code", 255),
         ("raw_input", 10000),
         ("source", 255),
         ("source_ref", 255),
@@ -663,7 +702,7 @@ fn owner_schema(kind: OwnerKind, available: bool) -> Value {
 }
 fn location_schema() -> Value {
     json!({"type":"object","properties":{
-        "country_iso":{"type":"string","maxLength":2},"admin1_code":{"type":"string","maxLength":20},"postcode":{"type":"string","maxLength":255},"locality":{"type":"string","maxLength":255}
+        "country_iso":{"type":"string","maxLength":2},"admin1_code":{"type":"string","maxLength":255},"postcode":{"type":"string","maxLength":255},"locality":{"type":"string","maxLength":255}
     }})
 }
 fn suggest_schema() -> Value {

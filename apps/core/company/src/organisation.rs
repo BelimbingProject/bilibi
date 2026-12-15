@@ -35,12 +35,46 @@ pub const INITIAL_STATUSES: [&str; 2] = ["active", "pending"];
 pub const STATUSES: [&str; 4] = ["active", "suspended", "pending", "archived"];
 pub(crate) const ARCHIVED: &str = "archived";
 
-/// Id, code and the name a header shows: the legal name when there is one.
+/// Id, code and the name a document or legal header shows: the legal name when there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub id: OrganisationId,
     pub code: String,
     pub display_name: String,
+}
+
+/// Id, code and trading name for UI page headings and back links.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Heading {
+    pub id: OrganisationId,
+    pub code: String,
+    pub name: String,
+}
+
+pub(crate) async fn heading(
+    client: &impl GenericClient,
+    scope: &Scope,
+    id: i64,
+) -> Result<Option<Heading>> {
+    if id <= 0 {
+        return Ok(None);
+    }
+    let row = client
+        .query_opt(
+            "SELECT id,code,legal_name,name FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+            &[&scope.tenant(), &id],
+        )
+        .await?;
+    row.map(|row| {
+        let legal_name: Option<String> = row.get(2);
+        let name: String = row.get(3);
+        Ok(Heading {
+            id: OrganisationId::new(row.get(0)).map_err(|_| Error::Internal)?,
+            code: row.get(1),
+            name: trading_name(&name, legal_name.as_deref()),
+        })
+    })
+    .transpose()
 }
 
 /// One live company's identity in this tenant, or `None` for a missing,
@@ -74,6 +108,15 @@ pub async fn identity(
 pub fn display_name(legal_name: Option<&str>, name: &str) -> String {
     match legal_name {
         Some(legal) if !legal.trim().is_empty() => legal.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+/// The trading name shown in UI headings and pickers, falling back to the
+/// registered legal name only when `name` is blank.
+pub fn trading_name(name: &str, legal_name: Option<&str>) -> String {
+    match (name.trim().is_empty(), legal_name) {
+        (true, Some(legal)) if !legal.trim().is_empty() => legal.to_owned(),
         _ => name.to_owned(),
     }
 }
@@ -414,6 +457,30 @@ pub fn email_shaped(email: &str) -> bool {
     }
 }
 
+/// A typed code another company of the tenant already holds. An empty or
+/// over-long code is already an error in [`validate`]; this only adds the
+/// taken error when [`validate`] stopped before [`check_references`].
+async fn taken_typed_code(
+    client: &dyn ReadClient,
+    tenant: i64,
+    new: &NewCompany,
+) -> Result<Option<FieldError>> {
+    let Some(code) = trimmed(&new.code) else {
+        return Ok(None);
+    };
+    if code.chars().count() > 255 {
+        return Ok(None);
+    }
+    let taken = client
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code=$2",
+            &[&tenant, &code],
+        )
+        .await?
+        .is_some();
+    Ok(taken.then(|| FieldError::new("code", "has already been taken")))
+}
+
 /// Whether a jurisdiction ISO code names a known country. Geonames is the
 /// reference; a country it does not hold cannot be recorded as a jurisdiction.
 pub async fn known_country(client: &dyn ReadClient, iso: &str) -> Result<bool> {
@@ -624,7 +691,12 @@ pub async fn create_with_fields(
     }
     let mut company = match validate(new, &restricted) {
         Ok(company) => company,
-        Err(errors) => return Ok(CreateOutcome::Refused(errors)),
+        Err(mut errors) => {
+            if let Some(error) = taken_typed_code(tx.sql(), scope.tenant(), new).await? {
+                errors.push(error);
+            }
+            return Ok(CreateOutcome::Refused(errors));
+        }
     };
     let tenant = scope.tenant();
     crate::hierarchy::lock(tx.sql(), scope).await?;
@@ -793,7 +865,12 @@ pub(super) async fn preview_create_with_hierarchy(
     }
     let mut company = match validate(new, &restricted) {
         Ok(company) => company,
-        Err(errors) => return Ok(Err(errors)),
+        Err(mut errors) => {
+            if let Some(error) = taken_typed_code(client, scope.tenant(), new).await? {
+                errors.push(error);
+            }
+            return Ok(Err(errors));
+        }
     };
     if trimmed(&new.code).is_none() {
         company.code = available_code(client, scope.tenant(), &company.name).await?;

@@ -245,7 +245,7 @@ impl Index {
                         .collect::<Vec<_>>()
                         .join(". "),
                     Err(ContractError::Backend(Error::Refused(message))) => message,
-                    Err(ContractError::Backend(Error::Conflict)) => {
+                    Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                         "The customisation changed. Review the updated row before trying again."
                             .into()
                     }

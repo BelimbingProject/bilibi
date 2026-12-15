@@ -12,7 +12,7 @@ use super::{
     icon, label, refusal, reminder_choices, render, sentences, series_delete, status_badge,
     BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN, FIELDS,
 };
-use crate::{Activity, Direction, GuestRow, Priority, Reference, Response, Shape, RECORD};
+use crate::{Activity, Direction, GuestRow, Priority, Reference, Response, Shape};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -704,17 +704,14 @@ impl Detail {
                     self.hits = if self.query.trim().is_empty() {
                         Vec::new()
                     } else {
-                        let kinds: Vec<&str> = self
-                            .pages
-                            .records
-                            .kinds()
-                            .map(|kind| kind.key)
-                            .filter(|key| *key != RECORD)
-                            .take(bilibi_records::MAX_SEARCH_KINDS)
-                            .collect();
                         self.pages
                             .records
-                            .search(db, scope, &kinds, &self.query)
+                            .search(
+                                db,
+                                scope,
+                                &super::related_kinds(&self.pages.records),
+                                &self.query,
+                            )
                             .await?
                     };
                 }
@@ -760,7 +757,13 @@ impl Detail {
                     }
                 }
             }
-            "request_close_and_new" => self.confirm = Some(Confirm::CloseAndNew),
+            "request_close_and_new" => {
+                if super::has_filing_company(scope) {
+                    self.confirm = Some(Confirm::CloseAndNew);
+                } else {
+                    self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
+                }
+            }
             "request_delete" => {
                 let a = self.pages.activities.get(db, scope, self.id).await?;
                 if a.series_id.is_some() {
@@ -817,7 +820,7 @@ impl Detail {
                             StatusKind::Success,
                             format!("“{}” marked done.", activity.title),
                         ));
-                        if wanted == Confirm::CloseAndNew {
+                        if wanted == Confirm::CloseAndNew && super::has_filing_company(scope) {
                             let clock =
                                 Clock::new(db, &self.pages, scope, self.zone.zone.as_deref())
                                     .await?;
@@ -825,6 +828,11 @@ impl Detail {
                             self.dialog = Some(
                                 Dialog::from_draft(db, &self.pages, scope, &clock, &copy).await?,
                             );
+                        } else if wanted == Confirm::CloseAndNew {
+                            self.flash = Some((
+                                StatusKind::Success,
+                                format!("“{}” marked done. {}", activity.title, super::NO_DESK),
+                            ));
                         }
                     }
                     Err(Refusal::Fields(fields)) => {
@@ -1713,7 +1721,9 @@ impl Detail {
                 body: Html::text("Mark done"),
                 ..Button::default()
             })?);
-            if self.pages.activities.may_create(db, scope).await? {
+            if self.pages.activities.may_create(db, scope).await?
+                && super::has_filing_company(scope)
+            {
                 actions.push(&render(Button {
                     id: "activity-close-and-new",
                     button_type: "button",

@@ -25,8 +25,8 @@ mod web;
 pub use operator::{Delivered, DeliveryState, Replay, ReplayFrom, SubscriberState, MISSED_CAP};
 
 use bilibi_authz::{
-    CapabilityDefinition, SystemPrincipalDefinition, SystemScope, VocabularyContribution,
-    VOCABULARY,
+    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, SystemScope,
+    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
 };
 use bilibi_database::{Change, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{
@@ -34,7 +34,10 @@ use bilibi_module_registry::{
     Catalog, Contribution, Layer, Module, Provenance, RegistryError, Result as RegistryResult,
     Service,
 };
-use bilibi_queue::{HandlerBinding, HandlerService, Queue, Worker, HANDLERS, WORKERS};
+use bilibi_queue::{
+    EndingBinding, EndingService, HandlerBinding, HandlerService, Queue, Worker, ENDINGS, HANDLERS,
+    WORKERS,
+};
 use serde_json::json;
 pub use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -48,10 +51,17 @@ pub const EVENTS: &str = "base/events.events";
 pub const SUBSCRIBERS: &str = "base/events.subscribers";
 /// The `Events` service publishers and operators resolve, after declaring `base/events`.
 pub const SERVICE: &str = "base/events.outbox";
-/// The system principal deliveries run as. Grant it [`DELIVER`] in each tenant
-/// (`Grants::set_system`) before events can be delivered there.
+/// The system principal deliveries run as. It holds a standing grant for
+/// [`DELIVER`] so cross-domain delivery works out of the box in every live
+/// tenant; a tenant administrator may still deny it explicitly to pause
+/// delivery (`Grants::set_system(..., Some(false))` or Automation access).
 pub const PRINCIPAL: &str = "domain-events";
 pub const DELIVER: &str = "events.delivery.deliver";
+/// The system principal Queue's ending hook runs as when a delivery job is
+/// cancelled or discarded (`System · events-monitor`), so pending deliveries
+/// record the terminal failure code instead of sitting silently at 0 attempts.
+pub const MONITOR: &str = "events-monitor";
+pub const DELIVERY_FAIL: &str = "events.delivery.fail";
 /// Read delivery state in the operator's tenant.
 pub const VIEW: &str = "admin.events.view";
 /// Replay events to a subscriber in the operator's tenant.
@@ -61,6 +71,7 @@ pub const REPLAY: &str = "admin.events.replay";
 pub const STEP_UP_REPLAY: &str = "base.events.replay";
 const WORKER: &str = "base/events-delivery";
 const DELIVERY: &str = "base/events.delivery";
+const DELIVERY_ENDED: &str = "base/events.delivery-ended";
 
 /// A publisher's declaration of one event type it records. The contribution ID
 /// is the event name, in the publisher's own namespace. Raise `version` when
@@ -300,13 +311,28 @@ fn delivery_arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 100, validate: delivery_arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: DELIVERY, capability: DELIVER }) }
+inventory::submit! { Contribution::new(ENDINGS, WORKER, provenance!(), &EndingBinding { service: DELIVERY_ENDED, principal: MONITOR, capability: DELIVERY_FAIL }) }
 inventory::submit! { Contribution::new(VOCABULARY, "base/events.vocabulary", provenance!(), &VocabularyContribution {
     domains: &["events"],
-    verbs: &["deliver", "replay"],
-    capabilities: &[CapabilityDefinition::tenant(DELIVER), CapabilityDefinition::tenant(VIEW), CapabilityDefinition::tenant(REPLAY)],
+    verbs: &["deliver", "replay", "fail"],
+    capabilities: &[
+        CapabilityDefinition::tenant(DELIVER),
+        CapabilityDefinition::tenant(DELIVERY_FAIL),
+        CapabilityDefinition::tenant(VIEW),
+        CapabilityDefinition::tenant(REPLAY),
+    ],
     roles: &[],
-    system_principals: &[SystemPrincipalDefinition { name: PRINCIPAL, capabilities: &[DELIVER] }],
+    system_principals: &[
+        SystemPrincipalDefinition { name: PRINCIPAL, capabilities: &[DELIVER] },
+        SystemPrincipalDefinition { name: MONITOR, capabilities: &[DELIVERY_FAIL] },
+    ],
 }) }
+// Cross-domain event delivery between mounted Domains works out of the box in
+// every live tenant; a tenant's explicit deny still wins and pauses delivery.
+inventory::submit! { Contribution::new(STANDING_GRANTS, PRINCIPAL, provenance!(), &StandingGrant { principal: PRINCIPAL, capabilities: &[DELIVER] }) }
+// Recording that a delivery job ended without finishing is the way out so
+// paused or discarded deliveries surface their reason instead of sitting silent.
+inventory::submit! { Contribution::new(STANDING_GRANTS, MONITOR, provenance!(), &StandingGrant { principal: MONITOR, capabilities: &[DELIVERY_FAIL] }) }
 
 fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Events> {
     let modules = bilibi_module_registry::discover()?;
@@ -358,11 +384,15 @@ inventory::submit! {
             ("base-events-004-retention", include_str!("../migrations/004-retention.sql")),
             ("base-events-005-cause", include_str!("../migrations/005-cause.sql")),
             ("base-events-006-name-recorded", include_str!("../migrations/006-name-recorded.sql")),
+            ("base-events-007-default-delivery-upgrade", include_str!("../migrations/007-default-delivery-upgrade.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| Ok(Arc::new(build(services)?)) },
             Service { id: DELIVERY, factory: |services| {
                 Ok(Arc::new(HandlerService(Arc::new(delivery::Delivery { events: services.get(SERVICE)? }))))
+            } },
+            Service { id: DELIVERY_ENDED, factory: |services| {
+                Ok(Arc::new(EndingService(Arc::new(delivery::DeliveryEnded { events: services.get(SERVICE)? }))))
             } },
             Service { id: retention::SERVICE, factory: |services| {
                 Ok(Arc::new(HandlerService(Arc::new(retention::Retention {

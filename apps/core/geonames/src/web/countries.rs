@@ -238,7 +238,10 @@ impl Countries {
                 )
                 .slot("country", name)
                 .slot("capital", muted(country.capital.as_deref(), true))
-                .slot("phone", muted(country.phone.as_deref(), true))
+                .slot(
+                    "phone",
+                    muted(country.phone.as_deref().map(format_phone).as_deref(), true),
+                )
                 .slot("currency_code", muted(country.currency_code.as_deref(), false))
                 .slot(
                     "population",
