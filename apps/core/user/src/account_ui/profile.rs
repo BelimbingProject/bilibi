@@ -178,7 +178,6 @@ impl Profile {
                 .label(words.get(&crate::record_fields::get("email")))
                 .value(&self.email)
                 .autocomplete("email")
-                .hint("Changing your email marks it as unverified.")
                 .errors(self.errors_for("email"))
                 .attr("data-debounce", "300"),
         )?;
@@ -195,7 +194,6 @@ impl Profile {
                         .map(|page| Choice::new(page.label, page.id))
                         .collect(),
                 )
-                .hint("Choose what you see after signing in.")
                 .errors(self.errors_for("landing_menu_id")),
         )?;
         let initials = self
@@ -212,10 +210,8 @@ impl Profile {
                     .uploads
                     .input(PROFILE_IMAGE_UPLOAD, "profile-image-input")
                     .label("Upload")
-                    .hint("PNG, JPEG or WebP, up to 1 MiB.")
                     .immediate(),
             )?,
-            has_image: image_url.is_some(),
         })?;
         let mut image_actions = Vec::new();
         if image_url.is_some() {
@@ -555,11 +551,10 @@ impl LiveState<Scope, Error> for Profile {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex items-center gap-3"><span class="shrink-0">{{ preview|safe }}</span>{% if !has_image %}<span class="text-xs text-ink-muted">You see your initials until you upload a picture.</span>{% endif %}</div><div class="mt-2">{{ input|safe }}</div>"#,
+    source = r#"<div class="flex items-center gap-3"><span class="shrink-0">{{ preview }}</span><div>{{ input }}</div></div>"#,
     ext = "html"
 )]
 struct ProfileImageFields {
     preview: Html,
     input: Html,
-    has_image: bool,
 }
