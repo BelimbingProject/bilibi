@@ -34,6 +34,19 @@ Header action labels and row-link touch targets follow [DESIGN.md’s record-pag
 
 Declare a list’s phone card with `.phone_columns(&["name", "status", "code"])` on `FlexTable::new(...)`, using the visible columns’ `spec` or `id`. Below 640 px of the list’s own width, each row is a card: the first declared column is the primary name, a later status, result or badge column is the status chip, and up to two further columns are key fields with their headings. Missing specs are ignored. An empty declaration picks the column that links to the record (or the first column), a status column, and the next two columns. Tapping the card follows that record link. The desktop table, its column arrangement and saved views stay as they are. A list adds a record from a `CreateButton` ("+ Noun") in the header; the form is a `CreateDialog` rendered only while it is open.
 
+## Expandable card
+
+Use `ExpandableCard` (macro `ui::expandable_card`) for a secondary or rarely used part of a page that should stay closed until asked for, instead of a `Fold` inside a `Card`.
+
+```html
+{% call ui::expandable_card(id="two-factor-move-fold", title="Move to a new phone?", summary="", open=move_open) %}…{% endcall %}
+```
+
+- **Surface:** the flat, borderless `bg-surface` card (`data-card`, id `{id}-card`). The whole header row is the native `<summary>`: chevron (turns when open), `title`, and an optional quiet `summary` of what it holds now. The body has the card's 12 px padding under a line.
+- **Header actions:** `card_actions` float at the right of the header, outside the `<summary>`, so a click on them never toggles the card and the toggle stays one control for a screen reader.
+- **Open state:** `id` names the `<details data-hook="Fold">`. The live patcher keeps the open state the person gave it; `open` only decides the first render and, through the `Fold` hook, opens it again whenever it turns true. Set `open` when the body holds an error, so the error is never hidden.
+- **Specimens:** `/system/design-library#component-expandable-card` and `/assets/ui-components.html#specimen-expandable-card`.
+
 ## Record facts
 
 Use `RecordFacts` for the read-only strip at the top of a record page, with facts gathered through [`base/ports`](../ports/README.md#record-facts). It hides itself when no facts are available.

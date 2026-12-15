@@ -7,10 +7,10 @@ use crate::inline_specimen::InlineSamples;
 use crate::section::sections;
 use crate::{
     choices, error_sentence, ActionLink, AddMore, BadgeKind, Button, ButtonVariant, Card, Choice,
-    Chrome, ClientEntry, CodeInput, Combobox, DayKind, DayMonth, DayTile, ErrorSummary, Field,
-    FileInput, Html, IconButton, IconContext, IconKind, InputKind, LocationAction, MultiSelect,
-    PageVariant, RadioGroup, Restricted, RestrictedField, SecretInput, StatItem, UploadSpec,
-    Uploads,
+    Chrome, ClientEntry, CodeInput, Combobox, DayKind, DayMonth, DayTile, ErrorSummary,
+    ExpandableCard, Field, FileInput, Html, IconButton, IconContext, IconKind, InputKind,
+    LocationAction, MultiSelect, PageVariant, RadioGroup, Restricted, RestrictedField, SecretInput,
+    StatItem, UploadSpec, Uploads,
 };
 use crate::{FilePreview, MailFrame};
 use askama::Template;
@@ -42,6 +42,8 @@ pub struct ComponentsSpecimen {
     card_titled: Html,
     card_untitled: Html,
     card_flat: Html,
+    /// An expandable card closed with a summary and a header action, then open.
+    expandable_cards: [Html; 2],
     live_panels: Html,
     /// A record reference as a named pill and as unavailable, and the record
     /// picker with hits and with a choice (`record_reference.rs`).
@@ -587,6 +589,31 @@ impl ComponentsSpecimen {
             ),
             ..Card::default()
         })?;
+        let expandable_cards = [
+            Html::render(&ExpandableCard {
+                id: "specimen-expandable-card-closed",
+                title: "Delivery addresses",
+                summary: "2 saved · Main office is the default",
+                card_actions: Html::render(&Button {
+                    href: "#specimen-expandable-card",
+                    body: Html::text("Manage"),
+                    ..Button::default()
+                })?,
+                body: Html::raw(
+                    r#"<p class="text-sm text-ink">Main office, 12 Jalan Ampang, Kuala Lumpur</p>"#,
+                ),
+                ..ExpandableCard::default()
+            })?,
+            Html::render(&ExpandableCard {
+                id: "specimen-expandable-card-open",
+                title: "Move to a new phone?",
+                open: true,
+                body: Html::raw(
+                    r#"<p class="text-sm text-ink-muted">The body sits under the header row, 12 px in.</p>"#,
+                ),
+                ..ExpandableCard::default()
+            })?,
+        ];
         let field_states = [
             Field::named("field-with-help")
                 .label("Company code")
@@ -721,6 +748,7 @@ impl ComponentsSpecimen {
             header_actions,
             related,
             card_titled,
+            expandable_cards,
             card_untitled,
             card_flat,
             live_panels,

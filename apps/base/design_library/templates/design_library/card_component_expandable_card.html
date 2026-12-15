@@ -1,0 +1,19 @@
+{% import "components.html" as ui %}
+{% import "feedback.html" as fb %}
+{% import "dialog.html" as d %}
+{% import "tiling.html" as tile %}
+
+                <p class="text-xs text-ink-muted">A secondary or rarely used part of a page. Click anywhere on the header row to open or close it. A header action works without toggling it; an error inside opens it.</p>
+                <div id="design-library-expandable-card-collapsed">
+                  <p class="mb-1 text-xs text-ink-muted">Closed, with a summary and a header action</p>
+                  {% call ui::expandable_card(id="design-library-expandable-card-addresses", title="Delivery addresses", summary="2 saved · Main office is the default", card_actions=self.part_expandable_card_actions()?) %}
+                    <p class="text-sm text-ink">Main office, 12 Jalan Ampang, Kuala Lumpur</p>
+                    <p class="text-sm text-ink">Warehouse, 4 Jalan Perusahaan, Shah Alam</p>
+                  {% endcall %}
+                </div>
+                <div id="design-library-expandable-card-expanded">
+                  <p class="mb-1 text-xs text-ink-muted">Open</p>
+                  {% call ui::expandable_card(id="design-library-expandable-card-phone", title="Move to a new phone?", open=true) %}
+                    <p class="text-sm text-ink-muted">Enter the code from your current phone. Then scan a new QR code with your new phone.</p>
+                  {% endcall %}
+                </div>

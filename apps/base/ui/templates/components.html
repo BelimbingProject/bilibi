@@ -264,6 +264,17 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 <details id="{{ id }}" data-hook="Fold"{% if open %} open data-open{% endif %} class="group"><summary class="flex cursor-pointer list-none flex-wrap items-baseline gap-x-2.5 gap-y-0.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/30 [&::-webkit-details-marker]:hidden"><span id="{{ id }}-title" class="inline-flex items-center gap-1 text-sm font-semibold text-ink">{% call icon(name="expand", class="size-3.5 text-ink-subtle transition-transform group-open:rotate-90 motion-reduce:transition-none") %}{% endcall %}{{ title }}</span>{% if !summary.is_empty() %}<span id="{{ id }}-summary" class="text-xs text-ink-subtle">{{ summary }}</span>{% endif %}</summary><div class="ui-stack pt-3">{{ caller() }}</div></details>
 {% endmacro %}
 
+{#- A card whose whole header row opens and closes its body
+    (bilibi_ui::ExpandableCard), for a secondary or rarely used part of a page.
+    The details is the Fold of `fold`: data-open follows the server, the Fold
+    hook opens it when that turns true (an error inside), and the patcher keeps
+    the open state the person gave it. Header actions float beside the
+    summary row rather than inside it, so a button there never toggles the
+    card and the summary stays one control for assistive technology. -#}
+{% macro expandable_card(id, title, summary="", card_actions="", open=false) %}
+<div id="{{ id }}-card" data-card class="flow-root bg-surface">{% if !card_actions.is_empty() %}<div id="{{ id }}-actions" data-card-actions class="float-right flex min-h-10 flex-wrap items-center justify-end gap-2 ps-2 pe-panel">{{ card_actions|safe }}</div>{% endif %}<details id="{{ id }}" data-hook="Fold"{% if open %} open data-open{% endif %} class="group"><summary data-card-header class="flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-x-2.5 gap-y-0.5 px-panel py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-strong/30 [&::-webkit-details-marker]:hidden"><span id="{{ id }}-title" class="inline-flex items-center gap-1 text-sm font-semibold text-ink">{% call icon(name="expand", class="size-3.5 text-ink-subtle transition-transform group-open:rotate-90 motion-reduce:transition-none") %}{% endcall %}{{ title }}</span>{% if !summary.is_empty() %}<span id="{{ id }}-summary" class="text-xs text-ink-subtle">{{ summary }}</span>{% endif %}</summary><div data-card-body class="ui-stack clear-both border-t border-line p-panel">{{ caller() }}</div></details></div>
+{% endmacro %}
+
 {#- The facts of one record, read like the filled-in form
     without its boxes. They flow on a grid that follows the width it is given
     (a container query, so a narrow card stays one column): one column on a

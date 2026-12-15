@@ -110,10 +110,11 @@ pub use components::{
 };
 pub use components::{
     ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome, Cluster,
-    CopyButton, CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon,
-    IconButton, IconContext, IconKind, IdentityImage, IdentityImageKind, IdentityImageSize,
-    LivePanelAnchor, LivePanelStack, Page, PageVariant, ProgressBar, RecordFacts, SectionHeading,
-    StatItem, StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
+    CopyButton, CreateButton, DayKind, DayMonth, DayTile, ExpandableCard, Fact, Facts, Fold,
+    Header, Icon, IconButton, IconContext, IconKind, IdentityImage, IdentityImageKind,
+    IdentityImageSize, LivePanelAnchor, LivePanelStack, Page, PageVariant, ProgressBar,
+    RecordFacts, SectionHeading, StatItem, StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS,
+    NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
     copy_for, debug_document, desk_required_copy, error_card, error_document, portal_copy_for,

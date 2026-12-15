@@ -11,6 +11,14 @@
 {{ card_flat }}
 </div>
 {% endcall %}
+{% call ui::card(id="specimen-expandable-card", title="Expandable card", inner_class="space-y-4 p-4") %}
+<div><p class="mb-2 text-xs text-ink-muted">Closed, with a summary and a header action</p>
+{{ expandable_cards[0] }}
+</div>
+<div><p class="mb-2 text-xs text-ink-muted">Open</p>
+{{ expandable_cards[1] }}
+</div>
+{% endcall %}
 {% call ui::card(id="specimen-facts", title="Record facts", inner_class="space-y-4 px-4") %}
 <div id="specimen-facts-populated"><p class="mb-1 text-xs text-ink-muted">Facts for one record</p>
 {% call ui::facts() %}{% call ui::fact(title="Company") %}Acme Holdings{% endcall %}{% call ui::fact(title="Status") %}{% call ui::badge(kind=BadgeKind::Success) %}Active{% endcall %}{% endcall %}{% call ui::fact(title="Jurisdiction") %}Malaysia{% endcall %}{% endcall %}
