@@ -175,15 +175,6 @@ impl Field {
             ..self
         }
     }
-    /// The field holds codes of this Base Picklists list (one, or several
-    /// joined by `, `): Reports show each code's label in the reader's
-    /// language and keep the code for filters, groups and sorts.
-    pub const fn picklist(self, list: &'static str) -> Self {
-        Self {
-            picklist: Some(list),
-            ..self
-        }
-    }
     /// The key of the owner's source this field is read from.
     pub fn source_key(&self) -> &'static str {
         self.column.unwrap_or(self.id)
