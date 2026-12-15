@@ -1162,6 +1162,7 @@
         payload[key.startsWith('value') && key.length > 5 ? key[5].toLowerCase() + key.slice(6) : key] = value;
       }
       if (button.name) payload[button.name] = button.value;
+      else if (button.value && !('value' in payload)) payload.value = button.value;
     }
     enqueue({type: 'event', target, payload}, {source: button, asked: true});
   });

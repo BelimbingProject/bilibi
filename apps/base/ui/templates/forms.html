@@ -236,12 +236,12 @@
 <button type="button" id="{{ control.id }}" data-event="{{ control.event }}" class="ui-touch-target -mt-1.5 mb-1 rounded-sm text-sm font-medium text-ink-muted transition hover:text-ink hover:underline hover:underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/30">+ {{ control.label }}</button>
 {% endmacro %}
 
-{#- One bordered part of a form (its pages draw the
-    box by hand), so every form section shares one compact padding and
-    heading. labelledby names the region: with a heading it is the heading's
-    id; without one (a Fold carries its own title) it points at that title. -#}
+{#- One flat surface section of a form, so every form section shares one compact
+    padding and heading. labelledby names the region: with a heading it is the
+    heading's id; without one (a Fold carries its own title) it points at that
+    title. -#}
 {% macro section(labelledby, heading="", description="") %}
-<section class="bg-surface p-panel" aria-labelledby="{{ labelledby }}">{% if !heading.is_empty() %}<h2 id="{{ labelledby }}" class="mb-3 text-sm font-semibold text-ink">{{ heading }}</h2>{% endif %}{% if !description.is_empty() %}<p class="mb-3 text-sm text-ink-muted">{{ description }}</p>{% endif %}{{ caller() }}</section>
+<section data-card class="bg-surface p-panel" aria-labelledby="{{ labelledby }}">{% if !heading.is_empty() %}<h2 id="{{ labelledby }}" class="mb-3 text-sm font-semibold text-ink">{{ heading }}</h2>{% endif %}{% if !description.is_empty() %}<p class="mb-3 text-sm text-ink-muted">{{ description }}</p>{% endif %}{{ caller() }}</section>
 {% endmacro %}
 
 {#- Fragments the shared models rendered (fields, an error summary, a
@@ -293,12 +293,12 @@
 <div role="group" aria-labelledby="{{ code.id }}-label"{% if code.invalid() %} aria-invalid="true" aria-describedby="{{ code.id }}-error"{% endif %}>
 {% if code.methods.len() > 1 %}
 <label for="{{ code.id }}-method" class="sr-only">2FA method</label>
-<select id="{{ code.id }}-method" data-live-ignore name="{{ bilibi_ui::STEP_UP_METHOD_FIELD }}" class="ui-field mb-1.5 block min-h-control rounded-md border border-line bg-surface px-2 py-1.5 text-base text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30">{% for method in code.methods %}<option value="{{ method.id }}">{{ method.label }}</option>{% endfor %}</select>
+<select id="{{ code.id }}-method" data-live-ignore name="{{ bilibi_ui::STEP_UP_METHOD_FIELD }}" class="ui-field mb-1.5 block min-h-control rounded-md border border-control-line bg-surface px-2 py-1.5 text-base text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30">{% for method in code.methods %}<option value="{{ method.id }}">{{ method.label }}</option>{% endfor %}</select>
 {% endif %}
 <div data-step-up-boxes data-live-ignore hidden class="flex items-center gap-1">{% for (index, label) in code.digit_slots() %}
-<input id="{{ code.id }}-digit-{{ index }}" data-digit="{{ index }}" type="text" inputmode="numeric" autocomplete="{% if index == 0 %}one-time-code{% else %}off{% endif %}" maxlength="6" spellcheck="false" autocapitalize="off" aria-label="{{ label }}" class="size-11 shrink-0 rounded-md border border-line bg-surface p-0 text-center font-mono text-xl font-semibold leading-none text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30 data-[invalid]:border-danger data-[invalid]:focus:border-danger data-[invalid]:focus:ring-danger/20"{% if code.invalid() && index == 0 %} autofocus{% endif %}>
+<input id="{{ code.id }}-digit-{{ index }}" data-digit="{{ index }}" type="text" inputmode="numeric" autocomplete="{% if index == 0 %}one-time-code{% else %}off{% endif %}" maxlength="6" spellcheck="false" autocapitalize="off" aria-label="{{ label }}" class="size-11 shrink-0 rounded-md border border-control-line bg-surface p-0 text-center font-mono text-xl font-semibold leading-none text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30 data-[invalid]:border-danger data-[invalid]:focus:border-danger data-[invalid]:focus:ring-danger/20"{% if code.invalid() && index == 0 %} autofocus{% endif %}>
 {% endfor %}</div>
-<input id="{{ code.id }}-value" data-step-up-value data-live-ignore name="{{ code.name }}" value="" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" spellcheck="false" autocapitalize="off" aria-label="2FA required"{% if code.invalid() %} aria-invalid="true" aria-describedby="{{ code.id }}-error" autofocus{% endif %} class="min-h-control w-36 rounded-md border border-line bg-surface px-2 py-1.5 text-center font-mono text-base tracking-[0.3em] text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30{% if code.invalid() %} border-danger focus:border-danger focus:ring-danger/20{% endif %}">
+<input id="{{ code.id }}-value" data-step-up-value data-live-ignore name="{{ code.name }}" value="" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" spellcheck="false" autocapitalize="off" aria-label="2FA required"{% if code.invalid() %} aria-invalid="true" aria-describedby="{{ code.id }}-error" autofocus{% endif %} class="min-h-control w-36 rounded-md border border-control-line bg-surface px-2 py-1.5 text-center font-mono text-base tracking-[0.3em] text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30{% if code.invalid() %} border-danger focus:border-danger focus:ring-danger/20{% endif %}">
 </div>
 {% if code.invalid() %}<p id="{{ code.id }}-error" class="text-sm text-danger-ink">{{ code.error }}</p>{% endif %}
 </div>
