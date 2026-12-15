@@ -860,6 +860,19 @@ impl CredentialRevoker for AgentAccess {
                 return Ok(());
             }
             let (tenants, users): (Vec<i64>, Vec<i64>) = accounts.iter().copied().unzip();
+            // A pending redemption locks its code before it can create or
+            // replace connections. Take the same order so an account reset
+            // cannot deadlock with it or miss the connection it creates.
+            sql.query(
+                "SELECT a.id FROM core_agent_authorization_codes a
+                 JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                   ON a.tenant_id = t.tenant_id AND a.user_id = t.user_id
+                 WHERE a.connection_id IS NULL AND a.used_at IS NULL AND a.expires_at>now()
+                 ORDER BY a.id
+                 FOR UPDATE OF a",
+                &[&tenants, &users],
+            )
+            .await?;
             let Some((hold_id, hold_tenant, hold_user)) = hold else {
                 sql.query(
                     "SELECT c.id FROM core_agent_connections c
@@ -929,23 +942,32 @@ impl CredentialRevoker for AgentAccess {
         account: RevocationAccount,
     ) -> RevocationFuture<'a> {
         Box::pin(async move {
-            let mut changes = Vec::new();
-            let (revoked, _) = revoke_rows(
-                sql,
-                account.tenant(),
-                account.user(),
-                None,
-                match account.reason() {
-                    bilibi_session::CredentialRevocationReason::PasswordChanged => {
-                        "password_changed"
-                    }
-                    bilibi_session::CredentialRevocationReason::PasswordReset => "password_reset",
-                    bilibi_session::CredentialRevocationReason::SignedOut => "signed_out",
-                    bilibi_session::CredentialRevocationReason::AdminAction => "admin_action",
-                    bilibi_session::CredentialRevocationReason::AccountChanged => "account_change",
-                },
-            )
-            .await?;
+            let reason = match account.reason() {
+                bilibi_session::CredentialRevocationReason::PasswordChanged => "password_changed",
+                bilibi_session::CredentialRevocationReason::PasswordReset => "password_reset",
+                bilibi_session::CredentialRevocationReason::SignedOut => "signed_out",
+                bilibi_session::CredentialRevocationReason::AdminAction => "admin_action",
+                bilibi_session::CredentialRevocationReason::AccountChanged => "account_change",
+            };
+            let (tenant, user) = (account.tenant(), account.user());
+            let expired = sql
+                .query(
+                    "UPDATE core_agent_authorization_codes SET expires_at=now() WHERE tenant_id=$1 AND user_id=$2 AND connection_id IS NULL AND used_at IS NULL AND expires_at>now() RETURNING id",
+                    &[&tenant, &user],
+                )
+                .await?;
+            let mut changes = expired
+                .into_iter()
+                .map(|row| {
+                    change(
+                        "agent_authorization_code",
+                        row.get(0),
+                        json!({"live":true}),
+                        json!({"live":false,"reason":reason}),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let (revoked, _) = revoke_rows(sql, tenant, user, None, reason).await?;
             changes.extend(revoked);
             Ok(changes)
         })

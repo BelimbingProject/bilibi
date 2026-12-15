@@ -2468,11 +2468,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 .await
         )
     );
-    // Age the spent refresh token past the 5-minute reuse grace window.
+    // Age the spent refresh token past the one-minute reuse grace window.
     db.get()
         .await?
         .execute(
-            "UPDATE core_agent_tokens SET used_at = now() - interval '6 minutes' WHERE connection_id = $1 AND kind = 'refresh' AND used_at IS NOT NULL",
+            "UPDATE core_agent_tokens SET used_at = now() - interval '2 minutes' WHERE connection_id = $1 AND kind = 'refresh' AND used_at IS NOT NULL",
             &[&connection_id],
         )
         .await?;
@@ -2623,6 +2623,33 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .authenticate(&**db.get().await?, 1, 3, "walkthrough".into())
         .await?;
     let (reset_id, reset_connection) = connect(db, &grants, &staff, "Password reset agent").await?;
+    let reset_resource = "https://bilibi.localhost/mcp";
+    let reset_callback = "https://reset-client.example.test/callback";
+    let reset_verifier = "walkthrough-reset-code-verifier-with-enough-entropy";
+    let reset_client = grants
+        .register_client(
+            db,
+            &serde_json::from_value::<ClientRegistration>(json!({
+                "client_name":"Reset check app",
+                "redirect_uris":[reset_callback]
+            }))
+            .unwrap(),
+        )
+        .await?;
+    let reset_client_id = reset_client["client_id"].as_str().unwrap().to_owned();
+    let reset_params = AuthorizeParams {
+        client_id: reset_client_id.clone(),
+        redirect_uri: reset_callback.into(),
+        response_type: "code".into(),
+        resource: reset_resource.into(),
+        scope: None,
+        code_challenge: code_challenge(reset_verifier),
+        code_challenge_method: "S256".into(),
+        state: None,
+    };
+    let reset_code = grants
+        .authorize(db, &staff, &reset_params, reset_resource)
+        .await?;
     let reset_token = "walkthrough-password-reset-token";
     db.get().await?
         .execute(
@@ -2650,8 +2677,24 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ) {
         return Err(Error::Internal.into());
     }
+    let reset_code_refused = grants
+        .exchange_code(
+            db,
+            &CodeExchange {
+                code: reset_code,
+                client_id: reset_client_id,
+                redirect_uri: reset_callback.into(),
+                code_verifier: reset_verifier.into(),
+                resource: reset_resource.into(),
+            },
+            reset_resource,
+        )
+        .await;
+    if !matches!(reset_code_refused, Err(OAuthError::InvalidGrant)) {
+        return Err(Error::Internal.into());
+    }
     println!(
-        "password reset: next bearer refused connection_ended(password_reset); {}",
+        "password reset: pending approval refused invalid_grant and next bearer refused connection_ended(password_reset); {}",
         connection_state(&**db.get().await?, reset_id).await?
     );
 
@@ -3806,9 +3849,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         Ok(_) => return Err(Error::Internal.into()),
     }
-    // 3. Any number of refresh-token reuses inside the 5-minute grace window
+    // 3. Any number of refresh-token reuses inside the one-minute grace window
     //    succeed without revoking (three concurrent renewals of one saved
-    //    grant, even 4 minutes later), and reuse after 5 minutes revokes with
+    //    grant, even 40 seconds later), and reuse after one minute revokes with
     //    refresh_token_reused.
     let (reuse_id, reuse_tokens) = connect(db, &grants, &actor, "Reuse check agent").await?;
     let reuse_rotated = grants
@@ -3828,7 +3871,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     db.get()
         .await?
         .execute(
-            "UPDATE core_agent_tokens SET used_at = now() - interval '4 minutes' WHERE connection_id = $1 AND kind = 'refresh' AND used_at IS NOT NULL",
+            "UPDATE core_agent_tokens SET used_at = now() - interval '40 seconds' WHERE connection_id = $1 AND kind = 'refresh' AND used_at IS NOT NULL",
             &[&reuse_id],
         )
         .await?;
@@ -3855,7 +3898,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     db.get()
         .await?
         .execute(
-            "UPDATE core_agent_tokens SET used_at = now() - interval '6 minutes' WHERE connection_id = $1 AND kind = 'refresh' AND used_at IS NOT NULL",
+            "UPDATE core_agent_tokens SET used_at = now() - interval '2 minutes' WHERE connection_id = $1 AND kind = 'refresh' AND used_at IS NOT NULL",
             &[&reuse_id],
         )
         .await?;

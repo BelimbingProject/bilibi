@@ -111,7 +111,7 @@ pub const ACCESS_TOKEN_SECONDS: i64 = 86_400;
 /// Seconds after a refresh token's first rotation during which the same client
 /// and resource may present it again (covering concurrent client processes and
 /// network retries) without triggering replay revocation.
-pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 300;
+pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 60;
 /// Associated-data owner for the sealed successor pair of a rotation.
 const GRACE_SUCCESSOR: &str = "core/agent.refresh-successor";
 pub const SEEN_LIMIT: usize = 20;
@@ -983,10 +983,16 @@ impl AgentAccess {
                 context.client_identity = client_identity.map(|client| client.as_str().to_owned());
                 let mut tx = self.mutations.begin(&mut *client, context).await?;
                 let connection = self.connection(tx.sql(), connection_id, true).await?;
-                let auth = tx.sql().query_one(
+                let auth = match tx.sql().query_opt(
                     "SELECT code_challenge,redirect_uri,expires_at>now() AS live,used_at IS NOT NULL AS used FROM core_agent_authorization_codes WHERE id=$1 FOR UPDATE",
                     &[&code_id],
-                ).await?;
+                ).await? {
+                    Some(auth) => auth,
+                    None => {
+                        tx.rollback().await?;
+                        return Err(trail.refuse(OAuthError::InvalidGrant, "the code is unknown"));
+                    }
+                };
                 let mismatch = code_mismatch(
                     params,
                     resource,
@@ -1016,10 +1022,16 @@ impl AgentAccess {
             let mut context = pending.agent_context("agent_access.code.exchange");
             context.client_identity = client_identity.map(|client| client.as_str().to_owned());
             let mut tx = self.mutations.begin(&mut *client, context).await?;
-            let auth = tx.sql().query_one(
+            let auth = match tx.sql().query_opt(
                 "SELECT id,connection_id,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id,code_challenge,redirect_uri,expires_at>now() AS live,used_at IS NOT NULL AS used FROM core_agent_authorization_codes WHERE id=$1 FOR UPDATE",
                 &[&code_id],
-            ).await?;
+            ).await? {
+                Some(auth) => auth,
+                None => {
+                    tx.rollback().await?;
+                    return Err(trail.refuse(OAuthError::InvalidGrant, "the code is unknown"));
+                }
+            };
             // A concurrent redemption may have activated the receipt while we
             // waited. Restart so replay follows connection-before-code locks.
             if auth.get::<_, Option<i64>>("connection_id").is_some() {
@@ -1577,11 +1589,15 @@ impl AgentAccess {
         let connection = self.connection(tx.sql(), connection_id, true).await?;
         let token = tx
             .sql()
-            .query_one(
+            .query_opt(
                 "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live,successor_sealed,successor_expires_at>now() AS successor_live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
                 &[&token_id, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
             )
             .await?;
+        let Some(token) = token else {
+            tx.rollback().await?;
+            return Err(trail.refuse(OAuthError::InvalidGrant, "the refresh token is unknown"));
+        };
         if connection.client_id != client_id
             || !resource_matches(connection.resource.as_deref(), resource)
         {
