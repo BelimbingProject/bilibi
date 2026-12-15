@@ -54,6 +54,30 @@ fn report(row: &Row, reader: i64) -> Result<Report> {
     })
 }
 
+/// Column the Reports list orders stored reports by.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ListSort {
+    #[default]
+    Name,
+    RecordType,
+    Kind,
+    Sharing,
+    Updated,
+}
+
+/// Filter and ordering for a page of stored reports.
+pub struct PageQuery<'a> {
+    pub search: &'a str,
+    pub record_types: Option<&'a [String]>,
+    /// `(id, label)` lookup for sorting by displayed record type label.
+    pub record_type_ids: &'a [String],
+    pub record_type_labels: &'a [String],
+    pub sort: ListSort,
+    pub descending: bool,
+    pub offset: i64,
+    pub limit: i64,
+}
+
 /// One page of the reports the reader may run, by name, whose name or
 /// description holds `search` (any case; empty matches all), and how many
 /// match in all: the search and the page are one query, so no report is
@@ -63,23 +87,43 @@ pub async fn page(
     sql: &impl GenericClient,
     tenant: i64,
     reader: i64,
-    search: &str,
-    record_types: Option<&[String]>,
-    offset: i64,
-    limit: i64,
+    query: &PageQuery<'_>,
 ) -> Result<(Vec<Report>, i64)> {
     const MATCH: &str = "(($3 = '' OR position(lower($3) in lower(r.name)) > 0 OR position(lower($3) in lower(r.description)) > 0) AND ($4::text[] IS NULL OR r.record_type = ANY($4)))";
+    let dir = if query.descending { "DESC" } else { "ASC" };
+    let order = match query.sort {
+        ListSort::Name => format!("lower(r.name) {dir}, r.id ASC"),
+        ListSort::RecordType => format!(
+            "lower(COALESCE(rt.label, r.record_type)) {dir}, lower(r.name) ASC, r.id ASC"
+        ),
+        ListSort::Kind => format!(
+            "CASE r.kind WHEN 'rows' THEN 'List' WHEN 'matrix' THEN 'Matrix' WHEN 'summary' THEN 'Summary' ELSE r.kind END {dir}, lower(r.name) ASC, r.id ASC"
+        ),
+        ListSort::Sharing => format!(
+            "CASE WHEN r.owner_id=$2 AND r.shared_with_everyone THEN 1 WHEN r.owner_id=$2 AND EXISTS (SELECT 1 FROM base_report_shares s WHERE s.tenant_id=r.tenant_id AND s.report_id=r.id) THEN 2 WHEN r.owner_id=$2 THEN 3 ELSE 4 END {dir}, lower(r.name) ASC, r.id ASC"
+        ),
+        ListSort::Updated => format!("r.updated_at {dir}, lower(r.name) ASC, r.id ASC"),
+    };
     let total: i64 = sql
         .query_one(
             &format!("SELECT count(*) FROM base_reports r WHERE {VISIBLE} AND {MATCH}"),
-            &[&tenant, &reader, &search, &record_types],
+            &[&tenant, &reader, &query.search, &query.record_types],
         )
         .await?
         .get(0);
     let rows = sql
         .query(
-            &format!("SELECT {COLUMNS} FROM base_reports r WHERE {VISIBLE} AND {MATCH} ORDER BY lower(r.name), r.id OFFSET $5 LIMIT $6"),
-            &[&tenant, &reader, &search, &record_types, &offset, &limit],
+            &format!("SELECT {COLUMNS} FROM base_reports r LEFT JOIN unnest($7::text[], $8::text[]) AS rt(id, label) ON rt.id = r.record_type WHERE {VISIBLE} AND {MATCH} ORDER BY {order} OFFSET $5 LIMIT $6"),
+            &[
+                &tenant,
+                &reader,
+                &query.search,
+                &query.record_types,
+                &query.offset,
+                &query.limit,
+                &query.record_type_ids,
+                &query.record_type_labels,
+            ],
         )
         .await?;
     let reports = rows

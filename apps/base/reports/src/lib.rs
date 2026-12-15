@@ -521,19 +521,33 @@ impl Reports {
         offset: u64,
         limit: u64,
     ) -> Outcome<(Vec<Report>, u64)> {
+        let clamp = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        self.page_query(
+            db,
+            scope,
+            &store::PageQuery {
+                search,
+                record_types,
+                record_type_ids: &[],
+                record_type_labels: &[],
+                sort: store::ListSort::Name,
+                descending: false,
+                offset: clamp(offset),
+                limit: clamp(limit),
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn page_query(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &store::PageQuery<'_>,
+    ) -> Outcome<(Vec<Report>, u64)> {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, VIEW).await?;
-        let clamp = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-        let (reports, total) = store::page(
-            &**client,
-            scope.tenant(),
-            scope.user(),
-            search,
-            record_types,
-            clamp(offset),
-            clamp(limit),
-        )
-        .await?;
+        let (reports, total) = store::page(&**client, scope.tenant(), scope.user(), query).await?;
         Ok((reports, total.max(0) as u64))
     }
 
@@ -1739,6 +1753,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::DOWNLOADS, "base/reports.export", bilibi_module_registry::Provenance { module: "base/reports", source: file!(), line: line!() }, &bilibi_module_registry::contributions::Download {
     path: web::EXPORT_PATH, service: DOWNLOAD, operation: "csv",
+    access: bilibi_module_registry::contributions::Access::Capability(EXPORT),
+}) }
+inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::DOWNLOADS, "base/reports.builtin_export", bilibi_module_registry::Provenance { module: "base/reports", source: file!(), line: line!() }, &bilibi_module_registry::contributions::Download {
+    path: web::BUILTIN_EXPORT_PATH, service: DOWNLOAD, operation: "builtin_csv",
     access: bilibi_module_registry::contributions::Access::Capability(EXPORT),
 }) }
 // Every page write is an operation contract (ADR 01).
