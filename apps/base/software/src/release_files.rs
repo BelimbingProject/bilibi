@@ -6,15 +6,18 @@ use bilibi_agent_api::Error as AgentError;
 use bilibi_authz::authorize_operator;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_system::Instance;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    flex_table::{Instant, InstantView},
     forms::{Field, InputKind},
     page::{LiveInput, LiveRequest, Uploads},
     ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, Fact, Facts,
-    FlexRow, FlexTable, Fold, Form, Html, ListColumns, SectionHeading, StatusKind, TableEmpty,
-    UploadSpec,
+    FlexRow, FlexTable, Fold, Form, Html, IconButton, IconContext, IconKind, ListColumns,
+    SectionHeading, StatusKind, TableEmpty, UploadSpec,
 };
+use jiff::Timestamp;
 use serde_json::{json, Value};
 
 #[derive(Template)]
@@ -228,6 +231,7 @@ impl ReleaseFiles {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        display: &DisplayContext,
         active: bool,
         job: Html,
         extra_details: Html,
@@ -368,7 +372,7 @@ impl ReleaseFiles {
         source.push(&render(Fold {
             id: "software-security-details",
             title: "Security details",
-            body: self.trust_section(&facts)?,
+            body: self.trust_section(&facts, display)?,
             ..Fold::default()
         })?);
         body.push(&render(Fold {
@@ -463,7 +467,7 @@ impl ReleaseFiles {
         )
     }
 
-    fn trust_section(&self, facts: &Value) -> Result<Html> {
+    fn trust_section(&self, facts: &Value, display: &DisplayContext) -> Result<Html> {
         let trust = &facts["release_trust"];
         let kind = match trust["kind"].as_str() {
             Some("github") => "GitHub artifact attestations",
@@ -514,7 +518,26 @@ impl ReleaseFiles {
                 Fact {
                     id: "software-release-trust-changed-at",
                     title: "Trusted since",
-                    value: Html::text(trust["changed_at"].as_str().unwrap_or("Not recorded")),
+                    value: match trust["changed_at"]
+                        .as_str()
+                        .and_then(|raw| raw.parse::<Timestamp>().ok())
+                    {
+                        Some(at) => {
+                            let rendered = display.render(at, Format::DateTime, Precision::Minute);
+                            let instant = Instant::new(
+                                &rendered.iso,
+                                &rendered.text,
+                                &rendered.company,
+                                &rendered.utc,
+                                rendered.mode.as_str(),
+                            );
+                            render(InstantView {
+                                id: "software-release-trust-changed-at-time",
+                                instant: &instant,
+                            })?
+                        }
+                        None => Html::text(trust["changed_at"].as_str().unwrap_or("Not recorded")),
+                    },
                 },
                 Fact {
                     id: "software-release-trust-changed-by",
@@ -542,15 +565,15 @@ impl ReleaseFiles {
             let sha = upload["sha256"].as_str().unwrap_or("");
             let id = format!("release-files-waiting-{}", bundle.replace('_', "-"));
             let remove = if manages {
-                render(Button {
+                render(IconButton {
                     id: &format!("{id}-remove"),
-                    button_type: "button",
                     event: "discard_upload",
                     name: "value",
                     value: &bundle,
-                    working: "Removing…",
-                    body: Html::text("Remove"),
-                    ..Button::default()
+                    kind: IconKind::Danger,
+                    context: IconContext::Table,
+                    title: "Remove upload",
+                    ..IconButton::new("delete", "Remove upload")
                 })?
             } else {
                 Html::default()

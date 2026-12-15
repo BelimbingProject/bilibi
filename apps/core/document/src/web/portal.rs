@@ -14,10 +14,11 @@ use crate::{
 };
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_datetime::{DisplayContext, Format, Mode, Precision};
 use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
     download::{Download, DownloadFuture, DownloadRequest, FileBody},
-    flex_table::Cell,
+    flex_table::{Cell, Instant},
     list_state::{Filter, ListSpec, ListState, SortDir, FILTERS_FORM},
     page::*,
     params, ActionLink, BuiltinColumn, Card, ColumnsOutcome, FilterToolbar, FlexRow, FlexTable,
@@ -75,16 +76,20 @@ fn related_of(value: &str) -> Option<Reference> {
         .then(|| Reference::new(kind, id))
 }
 
-/// A day as the customer reads it, in UTC.
-fn day(at: Timestamp) -> String {
-    at.to_zoned(TimeZone::UTC).date().to_string()
+/// Portal display context: dates and instants show in UTC because a customer
+/// has no company timezone.
+fn portal_display() -> DisplayContext {
+    let mut display = DisplayContext::anonymous();
+    display.mode = Mode::Utc;
+    display
 }
 
 /// The last day a share works: it ends at the start of the next day.
-fn last_day(end: Timestamp) -> String {
-    day(end
-        .checked_sub(jiff::SignedDuration::from_secs(1))
-        .unwrap_or(end))
+fn last_day(end: Timestamp) -> jiff::civil::Date {
+    end.checked_sub(jiff::SignedDuration::from_secs(1))
+        .unwrap_or(end)
+        .to_zoned(TimeZone::UTC)
+        .date()
 }
 
 fn columns(id: &str, sortable: bool) -> Result<ListColumns> {
@@ -139,15 +144,36 @@ fn row(prefix: &str, d: &SharedDocument) -> Result<FlexRow> {
     } else {
         Html::text("Not available")
     };
+    let display = portal_display();
+    let updated = display.render(d.last_revision_at, Format::DateTime, Precision::Minute);
+    let shared_until = match d.shared_until {
+        Some(end) => {
+            let date = last_day(end);
+            Cell::date(&date.to_string(), &display.render_date(date))
+        }
+        None => Cell::text("No end"),
+    };
     let mut row = FlexRow::new(&id)
         .cell("name", Cell::text(&d.name))
-        .cell("publish_date", Cell::text(d.publish_date.to_string()))
-        .cell("updated", Cell::text(day(d.last_revision_at)))
-        .cell("file", Cell::text(file))
         .cell(
-            "shared_until",
-            Cell::text(d.shared_until.map_or_else(|| "No end".into(), last_day)),
+            "publish_date",
+            Cell::date(
+                &d.publish_date.to_string(),
+                &display.render_date(d.publish_date),
+            ),
         )
+        .cell(
+            "updated",
+            Cell::instant(Instant::new(
+                &updated.iso,
+                &updated.text,
+                &updated.company,
+                &updated.utc,
+                updated.mode.as_str(),
+            )),
+        )
+        .cell("file", Cell::text(file))
+        .cell("shared_until", shared_until)
         .slot("download", download);
     row.dom_id = Some(format!("{prefix}-{id}"));
     Ok(row)

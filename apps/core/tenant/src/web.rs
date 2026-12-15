@@ -28,8 +28,8 @@ use bilibi_ui::page::{
 use bilibi_ui::{
     params, Badge, BadgeKind, BuiltinColumn, Choice, ColumnType, ColumnsOutcome, CommitStates,
     CommitStatus, CreateButton, Field, FlashMap, FlexRow, FlexTable, Form, Html, IconButton,
-    InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, SortDir, StatusKind,
-    TableEmpty, NO_FLASH,
+    IconContext, IconKind, InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState,
+    SortDir, StatusKind, TableEmpty, NO_FLASH,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -667,20 +667,30 @@ impl TenantsPage {
                 // An operator may hold a lifecycle capability without setup.
                 // Keep that route available without giving them setup access.
                 let move_action = match row.status {
-                    TenantStatus::Active if may.0 => Some(("request_suspend", "Suspend tenant")),
-                    TenantStatus::Suspended if may.1 => {
-                        Some(("request_reactivate", "Reactivate tenant"))
-                    }
+                    TenantStatus::Active if may.0 => Some((
+                        "request_suspend",
+                        "pause",
+                        IconKind::Danger,
+                        "Suspend tenant",
+                    )),
+                    TenantStatus::Suspended if may.1 => Some((
+                        "request_reactivate",
+                        "play",
+                        IconKind::Neutral,
+                        "Reactivate tenant",
+                    )),
                     _ => None,
                 };
-                if let Some((event, label)) = move_action {
-                    flex.actions.push(&render(bilibi_ui::Button {
+                if let Some((event, icon, kind, label)) = move_action {
+                    flex.actions.push(&render(IconButton {
                         id: &format!("tenants-move-{}", row.id),
                         event,
                         name: "id",
                         value: &row.id.to_string(),
-                        body: Html::text(label),
-                        ..bilibi_ui::Button::default()
+                        kind,
+                        context: IconContext::Table,
+                        title: label,
+                        ..IconButton::new(icon, label)
                     })?);
                 }
             }

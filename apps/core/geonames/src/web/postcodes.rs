@@ -25,10 +25,10 @@ use bilibi_ui::{
     field_base_class,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, Subscription},
-    params, Alert, Attrs, ButtonVariant, Card, Choice, ColumnType, ColumnsOutcome, Combobox,
-    CommitStates, CommitStatus, CreateButton, Field, FilterToolbar, FlexRow, FlexTable, Header,
-    IconButton, IconContext, InlineEdit, InlineField, InputKind, ListColumns, Modal, ModalWidth,
-    PageCounts, Pagination, RowMode, TableEmpty, ToolbarControl,
+    params, Alert, Attrs, Badge, BadgeKind, ButtonVariant, Card, Choice, ColumnType,
+    ColumnsOutcome, Combobox, CommitStates, CommitStatus, CreateButton, Field, FilterToolbar,
+    FlexRow, FlexTable, Header, IconButton, IconContext, InlineEdit, InlineField, InputKind,
+    ListColumns, Modal, ModalWidth, PageCounts, Pagination, RowMode, TableEmpty, ToolbarControl,
 };
 use std::{collections::BTreeSet, sync::LazyLock};
 
@@ -1298,14 +1298,11 @@ impl Postcodes {
             table.suggestions = self.summary_columns.flex_suggestions();
             table.framed = false;
             table.caption = "Postcodes by country";
-            let mut body = Html::raw(
-                "<div class=\"border-b border-line px-4 py-3\"><h2 class=\"text-sm font-semibold text-ink\">Postcodes by country</h2></div>",
-            );
-            body.push(&render(table)?);
             render(Card {
                 id: "postcodes-country-summary",
+                title: "Postcodes by country",
                 inner_class: "p-0",
-                body,
+                body: render(table)?,
                 ..Card::default()
             })?
         };
@@ -1329,9 +1326,9 @@ impl Postcodes {
             let mut row = FlexRow::new(id.to_string());
             row.dom_id = Some(format!("postcode-{id}"));
             let local = if normal && postcode.provenance == Provenance::Operator {
-                "<span class=\"rounded-md border border-line bg-brand-surface px-1 py-0.5 text-[0.6875rem] text-ink-muted\">Local</span>"
+                render(Badge::status(BadgeKind::Neutral, "Local"))?
             } else {
-                ""
+                Html::EMPTY
             };
             let place = if can_update {
                 let field_id = format!("postcode-{id}-place-name");
