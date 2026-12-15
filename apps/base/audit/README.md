@@ -62,6 +62,22 @@ The committed action payload records `Context::agent_connection` when an agent a
 The committed action row carries `event = Context::action`, so name actions as
 `owner.operation` (`company.update`).
 
+## Refused actions
+
+**A refused or failed action is recorded by the door that answered it, so owners add nothing.** A committed write already has its rows; a refusal rolls them back.
+
+| Door | Event | Payload |
+| --- | --- | --- |
+| `/mcp` tools and the review card; every signed-in `/api/v1` call | `agent_api.refused` | `operations`, `result` (`refused` or `failed`), `error`, `channel`; `reason` (with the missing capability, when the door names it), `fields` or `steps` when there are any |
+| A live page event or form post | `page.refused` | `page`, `event`, `result`, `error`, `channel`; `reason`, `fields` or `steps` when there are any |
+
+- Neither records the input or the posted fields. `reason` is the owner's sentence, cut at the audit text limit, and may name a file or field. An owner never puts a password, token or code in it.
+- A page records a refusal it returns as an error, gets from a contract call, or sends as an `Error` `notice` or `flash`. A form the page rejects by its own field checks, before asking the system to do anything, is not recorded. A page that only paints its refusal is not recorded yet ([#1514](https://github.com/BelimbingProject/bilibi/issues/1514)).
+- A caller with no proved session writes neither: the agent edge counts those (`apps/web/README.md`). A refusal made while `/api/v1` is still authenticating, including an `X-Bilibi-Chat-Message-Id` check, writes no `agent_api.refused`.
+- A record that cannot be written is logged; the caller still gets its refusal.
+- The writer is `bilibi_agent_api::refusal`.
+- AI Connect's sign-in, device, token and registration steps are not these doors: `core/agent` records each one, refusals included, as `agent_access.…` ([Audit of AI Connect](../../core/agent/README.md#audit-of-ai-connect)).
+
 ## Explicit actions and the console
 
 `record_action(client, &attribution, request, event, payload, retained)` records

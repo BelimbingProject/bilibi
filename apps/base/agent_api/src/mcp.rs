@@ -318,7 +318,54 @@ fn storage(error: &bilibi_database::Error) -> bool {
     )
 }
 
+/// Every tool call, `/mcp`'s and the review card's: a refused or failed one is
+/// recorded in Base Audit.
 async fn invoke(
+    db: &mut Db,
+    registry: &Registry,
+    plans: &Plans,
+    session: Option<Session<'_>>,
+    name: &str,
+    arguments: Value,
+    trusted_card: bool,
+) -> Result<Value, Invoke> {
+    // A call with no session proved nothing; the edge counts those.
+    let caller = session
+        .as_ref()
+        .map(|session| (session.scope, named(name, &arguments)));
+    let result = run_tool(db, registry, plans, session, name, arguments, trusted_card).await;
+    if let Some((scope, named)) = caller {
+        let keys: Vec<&str> = named.iter().map(String::as_str).collect();
+        match &result {
+            Ok(answer) => crate::refusal::record(db, scope, &keys, Ok(answer)).await,
+            Err(Invoke::Failed(error)) => {
+                crate::refusal::record(db, scope, &keys, Err(error)).await
+            }
+            Err(Invoke::Protocol(..)) => {
+                let body = json!({"error": "invalid_request"});
+                crate::refusal::record_body(db, scope, &keys, &body).await
+            }
+            Err(Invoke::Refusal(body)) => crate::refusal::record_body(db, scope, &keys, body).await,
+        }
+    }
+    result
+}
+
+/// The operation keys a tool call names; the tool's own name when it names none.
+fn named(tool: &str, arguments: &Value) -> Vec<String> {
+    let steps = arguments["operations"].as_array().into_iter().flatten();
+    let keys: Vec<String> = std::iter::once(&arguments["key"])
+        .chain(steps.map(|step| &step["key"]))
+        .filter_map(|key| key.as_str().map(str::to_owned))
+        .collect();
+    if keys.is_empty() {
+        vec![tool.to_owned()]
+    } else {
+        keys
+    }
+}
+
+async fn run_tool(
     db: &mut Db,
     registry: &Registry,
     plans: &Plans,

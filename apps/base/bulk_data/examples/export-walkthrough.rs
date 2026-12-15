@@ -1115,9 +1115,9 @@ async fn main() -> Result<(), Failure> {
 
     println!("\n== a list that moves while it is read is never read with a gap");
     sql.batch_execute(
-        "INSERT INTO persons(tenant_id,code,name,kind) SELECT 1, 'churn_' || n, 'Churn ' || lpad(n::text, 3, '0'), 'human' FROM generate_series(1,250) n",
+        "INSERT INTO persons(tenant_id,code,name,kind) SELECT 1, 'churn_' || n, 'Churn ' || lpad(n::text, 3, '0'), 'human' FROM generate_series(1,250) n; ANALYZE persons",
     )
-    .await?;
+    .await?; // ANALYZE as autovacuum would, or the searches below run for minutes (#717)
     let quiet = manager
         .exports(
             db,

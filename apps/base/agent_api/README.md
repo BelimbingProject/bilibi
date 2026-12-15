@@ -299,6 +299,10 @@ Use `title` for the field label and `description` for a short hint. Static choic
 
 `App.operation: "module.read"` is now `App.source: AppSource::Operation("module.read")`. Update every contribution in the same change. The bundled Software card already uses this shape. Transport adapters constructing `mcp::Session` also supply their existing `StepUp` facade in `step_up`, for read-only enrolled-method labels. No operation inputs, plan semantics, capabilities or database rows change.
 
+## Refused calls
+
+A refused or failed call leaves one `agent_api.refused` action in Base Audit, with the keys and the error class (`refusal::record`, [the audit contract](../audit/README.md#refused-actions)). The door calls it, because it holds the caller's scope and answer: `/mcp`'s tool dispatcher for every tool, `/api/v1` for every signed-in call it answers. A dry run that answers `valid: false` is a refusal too. A new door that answers agents calls it.
+
 ## Pages as callers
 
 A page's write event calls the contract the agent doors call, through `base/agent_api.pages` ([src/page.rs](src/page.rs), `PageContracts`). Same validation, capability check, owner preview, audited transaction, version fence and step-up; the page keeps its rendering and live patching.

@@ -25,14 +25,116 @@ use bilibi_module_registry::{
 };
 use bilibi_session::Sessions;
 use bilibi_tenancy::{Channel, ProofFuture, Scope};
-use serde_json::Value;
+use bilibi_ui::{page::LiveBody, StatusKind};
+use serde_json::{Map, Value};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     sync::Arc,
 };
 use tokio_postgres::Transaction;
 
 pub const SERVICE: &str = "base/agent_api.pages";
+
+const REFUSED: &str = "page.refused";
+
+tokio::task_local! {
+    /// Why contract calls of the page event being handled were refused.
+    static CONTRACT_REFUSALS: RefCell<Vec<Map<String, Value>>>;
+}
+
+/// What [`watching`] saw a page event's contract calls refuse.
+pub struct ContractRefusals(Vec<Map<String, Value>>);
+
+/// Runs a host's handling of one page event, keeping why its contract calls
+/// were refused: a page may paint a refusal itself and answer no notice.
+pub fn watching<F: Future>(update: F) -> impl Future<Output = (F::Output, ContractRefusals)> {
+    CONTRACT_REFUSALS.scope(RefCell::default(), async {
+        let output = update.await;
+        let refusals = CONTRACT_REFUSALS.with(RefCell::take);
+        (output, ContractRefusals(refusals))
+    })
+}
+
+/// The event's save was refused because the record had changed, which the host
+/// found before the page called a contract.
+pub fn note_conflict() {
+    let _ = CONTRACT_REFUSALS.try_with(|refusals| {
+        let mut refusals = refusals.borrow_mut();
+        if !refusals.iter().any(is_conflict) {
+            refusals.push(crate::refusal::class("conflict"));
+        }
+    });
+}
+
+/// The host is saving again after a conflict, which is no refusal of its own.
+pub fn retrying() {
+    let _ = CONTRACT_REFUSALS
+        .try_with(|refusals| refusals.borrow_mut().retain(|why| !is_conflict(why)));
+}
+
+fn is_conflict(why: &Map<String, Value>) -> bool {
+    why.get("error").and_then(Value::as_str) == Some("conflict")
+}
+
+fn note(outcome: &Result<Value>) {
+    let _ = CONTRACT_REFUSALS.try_with(|refusals| {
+        let mut refusals = refusals.borrow_mut();
+        if refusals.len() < crate::refusal::KEPT {
+            refusals.extend(crate::refusal::of(outcome.as_ref()));
+        }
+    });
+}
+
+/// Records a page event in Base Audit for each way it was refused or failed:
+/// the host got an error, a contract call was refused, or the reply carries an
+/// error notice or flash. The record names the page, the event and why.
+pub async fn record(
+    db: &mut Db,
+    scope: &Scope,
+    service: &str,
+    event: &str,
+    answer: &bilibi_database::Result<LiveBody>,
+    contracts: ContractRefusals,
+) {
+    let mut refusals = contracts.0;
+    match answer {
+        Err(error) => {
+            if let Some(why) = crate::refusal::database(error) {
+                if !refusals.iter().any(|seen| seen["error"] == why["error"]) {
+                    refusals.push(why);
+                }
+            }
+        }
+        Ok(body) => {
+            let shown = [&body.notice, &body.flash]
+                .into_iter()
+                .flatten()
+                .find(|(kind, message)| *kind == StatusKind::Error && !message.is_empty());
+            if let Some((_, message)) = shown {
+                if refusals.is_empty() {
+                    refusals.push(crate::refusal::class("rejected"));
+                }
+                for why in &mut refusals {
+                    if !why.contains_key("reason") {
+                        *why = crate::refusal::reason(std::mem::take(why), message);
+                    }
+                }
+            }
+        }
+    }
+    // The browser names the event: keep only what a declared one looks like.
+    let named = (1..=64).contains(&event.len())
+        && event
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-/".contains(&byte));
+    for mut payload in refusals {
+        payload.insert("page".into(), service.into());
+        payload.insert("event".into(), if named { event } else { "unknown" }.into());
+        crate::refusal::write(db, scope, REFUSED, payload).await;
+    }
+}
 
 /// A shared page explicitly accepts contributed owner operations. The page
 /// owner declares the family; each operation owner binds only its own write.
@@ -330,6 +432,7 @@ impl PageContracts {
             self.plans.submit(db, call.scope, authority.as_ref(), &op),
         )
         .await;
+        note(&result);
         if result.as_ref().is_err_and(crate::Error::is_conflict) {
             bilibi_ui::inline::InlineRead::mark_stale();
         }
@@ -355,6 +458,7 @@ impl PageContracts {
                 .commit(db, call.scope, authority.as_ref(), &operations),
         )
         .await;
+        note(&result);
         if result.as_ref().is_err_and(crate::Error::is_conflict) {
             bilibi_ui::inline::InlineRead::mark_stale();
         }
@@ -367,9 +471,12 @@ impl PageContracts {
         let op = self.declared(call, input)?;
         let session = self.session(call);
         let authority = self.authority(call, &session);
-        self.plans
+        let result = self
+            .plans
             .preview(db, authority.as_ref(), std::slice::from_ref(&op))
-            .await
+            .await;
+        note(&result);
+        result
     }
 
     /// Rechecks and commits a reviewed confirmation with the same input.
@@ -377,7 +484,7 @@ impl PageContracts {
         let op = self.declared(call, input)?;
         let session = self.session(call);
         let authority = self.authority(call, &session);
-        page_write::contract(
+        let result = page_write::contract(
             call.contract,
             self.plans.commit(
                 db,
@@ -386,7 +493,9 @@ impl PageContracts {
                 std::slice::from_ref(&op),
             ),
         )
-        .await
+        .await;
+        note(&result);
+        result
     }
 
     /// The page must have declared this event as this contract.

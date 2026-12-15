@@ -27,7 +27,7 @@ use bilibi_agent::{
 use bilibi_base::{
     agent_api::{
         plans::{CredentialHold, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-        Kind, Registry, SearchOptions,
+        refusal, Kind, Registry, SearchOptions,
     },
     integration::{Incoming, Integration, Target},
     settings::Settings,
@@ -1082,12 +1082,22 @@ pub(crate) async fn authenticate(
 
 impl Agent {
     /// Attaches the sealed scope so the exchange row belongs to its tenant.
-    fn answer(
+    /// Records a refused or failed call, naming the keys in `named`, then
+    /// answers it.
+    async fn answer(
         self,
+        db: &mut Db,
+        named: &[&str],
         operation: Option<String>,
         targets: Vec<Target>,
         result: Result<Value, Refusal>,
     ) -> Response {
+        match &result {
+            Ok(answer) => refusal::record(db, &self.scope, named, Ok(answer)).await,
+            // A grant that stopped proving live is the sign-in door's refusal.
+            Err(refused) if refused.status == StatusCode::UNAUTHORIZED => {}
+            Err(refused) => refusal::record_body(db, &self.scope, named, &refused.body).await,
+        }
         let refusal = result
             .as_ref()
             .err()
@@ -1327,7 +1337,15 @@ async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
             .ok_or_else(invalid_request)
     }
     .await;
-    agent.answer(Some("agent_api.hello".into()), Vec::new(), result)
+    agent
+        .answer(
+            db,
+            &["hello"],
+            Some("agent_api.hello".into()),
+            Vec::new(),
+            result,
+        )
+        .await
 }
 
 async fn search(State(app): State<App>, uri: Uri, request: Request) -> Response {
@@ -1381,7 +1399,9 @@ async fn search(State(app): State<App>, uri: Uri, request: Request) -> Response 
         Ok(json!({"result": found, "pages": pages}))
     }
     .await;
-    agent.answer(None, Vec::new(), result)
+    agent
+        .answer(db, &["search"], None, Vec::new(), result)
+        .await
 }
 
 pub(crate) fn trace(request: &Request) -> Trace {
@@ -1410,7 +1430,7 @@ async fn describe(State(app): State<App>, Path(key): Path<String>, request: Requ
             .map_err(door_error),
         Err(error) => Err(unavailable(&error.into())),
     };
-    agent.answer(None, Vec::new(), result)
+    agent.answer(db, &[&key], None, Vec::new(), result).await
 }
 
 async fn guide(State(app): State<App>, Path(key): Path<String>, request: Request) -> Response {
@@ -1431,7 +1451,7 @@ async fn guide(State(app): State<App>, Path(key): Path<String>, request: Request
             .map_err(door_error),
         Err(error) => Err(unavailable(&error.into())),
     };
-    agent.answer(None, Vec::new(), result)
+    agent.answer(db, &[&key], None, Vec::new(), result).await
 }
 
 async fn call(State(app): State<App>, Path(key): Path<String>, request: Request) -> Response {
@@ -1452,20 +1472,28 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
             Some(input @ Value::Object(_)) => input,
             _ => return Err(invalid_request()),
         };
-        let scope = match setup_tenant(&mut fields)? {
-            Some(tenant) => app
+        let answer = match setup_tenant(&mut fields)? {
+            Some(tenant) => match app
                 .api
                 .plans
                 .seal_tenant_setup_for_door(db, &agent.scope, tenant)
                 .await
-                .map_err(door_error)?,
-            None => agent.scope.clone(),
+            {
+                Ok(scope) => {
+                    app.api
+                        .registry
+                        .read_for_door(db, &scope, &key, &input)
+                        .await
+                }
+                Err(error) => Err(error),
+            },
+            None => {
+                app.api
+                    .registry
+                    .read_for_door(db, &agent.scope, &key, &input)
+                    .await
+            }
         };
-        let answer = app
-            .api
-            .registry
-            .read_for_door(db, &scope, &key, &input)
-            .await;
         if let Ok(answer) = &answer {
             targets.push(agent_targets::read(
                 &app.api.records,
@@ -1478,7 +1506,9 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
     }
     .await;
     let result = with_record_urls(&app, result);
-    agent.answer(Some(key), targets, result)
+    agent
+        .answer(db, &[&key], Some(key.clone()), targets, result)
+        .await
 }
 
 /// The optional `tenant_id` a platform operator sends to run a call on
@@ -1506,6 +1536,10 @@ fn operations(value: Value) -> Result<Vec<PlannedOperation>, Refusal> {
     })
 }
 
+fn keys(operations: &[PlannedOperation]) -> Vec<String> {
+    operations.iter().map(|op| op.key.clone()).collect()
+}
+
 async fn plan(State(app): State<App>, request: Request) -> Response {
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
@@ -1518,46 +1552,50 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
+    let mut named = vec!["plan".to_owned()];
     let result = async {
         let mut fields = fields?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
         let tenant = setup_tenant(&mut fields)?;
         targets = planned_targets(&app, &operations, None);
+        named = keys(&operations);
         let authority = Grant {
             access: &app.api.access,
             claims: &agent.claims,
             trace: &agent.trace,
         };
-        match tenant {
-            Some(tenant) => app
-                .api
-                .plans
-                .preview(
-                    db,
-                    &app.api.plans.tenant_setup(&authority, tenant),
-                    &operations,
+        let planned = match tenant {
+            Some(tenant) => {
+                app.api
+                    .plans
+                    .preview(
+                        db,
+                        &app.api.plans.tenant_setup(&authority, tenant),
+                        &operations,
+                    )
+                    .await
+            }
+            None => app.api.plans.preview(db, &authority, &operations).await,
+        };
+        planned.map_err(|error| match error {
+            bilibi_base::agent_api::Error::Forbidden
+            | bilibi_base::agent_api::Error::Backend(Error::Forbidden)
+                if tenant.is_some() =>
+            {
+                refusal(
+                    StatusCode::FORBIDDEN,
+                    bilibi_base::agent_api::MissingCapability::for_tenant_setup().door_error_json(),
                 )
-                .await
-                .map_err(|error| match error {
-                    bilibi_base::agent_api::Error::Forbidden
-                    | bilibi_base::agent_api::Error::Backend(Error::Forbidden) => refusal(
-                        StatusCode::FORBIDDEN,
-                        bilibi_base::agent_api::MissingCapability::for_tenant_setup()
-                            .door_error_json(),
-                    ),
-                    other => api_error(other),
-                }),
-            None => app
-                .api
-                .plans
-                .preview(db, &authority, &operations)
-                .await
-                .map_err(api_error),
-        }
+            }
+            other => api_error(other),
+        })
     }
     .await;
     let result = with_record_urls(&app, result);
-    agent.answer(Some("agent_api.plan".into()), targets, result)
+    let named: Vec<&str> = named.iter().map(String::as_str).collect();
+    agent
+        .answer(db, &named, Some("agent_api.plan".into()), targets, result)
+        .await
 }
 
 async fn commit(State(app): State<App>, request: Request) -> Response {
@@ -1572,9 +1610,11 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
+    let mut named = vec!["commit".to_owned()];
     let result = async {
         let mut fields = fields?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
+        named = keys(&operations);
         // The account holder's step-up code, sent after a `step_up_required`.
         let scope = match fields.remove("step_up_code") {
             None => agent.scope.clone(),
@@ -1637,7 +1677,10 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
     }
     .await;
     let result = with_record_urls(&app, result);
-    agent.answer(Some("agent_api.commit".into()), targets, result)
+    let named: Vec<&str> = named.iter().map(String::as_str).collect();
+    agent
+        .answer(db, &named, Some("agent_api.commit".into()), targets, result)
+        .await
 }
 
 /// Bearer-authenticated raw CSV or JSONL upload for large imports above the
@@ -1786,11 +1829,15 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
         }
     }
     .await;
-    agent.answer(
-        Some("base.bulk_data.import.upload".into()),
-        Vec::new(),
-        result,
-    )
+    agent
+        .answer(
+            db,
+            &["base.bulk_data.import.upload"],
+            Some("base.bulk_data.import.upload".into()),
+            Vec::new(),
+            result,
+        )
+        .await
 }
 
 fn chat_error(err: bilibi_base::agent_api::ChatError) -> Refusal {
@@ -1838,7 +1885,15 @@ async fn chat_next(State(app): State<App>, request: Request) -> Response {
     }
     .await;
     let idle = result.as_ref().is_ok_and(is_idle_poll);
-    let mut response = agent.answer(Some("agent_api.chat_next".into()), Vec::new(), result);
+    let mut response = agent
+        .answer(
+            db,
+            &["chat_next"],
+            Some("agent_api.chat_next".into()),
+            Vec::new(),
+            result,
+        )
+        .await;
     if let Some(exchange) = response.extensions_mut().get_mut::<Exchange>() {
         exchange.idle_poll = idle;
     }
@@ -1874,5 +1929,13 @@ async fn chat_reply(State(app): State<App>, request: Request) -> Response {
             .map_err(chat_error)
     }
     .await;
-    agent.answer(Some("agent_api.chat_reply".into()), Vec::new(), result)
+    agent
+        .answer(
+            db,
+            &["chat_reply"],
+            Some("agent_api.chat_reply".into()),
+            Vec::new(),
+            result,
+        )
+        .await
 }

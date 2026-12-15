@@ -9,7 +9,7 @@ use axum::{
     http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
 };
-use bilibi_base::agent_api::page::PageContracts;
+use bilibi_base::agent_api::page::{self, PageContracts};
 use bilibi_database::{page_write, Db, Error, Result};
 use bilibi_security::Scope;
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageChrome, PageRequest};
@@ -212,14 +212,20 @@ fn run<'a>(
     credential: &'a str,
     payload: &'a Value,
 ) -> impl Future<Output = Result<LiveBody>> + 'a {
-    page_write::during(event, async move {
-        state
-            .update(LiveRequest {
-                db,
-                scope,
-                credential,
-                input: LiveInput::Event(payload),
-            })
-            .await
-    })
+    let (service, name) = (event.service, event.name.clone());
+    async move {
+        let (answer, refusal) = page::watching(page_write::during(event, async {
+            state
+                .update(LiveRequest {
+                    db: &mut *db,
+                    scope,
+                    credential,
+                    input: LiveInput::Event(payload),
+                })
+                .await
+        }))
+        .await;
+        page::record(db, scope, service, &name, &answer, refusal).await;
+        answer
+    }
 }

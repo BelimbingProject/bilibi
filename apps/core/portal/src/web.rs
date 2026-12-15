@@ -1648,6 +1648,7 @@ impl Page<Scope, Error> for Pages {
 impl LiveState<Scope, Error> for PortalPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
@@ -1667,8 +1668,17 @@ impl LiveState<Scope, Error> for PortalPage {
                         );
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.db, request.scope, request.credential, value)
-                        .await?
+                    // The reply's notice is what this event said: the host
+                    // records a refusal from it.
+                    let shown = self.flash.take();
+                    let done = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await;
+                    notice = self.flash.clone();
+                    if value["type"] != "clear-flash" {
+                        self.flash = notice.clone().or(shown);
+                    }
+                    done?;
                 }
             }
             let html = self.body(request.db, request.scope).await?;
@@ -1682,6 +1692,7 @@ impl LiveState<Scope, Error> for PortalPage {
             Ok(LiveBody {
                 html,
                 query,
+                notice,
                 ..LiveBody::default()
             })
         })
