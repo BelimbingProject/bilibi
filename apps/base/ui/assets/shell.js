@@ -142,7 +142,7 @@
     // bar tag's panel (`data-statusbar-panel`, Core's `shell.ai`) is another;
     // their contents follow the server while open/closed stays here, like
     // the other panels.
-    panels() { return [...this.root.querySelectorAll('[data-account-panel], [data-timezone-panel], [data-company-panel], [data-notifications-panel], [data-statusbar-panel]')]; }
+    panels() { return [...this.root.querySelectorAll('[data-account-panel], [data-timezone-panel], [data-company-panel], [data-notifications-panel], [data-statusbar-panel], [data-pinned-overflow-panel]')]; }
     openPanel() { return this.panels().find((panel) => panel.id === this.openPanelId) || null; }
     trigger(panel) { return this.root.querySelector(`[aria-controls="${panel.id}"]`); }
     close(panel, restore = false) {
@@ -209,7 +209,7 @@
       }
       const button = event.target.closest('button');
       if (button && this.root.contains(button)) {
-        if (button.matches('[data-account-toggle], [data-timezone-toggle], [data-company-toggle], [data-notifications-toggle], [data-statusbar-toggle]')) {
+        if (button.matches('[data-account-toggle], [data-timezone-toggle], [data-company-toggle], [data-notifications-toggle], [data-statusbar-toggle], [data-pinned-overflow-toggle]')) {
           if (button.id === 'app-ai-tag' && this.openAiChat()) return;
           this.toggle(button);
           return;
@@ -890,7 +890,12 @@
       this.pinned = this.el.querySelector('#app-pinned');
       this.pinnedItems = this.el.querySelector('#app-pinned-items');
       this.pinnedButton = this.el.querySelector('#app-pinned-button');
+      this.pinnedOverflow = this.el.querySelector('#app-pinned-overflow');
+      this.pinnedOverflowPanel = this.el.querySelector('#app-pinned-overflow-panel');
       this.pinnedAnnouncement = this.el.querySelector('#app-pinned-announcement');
+      this.drawnOverflow = null;
+      this.pinnedFitFrame = null;
+      this.resolvedPins = [];
       this.impersonating = this.el.dataset.impersonating === 'true';
       this.servedRoutes = this.readServedRoutes();
       this.mq = window.matchMedia(DESKTOP);
@@ -936,6 +941,12 @@
       this.pinnedItems?.addEventListener('focusin', this.onPinnedHover);
       window.addEventListener('keydown', this.onKey);
       this.mq.addEventListener('change', this.onMq);
+      if (typeof ResizeObserver === 'function' && this.pinned) {
+        this.pinnedResize = new ResizeObserver(() => this.schedulePinnedFit());
+        this.pinnedResize.observe(this.pinned);
+        const main = this.el.querySelector('#app-topbar-main');
+        if (main) this.pinnedResize.observe(main);
+      }
       this.pagePins = new PagePins(this.root, this);
       this.controls = new ShellControls(this);
       this.search = new PageSearch(this);
@@ -985,6 +996,8 @@
       window.removeEventListener('mousemove', this.onDragMove);
       window.removeEventListener('mouseup', this.onDragEnd);
       window.removeEventListener('keydown', this.onKey);
+      this.pinnedResize?.disconnect();
+      if (this.pinnedFitFrame !== null) cancelAnimationFrame(this.pinnedFitFrame);
       this.mq?.removeEventListener('change', this.onMq);
     },
 
@@ -1592,6 +1605,7 @@
     renderPinnedItems() {
       if (!this.pinned || !this.pinnedItems) return;
       const items = this.pinnedEntries.map((pin) => this.resolvePinnedItem(pin)).filter(Boolean);
+      this.resolvedPins = items;
       // Rebuilding is a child-list mutation that ui.js reports as `updated`,
       // which calls back here: rebuild only when the drawn pins change.
       const drawn = JSON.stringify([this.impersonating, items.map(({key, label, url, icon}) => [
@@ -1599,6 +1613,7 @@
       ])]);
       if (drawn !== this.drawnPins || this.pinnedItems.childElementCount !== items.length) {
         this.drawnPins = drawn;
+        this.drawnOverflow = null;
         this.rebuildPinnedItems(items);
       }
       for (const pin of this.root.querySelectorAll('[data-nav-pin]')) {
@@ -1612,74 +1627,166 @@
       }
       this.pinned.hidden = items.length === 0;
       if (items.length === 0) this.setPinnedMenu(false);
+      this.fitPinnedItems();
+    },
+
+    schedulePinnedFit() {
+      if (this.pinnedFitFrame !== null) return;
+      this.pinnedFitFrame = requestAnimationFrame(() => {
+        this.pinnedFitFrame = null;
+        this.fitPinnedItems();
+      });
+    },
+
+    // Fits complete pinned items in the desktop top bar and moves any that do
+    // not fit cleanly into the overflow dropdown so no item ever squeezes or
+    // clips down to a single character.
+    fitPinnedItems() {
+      if (!this.pinned || !this.pinnedItems || !this.pinnedOverflow || !this.pinnedOverflowPanel) return;
+      const rows = [...this.pinnedItems.querySelectorAll('.app-pinned-row')];
+      if (!this.desktop() || rows.length === 0) {
+        for (const row of rows) {
+          if ('pinnedOverflow' in row.dataset) delete row.dataset.pinnedOverflow;
+        }
+        if (!this.pinnedOverflow.hidden) this.pinnedOverflow.hidden = true;
+        if (this.controls?.openPanelId === this.pinnedOverflowPanel.id) this.controls.close(this.pinnedOverflowPanel);
+        if (this.drawnOverflow !== '') {
+          this.drawnOverflow = '';
+          this.pinnedOverflowPanel.replaceChildren();
+        }
+        return;
+      }
+      for (const row of rows) {
+        if ('pinnedOverflow' in row.dataset) delete row.dataset.pinnedOverflow;
+      }
+      const available = this.pinned.clientWidth;
+      if (available <= 0) return;
+      const gap = 4;
+      const widths = rows.map((row) => Math.ceil(row.getBoundingClientRect().width));
+      const total = widths.reduce((sum, width, index) => sum + width + (index > 0 ? gap : 0), 0);
+      let firstOverflow = rows.length;
+      if (total > available + 1) {
+        // Reserve room for the "+N" overflow trigger button and its gap.
+        const budget = Math.max(0, available - 44);
+        let used = 0;
+        firstOverflow = 0;
+        for (let i = 0; i < widths.length; i += 1) {
+          const next = used + (i > 0 ? gap : 0) + widths[i];
+          if (next <= budget) {
+            used = next;
+            firstOverflow = i + 1;
+          } else {
+            break;
+          }
+        }
+      }
+      for (let i = 0; i < rows.length; i += 1) {
+        if (i >= firstOverflow) rows[i].dataset.pinnedOverflow = 'true';
+        else if ('pinnedOverflow' in rows[i].dataset) delete rows[i].dataset.pinnedOverflow;
+      }
+      const overflowEntries = this.resolvedPins.slice(firstOverflow);
+      if (overflowEntries.length === 0) {
+        if (!this.pinnedOverflow.hidden) this.pinnedOverflow.hidden = true;
+        if (this.controls?.openPanelId === this.pinnedOverflowPanel.id) this.controls.close(this.pinnedOverflowPanel);
+        if (this.drawnOverflow !== '') {
+          this.drawnOverflow = '';
+          this.pinnedOverflowPanel.replaceChildren();
+        }
+        return;
+      }
+      const badge = `+${overflowEntries.length}`;
+      const label = `${overflowEntries.length} more pinned ${overflowEntries.length === 1 ? 'page' : 'pages'}`;
+      if (this.pinnedOverflow.hidden) this.pinnedOverflow.hidden = false;
+      if (this.pinnedOverflow.textContent !== badge) this.pinnedOverflow.textContent = badge;
+      if (this.pinnedOverflow.getAttribute('aria-label') !== label) {
+        this.pinnedOverflow.setAttribute('aria-label', label);
+        this.pinnedOverflow.title = label;
+      }
+      const overflowKey = `${this.drawnPins}::${firstOverflow}`;
+      if (overflowKey !== this.drawnOverflow) {
+        this.drawnOverflow = overflowKey;
+        this.pinnedOverflowPanel.replaceChildren();
+        for (let i = firstOverflow; i < this.resolvedPins.length; i += 1) {
+          this.pinnedOverflowPanel.append(this.buildPinnedRow(this.resolvedPins[i], i, this.resolvedPins, true));
+        }
+      }
+    },
+
+    buildPinnedRow({key, icon, label: pinLabel, url}, index, items, inOverflow = false) {
+      const row = document.createElement('div');
+      row.className = inOverflow
+        ? 'app-pinned-row group flex min-w-0 items-center rounded-sm'
+        : 'app-pinned-row group flex min-w-0 items-center rounded-sm lg:max-w-36 lg:shrink-0';
+      row.dataset.pinnedItem = key;
+      row.draggable = !inOverflow && !this.impersonating;
+
+      const link = document.createElement('a');
+      link.href = url;
+      link.title = pinLabel;
+      link.className = 'app-pinned-link flex min-h-6 min-w-0 flex-1 items-center rounded-sm px-1 py-1.5 text-sm font-normal text-link transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong';
+      if (icon) link.append(inOverflow ? icon.cloneNode(true) : icon);
+      const label = document.createElement('span');
+      // One spacing step tighter than ml-1.5: the bar's icons
+      // read as part of the label at this size.
+      label.className = ['app-nav-label app-pinned-label min-w-0 truncate', icon && 'ml-1'].filter(Boolean).join(' ');
+      label.textContent = pinLabel;
+      link.append(label);
+
+      const unpin = document.createElement('button');
+      unpin.type = 'button';
+      unpin.dataset.navUnpin = key;
+      unpin.disabled = this.impersonating;
+      unpin.title = `Unpin ${pinLabel}`;
+      unpin.setAttribute('aria-label', `Unpin ${pinLabel}`);
+      unpin.className = 'app-pinned-unpin grid size-4 shrink-0 place-items-center rounded-sm text-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong';
+      const pinIcon = this.sidebar?.querySelector('[data-nav-pin] svg')?.cloneNode(true);
+      if (pinIcon) unpin.append(pinIcon);
+
+      const tile = document.createElement('a');
+      tile.href = url;
+      if (!inOverflow) tile.id = `pinned-tile-${key.replace(/[^a-z0-9]+/gi, '-')}`;
+      tile.dataset.navTile = url;
+      tile.title = `Open ${pinLabel} in a tile`;
+      tile.setAttribute('aria-label', `Open ${pinLabel} in a tile`);
+      tile.className = unpin.className.replace('app-pinned-unpin', 'app-pinned-tile');
+      const tileIcon = document.getElementById('app-pinned-tile-icon')?.content.firstElementChild;
+      if (tileIcon) tile.append(tileIcon.cloneNode(true));
+
+      // Move earlier and later: the way to reorder without dragging. The
+      // first pin has no earlier, the last no later; in the dropdown a gap
+      // stands in for it, so the rows' buttons line up.
+      const moves = [[-1, 'earlier'], [1, 'later']].map(([step, word]) => {
+        if (!items[index + step]) {
+          const gap = document.createElement('span');
+          gap.className = inOverflow ? 'size-4 shrink-0' : 'size-4 shrink-0 lg:hidden';
+          return gap;
+        }
+        const move = document.createElement('button');
+        move.type = 'button';
+        move.dataset.navMove = key;
+        move.dataset.navMoveBy = String(step);
+        move.disabled = this.impersonating;
+        move.title = `Move ${pinLabel} ${word}`;
+        move.setAttribute('aria-label', `Move ${pinLabel} ${word}`);
+        move.className = unpin.className.replace('app-pinned-unpin', `app-pinned-move app-pinned-${word}`);
+        const moveIcon = document.getElementById(`app-pinned-${word}-icon`)?.content.firstElementChild;
+        if (moveIcon) move.append(moveIcon.cloneNode(true));
+        return move;
+      });
+
+      const actions = document.createElement('div');
+      actions.className = inOverflow
+        ? 'app-pinned-actions flex items-center gap-0.5'
+        : 'app-pinned-actions flex items-center lg:fixed lg:z-50 lg:hidden lg:gap-0.5 lg:rounded-md lg:border lg:border-line lg:bg-surface lg:p-0.5 lg:shadow-md lg:group-focus-within:flex lg:group-hover:flex';
+      actions.append(tile, ...moves, unpin);
+      row.append(link, actions);
+      return row;
     },
 
     rebuildPinnedItems(items) {
       this.pinnedItems.replaceChildren();
-      for (const [index, {key, icon, label: pinLabel, url}] of items.entries()) {
-        const row = document.createElement('div');
-        row.className = 'app-pinned-row group flex min-w-0 items-center rounded-sm lg:shrink-0';
-        row.dataset.pinnedItem = key;
-        row.draggable = !this.impersonating;
-
-        const link = document.createElement('a');
-        link.href = url;
-        link.className = 'app-pinned-link flex min-h-6 min-w-0 flex-1 items-center rounded-sm px-1 py-1.5 text-sm font-normal text-link transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong';
-        if (icon) link.append(icon);
-        const label = document.createElement('span');
-        // One spacing step tighter than ml-1.5: the bar's icons
-        // read as part of the label at this size.
-        label.className = ['app-nav-label app-pinned-label min-w-0 truncate', icon && 'ml-1'].filter(Boolean).join(' ');
-        label.textContent = pinLabel;
-        link.append(label);
-
-        const unpin = document.createElement('button');
-        unpin.type = 'button';
-        unpin.dataset.navUnpin = key;
-        unpin.disabled = this.impersonating;
-        unpin.title = `Unpin ${pinLabel}`;
-        unpin.setAttribute('aria-label', `Unpin ${pinLabel}`);
-        unpin.className = 'app-pinned-unpin grid size-4 shrink-0 place-items-center rounded-sm text-muted transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong';
-        const pinIcon = this.sidebar?.querySelector('[data-nav-pin] svg')?.cloneNode(true);
-        if (pinIcon) unpin.append(pinIcon);
-
-        const tile = document.createElement('a');
-        tile.href = url;
-        tile.id = `pinned-tile-${key.replace(/[^a-z0-9]+/gi, '-')}`;
-        tile.dataset.navTile = url;
-        tile.title = `Open ${pinLabel} in a tile`;
-        tile.setAttribute('aria-label', `Open ${pinLabel} in a tile`);
-        tile.className = unpin.className.replace('app-pinned-unpin', 'app-pinned-tile');
-        const tileIcon = document.getElementById('app-pinned-tile-icon')?.content.firstElementChild;
-        if (tileIcon) tile.append(tileIcon.cloneNode(true));
-
-        // Move earlier and later: the way to reorder without dragging. The
-        // first pin has no earlier, the last no later; in the dropdown a gap
-        // stands in for it, so the rows' buttons line up.
-        const moves = [[-1, 'earlier'], [1, 'later']].map(([step, word]) => {
-          if (!items[index + step]) {
-            const gap = document.createElement('span');
-            gap.className = 'size-4 shrink-0 lg:hidden';
-            return gap;
-          }
-          const move = document.createElement('button');
-          move.type = 'button';
-          move.dataset.navMove = key;
-          move.dataset.navMoveBy = String(step);
-          move.disabled = this.impersonating;
-          move.title = `Move ${pinLabel} ${word}`;
-          move.setAttribute('aria-label', `Move ${pinLabel} ${word}`);
-          move.className = unpin.className.replace('app-pinned-unpin', `app-pinned-move app-pinned-${word}`);
-          const moveIcon = document.getElementById(`app-pinned-${word}-icon`)?.content.firstElementChild;
-          if (moveIcon) move.append(moveIcon.cloneNode(true));
-          return move;
-        });
-
-        const actions = document.createElement('div');
-        actions.className = 'app-pinned-actions flex items-center lg:fixed lg:z-50 lg:hidden lg:gap-0.5 lg:rounded-md lg:border lg:border-line lg:bg-surface lg:p-0.5 lg:shadow-md lg:group-focus-within:flex lg:group-hover:flex';
-        actions.append(tile, ...moves, unpin);
-        row.append(link, actions);
-        this.pinnedItems.append(row);
+      for (const [index, entry] of items.entries()) {
+        this.pinnedItems.append(this.buildPinnedRow(entry, index, items, false));
       }
     },
 
