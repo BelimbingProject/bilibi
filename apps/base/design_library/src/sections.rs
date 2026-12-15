@@ -58,13 +58,6 @@ card!(
 );
 card!(COMPONENT_CARD, "component-card", "Card");
 card!(
-    COMPONENT_EXPANDABLE_CARD,
-    "component-expandable-card",
-    "Expandable card",
-    "collapsible card",
-    "disclosure"
-);
-card!(
     COMPONENT_LIST,
     "component-list",
     "Record facts",
@@ -278,4 +271,11 @@ card!(
     EXAMPLE_COMPANY_PROFILE,
     "example-company-profile",
     "Company profile"
+);
+card!(
+    COMPONENT_EXPANDABLE_CARD,
+    "component-expandable-card",
+    "Expandable card",
+    "collapsible card",
+    "disclosure"
 );
