@@ -5,7 +5,6 @@ use super::render;
 use bilibi_database::Result;
 use bilibi_party_ids::OrganisationId;
 use bilibi_security::Scope;
-use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
 use bilibi_ui::{
     Attrs, Button, ButtonVariant, Choice, Combobox, Form, Html, Modal, MultiSelect, NoticeKind,
     PanelNotice,
@@ -221,21 +220,21 @@ async fn search_candidates(
             .into_iter()
             .map(|row| row.get(0))
             .collect();
-        Ok(bilibi_company::Directory
-            .selectable(
-                client,
-                scope,
-                crate::DESK_MANAGE,
-                OrganisationSearch::text(picker_query).limit(PICKER_LIMIT + assigned.len()),
-            )
+        let needle = picker_query.trim().to_ascii_lowercase();
+        Ok(crate::desks::manageable_operating_companies(client, scope)
             .await?
             .into_iter()
-            .filter(|entry| !assigned.contains(&entry.id.get()))
+            .filter(|entry| !assigned.contains(&entry.id))
+            .filter(|entry| {
+                needle.is_empty()
+                    || entry.name.to_ascii_lowercase().contains(&needle)
+                    || entry.code.to_ascii_lowercase().contains(&needle)
+            })
             .take(PICKER_LIMIT)
             .map(|entry| PickedItem {
-                id: entry.id.get(),
+                id: entry.id,
                 label: entry.name,
-                detail: String::new(),
+                detail: entry.code,
             })
             .collect())
     }
@@ -272,20 +271,14 @@ pub(super) async fn resolve_pick(
         let Ok(org_id) = OrganisationId::new(target_id) else {
             return Ok(None);
         };
-        Ok(bilibi_company::Directory
-            .selectable(
-                client,
-                scope,
-                crate::DESK_MANAGE,
-                OrganisationSearch::among(&[org_id]),
-            )
+        Ok(crate::desks::manageable_operating_companies(client, scope)
             .await?
             .into_iter()
-            .next()
+            .find(|entry| entry.id == org_id.get())
             .map(|entry| PickedItem {
-                id: entry.id.get(),
+                id: entry.id,
                 label: entry.name,
-                detail: String::new(),
+                detail: entry.code,
             }))
     }
 }

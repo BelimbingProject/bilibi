@@ -829,7 +829,12 @@ impl LiveState<Scope, Error> for Desks {
                                         {
                                             self.pages
                                                 .users
-                                                .set_own_desk(request.db, request.scope, company)
+                                                .set_own_desk(
+                                                    request.db,
+                                                    request.scope,
+                                                    request.credential,
+                                                    company,
+                                                )
                                                 .await
                                                 .map_err(bilibi_agent_api::Error::Backend)
                                         }

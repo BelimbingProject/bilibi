@@ -522,7 +522,7 @@ async fn main() -> Result<()> {
                 name: "Operator in Early".into(),
                 email: OPERATOR_EMAIL.into(),
                 roles: vec![],
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await
@@ -553,7 +553,7 @@ async fn main() -> Result<()> {
                 name: "Operator in Cas AD".into(),
                 email: OPERATOR_EMAIL.into(),
                 roles: vec![cas_admin_role],
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await

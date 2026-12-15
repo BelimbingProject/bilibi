@@ -9,8 +9,8 @@ use bilibi_database::Db;
 use bilibi_step_up::InlinePrompt;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Attrs, BackLink, Button, ButtonVariant, Choice, Combobox, Field, Header, InputKind,
-    MultiSelect, PageVariant, StepUpCode, StepUpSlot,
+    BackLink, Button, ButtonVariant, Choice, Field, Header, InputKind, MultiSelect, PageVariant,
+    StepUpCode, StepUpSlot,
 };
 
 #[derive(Template)]
@@ -227,38 +227,50 @@ impl Invite {
             .await?
             .record("companies", "Company");
         let companies = crate::invitation_company::companies(&**client, scope).await?;
-        let chosen = if self.untouched && self.replacing.is_none() {
-            crate::invitation_company::default_company(&**client, scope).await?
+        let chosen: Vec<i64> = if self.untouched && self.replacing.is_none() {
+            crate::invitation_company::default_company(&**client, scope)
+                .await?
+                .into_iter()
+                .collect()
         } else {
-            self.input.company
+            self.input.companies.clone()
         };
-        let chosen = chosen.filter(|id| companies.iter().any(|company| company.id == *id));
-        let company_errors = self
+        let chosen: Vec<i64> = chosen
+            .into_iter()
+            .filter(|id| companies.iter().any(|company| company.id == *id))
+            .collect();
+        let company_errors: Vec<String> = self
             .errors
             .iter()
             .filter(|error| error.field == "company")
             .map(|error| bilibi_ui::error_sentence(&company_label, &error.message))
             .collect();
-        let mut company = Combobox::new("invitation-company", "invitation[company]")
-            .label(company_label)
-            .attrs(Attrs {
-                required: true,
-                disabled: !can_invite,
-                ..Attrs::default()
-            })
-            .options(
-                companies
-                    .iter()
-                    .map(|company| {
-                        Choice::new(&company.name, company.id.to_string()).detail(&company.code)
-                    })
-                    .collect(),
-            )
-            .errors(company_errors);
-        if let Some(id) = chosen {
-            company = company.value(id.to_string());
-        }
-        let company = render(&company)?;
+        // A single-company tenant seats invited staff automatically in its sole
+        // operating company without asking the inviter to pick a desk (ADR 19).
+        let company = if companies.len() <= 1 && company_errors.is_empty() {
+            Html::EMPTY
+        } else {
+            let mut field = MultiSelect::in_form("invitation", "companies")
+                .id("invitation-company")
+                .label(format!("{company_label} desks"))
+                .placeholder("Choose one or more companies")
+                .selection_label(":count company selected|:count companies selected")
+                .options(
+                    companies
+                        .iter()
+                        .map(|company| {
+                            Choice::new(&company.name, company.id.to_string()).detail(&company.code)
+                        })
+                        .collect(),
+                )
+                .values(chosen.iter().map(ToString::to_string).collect())
+                .errors(company_errors);
+            field.name = "invitation[companies][]".into();
+            if !can_invite {
+                field.attrs.disabled = true;
+            }
+            render(&field)?
+        };
         let mut roles_field = MultiSelect::in_form("invitation", "roles")
             .id("invitation-roles")
             .label("Roles")
@@ -390,6 +402,13 @@ impl LiveState<Scope, Error> for Invite {
                     .collect::<Vec<_>>();
                 roles.sort_unstable();
                 roles.dedup();
+                let mut companies = list(value, "invitation[companies][]")
+                    .into_iter()
+                    .filter_map(|company| company.trim().parse::<i64>().ok())
+                    .filter(|company| *company > 0)
+                    .collect::<Vec<_>>();
+                companies.sort_unstable();
+                companies.dedup();
                 self.untouched = false;
                 self.input = InvitationInput {
                     name: fields.get("name").cloned().unwrap_or_default(),
@@ -398,14 +417,7 @@ impl LiveState<Scope, Error> for Invite {
                         None => fields.get("email").cloned().unwrap_or_default(),
                     },
                     roles,
-                    company: fields.get("company").and_then(|value| {
-                        let value = value.trim();
-                        if value.is_empty() {
-                            None
-                        } else {
-                            value.parse::<i64>().ok().filter(|id| *id > 0)
-                        }
-                    }),
+                    companies,
                 };
                 self.notice = None;
                 if action == "invite" {
@@ -444,7 +456,7 @@ impl LiveState<Scope, Error> for Invite {
                         "name": self.input.name.trim(),
                         "email": self.input.email.trim(),
                         "role_ids": self.input.roles,
-                        "company_id": self.input.company,
+                        "company_ids": self.input.companies,
                     });
                     match self.pages.contracts.submit(request.db, &call, input).await {
                         Ok(_) => self.invited = true,
@@ -453,7 +465,8 @@ impl LiveState<Scope, Error> for Invite {
                                 let label = match field.as_str() {
                                     "name" => "name",
                                     "email" => "email",
-                                    "company_id" => "company",
+                                    "company_id" | "company_ids" => "company",
+                                    other if other.starts_with("company_ids[") => "company",
                                     _ => "roles",
                                 };
                                 self.errors.extend(messages.into_iter().map(|message| {

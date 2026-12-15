@@ -291,7 +291,7 @@ async fn main() -> Result<()> {
                 name: "Ada in the other workspace".into(),
                 email: "manager@example.test".into(),
                 roles: Vec::new(),
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await
@@ -746,7 +746,7 @@ async fn main() -> Result<()> {
                 name: "New Member".into(),
                 email: "new-member@example.test".into(),
                 roles: Vec::new(),
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await
@@ -818,7 +818,7 @@ async fn main() -> Result<()> {
                 name: "Wrong company".into(),
                 email: "wrong-company@example.test".into(),
                 roles: Vec::new(),
-                company: Some(1),
+                companies: vec![1],
             },
         )
         .await;
@@ -853,7 +853,7 @@ async fn main() -> Result<()> {
                 name: "Archived company".into(),
                 email: "archived-company@example.test".into(),
                 roles: Vec::new(),
-                company: Some(home),
+                companies: vec![home],
             },
         )
         .await;
@@ -894,7 +894,7 @@ async fn main() -> Result<()> {
                     name: "Needs Company".into(),
                     email: "needs-company@example.test".into(),
                     roles: Vec::new(),
-                    company: None,
+                    companies: Vec::new(),
                 },
             )
             .await,
@@ -928,7 +928,7 @@ async fn main() -> Result<()> {
                 name: "Seated Member".into(),
                 email: "seated-member@example.test".into(),
                 roles: vec![staff],
-                company: Some(workplace),
+                companies: vec![workplace],
             },
         )
         .await
@@ -983,7 +983,7 @@ async fn main() -> Result<()> {
                 name: "No Role Member".into(),
                 email: "no-role-member@example.test".into(),
                 roles: Vec::new(),
-                company: Some(workplace),
+                companies: vec![workplace],
             },
         )
         .await
@@ -1069,7 +1069,7 @@ async fn main() -> Result<()> {
                 name: long_name.clone(),
                 email: "long-name-member@example.test".into(),
                 roles: Vec::new(),
-                company: Some(workplace),
+                companies: vec![workplace],
             },
         )
         .await
@@ -1133,5 +1133,341 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| Error::Invalid)?;
     println!("A desk can be removed when another remains");
+
+    // A pre-existing unlinked Person sharing the invited email (even with a
+    // dormant desk row) is never claimed; acceptance provisions a fresh Person
+    // with only the reviewed company desk.
+    let stale_person_id: i64 = client
+        .query_one(
+            "INSERT INTO persons(tenant_id,name,kind,email,code) VALUES($1,'Dormant Contact','human','fresh-person-member@example.test','dormant-contact') RETURNING id",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,$3)",
+            &[&admin.tenant(), &stale_person_id, &other],
+        )
+        .await?;
+    let before = count(&mailbox);
+    users
+        .invite_member(
+            db,
+            &admin,
+            &InvitationInput {
+                name: "Fresh Person Member".into(),
+                email: "fresh-person-member@example.test".into(),
+                roles: Vec::new(),
+                companies: vec![workplace],
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("fresh-person invite refused: {error}");
+            Error::Invalid
+        })?;
+    let fresh_token = invitation_token(&mailbox, before).await?;
+    let fresh_user = users
+        .accept_new_member_invitation(db, &fresh_token, "fresh-person-password")
+        .await
+        .map_err(|error| {
+            println!("fresh-person accept refused: {error}");
+            Error::Invalid
+        })?;
+    let fresh_person: Option<i64> = client
+        .query_one(
+            "SELECT person_id FROM users WHERE tenant_id=$1 AND id=$2",
+            &[&admin.tenant(), &fresh_user],
+        )
+        .await?
+        .get(0);
+    let fresh_desks: Vec<i64> = client
+        .query_one(
+            "SELECT ARRAY(SELECT d.company_id FROM user_desks d WHERE d.tenant_id=$1 AND d.person_id=$2 ORDER BY d.company_id)",
+            &[&admin.tenant(), &fresh_person],
+        )
+        .await?
+        .get(0);
+    println!(
+        "Invite provisions fresh Person without claiming stale contact: person={fresh_person:?} stale={stale_person_id} desks={fresh_desks:?}"
+    );
+    if fresh_person.is_none()
+        || fresh_person == Some(stale_person_id)
+        || fresh_desks != vec![workplace]
+    {
+        return Err(Error::Internal);
+    }
+
+    // Two unlinked Persons sharing an email also cleanly provision a fresh Person.
+    for suffix in ["a", "b"] {
+        client
+            .execute(
+                "INSERT INTO persons(tenant_id,name,kind,email,code) VALUES($1,$2,'human','dup-contact@example.test',$3)",
+                &[
+                    &inviter.tenant(),
+                    &format!("Dup Contact {suffix}"),
+                    &format!("dup-contact-{suffix}"),
+                ],
+            )
+            .await?;
+    }
+    let before = count(&mailbox);
+    users
+        .invite_member(
+            db,
+            &inviter,
+            &InvitationInput {
+                name: "Dup Email Invitee".into(),
+                email: "dup-contact@example.test".into(),
+                roles: Vec::new(),
+                companies: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let dup_token = invitation_token(&mailbox, before).await?;
+    let dup_user = users
+        .accept_new_member_invitation(db, &dup_token, "dup-contact-password")
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let dup_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM persons WHERE tenant_id=$1 AND lower(email)='dup-contact@example.test' AND retired_at IS NULL",
+            &[&inviter.tenant()],
+        )
+        .await?
+        .get(0);
+    let dup_seated: bool = client
+        .query_one(
+            "SELECT u.person_id IS NOT NULL AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&inviter.tenant(), &dup_user],
+        )
+        .await?
+        .get(0);
+    println!("Two unlinked contacts with same email still provision a fresh Person: count={dup_count} seated={dup_seated}");
+    if dup_count != 3 || !dup_seated {
+        return Err(Error::Internal);
+    }
+
+    // Invite-only custom role (holds admin.user.invite without admin.user.desk.manage):
+    // - Naming any company is refused at preview and commit.
+    // - Inviting with no company succeeds and leaves the member deskless on acceptance.
+    client
+        .batch_execute(
+            "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+             SELECT 950, kind, 'invite-only@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+             INSERT INTO users(id,tenant_id,identity_id,name) OVERRIDING SYSTEM VALUE VALUES(950,1,950,'Invite Only'); \
+             INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,950,'admin.user.invite',true);",
+        )
+        .await?;
+    let invite_only_login = users
+        .login(
+            db,
+            "invite-only@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let invite_only = app.security.guard(db, &invite_only_login.token).await?;
+    let forbidden_input = InvitationInput {
+        name: "Unauthorized Company".into(),
+        email: "unauth-company@example.test".into(),
+        roles: Vec::new(),
+        companies: vec![workplace],
+    };
+    let preview_refused = {
+        let raw = db.get().await?;
+        matches!(
+            users
+                .check_member_invitation(&**raw, &invite_only, &forbidden_input)
+                .await,
+            Err(InvitationError::Access(Error::Forbidden))
+        )
+    };
+    let commit_refused = matches!(
+        users
+            .invite_member(db, &invite_only, &forbidden_input)
+            .await,
+        Err(InvitationError::Access(Error::Forbidden))
+    );
+    println!("Invite-only role refused for explicit company: preview={preview_refused} commit={commit_refused}");
+    if !preview_refused || !commit_refused {
+        return Err(Error::Internal);
+    }
+    let before = count(&mailbox);
+    users
+        .invite_member(
+            db,
+            &invite_only,
+            &InvitationInput {
+                name: "Deskless Invitee".into(),
+                email: "deskless-invitee@example.test".into(),
+                roles: Vec::new(),
+                companies: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("invite-only deskless invite refused: {error}");
+            Error::Invalid
+        })?;
+    let deskless_token = invitation_token(&mailbox, before).await?;
+    let deskless_user = users
+        .accept_new_member_invitation(db, &deskless_token, "deskless-invitee-password")
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let deskless_person: Option<i64> = client
+        .query_one(
+            "SELECT person_id FROM users WHERE tenant_id=$1 AND id=$2",
+            &[&admin.tenant(), &deskless_user],
+        )
+        .await?
+        .get(0);
+    println!("Invite-only role creates clean deskless invite: person={deskless_person:?}");
+    if deskless_person.is_some() {
+        return Err(Error::Internal);
+    }
+
+    // Single-company desk manager (holds admin.user.invite + admin.user.desk.manage
+    // with desk at `workplace` only, no tenant-wide company management):
+    // - Inviting into `other` (outside reach) is refused at preview and commit.
+    // - Inviting into `workplace` (inside reach) succeeds.
+    client
+        .batch_execute(&format!(
+            "INSERT INTO persons(id,tenant_id,name,kind,email,code) OVERRIDING SYSTEM VALUE \
+             VALUES(951,1,'Single Co Inviter','human','single-co-inviter@example.test','single-co-inviter'); \
+             INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+             SELECT 951, kind, 'single-co-inviter@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+             INSERT INTO users(id,tenant_id,identity_id,person_id,name) OVERRIDING SYSTEM VALUE VALUES(951,1,951,951,'Single Co Inviter'); \
+             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,951,{workplace}); \
+             INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,951,'admin.user.invite',true),(1,951,'admin.user.desk.manage',true);"
+        ))
+        .await?;
+    let single_co_login = users
+        .login(
+            db,
+            "single-co-inviter@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let single_co = app.security.guard(db, &single_co_login.token).await?;
+    let out_of_reach = InvitationInput {
+        name: "Out Of Reach".into(),
+        email: "out-of-reach@example.test".into(),
+        roles: Vec::new(),
+        companies: vec![other],
+    };
+    let oor_preview = {
+        let raw = db.get().await?;
+        matches!(
+            users
+                .check_member_invitation(&**raw, &single_co, &out_of_reach)
+                .await,
+            Err(InvitationError::Access(Error::Forbidden))
+        )
+    };
+    let oor_commit = matches!(
+        users.invite_member(db, &single_co, &out_of_reach).await,
+        Err(InvitationError::Access(Error::Forbidden))
+    );
+    println!("Single-company inviter refused for out-of-reach company: preview={oor_preview} commit={oor_commit}");
+    if !oor_preview || !oor_commit {
+        return Err(Error::Internal);
+    }
+    users
+        .invite_member(
+            db,
+            &single_co,
+            &InvitationInput {
+                name: "In Reach Member".into(),
+                email: "in-reach@example.test".into(),
+                roles: Vec::new(),
+                companies: vec![workplace],
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("single-co in-reach invite failed: {error}");
+            Error::Invalid
+        })?;
+    println!("Single-company inviter succeeds for in-reach company");
+
+    // Multi-company invite seats the member in every chosen operating company,
+    // and refuses non-operating trading partners.
+    let partner: i64 = client
+        .query_one(
+            "INSERT INTO companies(tenant_id,name,code,status) VALUES($1,'Invite Partner','inv_partner','active') RETURNING id",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id) \
+             SELECT $1, $2, $3, id FROM company_relationship_roles WHERE tenant_id=$1 AND code='customer'",
+            &[&admin.tenant(), &workplace, &partner],
+        )
+        .await?;
+    let partner_refused = matches!(
+        users
+            .invite_member(
+                db,
+                &admin,
+                &InvitationInput {
+                    name: "Partner Refused".into(),
+                    email: "partner-refused@example.test".into(),
+                    roles: Vec::new(),
+                    companies: vec![workplace, partner],
+                },
+            )
+            .await,
+        Err(InvitationError::Validation(errors))
+            if errors.iter().any(|error| error.field == "company_id" && error.message.contains("trading partner"))
+    );
+    println!("Multi-company invite refuses trading partner: {partner_refused}");
+    if !partner_refused {
+        return Err(Error::Internal);
+    }
+
+    let before = count(&mailbox);
+    users
+        .invite_member(
+            db,
+            &admin,
+            &InvitationInput {
+                name: "Multi Desk Member".into(),
+                email: "multi-desk-member@example.test".into(),
+                roles: vec![staff],
+                companies: vec![workplace, other],
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("multi-desk invite refused: {error}");
+            Error::Invalid
+        })?;
+    let multi_token = invitation_token(&mailbox, before).await?;
+    let multi_user = users
+        .accept_new_member_invitation(db, &multi_token, "multi-desk-password")
+        .await
+        .map_err(|error| {
+            println!("multi-desk accept refused: {error}");
+            Error::Invalid
+        })?;
+    let multi_desks: Vec<i64> = client
+        .query_one(
+            "SELECT ARRAY(SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE u.tenant_id=$1 AND u.id=$2 ORDER BY d.company_id)",
+            &[&admin.tenant(), &multi_user],
+        )
+        .await?
+        .get(0);
+    let mut expected_desks = vec![workplace, other];
+    expected_desks.sort_unstable();
+    println!("Multi-company invite assigns all chosen desks: {multi_desks:?}");
+    if multi_desks != expected_desks {
+        return Err(Error::Internal);
+    }
     Ok(())
 }

@@ -469,6 +469,23 @@ pub async fn provision(
     let tenant = tx.context().tenant;
     Ok(insert(tx, tenant, input, None, None, Custom::new()).await?)
 }
+/// Provision a fresh Person for an unlinked staff account during desk
+/// assignment in the acting administrator's audited transaction. Requires both
+/// `admin.user.desk.manage` and `admin.user.update` in `scope`, so standard
+/// Tenant Admins can seat an unlinked staff account without holding
+/// `admin.person.create`, while unauthorized callers still fail closed.
+pub async fn provision_for_staff_desk(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    input: &PersonInput,
+) -> std::result::Result<Person, WriteError> {
+    check_context(tx, scope)?;
+    bilibi_authz::authorize_proof(tx.sql(), scope, "admin.user.desk.manage").await?;
+    bilibi_authz::authorize_proof(tx.sql(), scope, "admin.user.update").await?;
+    lock_code_allocation(tx.sql(), scope.tenant()).await?;
+    let input = validate(input).map_err(WriteError::Validation)?;
+    Ok(insert(tx, scope.tenant(), input, None, None, Custom::new()).await?)
+}
 pub async fn create(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,

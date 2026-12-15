@@ -1,29 +1,26 @@
 //! `/tenant` (`core/user.pages`, operation `tenant_desks`): a tenant's own page
-//! for its desks, offered by `tenancy.tenant.view`. It reads every desk and
-//! every staff account without one, gives and removes desks through
-//! `core.user.desk.set`, and links a Person through `core.user.account.update`.
-//! Reading staff needs `admin.user.view`; changing them needs
-//! `admin.user.desk.manage` (and `admin.user.update` for a Person link), proved
-//! again by each operation. Counts are per company and per tenant.
+//! for its staff and desks, offered by `tenancy.tenant.view`. Shows all tenant
+//! staff in one unified `Staff & Desks` table: seated staff show their company
+//! desk(s), and any genuinely deskless staff show `No desk` with a 1-click
+//! `Give a desk` action that auto-links or creates their `Person` behind the
+//! scenes via `core.user.desk.set` (or `set_own_desk` for one's own first desk).
 use crate::{
-    account_agent::{ASSIGN_OWN, LINK_SELF, UPDATE_ACCOUNT},
-    contributions::{DESK_MANAGE, UPDATE, VIEW},
-    desks::LIVE_DESKS,
+    account_agent::ASSIGN_OWN,
+    contributions::{DESK_MANAGE, VIEW},
+    desks::{manageable_operating_companies, LIVE_DESKS},
     panels::{escape_like, event, render},
     web::Pages,
 };
-use askama::Template;
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::{Db, Error, Result};
-use bilibi_party_ids::PersonId;
 use bilibi_security::Scope;
-use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
-    params, Alert, Attrs, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
-    Combobox, ConfirmDialog, EmptyState, FlexRow, FlexTable, Form, Html, IconButton, IconKind,
-    ListColumns, ListSpec, ListState, Modal, NoticeKind, Pagination, PanelNotice, RecordLink,
-    SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl,
+    params, Alert, Attrs, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
+    Choice, ColumnsOutcome, Combobox, ConfirmDialog, EmptyState, FilterToolbar, FlexRow, FlexTable,
+    Form, Header, Html, IconButton, IconKind, ListColumns, ListSpec, ListState, Modal, NoticeKind,
+    PageVariant, Pagination, PanelNotice, RecordLink, SectionHeading, SortDir, StatusKind,
+    TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::{
@@ -40,7 +37,11 @@ const PICKER_LIMIT: usize = 50;
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         param_prefix: "desks_".into(),
-        sortable: BTreeMap::from([("person".into(), SortDir::Asc)]),
+        sortable: BTreeMap::from([
+            ("person".into(), SortDir::Asc),
+            ("email".into(), SortDir::Asc),
+            ("company".into(), SortDir::Asc),
+        ]),
         default_sort: Some("person".into()),
         omit_defaults: true,
         ..ListSpec::default()
@@ -49,68 +50,55 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("tenant desks list spec")
 });
 
-#[derive(Template)]
-#[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::page(id=id) %}{{ notice }}{{ summary }}{{ desks }}{{ deskless }}{{ dialog }}{% endcall %}"#,
-    ext = "html"
-)]
-struct View<'a> {
-    id: &'a str,
-    notice: Html,
-    summary: Html,
-    desks: Html,
-    deskless: Html,
-    dialog: Html,
-}
-
-/// A staff account as a picker or a deskless row names it.
+/// A staff account as a picker item names it (with or without a linked Person).
 #[derive(Clone)]
-struct Account {
+struct StaffTarget {
     user: i64,
+    person: Option<i64>,
     name: String,
     email: String,
+}
+
+/// One row of the unified `Staff & Desks` table: either a live desk or a
+/// genuinely deskless staff account (`company == None`).
+struct StaffDeskRow {
+    user: Option<i64>,
     person: Option<i64>,
-    person_name: Option<String>,
-    version: i64,
-}
-
-/// A desk row with the Person and company it joins.
-struct DeskRow {
-    person: i64,
-    person_name: String,
+    display_name: String,
     email: String,
-    company: i64,
-    company_name: String,
+    company: Option<i64>,
+    company_name: Option<String>,
+    company_archived: bool,
 }
 
-impl DeskRow {
+impl StaffDeskRow {
     fn from_row(row: &tokio_postgres::Row) -> Self {
         Self {
             person: row.get(0),
-            person_name: row.get(1),
+            display_name: row.get(1),
             email: row.get::<_, Option<String>>(2).unwrap_or_default(),
             company: row.get(3),
             company_name: row.get(4),
+            user: row.get(5),
+            company_archived: row.get(6),
+        }
+    }
+
+    fn key(&self) -> String {
+        match (self.person, self.company, self.user) {
+            (Some(person), Some(company), _) => format!("{person}-{company}"),
+            (_, _, Some(user)) => format!("u-{user}"),
+            (Some(person), None, None) => format!("p-{person}"),
+            (None, None, None) => "0".into(),
+            (None, Some(company), None) => format!("c-{company}"),
         }
     }
 }
 
-/// The one dialog open at a time, with what its form holds so far.
-enum Dialog {
-    Assign(Assign),
-    Link(Link),
-}
-
 struct Assign {
     query: String,
-    person: Option<(i64, String, String)>,
+    target: Option<StaffTarget>,
     company: Option<i64>,
-    error: Option<String>,
-}
-
-struct Link {
-    account: Account,
-    person: Option<i64>,
     error: Option<String>,
 }
 
@@ -127,28 +115,25 @@ pub(crate) struct TenantDesks {
     list: ListState,
     columns: ListColumns,
     notice: Option<(NoticeKind, String)>,
-    dialog: Option<Dialog>,
+    assign: Option<Assign>,
     pending: Option<PendingRemoval>,
     rows_changed: bool,
 }
 
-fn account_from_row(row: &tokio_postgres::Row) -> Account {
-    Account {
-        user: row.get(0),
-        name: row.get(1),
-        email: row.get(2),
-        person: row.get(3),
-        person_name: row.get(4),
-        version: row.get(5),
-    }
-}
-
-/// Staff accounts of the tenant, with their Person when they have a live one.
 const ACCOUNTS: &str = "FROM users u \
      JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
      LEFT JOIN persons p ON p.tenant_id = u.tenant_id AND p.id = u.person_id AND p.retired_at IS NULL \
      WHERE u.tenant_id = $1 AND u.kind = 'staff' AND u.deleted_at IS NULL \
        AND u.status IN ('active', 'disabled')";
+
+fn staff_target_from_row(row: &tokio_postgres::Row) -> StaffTarget {
+    StaffTarget {
+        user: row.get(0),
+        person: row.get(1),
+        name: row.get(2),
+        email: row.get(3),
+    }
+}
 
 impl TenantDesks {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
@@ -159,14 +144,14 @@ impl TenantDesks {
             columns: ListColumns::mount(
                 "tenant-desks-table",
                 vec![
-                    BuiltinColumn::new("person", "Person"),
-                    BuiltinColumn::new("email", "Email"),
-                    BuiltinColumn::new("company", "Company"),
+                    BuiltinColumn::new("person", "Person").sortable("person"),
+                    BuiltinColumn::new("email", "Email").sortable("email"),
+                    BuiltinColumn::new("company", "Company").sortable("company"),
                 ],
             )
             .map_err(|_| Error::Internal)?,
             notice: None,
-            dialog: None,
+            assign: None,
             pending: None,
             rows_changed: true,
         })
@@ -186,32 +171,15 @@ impl TenantDesks {
             .get(0))
     }
 
-    /// Whether the actor may read staff and change their desks. Nothing about
-    /// a named record is looked up or shown without it.
     async fn manages(
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
     ) -> Result<bool> {
         Ok(bilibi_authz::holds_proof(client, scope, VIEW).await?
             && bilibi_authz::holds_proof(client, scope, DESK_MANAGE).await?
-            && !bilibi_company::Directory
-                .selectable(
-                    client,
-                    scope,
-                    DESK_MANAGE,
-                    OrganisationSearch::text("").limit(1),
-                )
+            && !manageable_operating_companies(client, scope)
                 .await?
                 .is_empty())
-    }
-
-    async fn links(
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<bool> {
-        Ok(Self::manages(client, scope).await?
-            && bilibi_authz::holds_proof(client, scope, UPDATE).await?
-            && bilibi_authz::holds_proof(client, scope, bilibi_person::LIST).await?)
     }
 
     async fn require_manage(db: &Db, scope: &Scope) -> Result<()> {
@@ -222,87 +190,131 @@ impl TenantDesks {
         Ok(())
     }
 
-    /// Staff matching the assign picker's query, by Person (one row per Person).
+    /// Staff matching the assign picker's query (both with and without a Person).
     async fn staff_hits(
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         query: &str,
-    ) -> Result<Vec<(i64, String, String)>> {
+    ) -> Result<Vec<StaffTarget>> {
         let trimmed = query.trim();
         let pattern = (!trimmed.is_empty()).then(|| format!("%{}%", escape_like(trimmed)));
         let limit = PICKER_LIMIT as i64;
         Ok(client
             .query(
-                "SELECT u.person_id, p.name, min(i.email) \
-                 FROM users u \
-                 JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-                 JOIN persons p ON p.tenant_id = u.tenant_id AND p.id = u.person_id AND p.retired_at IS NULL \
-                 WHERE u.tenant_id = $1 AND u.kind = 'staff' AND u.deleted_at IS NULL \
-                   AND u.status IN ('active', 'disabled') \
-                   AND ($2::text IS NULL OR p.name ILIKE $2 OR i.email ILIKE $2) \
-                 GROUP BY u.person_id, p.name \
-                 ORDER BY lower(p.name), u.person_id LIMIT $3",
+                &format!(
+                    "SELECT u.id, p.id, COALESCE(p.name, u.name) AS display_name, i.email {ACCOUNTS} \
+                       AND ($2::text IS NULL OR COALESCE(p.name, u.name) ILIKE $2 OR u.name ILIKE $2 OR i.email ILIKE $2) \
+                     ORDER BY lower(COALESCE(p.name, u.name)), u.id LIMIT $3"
+                ),
                 &[&scope.tenant(), &pattern, &limit],
             )
             .await?
             .into_iter()
-            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .map(|row| staff_target_from_row(&row))
             .collect())
     }
 
-    async fn account(
+    async fn staff_target(
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         user: i64,
-    ) -> Result<Option<Account>> {
+    ) -> Result<Option<StaffTarget>> {
         Ok(client
             .query_opt(
                 &format!(
-                    "SELECT u.id, u.name, i.email, p.id, p.name, u.version {ACCOUNTS} AND u.id = $2"
+                    "SELECT u.id, p.id, COALESCE(p.name, u.name) AS display_name, i.email {ACCOUNTS} AND u.id = $2"
                 ),
                 &[&scope.tenant(), &user],
             )
             .await?
-            .map(|row| account_from_row(&row)))
+            .map(|row| staff_target_from_row(&row)))
     }
 
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         self.pages.require(db, scope, bilibi_tenancy::VIEW).await?;
         let tenant = scope.tenant();
-        let (tenant_name, can_read, can_manage, can_view_person, may_link) = {
+        let (tenant_name, can_read, can_manage, can_view_person, may_view_workflows, manageable) = {
             let client = db.get().await?;
             let tenant_name = Self::tenant_name(&**client, tenant).await?;
             let can_read = bilibi_authz::holds_proof(&**client, scope, VIEW).await?;
-            let can_manage = Self::manages(&**client, scope).await?;
+            let manageable =
+                if can_read && bilibi_authz::holds_proof(&**client, scope, DESK_MANAGE).await? {
+                    manageable_operating_companies(&**client, scope).await?
+                } else {
+                    Vec::new()
+                };
+            let can_manage = !manageable.is_empty();
             let can_view_person = can_read
                 && bilibi_authz::holds_proof(&**client, scope, bilibi_person::VIEW).await?;
-            let may_link = can_read && Self::links(&**client, scope).await?;
-            (tenant_name, can_read, can_manage, can_view_person, may_link)
+            let may_view_workflows =
+                bilibi_authz::holds_proof(&**client, scope, bilibi_workflow::DEFINITIONS_VIEW)
+                    .await?;
+            (
+                tenant_name,
+                can_read,
+                can_manage,
+                can_view_person,
+                may_view_workflows,
+                manageable,
+            )
         };
 
-        let (desks, total, desk_total, companies, deskless, deskless_total) = if can_read {
+        let (entries, total, desk_total, companies, deskless_total) = if can_read {
             let client = db.get().await?;
             self.list.search = self.list.search.trim().chars().take(200).collect();
             let pattern = (!self.list.search.is_empty())
                 .then(|| format!("%{}%", escape_like(&self.list.search)));
             let desc = self.list.sort_dir == Some(SortDir::Desc);
-            let order = if desc {
-                "lower(d.person_name) DESC, d.company_name DESC, d.id DESC"
-            } else {
-                "lower(d.person_name) ASC, d.company_name ASC, d.id ASC"
+            let order = match (self.list.sort_by.as_deref(), desc) {
+                (Some("email"), false) => "lower(email) ASC, lower(display_name) ASC, sort_id ASC",
+                (Some("email"), true) => {
+                    "lower(email) DESC, lower(display_name) DESC, sort_id DESC"
+                }
+                (Some("company"), false) => {
+                    "company_name IS NULL ASC, lower(COALESCE(company_name, '')) ASC, lower(display_name) ASC, sort_id ASC"
+                }
+                (Some("company"), true) => {
+                    "company_name IS NULL DESC, lower(COALESCE(company_name, '')) DESC, lower(display_name) DESC, sort_id DESC"
+                }
+                (_, true) => {
+                    "lower(display_name) DESC, lower(COALESCE(company_name, '')) DESC, sort_id DESC"
+                }
+                _ => "lower(display_name) ASC, lower(COALESCE(company_name, '')) ASC, sort_id ASC",
             };
             let limit = self.list.page_size as i64;
             let offset = self.list.offset() as i64;
             let sql = format!(
-                "SELECT d.person_id, d.person_name, staff.email, d.company_id, d.company_name, count(*) OVER () AS total \
-                 FROM {LIVE_DESKS} d \
-                 LEFT JOIN LATERAL ( \
-                     SELECT min(i.email) AS email FROM users u \
-                     JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-                     WHERE u.tenant_id = d.tenant_id AND u.person_id = d.person_id AND u.kind = 'staff' AND u.deleted_at IS NULL \
-                 ) staff ON true \
-                 WHERE d.tenant_id = $1 \
-                   AND ($4::text IS NULL OR d.person_name ILIKE $4 OR staff.email ILIKE $4 OR d.company_name ILIKE $4) \
+                "WITH unified AS ( \
+                     SELECT d.person_id AS person_id, d.person_name AS display_name, \
+                            COALESCE(staff.email, '') AS email, d.company_id AS company_id, \
+                            d.company_name AS company_name, staff.user_id AS user_id, \
+                            (c.status = 'archived') AS company_archived, d.id AS sort_id \
+                     FROM {LIVE_DESKS} d \
+                     JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
+                     LEFT JOIN LATERAL ( \
+                         SELECT u.id AS user_id, i.email AS email \
+                         FROM users u \
+                         JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
+                         WHERE u.tenant_id = d.tenant_id AND u.person_id = d.person_id \
+                           AND u.kind = 'staff' AND u.deleted_at IS NULL \
+                         ORDER BY u.id LIMIT 1 \
+                     ) staff ON true \
+                     WHERE d.tenant_id = $1 \
+                     UNION ALL \
+                     SELECT p.id AS person_id, COALESCE(p.name, u.name) AS display_name, \
+                            i.email AS email, NULL::bigint AS company_id, \
+                            NULL::text AS company_name, u.id AS user_id, \
+                            false AS company_archived, u.id AS sort_id \
+                     {ACCOUNTS} \
+                       AND (u.person_id IS NULL OR NOT EXISTS ( \
+                           SELECT 1 FROM {LIVE_DESKS} d \
+                           WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id)) \
+                 ) \
+                 SELECT person_id, display_name, email, company_id, company_name, user_id, \
+                        company_archived, count(*) OVER () AS total \
+                 FROM unified \
+                 WHERE ($4::text IS NULL OR display_name ILIKE $4 OR email ILIKE $4 \
+                        OR COALESCE(company_name, 'No desk') ILIKE $4) \
                  ORDER BY {order} LIMIT $2 OFFSET $3"
             );
             let mut rows = client
@@ -314,8 +326,8 @@ impl TenantDesks {
                     .query(&sql, &[&tenant, &limit, &0_i64, &pattern])
                     .await?;
             }
-            let total = rows.first().map_or(0, |row| row.get::<_, i64>(5));
-            let desks: Vec<DeskRow> = rows.iter().map(DeskRow::from_row).collect();
+            let total = rows.first().map_or(0, |row| row.get::<_, i64>(7));
+            let entries: Vec<StaffDeskRow> = rows.iter().map(StaffDeskRow::from_row).collect();
             let counts = client
                 .query_one(
                     &format!(
@@ -326,114 +338,109 @@ impl TenantDesks {
                 .await?;
             let desk_total: i64 = counts.get(0);
             let companies: i64 = counts.get(1);
-            let deskless_where = format!(
-                "(u.person_id IS NULL OR NOT EXISTS ( \
-                     SELECT 1 FROM {LIVE_DESKS} d \
-                     WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id))"
-            );
             let deskless_total: i64 = client
                 .query_one(
-                    &format!("SELECT count(*) {ACCOUNTS} AND {deskless_where}"),
-                    &[&tenant],
-                )
-                .await?
-                .get(0);
-            let deskless: Vec<Account> = client
-                .query(
                     &format!(
-                        "SELECT u.id, u.name, i.email, p.id, p.name, u.version {ACCOUNTS} \
-                         AND {deskless_where} \
-                         ORDER BY lower(u.name), u.id LIMIT 100"
+                        "SELECT count(*) {ACCOUNTS} \
+                           AND (u.person_id IS NULL OR NOT EXISTS ( \
+                               SELECT 1 FROM {LIVE_DESKS} d \
+                               WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id))"
                     ),
                     &[&tenant],
                 )
                 .await?
-                .into_iter()
-                .map(|row| account_from_row(&row))
-                .collect();
-            (
-                desks,
-                total,
-                desk_total,
-                companies,
-                deskless,
-                deskless_total,
-            )
+                .get(0);
+            (entries, total, desk_total, companies, deskless_total)
         } else {
-            (Vec::new(), 0, 0, 0, Vec::new(), 0)
+            (Vec::new(), 0, 0, 0, 0)
         };
 
-        // The tenant's own door to the workflows it defines (ADR 44).
-        let may_view_workflows =
-            bilibi_authz::holds_proof(&**db.get().await?, scope, bilibi_workflow::DEFINITIONS_VIEW)
-                .await?;
-        let workflows = if may_view_workflows {
-            render(&Button {
+        let mut header_actions = Html::EMPTY;
+        if may_view_workflows {
+            header_actions.push(&render(&Button {
                 href: bilibi_workflow::DEFINITIONS_PATH,
                 id: "tenant-workflows",
                 body: Html::text("Workflows"),
                 ..Button::default()
-            })?
-        } else {
-            Html::EMPTY
-        };
-        let mut summary = Html::EMPTY;
-        summary.push(&render(&SectionHeading {
-            id: "tenant-summary-heading",
-            title: &tenant_name,
-            description: "The desks that let this workspace's staff work in its companies.",
-            actions: workflows,
-            ..SectionHeading::default()
-        })?);
-        summary.push(&Html::text(&if can_read {
-            format!(
-                "{desk_total} desk{} in {companies} compan{}. {deskless_total} staff without a desk.",
+            })?);
+        }
+        if can_manage {
+            header_actions.push(&render(&Button {
+                id: &format!("{ANCHOR}-open-add"),
+                event: "tenant_open_assign",
+                button_type: "button",
+                variant: ButtonVariant::Primary,
+                body: Html::text("Give a desk"),
+                ..Button::default()
+            })?);
+        }
+        let subtitle = if can_read {
+            let base = format!(
+                "{desk_total} desk{} in {companies} compan{}.",
                 if desk_total == 1 { "" } else { "s" },
                 if companies == 1 { "y" } else { "ies" },
-            )
+            );
+            if deskless_total > 0 {
+                format!("{base} {deskless_total} unassigned.")
+            } else {
+                base
+            }
         } else {
             "You can read this tenant, but not its staff and desks.".to_owned()
-        }));
-        let summary = render(&Card {
-            id: "tenant-summary",
-            role: "region",
-            labelledby: "tenant-summary-heading",
-            body: summary,
-            ..Card::default()
+        };
+
+        let mut body = render(&Header {
+            title: Html::text(&tenant_name),
+            subtitle: &subtitle,
+            actions: header_actions,
+            ..Header::default()
         })?;
 
-        // The desks list.
-        let mut desks_body = Html::EMPTY;
+        if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+            && scope.current_company().is_none()
+        {
+            let guidance = if can_manage {
+                "Your account has no desk yet. Use Give a desk below to start working in a company."
+            } else {
+                "Your account has no desk yet. Ask a tenant administrator to give you a desk in a company."
+            };
+            body.push(&render(&Alert {
+                id: "tenant-no-desk-notice",
+                kind: StatusKind::Info,
+                body: Html::text(guidance),
+                ..Alert::default()
+            })?);
+        }
+        if let Some((kind, message)) = self.notice.as_ref() {
+            body.push(&render(&PanelNotice {
+                id: &format!("{ANCHOR}-notice"),
+                kind: *kind,
+                dismiss_event: "tenant_clear_notice",
+                body: Html::text(message),
+                ..PanelNotice::default()
+            })?);
+        }
+
+        // Unified Staff & Desks table.
+        let mut card_body = Html::EMPTY;
         if can_read {
             let heading_id = format!("{ANCHOR}-heading");
-            desks_body.push(&render(&SectionHeading {
+            card_body.push(&render(&SectionHeading {
                 id: &heading_id,
-                title: "Desks",
+                title: "Staff & Desks",
                 count: Some(total as usize),
-                description: "Each row is one Person's access to one company.",
-                actions: if can_manage {
-                    render(&Button {
-                        id: &format!("{ANCHOR}-open-add"),
-                        event: "tenant_open_assign",
-                        button_type: "button",
-                        variant: ButtonVariant::Primary,
-                        body: Html::text("Give a desk"),
-                        ..Button::default()
-                    })?
-                } else {
-                    Html::EMPTY
-                },
+                description: "Staff members and the operating companies they work in.",
                 ..SectionHeading::default()
             })?);
             let filters_id = format!("{ANCHOR}-filters");
             let search_id = format!("{ANCHOR}-search");
-            desks_body.push(&render(&{
-                let mut toolbar = bilibi_ui::FilterToolbar::new(
+            card_body.push(&render(&{
+                let mut toolbar = FilterToolbar::new(
                     &filters_id,
                     vec![ToolbarControl::search(
                         &search_id,
                         "search",
-                        "Search desks",
+                        "Search staff and desks",
                         &self.list.search,
                         "Search by person, email or company…",
                     )],
@@ -441,214 +448,186 @@ impl TenantDesks {
                 toolbar.event = "tenant_filters";
                 toolbar
             })?);
-            let mut rows = Vec::with_capacity(desks.len());
-            for desk in &desks {
-                let person_id = desk.person.to_string();
-                let company_id = desk.company.to_string();
-                let key = format!("{}-{}", desk.person, desk.company);
-                let person = if can_view_person {
-                    render(&RecordLink {
-                        workspace: self.framed,
-                        kind: "core/person",
-                        record_id: &person_id,
-                        href: &format!("/contacts/{person_id}"),
-                        class: "font-medium text-ink-strong hover:underline",
-                        body: Html::text(&desk.person_name),
-                    })?
-                } else {
-                    Html::text(&desk.person_name)
+            let sole = (manageable.len() == 1).then(|| &manageable[0]);
+            let manageable_ids: std::collections::HashSet<i64> =
+                manageable.iter().map(|company| company.id).collect();
+            let archived_removable: std::collections::HashSet<i64> = if can_manage {
+                let client = db.get().await?;
+                let mut allowed = std::collections::HashSet::new();
+                for cid in entries
+                    .iter()
+                    .filter(|entry| entry.company_archived)
+                    .filter_map(|entry| entry.company)
+                {
+                    if bilibi_company::authorize_target(&**client, scope, cid, DESK_MANAGE)
+                        .await
+                        .is_ok()
+                    {
+                        allowed.insert(cid);
+                    }
+                }
+                allowed
+            } else {
+                std::collections::HashSet::new()
+            };
+            let mut rows = Vec::with_capacity(entries.len());
+            for entry in &entries {
+                let key = entry.key();
+                let person = match (entry.person, entry.user) {
+                    (Some(pid), _) if can_view_person => {
+                        let pid_str = pid.to_string();
+                        render(&RecordLink {
+                            workspace: self.framed,
+                            kind: "core/person",
+                            record_id: &pid_str,
+                            href: &format!("/contacts/{pid_str}"),
+                            class: "font-medium text-ink-strong hover:underline",
+                            body: Html::text(&entry.display_name),
+                        })?
+                    }
+                    (_, Some(uid)) => {
+                        let uid_str = uid.to_string();
+                        render(&RecordLink {
+                            workspace: self.framed,
+                            kind: "user",
+                            record_id: &uid_str,
+                            href: &format!("/users/{uid_str}"),
+                            class: "font-medium text-ink-strong hover:underline",
+                            body: Html::text(&entry.display_name),
+                        })?
+                    }
+                    _ => Html::text(&entry.display_name),
                 };
-                let mut row = FlexRow::new(&key)
-                    .slot("person", person)
-                    .cell("email", bilibi_ui::Cell::text(&desk.email))
-                    .slot(
-                        "company",
+                let company_slot = match (entry.company, entry.company_name.as_deref()) {
+                    (Some(company_id), Some(company_name)) => {
+                        let company_str = company_id.to_string();
                         render(&RecordLink {
                             workspace: self.framed,
                             kind: "core/company",
-                            record_id: &company_id,
-                            href: &format!("/companies/{company_id}"),
+                            record_id: &company_str,
+                            href: &format!("/companies/{company_str}"),
                             class: "font-medium text-ink-strong hover:underline",
-                            body: Html::text(&desk.company_name),
-                        })?,
-                    );
+                            body: Html::text(company_name),
+                        })?
+                    }
+                    _ => render(&Badge {
+                        kind: BadgeKind::Neutral,
+                        dot: false,
+                        body: Html::text("No desk"),
+                        ..Badge::default()
+                    })?,
+                };
+                let mut row = FlexRow::new(&key)
+                    .slot("person", person)
+                    .cell("email", Cell::text(&entry.email))
+                    .slot("company", company_slot);
                 if can_manage {
-                    row.actions = render(&IconButton {
-                        kind: IconKind::Danger,
-                        event: "tenant_request_remove",
-                        name: "id",
-                        value: &key,
-                        ..IconButton::new("trash", &format!("Remove {}'s desk", desk.person_name))
-                    })?;
+                    if let Some(company_id) = entry.company {
+                        if manageable_ids.contains(&company_id)
+                            || archived_removable.contains(&company_id)
+                        {
+                            row.actions = render(&IconButton {
+                                kind: IconKind::Danger,
+                                event: "tenant_request_remove",
+                                name: "id",
+                                value: &key,
+                                ..IconButton::new(
+                                    "trash",
+                                    &format!("Remove {}'s desk", entry.display_name),
+                                )
+                            })?;
+                        }
+                    } else if let Some(user_id) = entry.user {
+                        let uid_str = user_id.to_string();
+                        let (event_name, title) = match sole {
+                            Some(company) if user_id == scope.user() => (
+                                ASSIGN_OWN,
+                                format!("Give yourself a desk in {}", company.name),
+                            ),
+                            Some(company) => (
+                                "tenant_quick_assign",
+                                format!("Give {} a desk in {}", entry.display_name, company.name),
+                            ),
+                            None => (
+                                "tenant_open_assign_for",
+                                format!("Give {} a desk", entry.display_name),
+                            ),
+                        };
+                        row.actions = render(&IconButton {
+                            id: &format!("{ANCHOR}-give-desk-{user_id}"),
+                            event: event_name,
+                            name: "id",
+                            value: &uid_str,
+                            title: &title,
+                            class: "ui-named-action",
+                            ..IconButton::new("building-office-2", "Give a desk")
+                        })?;
+                    }
                 }
                 rows.push(row);
             }
+            let counts = bilibi_ui::list_state::PageCounts::new(
+                self.list.page,
+                self.list.page_size,
+                total as u64,
+            );
             let mut table = FlexTable::new("tenant-desks-table", self.columns.flex_columns(), rows)
-                .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+                .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+                .counts(counts);
             table.actions = can_manage;
             table.framed = false;
-            table.caption = "Desks";
+            table.caption = "Staff & Desks";
             table.event = "tenant_grid";
             table.zoom = self.columns.zoom;
             table.suggestions = self.columns.flex_suggestions();
-            if desks.is_empty() {
+            if entries.is_empty() {
                 table.empty = Some(TableEmpty::State(if self.list.search.is_empty() {
                     EmptyState::missing(
-                        "No desks yet.",
+                        "No staff or desks yet.",
                         if can_manage {
                             "Give a staff member a desk so they can work in a company."
                         } else {
-                            "Desks given to staff appear here."
+                            "Staff and their company desks appear here."
                         },
                     )
                 } else {
                     EmptyState::missing(
-                        format!("No desks match “{}”.", self.list.search),
-                        "Clear the search to see all desks.",
+                        format!("No staff or desks match “{}”.", self.list.search),
+                        "Clear the search to see all staff and desks.",
                     )
                 }));
             }
-            desks_body.push(&render(&table)?);
+            card_body.push(&render(&table)?);
             if total > 0 {
-                let counts = bilibi_ui::list_state::PageCounts::new(
-                    self.list.page,
-                    self.list.page_size,
-                    total as u64,
-                );
                 let page_id = format!("{ANCHOR}-pages");
                 let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
                 pagination.page_event = "tenant_page";
                 pagination.filters_event = "tenant_filters";
-                desks_body.push(&render(&pagination)?);
+                card_body.push(&render(&pagination)?);
             }
         } else {
-            desks_body.push(&render(&EmptyState::forbidden("view staff"))?);
+            card_body.push(&render(&EmptyState::forbidden("view staff"))?);
         }
         if self.rows_changed {
-            self.columns
-                .load(&desks, |desk| format!("{}-{}", desk.person, desk.company));
+            self.columns.load(&entries, StaffDeskRow::key);
         }
         self.rows_changed = true;
-        let desks_card = render(&Card {
+        body.push(&render(&Card {
             id: "tenant-desks-card",
             role: "region",
             labelledby: &format!("{ANCHOR}-heading"),
-            body: desks_body,
+            body: card_body,
             ..Card::default()
-        })?;
+        })?);
 
-        // Staff without a desk.
-        let mut deskless_body = Html::EMPTY;
-        if can_read {
-            deskless_body.push(&render(&SectionHeading {
-                id: &format!("{ANCHOR}-deskless-heading"),
-                title: "Staff without a desk",
-                count: Some(deskless_total as usize),
-                description: "A staff account with no company access cannot work in a company until it has one.",
-                ..SectionHeading::default()
-            })?);
-            let mut rows = Vec::with_capacity(deskless.len());
-            for account in &deskless {
-                let key = account.user.to_string();
-                let person = match &account.person_name {
-                    Some(name) => Html::text(name),
-                    None => Html::text("No Person linked"),
-                };
-                let mut row = FlexRow::new(&key)
-                    .cell("name", bilibi_ui::Cell::text(&account.name))
-                    .cell("email", bilibi_ui::Cell::text(&account.email))
-                    .slot("person", person);
-                if can_manage {
-                    let mut actions = Html::EMPTY;
-                    if account.person.is_some() {
-                        actions.push(&render(&Button {
-                            id: &format!("{ANCHOR}-assign-{}", account.user),
-                            event: "tenant_open_assign_for",
-                            name: "id",
-                            value: &key,
-                            button_type: "button",
-                            body: Html::text("Give a desk"),
-                            ..Button::default()
-                        })?);
-                    } else if may_link {
-                        actions.push(&render(&Button {
-                            id: &format!("{ANCHOR}-link-{}", account.user),
-                            event: "tenant_open_link",
-                            name: "id",
-                            value: &key,
-                            button_type: "button",
-                            body: Html::text("Link a Person"),
-                            ..Button::default()
-                        })?);
-                    }
-                    row.actions = actions;
-                }
-                rows.push(row);
-            }
-            let columns = ListColumns::mount(
-                "tenant-deskless-table",
-                vec![
-                    BuiltinColumn::new("name", "Name"),
-                    BuiltinColumn::new("email", "Email"),
-                    BuiltinColumn::new("person", "Person"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?;
-            let mut table = FlexTable::new("tenant-deskless-table", columns.flex_columns(), rows);
-            table.actions = can_manage;
-            table.framed = false;
-            table.caption = "Staff without a desk";
-            if deskless.is_empty() {
-                table.empty = Some(TableEmpty::State(EmptyState::missing(
-                    "Every staff account has a desk.",
-                    "New staff get one when they join.",
-                )));
-            }
-            deskless_body.push(&render(&table)?);
-            if deskless_total as usize > deskless.len() {
-                deskless_body.push(&Html::text(&format!(
-                    "Showing the first {}. Open a person's User page for the rest.",
-                    deskless.len()
-                )));
-            }
-        }
-        let deskless_card = render(&Card {
-            id: "tenant-deskless-card",
-            role: "region",
-            labelledby: &format!("{ANCHOR}-deskless-heading"),
-            body: deskless_body,
-            ..Card::default()
-        })?;
-
-        let dialog = match &self.dialog {
-            Some(Dialog::Assign(assign)) => {
+        // Dialogs stay inside ui::page so data-shared-ui protects their controls.
+        let dialog = match &self.assign {
+            Some(assign) if can_manage => {
                 let client = db.get().await?;
-                self.assign_dialog(&**client, scope, assign, can_manage)
+                self.assign_dialog(&**client, scope, assign, &manageable)
                     .await?
             }
-            Some(Dialog::Link(link)) => {
-                let may_link = {
-                    let client = db.get().await?;
-                    Self::links(&**client, scope).await?
-                };
-                let persons = if may_link {
-                    self.pages.person_choices(db, scope).await?
-                } else {
-                    None
-                };
-                match persons {
-                    Some(persons) => {
-                        let event = if link.account.user == scope.user() {
-                            LINK_SELF
-                        } else {
-                            "tenant_link_submit"
-                        };
-                        self.link_dialog(link, persons, event).await?
-                    }
-                    None => Html::EMPTY,
-                }
-            }
-            None => match self.pending.as_ref().filter(|_| can_manage) {
+            _ => match self.pending.as_ref().filter(|_| can_manage) {
                 Some(pending) => render(&(ConfirmDialog {
                     id: &format!("{ANCHOR}-remove"),
                     consequence: &format!(
@@ -664,45 +643,18 @@ impl TenantDesks {
                 None => Html::EMPTY,
             },
         };
+        body.push(&dialog);
 
-        let mut notice = Html::EMPTY;
-        if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
-            && scope.current_company().is_none()
-        {
-            let guidance = match (scope.actor().person().is_some(), can_manage, may_link) {
-                (false, true, true) => "Your account has no desk yet. Link a Person and give yourself a desk below to work in a company.",
-                (false, _, _) => "Your account has no Person linked and no desk yet. Ask a tenant administrator to link your Person and give you a desk.",
-                (true, true, _) => "Your account has no desk yet. Give yourself a desk below to work in a company.",
-                (true, false, _) => "Your account has no desk yet. Ask a tenant administrator to give you a desk in a company.",
-            };
-            notice.push(&render(&Alert {
-                id: "tenant-no-desk-notice",
-                kind: StatusKind::Info,
-                class: "mb-2",
-                body: Html::text(guidance),
-            })?);
-        }
-        if let Some((kind, message)) = self.notice.as_ref() {
-            notice.push(&render(&PanelNotice {
-                id: &format!("{ANCHOR}-notice"),
-                kind: *kind,
-                dismiss_event: "tenant_clear_notice",
-                class: "mb-2",
-                body: Html::text(message),
-            })?);
-        }
         Ok(LiveBody {
-            html: render(&View {
+            html: render(&bilibi_ui::Page {
                 id: ANCHOR,
-                notice,
-                summary,
-                desks: desks_card,
-                deskless: deskless_card,
-                dialog,
+                variant: PageVariant::List,
+                body,
+                ..bilibi_ui::Page::default()
             })?
             .to_string(),
             query: self.list.to_params(),
-            rows: desks.len(),
+            rows: entries.len(),
             ..LiveBody::default()
         })
     }
@@ -712,39 +664,27 @@ impl TenantDesks {
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         assign: &Assign,
-        can_manage: bool,
+        manageable: &[bilibi_company::OperatingCompany],
     ) -> Result<Html> {
-        if !can_manage {
-            return Ok(Html::EMPTY);
-        }
         let hits = Self::staff_hits(client, scope, &assign.query).await?;
-        let companies = bilibi_company::Directory
-            .selectable(
-                client,
-                scope,
-                DESK_MANAGE,
-                OrganisationSearch::text("").limit(PICKER_LIMIT),
-            )
-            .await?;
-        // A desk that already exists is not offered again: the operation
-        // treats a repeat as invalid input.
-        let companies: Vec<_> = match assign.person.as_ref() {
-            Some((person, _, _)) => {
+        let target_person = assign.target.as_ref().and_then(|target| target.person);
+        let companies: Vec<&bilibi_company::OperatingCompany> = match target_person {
+            Some(person) => {
                 let assigned: std::collections::HashSet<i64> = client
                     .query(
                         "SELECT company_id FROM user_desks WHERE tenant_id = $1 AND person_id = $2",
-                        &[&scope.tenant(), person],
+                        &[&scope.tenant(), &person],
                     )
                     .await?
                     .into_iter()
                     .map(|row| row.get(0))
                     .collect();
-                companies
-                    .into_iter()
-                    .filter(|company| !assigned.contains(&company.id.get()))
+                manageable
+                    .iter()
+                    .filter(|company| !assigned.contains(&company.id))
                     .collect()
             }
-            None => companies,
+            None => manageable.iter().collect(),
         };
         let mut body = Html::EMPTY;
         if let Some(error) = &assign.error {
@@ -756,37 +696,11 @@ impl TenantDesks {
                 body: Html::text(error),
             })?);
         }
-        let search = Combobox::new(format!("{ANCHOR}-person"), "query")
-            .label("Staff member")
-            .placeholder("Search staff by name or email…")
-            .options(
-                hits.iter()
-                    .filter(|(id, _, _)| {
-                        assign
-                            .person
-                            .as_ref()
-                            .is_none_or(|(chosen, _, _)| chosen != id)
-                    })
-                    .map(|(id, name, email)| Choice::new(name, id.to_string()).detail(email))
-                    .collect(),
-            )
-            .attrs(Attrs {
-                autofocus: true,
-                ..Attrs::default()
-            });
-        body.push(&render(&Form {
-            id: &format!("{ANCHOR}-person-search"),
-            event: "tenant_person_search",
-            change: true,
-            body: render(&PersonSearch {
-                combo: &search,
-                query: &assign.query,
-                pick_event: "tenant_person_pick",
-            })?,
-            ..Form::default()
-        })?);
-        if let Some((_, name, email)) = &assign.person {
-            body.push(&Html::text(&format!("Giving a desk to {name} ({email}). ")));
+        if let Some(target) = &assign.target {
+            body.push(&Html::text(&format!(
+                "Giving a desk to {} ({}). ",
+                target.name, target.email
+            )));
             body.push(&render(&Button {
                 id: &format!("{ANCHOR}-person-clear"),
                 event: "tenant_person_clear",
@@ -794,11 +708,35 @@ impl TenantDesks {
                 body: Html::text("Choose someone else"),
                 ..Button::default()
             })?);
+        } else {
+            let search = Combobox::new(format!("{ANCHOR}-person"), "query")
+                .label("Staff member")
+                .placeholder("Search staff by name or email…")
+                .options(
+                    hits.iter()
+                        .map(|hit| Choice::new(&hit.name, hit.user.to_string()).detail(&hit.email))
+                        .collect(),
+                )
+                .attrs(Attrs {
+                    autofocus: true,
+                    ..Attrs::default()
+                });
+            body.push(&render(&Form {
+                id: &format!("{ANCHOR}-person-search"),
+                event: "tenant_person_search",
+                change: true,
+                body: render(&PersonSearch {
+                    combo: &search,
+                    query: &assign.query,
+                    pick_event: "tenant_person_pick",
+                })?,
+                ..Form::default()
+            })?);
         }
         let company = Combobox::new(format!("{ANCHOR}-company"), "company_id")
             .label("Company")
-            .hint(if companies.is_empty() && assign.person.is_some() {
-                "This person already has a desk in every company you can manage."
+            .hint(if companies.is_empty() && assign.target.is_some() {
+                "This person already has a desk in every operating company you can manage."
             } else {
                 ""
             })
@@ -806,7 +744,9 @@ impl TenantDesks {
             .options(
                 companies
                     .iter()
-                    .map(|company| Choice::new(&company.name, company.id.get().to_string()))
+                    .map(|company| {
+                        Choice::new(&company.name, company.id.to_string()).detail(&company.code)
+                    })
                     .collect(),
             );
         let suggested = match assign.company {
@@ -815,14 +755,14 @@ impl TenantDesks {
                 let current = scope
                     .current_company()
                     .map(|id| id.get())
-                    .filter(|id| companies.iter().any(|c| c.id.get() == *id));
+                    .filter(|id| companies.iter().any(|c| c.id == *id));
                 match current {
                     Some(id) => Some(id),
                     None => bilibi_company::primary_company(client, scope.tenant())
                         .await?
                         .map(|company| company.id.get())
-                        .filter(|id| companies.iter().any(|c| c.id.get() == *id))
-                        .or_else(|| (companies.len() == 1).then(|| companies[0].id.get())),
+                        .filter(|id| companies.iter().any(|c| c.id == *id))
+                        .or_else(|| (companies.len() == 1).then(|| companies[0].id)),
                 }
             }
         };
@@ -831,11 +771,17 @@ impl TenantDesks {
             None => company,
         };
         let company = render(&company)?;
-        let event = match assign.person.as_ref() {
-            Some((person, _, _)) if crate::desks::is_own_first(client, scope, *person).await? => {
-                ASSIGN_OWN
-            }
-            _ => "tenant_assign",
+        let is_own_first = match assign.target.as_ref() {
+            Some(target) if target.user == scope.user() => match target.person {
+                Some(person) => crate::desks::is_own_first(client, scope, person).await?,
+                None => scope.current_company().is_none(),
+            },
+            _ => false,
+        };
+        let event_name = if is_own_first {
+            ASSIGN_OWN
+        } else {
+            "tenant_assign"
         };
         let mut actions = render(&Button {
             id: &format!("{ANCHOR}-assign-cancel"),
@@ -854,7 +800,7 @@ impl TenantDesks {
         })?);
         body.push(&render(&Form {
             id: &format!("{ANCHOR}-assign-form"),
-            event,
+            event: event_name,
             body: company,
             actions,
             ..Form::default()
@@ -862,7 +808,7 @@ impl TenantDesks {
         render(&Modal {
             id: &format!("{ANCHOR}-assign-dialog"),
             title: "Give a desk",
-            description: "A desk lets a staff member work in one company.",
+            description: "A desk lets a staff member work in an operating company.",
             cancel_event: "tenant_close_dialog",
             close_icon: true,
             body,
@@ -870,110 +816,13 @@ impl TenantDesks {
         })
     }
 
-    async fn link_dialog(
-        &self,
-        link: &Link,
-        persons: Vec<crate::account_ui::PersonChoice>,
-        event: &str,
-    ) -> Result<Html> {
-        let mut body = Html::EMPTY;
-        if let Some(error) = &link.error {
-            body.push(&render(&PanelNotice {
-                id: &format!("{ANCHOR}-link-notice"),
-                kind: NoticeKind::Error,
-                dismiss_event: "tenant_clear_modal_error",
-                class: "mb-2",
-                body: Html::text(error),
-            })?);
-        }
-        let combo = Combobox::new(format!("{ANCHOR}-link-person"), "person_id")
-            .label("Person")
-            .placeholder("Search people…")
-            .options(
-                persons
-                    .iter()
-                    .map(|person| Choice::new(&person.label, person.id.get().to_string()))
-                    .collect(),
-            );
-        let person = match link.person {
-            Some(id) => combo.value(id.to_string()),
-            None => combo,
-        };
-        let person = render(&person)?;
-        let mut actions = render(&Button {
-            id: &format!("{ANCHOR}-link-cancel"),
-            event: "tenant_close_dialog",
-            button_type: "button",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        actions.push(&render(&Button {
-            id: &format!("{ANCHOR}-link-submit"),
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Linking…",
-            body: Html::text("Link the Person"),
-            ..Button::default()
-        })?);
-        body.push(&render(&Form {
-            id: &format!("{ANCHOR}-link-form"),
-            event,
-            body: person,
-            actions,
-            ..Form::default()
-        })?);
-        render(&Modal {
-            id: &format!("{ANCHOR}-link-dialog"),
-            title: &format!("Link a Person to {}", link.account.name),
-            description:
-                "The Person is who this account is in the workspace; a desk belongs to that Person.",
-            cancel_event: "tenant_close_dialog",
-            close_icon: true,
-            body,
-            ..Modal::default()
-        })
-    }
-
-    async fn submit_desk(
+    async fn finish_write(
         &mut self,
-        db: &mut Db,
-        scope: &Scope,
-        credential: &str,
-        event: &str,
-        company: i64,
-        person: i64,
+        written: bilibi_agent_api::Result<()>,
         assigned: bool,
     ) -> Result<()> {
-        let call = Call {
-            scope,
-            credential,
-            service: "core/user.pages",
-            event,
-            contract: "core.user.desk.set",
-        };
-        let written = if event == ASSIGN_OWN {
-            // The self path takes no Person, so never answer another's with it.
-            if scope.actor().person().map(|own| own.get()) != Some(person) {
-                return Err(Error::Invalid);
-            }
-            self.pages
-                .users
-                .set_own_desk(db, scope, company)
-                .await
-                .map_err(ContractError::Backend)
-        } else {
-            self.pages
-                .contracts
-                .submit(
-                    db,
-                    &call,
-                    json!({"company_id": company, "person_id": person, "assigned": assigned}),
-                )
-                .await
-                .map(|_| ())
-        };
         match written {
-            Ok(_) => {
+            Ok(()) => {
                 self.notice = Some((
                     NoticeKind::Success,
                     if assigned {
@@ -982,19 +831,17 @@ impl TenantDesks {
                         "Desk removed.".into()
                     },
                 ));
-                if let Some(Dialog::Assign(assign)) = &mut self.dialog {
-                    assign.error = None;
-                }
-                self.dialog = None;
+                self.assign = None;
             }
             Err(ContractError::Backend(
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
             )) => return Err(error),
             Err(error) => {
                 let message = refusal(error);
-                match &mut self.dialog {
-                    Some(Dialog::Assign(assign)) => assign.error = Some(message),
-                    _ => self.notice = Some((NoticeKind::Error, message)),
+                if let Some(assign) = &mut self.assign {
+                    assign.error = Some(message);
+                } else {
+                    self.notice = Some((NoticeKind::Error, message));
                 }
             }
         }
@@ -1002,7 +849,6 @@ impl TenantDesks {
     }
 }
 
-/// Why a desk or Person link submit was refused, as the page says it.
 fn refusal(error: ContractError) -> String {
     match error {
         ContractError::InvalidInput(fields) => fields
@@ -1035,7 +881,6 @@ fn refusal(error: ContractError) -> String {
     }
 }
 
-/// The assign picker's search line: the shared combobox in server-search mode.
 #[derive(askama::Template)]
 #[template(
     source = r#"{% import "forms.html" as forms %}{% call forms::combobox(combo=combo, server_search=true, query=query, pick_event=pick_event) %}{% endcall %}"#,
@@ -1084,18 +929,18 @@ impl LiveState<Scope, Error> for TenantDesks {
                         ),
                         "tenant_page" => self.list.put_page(value["page"].as_str()),
                         "tenant_clear_notice" => self.notice = None,
-                        "tenant_clear_modal_error" => match &mut self.dialog {
-                            Some(Dialog::Assign(assign)) => assign.error = None,
-                            Some(Dialog::Link(link)) => link.error = None,
-                            None => {}
-                        },
+                        "tenant_clear_modal_error" => {
+                            if let Some(assign) = &mut self.assign {
+                                assign.error = None;
+                            }
+                        }
                         "tenant_open_assign" => {
-                            self.dialog = Some(Dialog::Assign(Assign {
+                            self.assign = Some(Assign {
                                 query: String::new(),
-                                person: None,
+                                target: None,
                                 company: None,
                                 error: None,
-                            }));
+                            });
                             self.pending = None;
                             self.notice = None;
                         }
@@ -1104,25 +949,20 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 params::positive_id(value["id"].as_str()).ok_or(Error::Invalid)?;
                             Self::require_manage(request.db, request.scope).await?;
                             let client = request.db.get().await?;
-                            let account = Self::account(&**client, request.scope, user)
+                            let target = Self::staff_target(&**client, request.scope, user)
                                 .await?
                                 .ok_or(Error::NotFound)?;
-                            let (person, name, email) = match (account.person, account.person_name)
-                            {
-                                (Some(person), Some(name)) => (person, name, account.email),
-                                _ => return Err(Error::Invalid),
-                            };
-                            self.dialog = Some(Dialog::Assign(Assign {
+                            self.assign = Some(Assign {
                                 query: String::new(),
-                                person: Some((person, name, email)),
+                                target: Some(target),
                                 company: None,
                                 error: None,
-                            }));
+                            });
                             self.pending = None;
                             self.notice = None;
                         }
                         "tenant_person_search" => {
-                            if let Some(Dialog::Assign(assign)) = &mut self.dialog {
+                            if let Some(assign) = &mut self.assign {
                                 assign.query = value["query"]
                                     .as_str()
                                     .unwrap_or_default()
@@ -1132,66 +972,140 @@ impl LiveState<Scope, Error> for TenantDesks {
                             }
                         }
                         "tenant_person_pick" => {
-                            if let Some(Dialog::Assign(assign)) = &mut self.dialog {
+                            if let Some(assign) = &mut self.assign {
                                 let id = params::positive_id(
                                     value["record"].as_str().or_else(|| value["value"].as_str()),
                                 )
                                 .ok_or(Error::Invalid)?;
                                 Self::require_manage(request.db, request.scope).await?;
                                 let client = request.db.get().await?;
-                                let hit = client
-                                    .query_opt(
-                                        "SELECT u.person_id, p.name, min(i.email) \
-                                         FROM users u \
-                                         JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-                                         JOIN persons p ON p.tenant_id = u.tenant_id AND p.id = u.person_id AND p.retired_at IS NULL \
-                                         WHERE u.tenant_id = $1 AND u.kind = 'staff' AND u.deleted_at IS NULL \
-                                           AND u.status IN ('active', 'disabled') AND u.person_id = $2 \
-                                         GROUP BY u.person_id, p.name",
-                                        &[&request.scope.tenant(), &id],
-                                    )
-                                    .await?;
-                                if let Some(row) = hit {
-                                    assign.person = Some((row.get(0), row.get(1), row.get(2)));
+                                if let Some(target) =
+                                    Self::staff_target(&**client, request.scope, id).await?
+                                {
+                                    assign.target = Some(target);
                                     assign.error = None;
                                 }
                             }
                         }
                         "tenant_person_clear" => {
-                            if let Some(Dialog::Assign(assign)) = &mut self.dialog {
-                                assign.person = None;
+                            if let Some(assign) = &mut self.assign {
+                                assign.target = None;
                             }
                         }
-                        "tenant_assign" | ASSIGN_OWN => {
-                            let assign = match &mut self.dialog {
-                                Some(Dialog::Assign(assign)) => assign,
-                                _ => return Err(Error::Invalid),
+                        "tenant_quick_assign" => {
+                            let user =
+                                params::positive_id(value["id"].as_str()).ok_or(Error::Invalid)?;
+                            Self::require_manage(request.db, request.scope).await?;
+                            let companies = {
+                                let client = request.db.get().await?;
+                                manageable_operating_companies(&**client, request.scope).await?
                             };
+                            let [sole] = companies.as_slice() else {
+                                return Err(Error::Refused(
+                                    "Choose which operating company to assign this desk in.".into(),
+                                ));
+                            };
+                            let call = Call {
+                                scope: request.scope,
+                                credential: request.credential,
+                                service: "core/user.pages",
+                                event: key,
+                                contract: "core.user.desk.set",
+                            };
+                            let written = self
+                                .pages
+                                .contracts
+                                .submit(
+                                    request.db,
+                                    &call,
+                                    json!({"company_id": sole.id, "user_id": user, "assigned": true}),
+                                )
+                                .await
+                                .map(|_| ());
+                            self.finish_write(written, true).await?;
+                        }
+                        ASSIGN_OWN => {
+                            let company = match params::positive_id(value["company_id"].as_str()) {
+                                Some(company) => {
+                                    if let Some(assign) = &mut self.assign {
+                                        if assign
+                                            .target
+                                            .as_ref()
+                                            .is_some_and(|t| t.user != request.scope.user())
+                                        {
+                                            return Err(Error::Invalid);
+                                        }
+                                        assign.company = Some(company);
+                                    }
+                                    company
+                                }
+                                None if self.assign.is_none() => {
+                                    // 1-click self-assign in a single-operating-company tenant.
+                                    let companies = {
+                                        let client = request.db.get().await?;
+                                        manageable_operating_companies(&**client, request.scope)
+                                            .await?
+                                    };
+                                    match companies.as_slice() {
+                                        [sole] => sole.id,
+                                        _ => {
+                                            return Err(Error::Refused(
+                                                "Choose a company for the desk.".into(),
+                                            ));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    return Err(Error::Refused(
+                                        "Choose a company for the desk.".into(),
+                                    ));
+                                }
+                            };
+                            let written = self
+                                .pages
+                                .users
+                                .set_own_desk(
+                                    request.db,
+                                    request.scope,
+                                    request.credential,
+                                    company,
+                                )
+                                .await
+                                .map_err(ContractError::Backend);
+                            self.finish_write(written, true).await?;
+                        }
+                        "tenant_assign" => {
+                            let assign = self.assign.as_mut().ok_or(Error::Invalid)?;
                             let company = params::positive_id(value["company_id"].as_str())
                                 .ok_or_else(|| {
                                     Error::Refused("Choose a company for the desk.".into())
                                 })?;
-                            let person =
-                                assign
-                                    .person
-                                    .as_ref()
-                                    .map(|(id, _, _)| *id)
-                                    .ok_or_else(|| {
-                                        Error::Refused(
-                                            "Choose the staff member for the desk.".into(),
-                                        )
-                                    })?;
+                            let target = assign.target.clone().ok_or_else(|| {
+                                Error::Refused("Choose the staff member for the desk.".into())
+                            })?;
                             assign.company = Some(company);
-                            self.submit_desk(
-                                request.db,
-                                request.scope,
-                                request.credential,
-                                key,
-                                company,
-                                person,
-                                true,
-                            )
-                            .await?;
+                            let payload = match target.person {
+                                Some(person) => {
+                                    json!({"company_id": company, "person_id": person, "assigned": true})
+                                }
+                                None => {
+                                    json!({"company_id": company, "user_id": target.user, "assigned": true})
+                                }
+                            };
+                            let call = Call {
+                                scope: request.scope,
+                                credential: request.credential,
+                                service: "core/user.pages",
+                                event: key,
+                                contract: "core.user.desk.set",
+                            };
+                            let written = self
+                                .pages
+                                .contracts
+                                .submit(request.db, &call, payload)
+                                .await
+                                .map(|_| ());
+                            self.finish_write(written, true).await?;
                         }
                         "tenant_request_remove" => {
                             let id = value["id"].as_str().ok_or(Error::Invalid)?;
@@ -1216,89 +1130,35 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 company,
                                 company_name: row.get(1),
                             });
-                            self.dialog = None;
+                            self.assign = None;
                         }
                         "tenant_cancel_remove" => self.pending = None,
                         "tenant_confirm_remove" => {
                             let pending = self.pending.take().ok_or(Error::Invalid)?;
-                            self.submit_desk(
-                                request.db,
-                                request.scope,
-                                request.credential,
-                                key,
-                                pending.company,
-                                pending.person,
-                                false,
-                            )
-                            .await?;
-                        }
-                        "tenant_open_link" => {
-                            let user =
-                                params::positive_id(value["id"].as_str()).ok_or(Error::Invalid)?;
-                            let client = request.db.get().await?;
-                            if !Self::links(&**client, request.scope).await? {
-                                return Err(Error::Forbidden);
-                            }
-                            let account = Self::account(&**client, request.scope, user)
-                                .await?
-                                .ok_or(Error::NotFound)?;
-                            if account.person.is_some() {
-                                return Err(Error::Invalid);
-                            }
-                            self.dialog = Some(Dialog::Link(Link {
-                                account,
-                                person: None,
-                                error: None,
-                            }));
-                            self.pending = None;
-                            self.notice = None;
-                        }
-                        "tenant_link_submit" | LINK_SELF => {
-                            let person = params::positive_id(value["person_id"].as_str())
-                                .ok_or_else(|| Error::Refused("Choose a Person to link.".into()))?;
-                            let (user, version) = match &mut self.dialog {
-                                Some(Dialog::Link(link)) => {
-                                    link.person = Some(person);
-                                    (link.account.user, link.account.version)
-                                }
-                                _ => return Err(Error::Invalid),
-                            };
                             let call = Call {
                                 scope: request.scope,
                                 credential: request.credential,
                                 service: "core/user.pages",
                                 event: key,
-                                contract: UPDATE_ACCOUNT,
+                                contract: "core.user.desk.set",
                             };
-                            let person_id = PersonId::new(person).map_err(|_| Error::Invalid)?;
-                            match self
+                            let written = self
                                 .pages
-                                .submit_person_link(
+                                .contracts
+                                .submit(
                                     request.db,
                                     &call,
-                                    user,
-                                    version,
-                                    Some(person_id),
+                                    json!({
+                                        "company_id": pending.company,
+                                        "person_id": pending.person,
+                                        "assigned": false
+                                    }),
                                 )
                                 .await
-                            {
-                                Ok(_) => {
-                                    self.dialog = None;
-                                    self.notice =
-                                        Some((NoticeKind::Success, "Person linked.".into()));
-                                }
-                                Err(ContractError::Backend(
-                                    error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
-                                )) => return Err(error),
-                                Err(error) => {
-                                    let message = refusal(error);
-                                    if let Some(Dialog::Link(link)) = &mut self.dialog {
-                                        link.error = Some(message);
-                                    }
-                                }
-                            }
+                                .map(|_| ());
+                            self.finish_write(written, false).await?;
                         }
-                        "tenant_close_dialog" => self.dialog = None,
+                        "tenant_close_dialog" => self.assign = None,
                         _ => return Err(Error::Invalid),
                     }
                 }

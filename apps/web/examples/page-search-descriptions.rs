@@ -13,8 +13,9 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Pages whose line under the title changes with the visit (it names the
-/// tenant, the person or a company), so search has no fixed text to match.
-const VARIES: [&str; 2] = ["/dashboard", "/privacy/retention"];
+/// tenant, the person, a company or live counts), so search has no fixed text
+/// to match.
+const VARIES: [&str; 3] = ["/dashboard", "/privacy/retention", "/tenant"];
 
 async fn get(address: &str, token: &str, path: &str) -> Result<(u16, String)> {
     let mut stream = tokio::net::TcpStream::connect(address).await?;

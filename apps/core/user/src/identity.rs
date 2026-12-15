@@ -493,14 +493,16 @@ pub(crate) async fn read_account(
 }
 
 /// Writes the Person link, audited as the account, and ends the account's
-/// sessions when that Person changes: its identity and desk reach would
-/// otherwise be stale until their next check. Announced only after the commit.
-async fn save_links(
+/// sessions (except `keep`, when supplied for an initial self-link) when that
+/// Person changes: its identity and desk reach would otherwise be stale until
+/// their next check. Announced only after the commit.
+pub(crate) async fn save_links_keeping(
     service: &UserService,
     tx: &mut MutationTransaction<'_>,
     id: i64,
     before: AccountLinks,
     links: AccountLinks,
+    keep: Option<&str>,
 ) -> Result<AccountLinks> {
     let tenant = tx.context().tenant;
     tx
@@ -529,13 +531,23 @@ async fn save_links(
         })
         .await?;
     let ended = if before.person != links.person {
-        service.sessions.revoke(tx, id, None).await?
+        service.sessions.revoke(tx, id, keep).await?
     } else {
         Vec::new()
     };
     let sessions = service.sessions.clone();
     tx.after_commit(move || sessions.announce(ended));
     Ok(links)
+}
+
+async fn save_links(
+    service: &UserService,
+    tx: &mut MutationTransaction<'_>,
+    id: i64,
+    before: AccountLinks,
+    links: AccountLinks,
+) -> Result<AccountLinks> {
+    save_links_keeping(service, tx, id, before, links, None).await
 }
 
 /// Authorizes linking a Person to an account: AI Connect and non-Web callers
@@ -605,6 +617,19 @@ impl UserService {
         person: PersonId,
         company: OrganisationId,
     ) -> Result<AccountLinks> {
+        self.initialize_desks_in(tx, scope, user, person, &[company])
+            .await
+    }
+    /// Initializes a new staff account's person and one or more desks in the
+    /// creator's transaction.
+    pub(crate) async fn initialize_desks_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        user: i64,
+        person: PersonId,
+        companies: &[OrganisationId],
+    ) -> Result<AccountLinks> {
         let row = tx
             .sql()
             .query_opt(
@@ -619,7 +644,9 @@ impl UserService {
             person: Some(person),
         };
         save_links(self, tx, user, before, links).await?;
-        crate::desks::write_in(tx, scope, company.get(), person.get()).await?;
+        for company in companies {
+            crate::desks::write_in(tx, scope, company.get(), person.get()).await?;
+        }
         Ok(links)
     }
     /// Removes the staff account's Person link. Its sessions end because the

@@ -203,7 +203,7 @@ fn form_body(csrf: &str, name: &str, email: &str, role: i64, code: &str) -> Stri
         .append_pair("_event", "invite")
         .append_pair("invitation[name]", name)
         .append_pair("invitation[email]", email)
-        .append_pair("invitation[company]", "1")
+        .append_pair("invitation[companies][]", "1")
         .append_pair("invitation[roles][]", &role.to_string())
         .append_pair("step_up_code", code)
         .finish()
@@ -250,7 +250,7 @@ fn invite(request_id: i64, name: &str, email: &str, role: i64, code: Option<&str
         "type": "invite",
         "invitation[name]": name,
         "invitation[email]": email,
-        "invitation[company]": "1",
+        "invitation[companies][]": ["1"],
         "invitation[roles][]": [role.to_string()],
     });
     if let Some(code) = code {
