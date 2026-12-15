@@ -6,31 +6,166 @@
 //! including an address no route matches, renders inside the workspace shell;
 //! a signed-out visitor and a request that is not a page keep the standalone
 //! card.
+use bilibi_database::Error;
+use bilibi_module_registry::{
+    contributions::{Access, CompanyScope, Method, Route, ROUTES},
+    Contribution, Layer, Module, Provenance, Service,
+};
+use bilibi_tenancy::Scope;
+use bilibi_ui::page::{PageBody, PageFuture, PageRequest, PageService};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
+const PROBE_MODULE: &str = "extensions/no_desk_probe";
+const PROBE_SERVICE: &str = "extensions/no_desk_probe.pages";
+const COMPANY_PROBE_PATH: &str = "/extensions/no-desk-company";
+const UNAUTHORIZED_PROBE_PATH: &str = "/extensions/no-desk-unauthorized";
+const POST_PROBE_PATH: &str = "/extensions/no-desk-post";
+
+struct ProbePages;
+impl bilibi_ui::page::Page<Scope, Error> for ProbePages {
+    fn title(&self, operation: &str) -> Option<&'static str> {
+        match operation {
+            "company" => Some("Company probe"),
+            "unauthorized" => Some("Unauthorized probe"),
+            "post" => Some("Post probe"),
+            _ => None,
+        }
+    }
+    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        Box::pin(async move {
+            let scope = request.scope.ok_or(Error::Unauthorized)?;
+            match request.operation {
+                // Mirrors a company-scoped page that requires a desk and
+                // returns `Error::Unauthorized` when none is selected.
+                "company" => {
+                    let company = scope.current_company().ok_or(Error::Unauthorized)?;
+                    Ok(PageBody {
+                        html: format!(
+                            "<div id=\"company-probe-ok\">Company {}</div>",
+                            company.get()
+                        ),
+                        live: false,
+                        title: Some("Company probe".into()),
+                    })
+                }
+                // Mirrors a handler that returns `Error::Unauthorized` even
+                // though the user's session is still active.
+                "unauthorized" => Err(Error::Unauthorized),
+                "post" => Ok(PageBody {
+                    html: "<div id=\"post-probe-ok\">ok</div>".into(),
+                    live: false,
+                    title: Some("Post probe".into()),
+                }),
+                _ => Err(Error::NotFound),
+            }
+        })
+    }
+}
+
+inventory::submit! {
+    Module {
+        id: PROBE_MODULE,
+        layer: Layer::Extensions,
+        dependencies: &["base/ui"],
+        migrations: &[],
+        services: &[Service {
+            id: PROBE_SERVICE,
+            factory: |_| Ok(Arc::new(PageService::<Scope, Error>(Arc::new(ProbePages)))),
+        }],
+    }
+}
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
+        "extensions/no_desk_probe.company",
+        Provenance { module: PROBE_MODULE, source: file!(), line: line!() },
+        &Route {
+            company_scope: CompanyScope::Company,
+            method: Method::Get,
+            path: COMPANY_PROBE_PATH,
+            service: PROBE_SERVICE,
+            operation: "company",
+            access: Access::SignedIn,
+            framed: true,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
+        "extensions/no_desk_probe.unauthorized",
+        Provenance { module: PROBE_MODULE, source: file!(), line: line!() },
+        &Route {
+            company_scope: CompanyScope::Tenant,
+            method: Method::Get,
+            path: UNAUTHORIZED_PROBE_PATH,
+            service: PROBE_SERVICE,
+            operation: "unauthorized",
+            access: Access::SignedIn,
+            framed: true,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
+        "extensions/no_desk_probe.post",
+        Provenance { module: PROBE_MODULE, source: file!(), line: line!() },
+        &Route {
+            company_scope: CompanyScope::Tenant,
+            method: Method::Post,
+            path: POST_PROBE_PATH,
+            service: PROBE_SERVICE,
+            operation: "post",
+            access: Access::SignedIn,
+            framed: false,
+        },
+    )
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-async fn exchange(
+struct HttpReply {
+    status: u16,
+    headers: Vec<String>,
+    body: String,
+}
+
+async fn send(
     address: &str,
-    token: Option<&str>,
+    method: &str,
     path: &str,
+    cookies: Option<&str>,
     accept_html: bool,
-) -> Result<(u16, String)> {
+    body: Option<&str>,
+) -> Result<HttpReply> {
     let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let cookie = match token {
-        Some(token) => format!("Cookie: {}={token}\r\n", bilibi_web::STAFF_COOKIE),
-        None => String::new(),
+    let cookie = match cookies {
+        Some(cookies) if !cookies.is_empty() => format!("Cookie: {cookies}\r\n"),
+        _ => String::new(),
     };
     let accept = if accept_html {
         "Accept: text/html\r\n"
     } else {
         ""
     };
+    let origin = format!("Origin: http://{address}\r\n");
+    let (content_headers, payload) = match body {
+        Some(payload) => (
+            format!(
+                "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n",
+                payload.len()
+            ),
+            payload,
+        ),
+        None => (String::new(), ""),
+    };
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\n{cookie}{accept}Connection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{origin}{cookie}{accept}{content_headers}Connection: close\r\n\r\n{payload}"
     );
     stream.write_all(request.as_bytes()).await?;
     let mut raw = Vec::new();
@@ -43,12 +178,57 @@ async fn exchange(
     {
         return Err(format!("{path} answered in chunks, which this reader does not join").into());
     }
-    let status = head
-        .split_whitespace()
-        .nth(1)
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|status| status.parse().ok())
         .ok_or("no response status")?;
-    Ok((status, body.to_owned()))
+    Ok(HttpReply {
+        status,
+        headers: lines.map(str::to_owned).collect(),
+        body: body.to_owned(),
+    })
+}
+
+fn header_value<'a>(reply: &'a HttpReply, name: &str) -> &'a str {
+    reply
+        .headers
+        .iter()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then_some(value.trim())
+        })
+        .unwrap_or("")
+}
+
+fn set_cookie_value(reply: &HttpReply, name: &str) -> String {
+    let prefix = format!("{name}=");
+    reply
+        .headers
+        .iter()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case("set-cookie")
+                .then_some(value.trim())
+        })
+        .find_map(|cookie| {
+            cookie
+                .strip_prefix(&prefix)
+                .map(|rest| rest.split(';').next().unwrap_or("").to_owned())
+        })
+        .unwrap_or_default()
+}
+
+async fn exchange(
+    address: &str,
+    token: Option<&str>,
+    path: &str,
+    accept_html: bool,
+) -> Result<(u16, String)> {
+    let cookie = token.map(|token| format!("{}={token}", bilibi_web::STAFF_COOKIE));
+    let reply = send(address, "GET", path, cookie.as_deref(), accept_html, None).await?;
+    Ok((reply.status, reply.body))
 }
 
 fn require(ok: bool, detail: impl Into<String>) -> Result<()> {
@@ -114,12 +294,42 @@ async fn main() -> Result<()> {
             .await?
             .get(0);
         require(person.is_none(), "the invited account must have no Person")?;
+        // A second deskless account without `tenancy.view` (cannot open `/tenant`).
+        let viewer_identity = client
+            .execute(
+                "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE SELECT 91, kind, 'nodesk-viewer@example.test', password_hash, last_tenant_id FROM user_identities WHERE id = 4",
+                &[],
+            )
+            .await?;
+        require(
+            viewer_identity == 1,
+            "the deskless viewer identity was not inserted",
+        )?;
+        let viewer_user = client
+            .execute(
+                "INSERT INTO users(id,tenant_id,identity_id,name) VALUES(91,1,91,'No Desk Viewer')",
+                &[],
+            )
+            .await?;
+        require(
+            viewer_user == 1,
+            "the deskless viewer account was not inserted",
+        )?;
     }
     let nodesk = app
         .user
         .login(
             db,
             "nodesk@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?
+        .token;
+    let nodesk_viewer = app
+        .user
+        .login(
+            db,
+            "nodesk-viewer@example.test",
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?
@@ -205,9 +415,264 @@ async fn main() -> Result<()> {
     require(
         status == 403
             && html.contains("id=\"error-forbidden\"")
-            && html.contains("id=\"app-sidebar\""),
+            && html.contains("id=\"app-sidebar\"")
+            && !html.contains("Your session has ended"),
         format!("a missing grant was {status}: {}", excerpt(&html)),
     )?;
+
+    // A company-scoped page that returns `Error::Unauthorized` when the
+    // signed-in account has no desk must NEVER tell them "Your session has
+    // ended" or return 401: it renders a 403 desk-required notice inside the
+    // shell, linking to `/tenant` when the account may open it.
+    let (status, html) = exchange(&address, Some(&nodesk), COMPANY_PROBE_PATH, true).await?;
+    require(
+        status == 403
+            && html.contains("id=\"app-sidebar\"")
+            && html.contains("id=\"error-desk-required\"")
+            && html.contains("No desk assigned yet")
+            && html.contains("href=\"/tenant\"")
+            && !html.contains("Your session has ended")
+            && !html.contains("Sign in required"),
+        format!(
+            "deskless admin on company probe was {status}: {}",
+            excerpt(&html)
+        ),
+    )?;
+    let (status, html) = exchange(&address, Some(&nodesk_viewer), COMPANY_PROBE_PATH, true).await?;
+    require(
+        status == 403
+            && html.contains("id=\"app-sidebar\"")
+            && html.contains("id=\"error-desk-required\"")
+            && html.contains("No desk assigned yet")
+            && html.contains("href=\"/\"")
+            && !html.contains("href=\"/tenant\"")
+            && !html.contains("Your session has ended")
+            && !html.contains("Sign in required"),
+        format!(
+            "deskless viewer on company probe was {status}: {}",
+            excerpt(&html)
+        ),
+    )?;
+    let (status, body) = exchange(&address, Some(&nodesk), COMPANY_PROBE_PATH, false).await?;
+    require(
+        status == 403 && !body.contains("Your session has ended"),
+        format!(
+            "non-HTML deskless company probe was {status}: {}",
+            excerpt(&body)
+        ),
+    )?;
+    let (status, html) = exchange(&address, Some(&manager), COMPANY_PROBE_PATH, true).await?;
+    require(
+        status == 200 && html.contains("id=\"company-probe-ok\""),
+        format!(
+            "seated manager on company probe was {status}: {}",
+            excerpt(&html)
+        ),
+    )?;
+
+    // A handler returning `Error::Unauthorized` while the session is active
+    // and seated must render 403 Access denied, never 401 "Your session has ended".
+    let (status, html) = exchange(&address, Some(&manager), UNAUTHORIZED_PROBE_PATH, true).await?;
+    require(
+        status == 403
+            && html.contains("id=\"app-sidebar\"")
+            && html.contains("id=\"error-forbidden\"")
+            && html.contains("Access denied")
+            && !html.contains("Your session has ended")
+            && !html.contains("Sign in required"),
+        format!(
+            "seated manager on unauthorized probe was {status}: {}",
+            excerpt(&html)
+        ),
+    )?;
+    let (status, body) = exchange(&address, Some(&manager), UNAUTHORIZED_PROBE_PATH, false).await?;
+    require(
+        status == 403,
+        format!(
+            "non-HTML seated unauthorized probe was {status}: {}",
+            excerpt(&body)
+        ),
+    )?;
+
+    // Genuine unauthenticated requests preserve the safe return path across sign-in.
+    let unauth_get = send(&address, "GET", "/contacts?page=2", None, true, None).await?;
+    let return_cookie = set_cookie_value(&unauth_get, "bilibi_return");
+    require(
+        unauth_get.status == 303
+            && header_value(&unauth_get, "location") == "/"
+            && return_cookie == "%2Fcontacts%3Fpage%3D2",
+        format!(
+            "unauthenticated GET /contacts?page=2 returned {} location={} bilibi_return={return_cookie}",
+            unauth_get.status,
+            header_value(&unauth_get, "location")
+        ),
+    )?;
+    let login_from_cookie = send(
+        &address,
+        "POST",
+        "/login",
+        Some(&format!("bilibi_return={return_cookie}")),
+        true,
+        Some("login%5Bemail%5D=manager%40example.test&login%5Bpassword%5D=bilibi-dev"),
+    )
+    .await?;
+    require(
+        login_from_cookie.status == 303
+            && header_value(&login_from_cookie, "location") == "/contacts?page=2",
+        format!(
+            "login via bilibi_return returned {} location={}",
+            login_from_cookie.status,
+            header_value(&login_from_cookie, "location")
+        ),
+    )?;
+
+    // A standalone 401 Sign in required card links to `/login?next=<encoded path>`.
+    let unauth_post = send(
+        &address,
+        "POST",
+        &format!("{POST_PROBE_PATH}?tab=open"),
+        None,
+        true,
+        Some(""),
+    )
+    .await?;
+    require(
+        unauth_post.status == 401
+            && unauth_post.body.contains("Sign in required")
+            && unauth_post
+                .body
+                .contains("href=\"/login?next=%2Fextensions%2Fno-desk-post%3Ftab%3Dopen\""),
+        format!(
+            "standalone 401 card did not preserve ?next= ({}): {}",
+            unauth_post.status,
+            excerpt(&unauth_post.body)
+        ),
+    )?;
+
+    // `/login?next=<path>` carries the return path through GET and POST sign-in.
+    let login_page = send(
+        &address,
+        "GET",
+        "/login?next=%2Fcontacts%3Fpage%3D2",
+        None,
+        true,
+        None,
+    )
+    .await?;
+    require(
+        login_page.status == 200
+            && login_page.body.contains("name=\"login[next]\"")
+            && login_page.body.contains("value=\"/contacts?page=2\"")
+            && set_cookie_value(&login_page, "bilibi_return") == "%2Fcontacts%3Fpage%3D2",
+        format!(
+            "GET /login?next= did not carry return path ({}): {}",
+            login_page.status,
+            excerpt(&login_page.body)
+        ),
+    )?;
+    let login_from_next = send(
+        &address,
+        "POST",
+        "/login",
+        None,
+        true,
+        Some("login%5Bemail%5D=manager%40example.test&login%5Bpassword%5D=bilibi-dev&login%5Bnext%5D=%2Fcontacts%3Fpage%3D2"),
+    )
+    .await?;
+    require(
+        login_from_next.status == 303
+            && header_value(&login_from_next, "location") == "/contacts?page=2",
+        format!(
+            "POST /login with login[next] returned {} location={}",
+            login_from_next.status,
+            header_value(&login_from_next, "location")
+        ),
+    )?;
+
+    // Already-signed-in visitor on `/login?next=<path>` returns to `<path>` when admitted.
+    let manager_cookie = format!("{}={manager}", bilibi_web::STAFF_COOKIE);
+    let signed_in_next = send(
+        &address,
+        "GET",
+        "/login?next=%2Fcontacts%3Fpage%3D2",
+        Some(&manager_cookie),
+        true,
+        None,
+    )
+    .await?;
+    require(
+        signed_in_next.status == 303
+            && header_value(&signed_in_next, "location") == "/contacts?page=2",
+        format!(
+            "signed-in GET /login?next= returned {} location={}",
+            signed_in_next.status,
+            header_value(&signed_in_next, "location")
+        ),
+    )?;
+    let viewer_cookie = format!("{}={viewer}", bilibi_web::STAFF_COOKIE);
+    let signed_in_forbidden_next = send(
+        &address,
+        "GET",
+        "/login?next=%2Fimports",
+        Some(&viewer_cookie),
+        true,
+        None,
+    )
+    .await?;
+    require(
+        signed_in_forbidden_next.status == 303
+            && header_value(&signed_in_forbidden_next, "location") == "/dashboard",
+        format!(
+            "signed-in GET /login?next= to forbidden route returned {} location={}",
+            signed_in_forbidden_next.status,
+            header_value(&signed_in_forbidden_next, "location")
+        ),
+    )?;
+
+    // Open-redirect hardening: unsafe `?next=` targets fall back to `/dashboard`.
+    for bad in [
+        "https%3A%2F%2Fevil.example",
+        "%2F%2Fevil.example",
+        "%2F%5Cevil",
+        "%2Flogin",
+    ] {
+        let signed_in_bad = send(
+            &address,
+            "GET",
+            &format!("/login?next={bad}"),
+            Some(&manager_cookie),
+            true,
+            None,
+        )
+        .await?;
+        require(
+            signed_in_bad.status == 303 && header_value(&signed_in_bad, "location") == "/dashboard",
+            format!(
+                "signed-in open-redirect probe {bad} returned {} location={}",
+                signed_in_bad.status,
+                header_value(&signed_in_bad, "location")
+            ),
+        )?;
+        let post_bad = send(
+            &address,
+            "POST",
+            "/login",
+            Some("bilibi_return=%2Fcontacts"),
+            true,
+            Some(&format!(
+                "login%5Bemail%5D=manager%40example.test&login%5Bpassword%5D=bilibi-dev&login%5Bnext%5D={bad}"
+            )),
+        )
+        .await?;
+        require(
+            post_bad.status == 303 && header_value(&post_bad, "location") == "/dashboard",
+            format!(
+                "POST /login open-redirect probe {bad} returned {} location={}",
+                post_bad.status,
+                header_value(&post_bad, "location")
+            ),
+        )?;
+    }
 
     // A query on the dashboard is not a record, so the page's own NotFound
     // stays a 404 instead of the missing-record redirect.

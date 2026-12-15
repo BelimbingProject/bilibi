@@ -60,6 +60,8 @@ pub struct LoginForm {
     /// Why this card is shown after a step that already proved the address,
     /// such as choosing a password on an invitation. Empty on an ordinary sign-in.
     pub notice: String,
+    /// Validated local return path carried from `?next=`, if any.
+    pub next: String,
 }
 
 /// The line after the brand on the sign-in page:
@@ -96,12 +98,23 @@ pub struct LoginPage {
     pub notice: String,
     pub sso_public: String,
     pub sso_label: String,
+    pub next: Html,
     pub email: Html,
     pub password: Html,
 }
 
 impl LoginPage {
     pub fn new(form: &LoginForm) -> askama::Result<Self> {
+        let next = if form.next.is_empty() {
+            Html::EMPTY
+        } else {
+            Html::render(
+                &Field::in_form("login", "next")
+                    .id("login-next")
+                    .kind(InputKind::Hidden)
+                    .value(&form.next),
+            )?
+        };
         Ok(Self {
             session_expired: form.session_expired,
             reauthenticating: form.reauthenticating,
@@ -109,6 +122,7 @@ impl LoginPage {
             notice: form.notice.clone(),
             sso_public: form.sso_public.clone(),
             sso_label: form.sso_label.clone(),
+            next,
             email: Html::render(
                 &Field::in_form("login", "email")
                     .id("login-email")
