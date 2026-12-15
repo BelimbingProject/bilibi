@@ -112,7 +112,7 @@ pub const ACCESS_TOKEN_SECONDS: i64 = 86_400;
 /// Seconds after a refresh token's first rotation during which the same client
 /// and resource may present it again (covering concurrent client processes and
 /// network retries) without triggering replay revocation.
-pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 300;
+pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 60;
 /// Associated-data owner for the sealed successor pair of a rotation.
 const GRACE_SUCCESSOR: &str = "core/agent.refresh-successor";
 pub const SEEN_LIMIT: usize = 20;
@@ -861,6 +861,28 @@ impl AgentAccess {
                 scope.mutation_context("agent_access.connection.authorize"),
             )
             .await?;
+        let (tenant, user) = (scope.tenant(), scope.user());
+        let resource = resource.to_owned();
+        // Serialize the same PKCE approval, then take its code rows before
+        // the browser session. Account-wide revocation takes all pending code
+        // rows before sessions in the same order.
+        let request_lock = format!(
+            "{tenant}\u{1f}{user}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            request.client_id, request.redirect_uri, resource, request.code_challenge
+        );
+        tx.sql()
+            .query_one(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                &[&request_lock],
+            )
+            .await?;
+        tx.sql()
+            .query(
+                "SELECT id FROM core_agent_authorization_codes WHERE tenant_id=$1 AND user_id=$2 AND client_id=$3 AND redirect_uri=$4 AND resource=$5 AND code_challenge=$6 AND connection_id IS NULL AND used_at IS NULL AND expires_at>now() ORDER BY id FOR UPDATE",
+                &[&tenant,&user,&request.client_id,&request.redirect_uri,&resource,&request.code_challenge],
+            )
+            .await?;
+        self.sessions.hold_current(tx.sql(), scope).await?;
         let code_seconds = self
             .settings
             .get_global(tx.sql(), AUTHORIZATION_CODE_SECONDS)
@@ -869,7 +891,6 @@ impl AgentAccess {
             .ok_or(Error::Invalid)?;
         let code = secrets::secret()?;
         let code_hash = secrets::digest(&code);
-        let (tenant, user) = (scope.tenant(), scope.user());
         let identity = if browser.authority.is_portable() {
             self.users
                 .portable_identity_of(tx.sql(), tenant, user)
@@ -879,16 +900,12 @@ impl AgentAccess {
         };
         let organisation = scope.actor().organisation().map(OrganisationId::get);
         let person = scope.actor().person().map(PersonId::get);
-        let resource = resource.to_owned();
         let replace = replace.to_vec();
         let enabled_session = browser.id.clone();
         tx.mutate(move |sql| {
             Box::pin(async move {
-                // Serialize approvals of the same PKCE request even when no
-                // earlier receipt exists yet. The later approval expires the
-                // earlier code before publishing its replacement.
-                let request_lock = format!("{tenant}\u{1f}{user}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", request.client_id, request.redirect_uri, resource, request.code_challenge);
-                sql.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", &[&request_lock]).await?;
+                // The later approval expires the earlier code before
+                // publishing its replacement.
                 let replaced = sql.query(
                     "UPDATE core_agent_authorization_codes SET expires_at=now() WHERE tenant_id=$1 AND user_id=$2 AND client_id=$3 AND redirect_uri=$4 AND resource=$5 AND code_challenge=$6 AND connection_id IS NULL AND used_at IS NULL AND expires_at>now() RETURNING id",
                     &[&tenant,&user,&request.client_id,&request.redirect_uri,&resource,&request.code_challenge],
@@ -983,10 +1000,16 @@ impl AgentAccess {
                 context.client_identity = client_identity.map(|client| client.as_str().to_owned());
                 let mut tx = self.mutations.begin(&mut *client, context).await?;
                 let connection = self.connection(tx.sql(), connection_id, true).await?;
-                let auth = tx.sql().query_one(
+                let auth = match tx.sql().query_opt(
                     "SELECT code_challenge,redirect_uri,expires_at>now() AS live,used_at IS NOT NULL AS used FROM core_agent_authorization_codes WHERE id=$1 FOR UPDATE",
                     &[&code_id],
-                ).await?;
+                ).await? {
+                    Some(auth) => auth,
+                    None => {
+                        tx.rollback().await?;
+                        return Err(trail.refuse(OAuthError::InvalidGrant, "the code is unknown"));
+                    }
+                };
                 let mismatch = code_mismatch(
                     params,
                     resource,
@@ -1016,10 +1039,16 @@ impl AgentAccess {
             let mut context = pending.agent_context("agent_access.code.exchange");
             context.client_identity = client_identity.map(|client| client.as_str().to_owned());
             let mut tx = self.mutations.begin(&mut *client, context).await?;
-            let auth = tx.sql().query_one(
+            let auth = match tx.sql().query_opt(
                 "SELECT id,connection_id,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,approved_client,replace_connection_ids,enabled_session_id,code_challenge,redirect_uri,expires_at>now() AS live,used_at IS NOT NULL AS used FROM core_agent_authorization_codes WHERE id=$1 FOR UPDATE",
                 &[&code_id],
-            ).await?;
+            ).await? {
+                Some(auth) => auth,
+                None => {
+                    tx.rollback().await?;
+                    return Err(trail.refuse(OAuthError::InvalidGrant, "the code is unknown"));
+                }
+            };
             // A concurrent redemption may have activated the receipt while we
             // waited. Restart so replay follows connection-before-code locks.
             if auth.get::<_, Option<i64>>("connection_id").is_some() {
@@ -1577,11 +1606,15 @@ impl AgentAccess {
         let connection = self.connection(tx.sql(), connection_id, true).await?;
         let token = tx
             .sql()
-            .query_one(
+            .query_opt(
                 "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live,successor_sealed,successor_expires_at>now() AS successor_live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
                 &[&token_id, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
             )
             .await?;
+        let Some(token) = token else {
+            tx.rollback().await?;
+            return Err(trail.refuse(OAuthError::InvalidGrant, "the refresh token is unknown"));
+        };
         if connection.client_id != client_id
             || !resource_matches(connection.resource.as_deref(), resource)
         {

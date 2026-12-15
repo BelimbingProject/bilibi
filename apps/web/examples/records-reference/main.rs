@@ -1100,14 +1100,8 @@ async fn main() -> Outcome {
     let authentication = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
-    let admin = authentication
-        .authenticate(&**client, 1, 4, "records".into())
-        .await?;
     let viewer = authentication
         .authenticate(&**client, 1, 2, "records".into())
-        .await?;
-    let manager = authentication
-        .authenticate(&**client, 1, 1, "records".into())
         .await?;
     let staff = authentication
         .authenticate(&**client, 1, 3, "records".into())
@@ -1116,13 +1110,16 @@ async fn main() -> Outcome {
     // works only while that session is live, so give the two stand-in
     // sign-ins that approve one (admin, manager) the session row a real
     // sign-in writes: its id a token's digest, as `bilibi_session::session_id`
-    // stores. The scopes above carry the same CSRF value.
+    // stores. Resolve those scopes from the durable sessions so approval can
+    // hold and recheck the session that made it.
     client
         .execute(
             "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) SELECT encode(sha256(convert_to('records-'||u,'UTF8')),'hex'),1,u,'records',now()+interval '24 hours','portable' FROM unnest(ARRAY[4,1]::bigint[]) u ON CONFLICT (id) DO NOTHING",
             &[],
         )
         .await?;
+    let admin = app.security.sessions.check(&**client, "records-4").await?;
+    let manager = app.security.sessions.check(&**client, "records-1").await?;
     db.release();
 
     // The owner merges company 61 into company 1, in its own transaction.
