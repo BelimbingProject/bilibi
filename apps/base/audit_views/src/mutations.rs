@@ -237,10 +237,6 @@ impl Mutations {
                 Some(message),
             ),
         };
-        // The rows changed: ListColumns forgets an unfinished add box, and an
-        // open diff belongs to a row no longer shown.
-        self.columns
-            .load(&page.entries, |mutation| mutation.id.to_string());
         let ids: HashSet<i64> = page.entries.iter().map(|entry| entry.id).collect();
         self.open.retain(|id| ids.contains(id));
         self.shown = Some(Shown {
@@ -373,7 +369,6 @@ impl Mutations {
             .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.caption = "Data mutations";
         if shown.page.total_entries == 0 {

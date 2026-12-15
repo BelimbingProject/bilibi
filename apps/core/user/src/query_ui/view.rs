@@ -180,7 +180,6 @@ pub(super) async fn index(
         .counts(counts);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.framed = false;
     table.actions = editor;
     table.caption = "Database queries";
@@ -509,7 +508,6 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
     if let Some(columns) = &state.columns {
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
     }
     let mut pagination = Pagination::new("query-results-pagination", counts, &SIZES);
     pagination.filters_event = "result_page_size";

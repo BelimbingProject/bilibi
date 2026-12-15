@@ -860,7 +860,6 @@ add_alias/4
 add_criterion
 add_item
 add_policy
-add_query
 add_selector
 added
 adding

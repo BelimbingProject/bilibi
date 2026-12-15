@@ -21,8 +21,8 @@ mod wording;
 
 pub use bilibi_user::CustomerAccount;
 pub use facade::{
-    AcceptError, Checked, FieldError, Invitation, InvitationInput, OpenInvitation, OptionsInput,
-    PortalService, Site, Status,
+    AcceptError, Checked, Invitation, InvitationInput, OpenInvitation, OptionsInput, PortalService,
+    Site, Status,
 };
 pub use gates::{
     evaluate_portal_gates, portal_gates, safe_portal_return, with_portal_return, GateFuture,

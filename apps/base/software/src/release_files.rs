@@ -593,7 +593,6 @@ impl ReleaseFiles {
         table.event = "grid_waiting";
         table.zoom = self.waiting.zoom;
         table.suggestions = self.waiting.flex_suggestions();
-        table.add_query = &self.waiting.add_query;
         table.framed = false;
         table.actions = manages;
         table.caption = "Uploaded releases";
@@ -801,7 +800,6 @@ impl ReleaseFiles {
         table.event = "grid_github";
         table.zoom = self.github_columns.zoom;
         table.suggestions = self.github_columns.flex_suggestions();
-        table.add_query = &self.github_columns.add_query;
         table.framed = false;
         table.actions = can_review;
         table.caption = "GitHub releases";

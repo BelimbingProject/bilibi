@@ -782,7 +782,6 @@ impl RolesPage {
         let mut table = FlexTable::new("relationship-types", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Relationship Roles";
         table.framed = false;
         table.actions = can_update;
@@ -1307,7 +1306,6 @@ fn link_table<'a>(
     let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = caption;
     table.framed = false;
     table.actions = actions;

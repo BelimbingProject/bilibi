@@ -583,18 +583,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         LiveInput::Event(&json!({"type":"grid","op":"remove","spec":"actor"})),
     ))
     .await?;
-    live.update(request(
-        db,
-        &one,
-        &token1,
-        LiveInput::Event(&json!({"type":"grid","op":"suggest","add":"Changed by"})),
-    ))
-    .await?;
     let refreshed = live
         .update(request(db, &one, &token1, LiveInput::Refresh))
         .await?
         .html;
-    assert!(refreshed.contains("customisations-table-suggest-actor"));
+    let choices = refreshed
+        .split_once("customisations-table-add-column")
+        .and_then(|(_, picker)| picker.split_once('>'))
+        .ok_or("missing column picker after removing Changed by")?
+        .0;
+    assert!(choices.contains("actor") && choices.contains("Changed by"));
     let labels = contracts
         .read(db, &one, "base.labels.list", &json!({}))
         .await?;

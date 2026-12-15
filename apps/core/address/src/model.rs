@@ -398,19 +398,7 @@ pub struct AttachmentUpdate {
 }
 
 /// One refusal of a submitted value, in the words a form shows beside it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: String,
-}
-impl FieldError {
-    pub fn new(field: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            field,
-            message: message.into(),
-        }
-    }
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError;
 
 /// Why a write did not happen. Everything but `Access` is an outcome a page
 /// names beside the record; `Access` is denial or a database fault.

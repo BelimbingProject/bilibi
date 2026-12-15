@@ -6,9 +6,13 @@ Before writing a small helper, use one of these. To add one, give a public Base 
 
 | Helper | Purpose | Example | Source |
 |---|---|---|---|
+| `bilibi_agent_api::found` | Map a missing record to the agent door's not-found refusal. | `query.await.map_err(bilibi_agent_api::found)?;` | [agent_api/src/input.rs](agent_api/src/input.rs) |
 | `bilibi_agent_api::invalid` | Refuse one input field with a message the caller can show. | `return Err(bilibi_agent_api::invalid("code", "is already taken"));` | [agent_api/src/input.rs](agent_api/src/input.rs) |
+| `bilibi_agent_api::invalid_fields` | Turn field refusals into the operation's input error, preserving their order per field. | `return Err(bilibi_agent_api::invalid_fields(errors));` | [agent_api/src/input.rs](agent_api/src/input.rs) |
 | `bilibi_agent_api::optional_text_field` | Read an optional text input, trimmed; `None` when absent, null or blank. | `let note = bilibi_agent_api::optional_text_field(input, "note");` | [agent_api/src/input.rs](agent_api/src/input.rs) |
+| `bilibi_agent_api::preview_on` | Run a preview on the door's transaction when present, otherwise its connection. | `bilibi_agent_api::preview_on(self, client, scope, input)` | [agent_api/src/lib.rs](agent_api/src/lib.rs) |
 | `bilibi_agent_api::text_field` | Read a text input, trimmed; empty when the field is absent or null. | `let code = bilibi_agent_api::text_field(input, "code");` | [agent_api/src/input.rs](agent_api/src/input.rs) |
+| `bilibi_agent_api::version` | Read a positive record version from an operation input. | `let version = bilibi_agent_api::version(input)?;` | [agent_api/src/input.rs](agent_api/src/input.rs) |
 | `bilibi_datetime::utc_offset_label` | Show a zone's offset from UTC at an instant, such as `UTC+08:00`. | `let offset = bilibi_datetime::utc_offset_label(zone, Timestamp::now());` | [datetime/src/lib.rs](datetime/src/lib.rs) |
 | `bilibi_locale::grouped` | Show a whole number with the locale's digit grouping (`1,240`). | `let shown = bilibi_locale::grouped(locale, count);` | [locale/src/numbers.rs](locale/src/numbers.rs) |
 | `bilibi_locale::money` | Show an amount with exactly `places` decimals and comma thousands groups. | `let shown = bilibi_locale::money(total, currency.minor_units);` | [locale/src/money.rs](locale/src/money.rs) |

@@ -241,7 +241,7 @@
     heading. labelledby names the region: with a heading it is the heading's
     id; without one (a Fold carries its own title) it points at that title. -#}
 {% macro section(labelledby, heading="", description="") %}
-<section class="rounded-xl border border-line bg-surface p-panel" aria-labelledby="{{ labelledby }}">{% if !heading.is_empty() %}<h2 id="{{ labelledby }}" class="mb-3 text-sm font-semibold text-ink">{{ heading }}</h2>{% endif %}{% if !description.is_empty() %}<p class="mb-3 text-sm text-ink-muted">{{ description }}</p>{% endif %}{{ caller() }}</section>
+<section class="bg-surface p-panel" aria-labelledby="{{ labelledby }}">{% if !heading.is_empty() %}<h2 id="{{ labelledby }}" class="mb-3 text-sm font-semibold text-ink">{{ heading }}</h2>{% endif %}{% if !description.is_empty() %}<p class="mb-3 text-sm text-ink-muted">{{ description }}</p>{% endif %}{{ caller() }}</section>
 {% endmacro %}
 
 {#- Fragments the shared models rendered (fields, an error summary, a

@@ -20,11 +20,7 @@ const RESERVED: [&str; 8] = [
 ];
 
 /// A field the input got wrong, in the words a form shows under it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: String,
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError;
 /// Either the value, or every field that refused it.
 pub type Checked<T> = std::result::Result<T, Vec<FieldError>>;
 fn field(field: &'static str, message: impl Into<String>) -> FieldError {

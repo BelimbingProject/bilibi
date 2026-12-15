@@ -253,8 +253,8 @@
   --spacing-panel: 0.75rem;
   --spacing-feedback: 0.5rem;
 
-  /* Surfaces — a warm operational base. */
-  --color-canvas: var(--color-stone-50);
+  /* Surfaces — a warm desert-sand base with clear lift for borderless white cards. */
+  --color-canvas: #f5f1e8;
   --color-surface: var(--color-white);
   --color-surface-sunken: var(--color-stone-200);
   --color-surface-muted: var(--color-stone-100);
@@ -318,7 +318,7 @@
 
   --color-warning: var(--color-amber-500);
   --color-warning-surface: var(--color-amber-50);
-  --color-warning-line: var(--color-amber-300);
+  --color-warning-line: var(--color-amber-400);
   --color-warning-ink: var(--color-amber-900);
 
   --color-danger: var(--color-red-600);
@@ -659,6 +659,12 @@ body {
   min-width: 20rem;
 }
 
+/* Framed workspace tiles can be narrower than a 320 px phone viewport;
+ * keeping body's 20rem floor there pushes w-full controls past the tile edge. */
+body:has(#app-shell[data-framed="true"]) {
+  min-width: 0;
+}
+
 /* The Bilibi wordmark (the `wordmark` macro in templates/components.html):
  * the mark, then "bilibi" in lowercase, on one line. Everything follows the
  * one font size its size class sets, so the mark and the gap keep their
@@ -779,6 +785,7 @@ body {
   .ui-touch-target,
   .ui-icon-button,
   .ui-choice-target,
+  .ui-tab-scroll,
   [data-tab],
   [data-shared-ui] label:has(input:is([type="checkbox"], [type="radio"])),
   [data-pagination] button,
@@ -790,6 +797,7 @@ body {
   .ui-icon-button,
   .ui-touch-target,
   .ui-choice-target,
+  .ui-tab-scroll,
   [data-pagination] button {
     min-width: var(--spacing-control);
   }
@@ -1043,6 +1051,8 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   display: flex;
   flex-direction: column;
   gap: --spacing(3);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ui-form > [data-form-actions],
@@ -1060,12 +1070,16 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   display: flex;
   flex-direction: column;
   gap: --spacing(3);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ui-stack {
   display: flex;
   flex-direction: column;
   gap: --spacing(4);
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* A replaced `mt-6` / `p-5` on one element. The stack above owns the gap
@@ -1079,6 +1093,17 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 .ui-form > * {
   margin-top: 0 !important;
   margin-bottom: 0 !important;
+  min-width: 0;
+}
+
+.ui-form :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.ui-form textarea {
+  resize: vertical;
 }
 
 .ui-group-gap {
@@ -1207,6 +1232,16 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
 
+  /* Compact icon-only row actions (1–2 icon buttons, no named text buttons) sit
+   * beside the card's status on row 1 instead of wasting an empty bottom row. */
+  .flex-table [data-viewport] > table > tbody > tr:has([data-phone-role="name"]):has(> td[data-phone-role="status"]):has(> td[data-phone-role="actions"] :is(button, a)):not(:has(> td[data-phone-role="actions"] .ui-named-action)):not(:has(> td[data-phone-role="actions"] > div > :nth-child(3))) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .flex-table [data-viewport] > table > tbody > tr:has([data-phone-role="select"]):has([data-phone-role="name"]):has(> td[data-phone-role="status"]):has(> td[data-phone-role="actions"] :is(button, a)):not(:has(> td[data-phone-role="actions"] .ui-named-action)):not(:has(> td[data-phone-role="actions"] > div > :nth-child(3))) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
   .flex-table [data-viewport] > table > tbody > tr:not(:has([data-phone-role])) {
     display: none;
   }
@@ -1241,6 +1276,37 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     align-items: center;
   }
 
+  .flex-table [data-viewport] tr:has(> td[data-phone-role="actions"] :is(button, a)):not(:has(> td[data-phone-role="actions"] .ui-named-action)):not(:has(> td[data-phone-role="actions"] > div > :nth-child(3))) td[data-phone-role="status"] {
+    grid-column: -3;
+  }
+
+  /* Keep connection status toggles aligned in the right header column while
+   * secondary tenant metadata ("Working in …", "Work in this tenant") flows
+   * calmly onto its own full-width subtitle row beneath the card header. */
+  .flex-table [data-viewport] td[data-phone-role="status"]:has(> .ui-connection-status),
+  .flex-table [data-viewport] td[data-phone-role="status"] > .ui-connection-status {
+    display: contents;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="status"] .ui-connection-toggle {
+    grid-column: -2;
+    grid-row: 1;
+    justify-self: end;
+    position: relative;
+    z-index: 1;
+  }
+
+  .flex-table [data-viewport] tr:has(> td[data-phone-role="actions"] :is(button, a)):not(:has(> td[data-phone-role="actions"] .ui-named-action)):not(:has(> td[data-phone-role="actions"] > div > :nth-child(3))) td[data-phone-role="status"] .ui-connection-toggle {
+    grid-column: -3;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="status"] .ui-connection-meta {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    position: relative;
+    z-index: 1;
+  }
+
   .flex-table [data-viewport] td[data-phone-role="field"] {
     display: flex;
     grid-column: 1 / -1;
@@ -1250,6 +1316,10 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
     color: var(--color-ink);
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="field"]:empty {
+    display: none;
   }
 
   /* An in-place editor takes the field's width: left to shrink, its text
@@ -1278,6 +1348,12 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     position: relative;
     z-index: 1;
     justify-content: flex-end;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="actions"]:has(button, a):not(:has(.ui-named-action)):not(:has(> div > :nth-child(3))) {
+    grid-column: -2;
+    grid-row: 1;
+    align-self: center;
   }
 
   .flex-table [data-viewport] td[data-phone-role="actions"]:not(:has(button, a)) {
@@ -1766,6 +1842,10 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   #app-pinned .app-pinned-row[data-pinned-drop-target="true"] {
     box-shadow: inset 2px 0 0 var(--color-brand-strong);
   }
+
+  #app-pinned-items .app-pinned-row[data-pinned-overflow="true"] {
+    display: none;
+  }
 }
 
 /* Authenticated shell chrome. Geometry matches Belimbing: full-width top
@@ -2045,6 +2125,24 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   outline: none;
   border-color: transparent;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-brand-strong) 60%, transparent);
+}
+#app-content:has(#workspace) {
+  padding: 0.125rem;
+}
+#app-sidebar-drag {
+  margin-inline: -0.25rem;
+}
+#app-instance-role [data-badge] {
+  border: 1px solid var(--color-warning-line);
+}
+/* The outer shell owns connection/reconnecting banners; never duplicate them inside tile iframes. */
+[data-framed="true"] :is([data-connection], [data-updating]) {
+  display: none;
+}
+
+/* Keep the 2px focus indicator on the picker border, clear of the list. */
+[data-hook="ColumnPicker"] input:focus-visible {
+  outline-offset: -2px;
 }
 
 /* Worksheet cell/row/column selection highlight (calm tint, zero visual noise) */

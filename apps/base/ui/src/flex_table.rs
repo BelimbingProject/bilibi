@@ -5,7 +5,7 @@
 //! The component is presentation only: it knows nothing about catalogs, links
 //! or queries. A host hands it [`FlexColumn`]s and prepared [`FlexRow`]s and
 //! handles the one event it raises, `event` (default `"grid"`), whose payload
-//! carries an `op`: `add`, `add_typed`, `suggest`, `remove`, `move`, `lens`,
+//! carries an `op`: `add`, `remove`, `move`, `lens`,
 //! `since`, `zoom`, `zoom_preset`, `reset`, `sort`, `expand`, `collapse`.
 //! `ListColumns` (built-in columns) is one such host; the Grid catalog is
 //! another (G-series).
@@ -787,9 +787,8 @@ pub struct FlexTable<'a> {
     pub sort_event: &'a str,
     /// `data-target` for `sort_event`; ignored when sorting through `event`.
     pub sort_target: &'a str,
-    /// The columns the add-a-column box offers for what was typed.
+    /// All remaining permitted columns. The picker filters these locally.
     pub suggestions: Vec<FlexColumn>,
-    pub add_query: &'a str,
     pub cost: Option<Cost>,
     /// The `YYYY-MM-DD` a change-since lens compares against.
     pub since: Option<&'a str>,
@@ -848,6 +847,16 @@ impl ViewsBar {
 }
 
 impl<'a> FlexTable<'a> {
+    /// Send only the names and keys, not a DOM subtree per reachable field.
+    pub fn picker_choices(&self) -> String {
+        let choices: Vec<_> = self
+            .suggestions
+            .iter()
+            .map(|column| (&column.spec, &column.label))
+            .collect();
+        serde_json::to_string(&choices).expect("column names are strings")
+    }
+
     pub fn new(id: &'a str, columns: Vec<FlexColumn>, rows: Vec<FlexRow>) -> Self {
         Self {
             id,
@@ -862,7 +871,6 @@ impl<'a> FlexTable<'a> {
             sort_event: "",
             sort_target: "",
             suggestions: Vec::new(),
-            add_query: "",
             cost: None,
             since: None,
             caption: "",

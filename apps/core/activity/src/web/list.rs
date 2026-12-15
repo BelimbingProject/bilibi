@@ -170,7 +170,6 @@ pub(crate) struct Index {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
-    row_keys: Vec<i64>,
     related: Option<Reference>,
     series: Option<i64>,
     display: Display,
@@ -206,7 +205,6 @@ impl Index {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: columns()?,
-            row_keys: Vec::new(),
             related: related(query),
             series: series(query),
             display: Display::parse(query),
@@ -1209,12 +1207,6 @@ impl Index {
         let mut named = named.iter();
         let users: Vec<i64> = page.entries.iter().map(|a| a.assignee_user_id).collect();
         let names = self.pages.names(db, scope, &users).await?;
-        let keys: Vec<i64> = page.entries.iter().map(|a| a.id).collect();
-        if keys != self.row_keys {
-            // The rows changed: ListColumns forgets an unfinished add box.
-            let _ = self.columns.load(&page.entries, |a| a.id.to_string());
-            self.row_keys = keys;
-        }
         if self.columns.visible_ids().contains(&"tags") {
             let missing: Vec<String> = page
                 .entries
@@ -1279,7 +1271,6 @@ impl Index {
         table.sort_event = "sort";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Activities";
         table.actions = true;
         table.framed = false;

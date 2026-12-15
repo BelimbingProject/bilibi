@@ -234,12 +234,6 @@ impl ReferenceState {
         rows
     }
 
-    /// The list's rows changed: ListColumns forgets an unfinished add box.
-    fn reload(&mut self) {
-        let rows = self.sorted();
-        self.columns.load(&rows, |vendor| vendor.id.to_string());
-    }
-
     fn vendors(&self) -> Result<Html> {
         let mut flex_rows = Vec::new();
         for vendor in self.sorted() {
@@ -276,7 +270,6 @@ impl ReferenceState {
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.caption = "Vendors";
         render(table)
@@ -322,7 +315,6 @@ impl LiveState<Scope, Error> for ReferenceState {
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.reload();
                 }
                 LiveInput::Event(event) => {
                     let get = |key: &str| value(event, key);
@@ -354,7 +346,6 @@ impl LiveState<Scope, Error> for ReferenceState {
                                 if !self.list.next_sort(&key) {
                                     return Err(Error::Invalid);
                                 }
-                                self.reload();
                             }
                         }
                         _ => return Err(Error::Invalid),

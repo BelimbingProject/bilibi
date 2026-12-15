@@ -440,7 +440,6 @@ impl Sets {
             .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Holiday sets";
         table.framed = false;
         if self.entries.is_empty() {

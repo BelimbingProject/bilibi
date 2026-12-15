@@ -21,11 +21,7 @@ use std::{sync::Arc, time::SystemTime};
 use tokio_postgres::{GenericClient, Row};
 
 /// One field a write refused, worded for that field.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: String,
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError;
 pub(crate) fn field(field: &'static str, message: impl Into<String>) -> FieldError {
     FieldError {
         field,

@@ -17,10 +17,7 @@ use bilibi_module_registry::{Contribution, RegistryError};
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, SignedDuration, Timestamp, ToSpan};
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, OnceLock};
 
 static CALENDARS: OnceLock<Arc<WorkCalendars>> = OnceLock::new();
 pub(crate) fn bind(calendars: Arc<WorkCalendars>) -> bilibi_module_registry::Result<()> {
@@ -38,13 +35,7 @@ fn refusal(error: WriteError) -> AgentError {
             bilibi_agent_api::invalid("code", "is not a calendar or holiday set of this tenant")
         }
         WriteError::Stale => Error::Conflict.into(),
-        WriteError::Invalid(errors) => {
-            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for e in errors {
-                fields.entry(e.field).or_default().push(e.message);
-            }
-            AgentError::InvalidInput(fields)
-        }
+        WriteError::Invalid(errors) => bilibi_agent_api::invalid_fields(errors),
     }
 }
 fn read_refusal(error: Error, name: &str) -> AgentError {
@@ -349,6 +340,16 @@ impl Write {
             .into())
     }
 }
+impl bilibi_agent_api::PreviewOn for Write {
+    fn preview_on<'a, C: tokio_postgres::GenericClient + Sync>(
+        &'a self,
+        client: &'a C,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(Write::preview_on(self, client, scope, input))
+    }
+}
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/work_calendar"
@@ -359,17 +360,7 @@ impl WriteHandler for Write {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            // The door's own transaction when it gives one, else its unit's
-            // connection (ADR 38).
-            match client.transaction() {
-                Some(tx) => self.preview_on(tx, scope, input).await,
-                None => {
-                    let pooled = client.sql_client().await?;
-                    self.preview_on(pooled, scope, input).await
-                }
-            }
-        })
+        bilibi_agent_api::preview_on(self, client, scope, input)
     }
     fn commit<'a>(
         &'a self,

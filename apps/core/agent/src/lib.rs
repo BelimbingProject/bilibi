@@ -9,6 +9,7 @@
 //! SQL against Core account, company or person tables.
 mod ai_status;
 mod auto_save;
+mod bot_state;
 mod chat;
 mod chat_panels;
 mod chat_privacy;
@@ -271,27 +272,27 @@ pub struct AgentClaims {
     /// The browser session currently holding this connection's switch.
     pub enabled_session: Option<String>,
 }
-/// A connection visible to its owner from another staff membership, read-only.
+/// A live tenant-bound connection in another active staff membership, read-only.
 #[derive(Clone, Debug)]
 pub struct MembershipConnection {
     pub id: i64,
     pub label: String,
     pub tenant: String,
+    pub enabled: bool,
+    pub tenant_ai_enabled: bool,
 }
 
-/// Latest refusal recorded for an AI connection, shown in words on AI Connect
-/// and the status-bar AI panel.
+/// Latest refusal recorded for an AI connection.
 #[derive(Clone, Debug)]
 pub struct ConnectionRefusal {
     pub code: String,
     pub occurred_at: SystemTime,
-    /// The tenant the refused request worked in, so a refusal is shown only
-    /// where its last use is comparable (never after a tenant switch).
+    /// The tenant where the refusal occurred (never shown after a tenant switch).
     pub tenant: Option<i64>,
 }
 
 /// Single source mapping recorded `end_reason` values to `(wire_category, words)`.
-fn end_reason_info(reason: Option<&str>) -> (&'static str, &'static str) {
+pub(crate) fn end_reason_info(reason: Option<&str>) -> (&'static str, &'static str) {
     match reason {
         Some("password_reset") => ("password_reset", "you reset your password"),
         Some("password_changed") => ("password_changed", "you changed your password"),
@@ -778,8 +779,7 @@ fn resource_matches(stored: Option<&str>, required: Option<&str>) -> bool {
 }
 
 impl AgentAccess {
-    /// Validates a registered authorization-code request before
-    /// displaying consent.
+    /// Validates a registered authorization-code request before displaying consent.
     pub async fn authorization_request(
         &self,
         db: &mut Db,

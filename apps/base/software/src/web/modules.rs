@@ -322,7 +322,6 @@ impl Modules {
         table.event = "modules_grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Domains and extensions";
         table.framed = false;
         table.actions = page.entries.iter().any(|entry| entry.commands);

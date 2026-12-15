@@ -454,7 +454,6 @@ impl Editor {
         .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Published versions";
         table.framed = false;
         table.actions = true;

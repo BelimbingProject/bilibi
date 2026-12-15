@@ -13,10 +13,7 @@ use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::PersonId;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, OnceLock};
 
 static OWNER: OnceLock<Arc<Consent>> = OnceLock::new();
 pub(crate) fn bind(owner: Arc<Consent>) -> bilibi_module_registry::Result<()> {
@@ -30,46 +27,31 @@ fn owner() -> bilibi_agent_api::Result<&'static Consent> {
     OWNER.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 
-type Fields = BTreeMap<String, Vec<String>>;
+use bilibi_agent_api::Reader;
 
-/// Reads the typed input. A value the schema accepts but the rules refuse
-/// (an unknown code, a bad time) is a field error on its path.
-struct Reader<'a> {
-    input: &'a Value,
-    fields: Fields,
+trait ConsentReader {
+    fn code<T>(&mut self, key: &str, parse: fn(&str) -> Option<T>) -> Option<T>;
+    fn required<T>(&mut self, key: &str, parse: fn(&str) -> Option<T>) -> Option<T>;
+    fn person(&mut self, key: &str) -> Option<PersonId>;
+    fn contact(&mut self) -> Contact;
 }
-impl<'a> Reader<'a> {
-    fn new(input: &'a Value) -> Self {
-        Self {
-            input,
-            fields: Fields::new(),
-        }
-    }
-    fn refuse(&mut self, key: &str, message: &str) {
-        self.fields
-            .entry(key.into())
-            .or_default()
-            .push(message.into());
-    }
-    fn text(&self, key: &str) -> Option<String> {
-        self.input[key].as_str().map(str::to_owned)
-    }
+impl ConsentReader for Reader<'_> {
     fn code<T>(&mut self, key: &str, parse: fn(&str) -> Option<T>) -> Option<T> {
         let parsed = self.text(key).and_then(|v| parse(&v));
-        if parsed.is_none() && self.input.get(key).is_some() {
+        if parsed.is_none() && self.at().get(key).is_some() {
             self.refuse(key, "is not one of the allowed values");
         }
         parsed
     }
     fn required<T>(&mut self, key: &str, parse: fn(&str) -> Option<T>) -> Option<T> {
         let parsed = self.code(key, parse);
-        if self.input.get(key).is_none() {
+        if self.at().get(key).is_none() {
             self.refuse(key, "is required");
         }
         parsed
     }
     fn person(&mut self, key: &str) -> Option<PersonId> {
-        let id = self.input[key].as_i64()?;
+        let id = self.at()[key].as_i64()?;
         let person = PersonId::new(id).ok();
         if person.is_none() {
             self.refuse(key, "must be positive");
@@ -80,13 +62,6 @@ impl<'a> Reader<'a> {
         Contact {
             person: self.person("person_id"),
             address: self.text("address").filter(|a| !a.trim().is_empty()),
-        }
-    }
-    fn done<T>(self, value: T) -> bilibi_agent_api::Result<T> {
-        if self.fields.is_empty() {
-            Ok(value)
-        } else {
-            Err(bilibi_agent_api::Error::InvalidInput(self.fields))
         }
     }
 }
@@ -117,12 +92,12 @@ fn company_of(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<i64> {
     posted.map(Ok).unwrap_or_else(|| current_company(scope))
 }
 fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> {
-    let mut reader = Reader::new(input);
+    let mut reader = Reader::new(input, "");
     let contact = reader.contact();
     let channel = reader.required("channel", Channel::parse);
     let purpose = reader.text("purpose").unwrap_or_default();
     let Some(channel) = channel else {
-        return Err(bilibi_agent_api::Error::InvalidInput(reader.fields));
+        return Err(reader.errors());
     };
     reader.done(Question {
         company_id: company_of(scope, input)?,
@@ -135,7 +110,7 @@ fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> 
 /// through, never input: `api` for an agent's bearer request, `agent`
 /// (staff) for a signed-in person on a page.
 fn decision_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<DecisionInput> {
-    let mut reader = Reader::new(input);
+    let mut reader = Reader::new(input, "");
     let contact = reader.contact();
     let channel = reader.required("channel", Channel::parse);
     let captured_on = reader.required("captured_on", Capture::parse);
@@ -144,7 +119,7 @@ fn decision_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Deci
         if granted.is_none() {
             reader.refuse("granted", "is required");
         }
-        return Err(bilibi_agent_api::Error::InvalidInput(reader.fields));
+        return Err(reader.errors());
     };
     let decision = DecisionInput {
         company_id: company_of(scope, input)?,
@@ -163,12 +138,12 @@ fn decision_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Deci
     reader.done(decision)
 }
 fn suppression_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<SuppressionInput> {
-    let mut reader = Reader::new(input);
+    let mut reader = Reader::new(input, "");
     let contact = reader.contact();
     let channel = reader.required("channel", Channel::parse);
     let reason = reader.required("reason", Reason::parse);
     let (Some(channel), Some(reason)) = (channel, reason) else {
-        return Err(bilibi_agent_api::Error::InvalidInput(reader.fields));
+        return Err(reader.errors());
     };
     let suppression = SuppressionInput {
         company_id: company_of(scope, input)?,
@@ -202,13 +177,7 @@ pub(crate) fn refused(error: WriteError) -> bilibi_agent_api::Error {
         WriteError::CompanyArchived => {
             bilibi_agent_api::invalid("company_id", WriteError::CompanyArchived.to_string())
         }
-        WriteError::Invalid(errors) => {
-            let mut fields = Fields::new();
-            for e in errors {
-                fields.entry(e.field.into()).or_default().push(e.message);
-            }
-            bilibi_agent_api::Error::InvalidInput(fields)
-        }
+        WriteError::Invalid(errors) => bilibi_agent_api::invalid_fields(errors),
     }
 }
 
@@ -319,7 +288,7 @@ impl ReadHandler for History {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let person = person_id(input)?;
-            let mut reader = Reader::new(input);
+            let mut reader = Reader::new(input, "");
             let channel = reader.code("channel", Channel::parse);
             let purpose = reader.text("purpose");
             reader.done(())?;

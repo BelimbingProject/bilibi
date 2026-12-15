@@ -1,5 +1,9 @@
-<div class="flex flex-wrap items-center gap-2">
-  {{ toggle }}
-  {% if !detail.is_empty() %}<span class="text-ink-muted">{{ detail }}</span>{% endif %}
-  {{ work_here }}
+<div class="ui-connection-status flex flex-col items-start gap-1">
+  <span class="ui-connection-toggle flex items-center">{{ toggle }}</span>
+  {% if !detail.is_empty() || !work_here.is_empty() %}
+  <span class="ui-connection-meta flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted">
+    {% if !detail.is_empty() %}<span>{{ detail }}</span>{% endif %}
+    {{ work_here }}
+  </span>
+  {% endif %}
 </div>

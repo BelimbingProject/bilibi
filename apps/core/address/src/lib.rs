@@ -14,9 +14,10 @@ use bilibi_geonames::Geonames;
 use bilibi_locale::Bootstrap;
 use bilibi_tenancy::{Authentication, Scope};
 pub use location::{Auto, Location, Options};
+pub(crate) use model::FieldError;
 pub use model::{
     Address, AddressId, AddressInput, AddressKind, AttachedAddress, Attachment, AttachmentId,
-    AttachmentInput, AttachmentUpdate, CalendarDate, Detail, Direction, EffectiveDates, FieldError,
+    AttachmentInput, AttachmentUpdate, CalendarDate, Detail, Direction, EffectiveDates,
     LinkedOwner, OrganisationId, Page, PartyId, PersonId, Search, Sort, Update, WriteError,
     WriteResult,
 };

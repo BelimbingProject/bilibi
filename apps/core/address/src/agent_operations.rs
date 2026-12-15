@@ -51,13 +51,7 @@ fn invalid(error: WriteError) -> bilibi_agent_api::Error {
         WriteError::Access(error) => error.into(),
         WriteError::NotFound => bilibi_agent_api::Error::NotFound,
         WriteError::Stale => Error::Conflict.into(),
-        WriteError::Invalid(errors) => {
-            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for e in errors {
-                fields.entry(e.field.into()).or_default().push(e.message);
-            }
-            bilibi_agent_api::Error::InvalidInput(fields)
-        }
+        WriteError::Invalid(errors) => bilibi_agent_api::invalid_fields(errors),
         error => {
             let key = match error {
                 WriteError::Archived => "archived_owner",

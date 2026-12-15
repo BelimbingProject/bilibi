@@ -293,7 +293,7 @@
   // they stay out of tab order, and focusing a tab scrolls it clear of the edge
   // that would cover it. The buttons and the fade exist only while a tab
   // actually sits outside the strip.
-  const EDGE = 32;
+  const EDGE = 16;
 
   hooks.TabStrip = {
     mounted() {
@@ -327,6 +327,7 @@
       this.el.addEventListener('click', this.onClick);
 
       this.resize = new ResizeObserver(() => this.sync());
+      this.resize.observe(this.el);
       this.resize.observe(this.scroller);
 
       const current = this.scroller.querySelector("[aria-current='page']");
@@ -345,7 +346,7 @@
     },
 
     sync() {
-      paint(this.scroller, this.start, this.end);
+      paint(this.el, this.scroller, this.start, this.end);
     },
   };
 
@@ -381,19 +382,19 @@
     if (target) revealTab(scroller, target);
   }
 
-  const fadeEnd = 'linear-gradient(to left, transparent, #000 2rem)';
-  const fadeStart = 'linear-gradient(to right, transparent, #000 2rem)';
-  const fadeBoth = 'linear-gradient(to right, transparent, #000 2rem, #000 calc(100% - 2rem), transparent)';
+  const fadeEnd = 'linear-gradient(to left, transparent, #000 1.25rem)';
+  const fadeStart = 'linear-gradient(to right, transparent, #000 1.25rem)';
+  const fadeBoth = 'linear-gradient(to right, transparent, #000 1.25rem, #000 calc(100% - 1.25rem), transparent)';
 
-  function paint(scroller, start, end) {
+  function paint(strip, scroller, start, end) {
     if (!laidOut(scroller)) {
       start.hidden = true;
       end.hidden = true;
       mask(scroller, '');
       return;
     }
+    const overflow = scroller.scrollWidth > strip.clientWidth + 1;
     const max = scroller.scrollWidth - scroller.clientWidth;
-    const overflow = max > 1;
     const showStart = overflow && scroller.scrollLeft > 1;
     const showEnd = overflow && scroller.scrollLeft < max - 1;
     start.hidden = !showStart;

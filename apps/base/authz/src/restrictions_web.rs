@@ -691,7 +691,6 @@ impl Screen {
         let mut table = FlexTable::new("field-restrictions", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.actions = true;
         table.caption = "Field Restrictions";

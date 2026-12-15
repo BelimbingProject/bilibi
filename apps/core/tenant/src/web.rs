@@ -535,7 +535,6 @@ impl TenantsPage {
         }
     }
 
-    /// The rows changed: ListColumns forgets an unfinished add box.
     fn reload(&mut self, rows: &[TenantRow]) {
         self.columns.load(rows, |row| row.id.to_string());
     }
@@ -703,7 +702,6 @@ impl TenantsPage {
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.actions = true;
         table.caption = "Tenants";

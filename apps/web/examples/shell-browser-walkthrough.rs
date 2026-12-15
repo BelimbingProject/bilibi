@@ -558,6 +558,33 @@ async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
         );
     }
 
+    let operator_badge = browser
+        .read(
+            "(() => {\
+                const el = document.querySelector('#app-user-platform-operator');\
+                if (!el) return {present: false};\
+                return {\
+                    present: true,\
+                    text: el.textContent.trim(),\
+                    hasSvg: !!el.querySelector('svg'),\
+                    hasWarningClass: /warning/.test(el.outerHTML),\
+                    hasBadge: !!el.querySelector('[data-badge]')\
+                };\
+            })()",
+        )
+        .await;
+    run.expect(
+        "Platform-operator in account menu is a calm neutral badge without warning icon",
+        operator_badge["present"] == json!(true)
+            && operator_badge["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("Platform-operator"))
+            && operator_badge["hasSvg"] == json!(false)
+            && operator_badge["hasWarningClass"] == json!(false)
+            && operator_badge["hasBadge"] == json!(true),
+        &operator_badge,
+    );
+
     println!("== the manager reaches and pins pages");
     browser.go(&format!("{host}{SAVED}")).await?;
     let tab = "document.querySelector('#settings-nav-appearance')";

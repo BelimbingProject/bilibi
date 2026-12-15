@@ -392,7 +392,6 @@ impl Index {
         .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Processes";
         table.framed = false;
         table.actions = self.may_copy;

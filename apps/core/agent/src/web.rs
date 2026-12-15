@@ -1406,7 +1406,7 @@ impl ConnectionsPage {
                                 .map_err(|_| Error::Internal)
                         })
                         .transpose()?
-                        .unwrap_or_else(|| Html::text("None")),
+                        .unwrap_or(Html::EMPTY),
                     id: row.id.to_string(),
                     dom_id: format!("connections-{}", row.id),
                     toggle_id: format!("connection-toggle-{}", row.id),
@@ -1497,7 +1497,12 @@ impl ConnectionsPage {
                     Html::render(&InlineEdit { field }).map_err(|_| Error::Internal)?
                 };
                 let handle = if row.revoked {
-                    Html::text(&format!("@{}", row.handle))
+                    let trimmed = row.handle.trim();
+                    if trimmed.is_empty() {
+                        Html::EMPTY
+                    } else {
+                        Html::text(&format!("@{trimmed}"))
+                    }
                 } else {
                     let field_id = format!("connection-handle-{}", row.id);
                     let mut field = InlineField::new(&field_id, "handle", "Handle", &row.handle)
@@ -1588,6 +1593,8 @@ impl ConnectionsPage {
             rows.extend(other.into_iter().map(|row| {
                 let mut preview = FlexRow::new(format!("membership-{}", row.id))
                     .slot("agent", Html::text(&row.label))
+                    .slot("handle", Html::EMPTY)
+                    .slot("latest_refusal", Html::EMPTY)
                     .slot(
                         "status",
                         Html::text(&format!(
@@ -1608,7 +1615,6 @@ impl ConnectionsPage {
         ]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.actions = true;
         table.empty = Some(TableEmpty::State(if let Some(error) = error {
             EmptyState::missing("Connections unavailable", error).id("connections-error")

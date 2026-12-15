@@ -58,7 +58,7 @@ impl Store<'_> {
             WriteError::Invalid(
                 errors
                     .into_iter()
-                    .map(|e| FieldError::owned(name(&e.field), e.message))
+                    .map(|e| FieldError::new(name(&e.field), e.message))
                     .collect(),
             )
         })

@@ -12,8 +12,9 @@
 {% macro tab_count(tab) %}{% if !tab.count.is_empty() %} <span class="inline-flex min-w-4 h-4 items-center justify-center rounded-full bg-surface-sunken px-1 text-xs tabular-nums">{{ tab.count }}</span>{% endif %}{% endmacro %}
 
 {% macro tabs(id, items, label="", class="") %}
-<nav id="{{ id }}"{% if !label.is_empty() %} aria-label="{{ label }}"{% endif %} class="relative w-full min-w-0 max-w-full contain-inline-size{% if !class.is_empty() %} {{ class }}{% endif %}" data-hook="TabStrip">
-<div id="{{ id }}-scroller" data-tab-scroller class="flex w-full min-w-0 max-w-full flex-nowrap gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain scroll-px-8 border-b border-line [scrollbar-width:thin]">
+<nav id="{{ id }}"{% if !label.is_empty() %} aria-label="{{ label }}"{% endif %} class="ui-tab-strip relative flex w-full min-w-0 max-w-full items-stretch contain-inline-size{% if !class.is_empty() %} {{ class }}{% endif %}" data-hook="TabStrip">
+<button type="button" id="{{ id }}-scroll-start" data-tab-scroll="start" tabindex="-1" hidden aria-label="Show earlier tabs" class="ui-tab-scroll grid w-7 shrink-0 place-items-center border-b border-line text-ink-muted transition hover:bg-surface-sunken hover:text-ink">{% call c::icon(name="chevron-left", class="size-4") %}{% endcall %}</button>
+<div id="{{ id }}-scroller" data-tab-scroller class="flex min-w-0 flex-1 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain scroll-px-4 border-b border-line [scrollbar-width:thin]">
 {%- for tab in items -%}
 {%- if !tab.href.is_empty() -%}
 <a href="{{ tab.href }}"{% if !tab.id.is_empty() %} id="{{ tab.id }}"{% endif %}{% if tab.patch %} data-patch{% endif %} data-tab class="{{ tab.class() }}"{% if tab.current %} aria-current="page"{% endif %}>{{ tab.label|safe }}{% call tab_count(tab=tab) %}{% endcall %}</a>
@@ -22,7 +23,6 @@
 {%- endif -%}
 {%- endfor -%}
 </div>
-<button type="button" id="{{ id }}-scroll-start" data-tab-scroll="start" tabindex="-1" hidden aria-label="Show earlier tabs" class="absolute top-1/2 left-0 z-10 grid size-6 -translate-y-1/2 place-items-center text-ink-muted">{% call c::icon(name="chevron-left", class="size-4") %}{% endcall %}</button>
-<button type="button" id="{{ id }}-scroll-end" data-tab-scroll="end" tabindex="-1" hidden aria-label="Show later tabs" class="absolute top-1/2 right-0 z-10 grid size-6 -translate-y-1/2 place-items-center text-ink-muted">{% call c::icon(name="chevron-right", class="size-4") %}{% endcall %}</button>
+<button type="button" id="{{ id }}-scroll-end" data-tab-scroll="end" tabindex="-1" hidden aria-label="Show later tabs" class="ui-tab-scroll grid w-7 shrink-0 place-items-center border-b border-line text-ink-muted transition hover:bg-surface-sunken hover:text-ink">{% call c::icon(name="chevron-right", class="size-4") %}{% endcall %}</button>
 </nav>
 {% endmacro %}

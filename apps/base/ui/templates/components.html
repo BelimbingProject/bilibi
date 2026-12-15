@@ -214,12 +214,12 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 <span class="inline-flex items-center gap-1{% if strong %} text-sm font-medium text-ink{% endif %}">{{ label }}{{ button|safe }}</span>
 {% endmacro %}
 
-{#- Card with a subtle border; inner_class "p-0" is the flat full-bleed table frame.
+{#- Flat, borderless surface card; inner_class "p-0" is the full-bleed table frame.
     role/labelledby name a card as a landmark region: role="region" aria-labelledby="<heading id>".
     Askama refuses a macro nested in its own body, so a card inside a card
     renders the inner one through the typed `bilibi_ui::Card` model as Html. -#}
 {% macro card(id="", title="", card_actions="", class="", inner_class="", role="", labelledby="") %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="{% if !bilibi_ui::card_flat(inner_class) %}rounded-xl {% endif %}border border-line bg-surface shadow-xs{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="bg-surface{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
 {% endmacro %}
 
 {#- Numbered steps of a process (bilibi_ui::StepList, ADR 44): an ordered
@@ -231,7 +231,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     keyboard and screen reader. -#}
 {% macro step_list(id, label, steps, announcement="") %}
 <p id="{{ id }}-status" role="status" class="sr-only">{{ announcement }}</p>
-<ol id="{{ id }}" aria-label="{{ label }}" class="space-y-2">{% for step in steps %}<li><article id="{{ step.id }}" aria-labelledby="{{ step.id }}-heading" data-card class="rounded-xl border border-line bg-surface shadow-xs"><div class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-1.5"><div class="flex min-w-0 flex-wrap items-center gap-2"><h3 id="{{ step.id }}-heading" class="min-w-0 text-sm font-semibold text-ink wrap-anywhere">{{ step.heading }}</h3>{% if !step.badge.is_empty() %}{% call badge(dot=false) %}{{ step.badge }}{% endcall %}{% endif %}</div>{% if !step.actions.is_empty() %}<div class="flex flex-wrap items-center gap-1">{{ step.actions|safe }}</div>{% endif %}</div><div data-card-body class="px-panel py-2">{{ step.body|safe }}</div></article></li>{% endfor %}</ol>
+<ol id="{{ id }}" aria-label="{{ label }}" class="space-y-2">{% for step in steps %}<li><article id="{{ step.id }}" aria-labelledby="{{ step.id }}-heading" data-card class="bg-surface"><div class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-1.5"><div class="flex min-w-0 flex-wrap items-center gap-2"><h3 id="{{ step.id }}-heading" class="min-w-0 text-sm font-semibold text-ink wrap-anywhere">{{ step.heading }}</h3>{% if !step.badge.is_empty() %}{% call badge(dot=false) %}{{ step.badge }}{% endcall %}{% endif %}</div>{% if !step.actions.is_empty() %}<div class="flex flex-wrap items-center gap-1">{{ step.actions|safe }}</div>{% endif %}</div><div data-card-body class="px-panel py-2">{{ step.body|safe }}</div></article></li>{% endfor %}</ol>
 {% endmacro %}
 
 {#- Received mail (bilibi_ui::MailFrame): sanitised HTML as a whole document

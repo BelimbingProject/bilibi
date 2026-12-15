@@ -156,6 +156,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | `Detail` | Record pages and the dashboard. Same width as a list |
 
 - Never set a page's own max width.
+- **Flat, borderless cards.** Cards use `bg-surface` with flat 90° corners and no outer border or shadow; light mode lifts them cleanly off the warm sand canvas (`#f5f1e8`).
+- **Never echo an active tab or page title.** The active underlined tab is the section heading; keep any section heading immediately beneath a tab strip `sr-only` (showing only a quiet subtitle when needed), and name card titles by their sub-group rather than repeating the tab name.
 - Compact does not mean cramped. Keep related controls close and the primary action clear.
 - **Standard gaps only.** Sections, cards, toolbars and tables are spaced by the shared stack and the Compact scale, never page-owned margins. No element touches another; a missing gap is a bug, not a style. The distances and which macro owns each one are in [Spacing](#spacing).
 - **Touch screens.** Targets follow the [Compact scale](#compact-scale); every close button and icon button must still sit inside its box (a flash's ✕ once hung outside the message). Check each page in touch mode.
@@ -227,6 +229,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 ### Flexible columns
 
 - A small "Customize table" notch on the table edge opens the column bar. Leave at least 8 px between the notch and preceding content.
+- **Add a column…** opens on focus. Show the remaining fields of this record first, then linked records one level at a time, with a path and Back. Search matches field names and keys across all levels. Hide the box when the reader has nothing left to add.
 - People add, remove and reorder columns, and pick a lens: value, bar, colour band, trend, change since a date.
 - Many-links become rollup cells that expand in place.
 - Row height has two named zooms: Compact and Normal. A compact row is one line.

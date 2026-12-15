@@ -215,7 +215,6 @@ impl PersonAccounts {
         table.sort_by = Some(self.sort.0.as_str());
         table.sort_dir = Some(self.sort.1);
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.event = "accounts_grid";
         table.target = &self.anchor;
         table.sort_event = "accounts_sort";

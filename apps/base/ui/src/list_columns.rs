@@ -63,8 +63,6 @@ pub struct ListColumns {
     columns: Vec<String>,
     defaults: Vec<String>,
     unavailable: Vec<String>,
-    pub suggestions: Vec<BuiltinColumn>,
-    pub add_query: String,
     pub zoom: u16,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -118,8 +116,6 @@ impl ListColumns {
             unavailable: Vec::new(),
             builtins,
             columns: vec![],
-            suggestions: vec![],
-            add_query: String::new(),
             zoom: DEFAULT_ZOOM,
         })
     }
@@ -156,7 +152,6 @@ impl ListColumns {
             .filter_map(|field| field.column.map(str::to_owned))
             .collect();
         self.columns.retain(|id| !self.unavailable.contains(id));
-        self.suggestions = self.find_suggestions(&self.add_query);
     }
     pub fn builtins(&self) -> &[BuiltinColumn] {
         &self.builtins
@@ -187,7 +182,14 @@ impl ListColumns {
     }
     /// The add box's offers as `FlexTable` takes them.
     pub fn flex_suggestions(&self) -> Vec<FlexColumn> {
-        self.suggestions.iter().map(flex_column).collect()
+        let shown = self.visible_ids();
+        self.builtins
+            .iter()
+            .filter(|column| {
+                !self.unavailable.contains(&column.id) && !shown.contains(&column.id.as_str())
+            })
+            .map(flex_column)
+            .collect()
     }
     pub fn mode(&self) -> RowMode {
         row_mode(self.zoom)
@@ -197,8 +199,6 @@ impl ListColumns {
         records: &'a [T],
         key: impl Fn(&T) -> String,
     ) -> Vec<BuiltinRow<'a, T>> {
-        self.suggestions.clear();
-        self.add_query.clear();
         records
             .iter()
             .map(|record| BuiltinRow {
@@ -221,11 +221,6 @@ impl ListColumns {
                     .and_then(|c| c.sort.clone())
                     .map_or(ColumnsOutcome::Noop, ColumnsOutcome::Sort)
             }
-            "suggest" => {
-                self.add_query = get("add").trim().chars().take(120).collect();
-                self.suggestions = self.find_suggestions(&self.add_query);
-                return ColumnsOutcome::Update;
-            }
             "add"
                 if self
                     .builtins
@@ -234,27 +229,6 @@ impl ListColumns {
                     && !visible.iter().any(|id| id == spec) =>
             {
                 visible.push(spec.into())
-            }
-            "add_typed" => {
-                let query: String = params
-                    .get("add")
-                    .map_or(self.add_query.as_str(), String::as_str)
-                    .trim()
-                    .chars()
-                    .take(120)
-                    .collect();
-                let suggestions = self.find_suggestions(&query);
-                let wanted = query.to_lowercase();
-                let Some(column) = suggestions
-                    .iter()
-                    .find(|c| {
-                        c.id.to_lowercase() == wanted || c.label_text().to_lowercase() == wanted
-                    })
-                    .or(suggestions.first())
-                else {
-                    return ColumnsOutcome::Noop;
-                };
-                visible.push(column.id.clone());
             }
             "remove" if visible.len() > 1 && visible.iter().any(|id| id == spec) => {
                 visible.retain(|id| id != spec)
@@ -278,35 +252,12 @@ impl ListColumns {
             "reset" => {
                 self.columns.clear();
                 self.zoom = DEFAULT_ZOOM;
-                self.clear_suggestions();
                 return ColumnsOutcome::Update;
             }
             _ => return ColumnsOutcome::Noop,
         }
         self.columns = visible;
-        self.clear_suggestions();
         ColumnsOutcome::Update
-    }
-    fn clear_suggestions(&mut self) {
-        self.suggestions.clear();
-        self.add_query.clear();
-    }
-    fn find_suggestions(&self, query: &str) -> Vec<BuiltinColumn> {
-        if query.is_empty() {
-            return vec![];
-        }
-        let shown = self.visible_ids();
-        let wanted = query.to_lowercase();
-        self.builtins
-            .iter()
-            .filter(|c| {
-                !self.unavailable.contains(&c.id)
-                    && !shown.contains(&c.id.as_str())
-                    && (c.label_text().to_lowercase().contains(&wanted)
-                        || c.id.to_lowercase().contains(&wanted))
-            })
-            .cloned()
-            .collect()
     }
 }
 

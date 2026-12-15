@@ -61,16 +61,7 @@ impl From<PostcodeWriteError> for AgentError {
         match error {
             PostcodeWriteError::NotFound => Self::NotFound,
             PostcodeWriteError::Stale => Error::Conflict.into(),
-            PostcodeWriteError::Invalid(errors) => {
-                let mut fields = bilibi_agent_api::schema::FieldErrors::new();
-                for error in errors {
-                    fields
-                        .entry(error.field.into())
-                        .or_default()
-                        .push(error.message);
-                }
-                Self::InvalidInput(fields)
-            }
+            PostcodeWriteError::Invalid(errors) => bilibi_agent_api::invalid_fields(errors),
             PostcodeWriteError::Access(error) => error.into(),
         }
     }

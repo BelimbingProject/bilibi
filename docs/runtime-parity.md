@@ -11,6 +11,16 @@ Bilibi has no unit tests. Use this checklist to record real app evidence. The wa
 
 The walkthrough fixture (`fixtures/walkthrough`) creates tenants 1 and 2, five permission roles plus the operator's Core Administrator (`core_admin`), seven accounts (three linked to Persons; two of those Persons have business affiliations and explicit desks), 62 tenant 1 companies and one tenant 2 company. Sign-in is by email and the fixture password, with no tenant to choose; re-installing the fixture is idempotent. It is not product data: a real install creates its first operator with `create-owner`. The fixture's password is a fixture credential and must only be used against disposable local databases.
 
+## Browser proof
+
+With a running disposable app at its exact `APP_ORIGIN`, capture each page in desktop and phone mode. Sign in as the fixture account for the role being reviewed; the password is read from the environment, never a command argument. Screenshots and the temporary browser profile stay outside the repository.
+
+```sh
+BILIBI_PROOF_PASSWORD=… node scripts/browser-proof.mjs --origin https://task.localhost --email manager@example.test --out "$HOME/browser-proof" /companies /companies/1
+```
+
+Use a fresh output directory for each run. Set `WALKTHROUGH_CHROMIUM` if Chromium is not on PATH. Review the summary for sensitive information before sharing. Copy the Markdown summary into the pull request, attach the screenshots, and use each page in both modes against the Page review checklist in `DESIGN.md`. The capture reports console and page errors; it does not perform the checklist. Guard rails requires a filled `## Browser proof` section for page or template changes, or `no visible change: <reason>` in the body.
+
 ## Walkthroughs in CI
 
 Every example under `apps/**/examples` that checks and exits runs, each on its own fresh database: a pull request runs what it can affect plus the smoke set, and every push to `main` and every scheduled run runs them all. The **Walkthroughs** workflow (`.github/workflows/walkthroughs.yml`, stable check `Run the walkthroughs`) does it in three steps.

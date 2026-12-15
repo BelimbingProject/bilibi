@@ -50,8 +50,8 @@ pub use contributions::{
 pub use link::{Cache, Link, LinkFuture, LinkRequest, LinkService, Local, Reply, Target, PIXEL};
 pub use resolve::Reached;
 pub use sites::{
-    address_shaped, hostname_shaped, Checked, FieldError, Hostname, LogoChange, Site, SiteInput,
-    MANAGE, TITLE_MAX, VIEW,
+    address_shaped, hostname_shaped, Checked, Hostname, LogoChange, Site, SiteInput, MANAGE,
+    TITLE_MAX, VIEW,
 };
 
 /// The registry service ID of [`Public`].

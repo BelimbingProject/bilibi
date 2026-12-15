@@ -491,7 +491,6 @@ impl Show {
         flex.framed = true;
         flex.zoom = data.zoom;
         flex.suggestions = data.flex_suggestions();
-        flex.add_query = &data.add_query;
         flex.empty = Some(TableEmpty::Content(Html::text(
             if self.list.search.is_empty() && filtered.is_none() {
                 "This table is empty."
@@ -804,7 +803,6 @@ fn small_table(
     table.framed = false;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.empty = Some(TableEmpty::Content(Html::text(empty)));
     render(table)
 }

@@ -122,7 +122,7 @@ For example, Contacts calls its email **Personal email** in both places. Work em
 - Keep existing default columns. Fields added to this vocabulary appear in the picker; they do not change the default arrangement. New projected columns are display-only.
 - Exclude long text, files, structured documents and nested collections with `.excluded("reason")`. Short work-contact values may roll up across current affiliations. Existing default columns remain available even when they contain longer text.
 
-**Field metadata never grants access.** Grid checks table access and field restrictions on each load. A revoked column disappears from the table, address and pending suggestions. A built-in-only owner must apply its own current restrictions before rendering or handling column events.
+**Field metadata never grants access.** Grid checks table access and field restrictions on each load. A revoked column disappears from the table, address and the column picker. A built-in-only owner must apply its own current restrictions before rendering or handling column events.
 
 ## The scoped catalog
 
@@ -158,6 +158,8 @@ number, `min`/`max` an ordered value, `latest` a table with a time field.
 `resolve_all` collapses duplicates and accepts at most 32 columns. `suggest` ranks
 reachable columns (paths up to three links, 50 results at most, 4096 candidates
 at most).
+
+The [FlexTable picker](../ui/README.md#column-picker) uses the same scoped candidate walk before search ranking and pagination. Each load excludes shown specs and paths the page already draws in a slot. At the walked column limit, only removed built-ins remain available. The picker sends names and specs to the browser. Selecting a column uses the normal view and projection checks.
 
 ### Owner scalar sorting
 

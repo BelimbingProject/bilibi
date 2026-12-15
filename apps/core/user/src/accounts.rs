@@ -26,11 +26,7 @@ pub const NAME_MAX: usize = 255;
 const BLANK: &str = "can't be blank";
 const EMAIL_FORMAT: &str = "must be an email address";
 pub(crate) const EMAIL_TAKEN: &str = "has already been taken";
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: String,
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError;
 pub(crate) fn field_error(field: &'static str, message: impl Into<String>) -> FieldError {
     FieldError {
         field,

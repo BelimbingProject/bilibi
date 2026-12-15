@@ -54,9 +54,9 @@ pub use customer::{
 pub use email::{ACTOR_PER_HOUR, EMAIL_RECORD, RECIPIENT_PER_DAY, TENANT_PER_HOUR};
 pub use expiry::SCHEDULE as EXPIRY_SCHEDULE;
 pub use files::UploadLink;
+pub(crate) use model::FieldError;
 pub use model::{
-    Custom, Draft, FieldError, Patch, RevisionInput, ScanStatus, Source, Upload, FILE_TYPES,
-    FIRST_CHANGE_LOG,
+    Custom, Draft, Patch, RevisionInput, ScanStatus, Source, Upload, FILE_TYPES, FIRST_CHANGE_LOG,
 };
 
 pub const MODULE: &str = "core/document";

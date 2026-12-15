@@ -509,7 +509,6 @@ pub(super) async fn create(
         table.event = "duplicate_grid";
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.actions = true;
         table.caption = "Possible duplicate companies";
         candidate_body.push(&render(&table)?);
