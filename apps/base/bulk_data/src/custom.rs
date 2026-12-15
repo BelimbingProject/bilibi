@@ -112,6 +112,7 @@ pub(crate) fn field(definition: &bilibi_custom_fields::Definition) -> Field {
         kind: Kind::Custom(definition.kind),
         required: false,
         choices: Vec::new(),
+        choice_labels: Default::default(),
         reference: None,
         structure: None,
         blocked_properties: Default::default(),

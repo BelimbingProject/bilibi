@@ -274,6 +274,7 @@ impl Handler for Delivery {
                     Error::Forbidden
                     | Error::Unauthorized
                     | Error::Conflict
+                    | Error::Stale { .. }
                     | Error::NotFound
                     | Error::Invalid,
                 ) => return Outcome::Cancel("transition_scope_unavailable"),

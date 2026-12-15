@@ -483,7 +483,7 @@ impl LiveState<Scope, Error> for Dash {
                         serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
                     match self.event(&mut request, &mut arrangement, event).await {
                         Ok(()) => {}
-                        Err(Error::Conflict) => {
+                        Err(error) if error.is_conflict() => {
                             self.flash = Some((StatusKind::Error, "The dashboard changed. Review the current arrangement and try again.".into()));
                         }
                         Err(Error::Forbidden) if scope.impersonator().is_some() => {

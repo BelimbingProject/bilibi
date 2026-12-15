@@ -3,7 +3,7 @@
 //! fake OpenAI-compatible server answers: a title mentioning "cancel" is a
 //! likely cancellation, "INJECT" answers a label nobody approved, anything
 //! else is "other". Every check prints `ok` or `FAIL`.
-use super::{check, Proof, DELIVER, DELIVERY_PRINCIPAL, OPENED, WATCHER_CAPABILITIES};
+use super::{check, Proof, OPENED, WATCHER_CAPABILITIES};
 use axum::{extract::State, routing::post, Json, Router};
 use bilibi_database::Db;
 use bilibi_database::{Error, MutationBoundary, Result};
@@ -99,9 +99,6 @@ pub(super) async fn walkthrough(
 ) -> Result<()> {
     let (one, two) = (proof.one.clone(), proof.two.clone());
     for scope in [&one, &two] {
-        proof
-            .grant(db, scope, DELIVERY_PRINCIPAL, DELIVER, Some(true))
-            .await?;
         for key in WATCHER_CAPABILITIES {
             proof.grant(db, scope, "watchers", key, Some(true)).await?;
         }

@@ -151,11 +151,21 @@ impl WriteHandler for Write {
                     .validate_on(sql, scope, &fields, &selected_roles, selected_mode)
                     .await?;
             }
+            let unique_fields: std::collections::BTreeSet<_> = fields.iter().collect();
+            for (table, field) in &unique_fields {
+                let subject = format!("{}:{table}{field}", table.len());
+                if client.preview_value_reserved("authz.field-restriction", &subject) {
+                    return Err(bilibi_agent_api::invalid(
+                        "fields",
+                        "Review each field restriction once per plan.",
+                    ));
+                }
+            }
             let before = owner()?.snapshot_on(sql, scope, &fields).await?;
             if before != input["expected"] {
                 return Err(Error::Conflict.into());
             }
-            for (table, field) in fields.iter().collect::<std::collections::BTreeSet<_>>() {
+            for (table, field) in unique_fields {
                 let subject = format!("{}:{table}{field}", table.len());
                 if !client.reserve_preview_value("authz.field-restriction", &subject) {
                     return Err(bilibi_agent_api::invalid(

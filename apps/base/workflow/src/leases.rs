@@ -278,7 +278,13 @@ impl Engine {
                 }
                 // Owner policy, contention or an unsupported run: roll back
                 // and skip the run. Identity and infrastructure errors stop.
-                Err(Error::Forbidden | Error::Conflict | Error::Invalid | Error::NotFound) => {
+                Err(
+                    Error::Forbidden
+                    | Error::Conflict
+                    | Error::Stale { .. }
+                    | Error::Invalid
+                    | Error::NotFound,
+                ) => {
                     drop(tx);
                     skipped_runs.push(run_id);
                 }

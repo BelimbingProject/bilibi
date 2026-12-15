@@ -6,7 +6,7 @@ Use Documents to keep one business document with every revision and link it to t
 
 Use `core.document.list` to search by name or exact integration sync ID or filter by category, type, status or related record. The results include only documents explicitly shared with you. A record link never gives you document access.
 
-Use `core.document.get` for one document, its revisions and its related records. Use the revision's `download_path` only when you have download permission. A held internal revision has `scan_status` pending, quarantined, failed or unscanned and no download path; its file cannot be previewed or downloaded. The uploader and current managers receive notices when a scan holds or settles a file.
+Use `core.document.get` for one document, its revisions and its related records. Use `core.document.read_file` to read a clean revision's file inline (UTF-8 text or base64, up to 4 MiB); omit `revision` for the latest revision. It needs `core.document.download` and download permission on the document. A revision's `download_path` is for browser downloads only (larger files or a person downloading in Bilibi). A held internal revision has `scan_status` pending, quarantined, failed or unscanned and no download path; its file cannot be previewed, downloaded or read. The uploader and current managers receive notices when a scan holds or settles a file.
 
 ## Create and revise
 
@@ -23,7 +23,7 @@ To point to a specific revision on another document, call `core.document.get` on
 
 ## Favourites, duplicates, copy and merge
 
-Use `core.document.mark` to favourite or follow a document: marks are yours alone, `core.document.list` takes `mark` (`favourites` or `following`), and followers are notified of new revisions. Use `core.document.duplicates` to find documents you may see with the same file, link or name. Use `core.document.copy` for a new document with only the latest revision: a link copies directly; a file needs a clean latest revision and the Documents page's Copy action to store the file first. Use `core.document.merge` to fold duplicates into a survivor with each document's stored `version`: it needs merge, manage and share permission on every document, moves each duplicate's revisions after the survivor's latest, combines links, marks and access, and removes the duplicates. Wait for pending file scans on the survivor and every duplicate to settle before previewing or committing a merge.
+Use `core.document.mark` to favourite or follow a document: marks are yours alone, `core.document.list` takes `mark` (`favourites` or `following`), and followers are notified of new revisions. Use `core.document.duplicates` to find documents you may see with the same file, link or name. Use `core.document.copy` for a new document with only the latest revision: a link copies directly; a file copies when its latest revision is clean, and the operation stores that duplicate. Do not send a file. Use `core.document.merge` to fold duplicates into a survivor with each document's stored `version`: it needs merge, manage and share permission on every document, moves each duplicate's revisions after the survivor's latest, combines links, marks and access, and removes the duplicates. Wait for pending file scans on the survivor and every duplicate to settle before previewing or committing a merge.
 
 ## Share safely
 

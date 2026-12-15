@@ -173,6 +173,7 @@ A call can fail in three ways. Only one of them means "something is wrong".
 | --- | --- |
 | Catalog providers contribute to | `PORTS` (`base/ports.ports`) |
 | Catalog providers of a write port contribute to | `WRITE_PORTS` (`base/ports.write_ports`) |
+| Catalog a tax-code provider contributes to | `TAX_CODES` (`base/ports.tax_codes`) |
 | Service consumers look up | `SERVICE` (`base/ports.directory`) |
 | Port ID | `<module ID>.<name>`; the name starts with a lowercase letter, uses only `a-z`, `0-9` and `_`, and is at most 64 characters |
 | Clients accepted | pool connection, `Transaction`, `MutationTransaction`; a write port takes `&mut MutationTransaction` |
@@ -203,3 +204,27 @@ With nothing mounted, the example shows `Unavailable`. With the provider mounted
 Contribute a `RecordFact` to `RECORD_FACTS` with a record kind and an ordinary port owned by the same module. The port accepts `{ "id": "<record id>" }` and returns `{ "label": "...", "value": "..." }`; it must check the reader and resolve the record within the supplied scope; for display checks use Authz `holds_proof`, whose read-only decision does not write the authorization log. Its read must be cheap and return no markup.
 
 Record pages call `Ports::record_facts` and render the results with `bilibi_ui::RecordFacts`. Boot rejects more than eight contributions for one record kind. The page releases its connection and runs at most four providers concurrently, each on its own child unit and read-only transaction. A 75 ms PostgreSQL statement timeout and a shared 100 ms deadline bound the work, including waiting for a pool slot. Refusals, errors, oversized values and timeouts are omitted. A provider must use asynchronous, bounded reads and never perform writes or blocking work.
+
+## Company tax-code catalog
+
+A mounted module may contribute one `TaxCodeCatalog` to `TAX_CODES` (`base/ports.tax_codes`) so another Domain can list a company's active tax codes without a Domain-to-Domain dependency or a shared tax module. Boot refuses more than one mounted provider, a port ID outside `<module ID>.<snake_case name>`, or a module that does not depend on `base/ports`.
+
+```rust
+struct FinanceTaxCodes;
+impl TaxCodeProvider for FinanceTaxCodes {
+    fn list<'a>(&'a self, client: PortClient<'a>, scope: &'a Scope, company_id: i64) -> TaxCodeFuture<'a> {
+        Box::pin(async move {
+            on_client!(client, |c| list_active_tax_codes(c, scope, company_id).await)
+        })
+    }
+}
+inventory::submit! { Contribution::new(TAX_CODES, "finance/receivables.tax_codes", provenance!(), &TaxCodeCatalog { provider: &FinanceTaxCodes }) }
+```
+
+Consumers call `Ports::tax_codes(client, scope, company_id)` on their own client or transaction (`&Client`, `&Transaction`, `&UnitTransaction`, `&MutationTransaction`, or `OperationClient::sql_client()`), keeping a single connection per unit of work (ADR 38). `Ports::tax_codes_available()` tells a page whether a provider is mounted.
+
+- **Unavailable vs empty:** `Ok(None)` means no provider is mounted, so the caller falls back to free text. `Ok(Some(codes))` means a provider is mounted; an empty `Vec` means that company has no active tax codes configured.
+- **Shape:** each `TaxCode` carries only `code: String`, `rate: Decimal` (percentage, such as `6` or `8.00`), and `name: String` — never accounting internals such as ledger account IDs.
+- **Tenancy and authorization:** the call takes a sealed `&Scope` and `company_id: i64` (`company_id <= 0` is refused with `Invalid` when a provider is mounted). The provider must filter strictly by `scope.tenant()` and `company_id`, return only active tax codes in a deterministic order, and **must not require a Finance-only role** so sales staff can read active tax codes for companies they work in without holding Finance capabilities.
+
+`apps/base/ports/examples/tax-codes-walkthrough.rs` proves unmounted fallback, mounted reads, tenant and company isolation, inactive-code filtering, non-Finance scope access, boot validation refusals, and reads inside `MutationTransaction` on a single-connection pool.

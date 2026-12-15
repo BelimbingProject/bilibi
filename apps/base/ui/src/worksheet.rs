@@ -2,9 +2,23 @@
 //! orders, invoices, bills, journals, claims). The Askama template is
 //! `templates/worksheet.html` and the browser half is
 //! `assets/worksheet.js`.
+//!
+//! Number cells follow `bilibi_locale::money`: comma thousands groups and a
+//! period decimal point, never the browser locale. A comma is grouping only
+//! in groups of three (`1,234.50`); `12,50` is left as typed.
+//! `examples/worksheet-locale-walkthrough.py` loads that script in Chromium
+//! with a comma-decimal locale and checks a price is unchanged after another
+//! cell is edited and saved.
+//!
+//! Per-row metadata (`WorksheetRow::meta`) renders onto each data `<tr data-grid-row>`
+//! as `data-row-meta` JSON and round-trips in the saved `rows` payload under the
+//! reserved `"_meta"` object key (omitted when empty). Metadata stays with the
+//! row through cell edits, row duplication, and undo/redo; newly created rows
+//! (from the ghost row, add-row, or paste overflow) have none. Servers must
+//! validate every metadata value like any other untrusted browser input.
 use askama::Template;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Input behaviour of one column in a [`Worksheet`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -124,9 +138,18 @@ impl WorksheetColumn {
 }
 
 /// One row of values in a [`Worksheet`].
+///
+/// Optional `meta` entries carry opaque per-row string fields (such as a
+/// catalog `product_id`) through edits, row duplication, and undo/redo without
+/// rendering a visible column. Rows with non-empty metadata serialize those
+/// entries under `"_meta"` on the saved row JSON object; newly created or
+/// pasted rows have no `"_meta"`. Callers must validate metadata values on the
+/// server like any other untrusted browser input.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct WorksheetRow {
     pub cells: HashMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta: BTreeMap<String, String>,
 }
 
 impl WorksheetRow {
@@ -139,8 +162,21 @@ impl WorksheetRow {
         self
     }
 
+    pub fn meta(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.meta.insert(key.into(), value.into());
+        self
+    }
+
     pub fn value(&self, key: &str) -> &str {
         self.cells.get(key).map(String::as_str).unwrap_or("")
+    }
+
+    pub fn meta_json(&self) -> String {
+        if self.meta.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&self.meta).unwrap_or_default()
+        }
     }
 }
 

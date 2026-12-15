@@ -298,13 +298,13 @@ impl WriteHandler for Write {
     }
 }
 fn list_schema() -> Value {
-    json!({"type":"object","properties":{"search":{"type":"string","maxLength":200},"status":{"type":"string","enum":["active","retired",""]},"category":{"type":"string","maxLength":120},"page":{"type":"integer","minimum":1,"maximum":1000000},"page_size":{"type":"integer","minimum":1,"maximum":100}}})
+    json!({"type":"object","properties":{"search":{"type":"string","maxLength":200},"status":{"type":"string","enum":["active","retired",""]},"category":{"type":"string","maxLength":120,"description":"Part of a category name, in any case."},"page":{"type":"integer","minimum":1,"maximum":1000000},"page_size":{"type":"integer","minimum":1,"maximum":100}}})
 }
 fn get_schema() -> Value {
     json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}})
 }
 fn create_schema() -> Value {
-    json!({"type":"object","required":["name","kind","base_unit"],"properties":{"code":{"type":"string","maxLength":64,"description":"Leave empty to generate a code."},"name":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["goods","service"]},"base_unit":{"type":"string","maxLength":80},"category":{"type":"string","nullable":true,"maxLength":120}}})
+    json!({"type":"object","required":["name","kind","base_unit"],"properties":{"code":{"type":"string","maxLength":64,"description":crate::CODE_HINT},"name":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["goods","service"]},"base_unit":{"type":"string","maxLength":80},"category":{"type":"string","nullable":true,"maxLength":120}}})
 }
 fn update_schema() -> Value {
     json!({"type":"object","required":["id","version","patch"],"properties":{"id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},"patch":{"type":"object","properties":{"name":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["goods","service"]},"base_unit":{"type":"string","maxLength":80},"category":{"type":"string","nullable":true,"maxLength":120},"status":{"type":"string","enum":["active","retired"]}}}}})

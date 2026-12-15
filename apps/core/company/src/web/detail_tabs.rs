@@ -333,6 +333,9 @@ pub(super) async fn administration_tab(
     field.id_value = id.to_string();
     field.save_event = "save_structured_field".into();
     field.editable = editable;
+    if editable {
+        field.hint = "JSON object. Click outside to save, or press Escape to cancel.".into();
+    }
     field.class = "font-mono text-xs".into();
     field.input_class = "font-mono text-xs".into();
     let mut meta_body = render(&SectionHeading {

@@ -727,6 +727,12 @@ fn rate_limited() -> Response {
     response
 }
 
+/// A registration body refused before `AgentAccess` could read it.
+async fn unreadable_registration(app: &App, db: &Db, why: &'static str) -> Response {
+    app.api.access.refused_request(db, "register", why).await;
+    oauth(Err(OAuthError::InvalidClientMetadata))
+}
+
 /// RFC 7591 registration is intentionally unauthenticated. The same direct
 /// sender attribution and operator-set limiter as the token edge apply.
 async fn register(State(app): State<App>, request: Request) -> Response {
@@ -740,13 +746,15 @@ async fn register(State(app): State<App>, request: Request) -> Response {
     }
     db.release();
     let Ok(Json(value)) = Json::<Value>::from_request(request, &app).await else {
-        return oauth(Err(OAuthError::InvalidClientMetadata));
+        return unreadable_registration(&app, db, "the registration is not a JSON object").await;
     };
     if value.get("client_secret").is_some() || value.get("client_secret_expires_at").is_some() {
-        return oauth(Err(OAuthError::InvalidClientMetadata));
+        return unreadable_registration(&app, db, "the registration contains a client secret")
+            .await;
     }
     let Ok(registration) = serde_json::from_value::<ClientRegistration>(value) else {
-        return oauth(Err(OAuthError::InvalidClientMetadata));
+        return unreadable_registration(&app, db, "the registration has a field of the wrong type")
+            .await;
     };
     let result = app.api.access.register_client(db, &registration).await;
     let success = result.is_ok();
@@ -768,6 +776,8 @@ async fn device(State(app): State<App>, request: Request) -> Response {
     }
     db.release();
     let Some(fields) = params(request).await else {
+        let why = "the device request could not be read";
+        app.api.access.refused_request(db, "device", why).await;
         return oauth(Err(OAuthError::InvalidRequest));
     };
     let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or_default();
@@ -836,12 +846,18 @@ async fn token(State(app): State<App>, request: Request) -> Response {
     }
     db.release();
     let Some(fields) = params(request).await else {
+        let why = "the token request could not be read";
+        app.api.access.refused_request(db, "token", why).await;
         return oauth(Err(OAuthError::InvalidRequest));
     };
     let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or_default();
     let access = &app.api.access;
     let issued = match fields.get("grant_type").map(String::as_str) {
-        None => Err(OAuthError::InvalidRequest),
+        None => {
+            let why = "the token request names no grant_type";
+            access.refused_request(db, "token", why).await;
+            Err(OAuthError::InvalidRequest)
+        }
         Some(DEVICE_GRANT) => {
             access
                 .exchange(db, field("client_id"), field("device_code"))
@@ -870,6 +886,8 @@ async fn token(State(app): State<App>, request: Request) -> Response {
                 .await
         }
         Some(_) => {
+            let why = "the token request asks for a grant_type Bilibi does not offer";
+            access.refused_request(db, "token", why).await;
             return oauth_code("unsupported_grant_type");
         }
     };
@@ -1194,6 +1212,16 @@ pub(crate) async fn attach_step_up_link(
     }
 }
 
+/// `/api/v1` wire errors, preserving structured `missing_capability` context.
+fn door_error(error: bilibi_base::agent_api::DoorError) -> Refusal {
+    match error {
+        bilibi_base::agent_api::DoorError::MissingCapability { details, .. } => {
+            refusal(StatusCode::FORBIDDEN, details.door_error_json())
+        }
+        bilibi_base::agent_api::DoorError::Other(error) => api_error(error),
+    }
+}
+
 /// `/api/v1` wire errors.
 fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
     use bilibi_base::agent_api::Error as E;
@@ -1236,10 +1264,13 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
         ),
         // The grant stopped proving live between the edge and the commit.
         E::Backend(Error::Unauthorized) => refused(),
-        E::Backend(Error::Conflict) => refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({"error":"rejected","reason":"record_changed"}),
-        ),
+        E::Backend(error) if error.is_conflict() => {
+            let mut body = json!({"error":"rejected","reason":"record_changed"});
+            if let Some(current_revision) = error.current_revision() {
+                body["current_revision"] = current_revision.clone();
+            }
+            refusal(StatusCode::UNPROCESSABLE_ENTITY, body)
+        }
         E::Backend(Error::Refused(why)) => refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error":"rejected","reason":why}),
@@ -1288,16 +1319,12 @@ async fn hello(State(app): State<App>, uri: Uri, request: Request) -> Response {
         if query.keys().any(|key| key != "message") {
             return Err(invalid_request());
         }
-        let instance = app
-            .instance(db)
+        app.api
+            .plans
+            .hello(db, &agent.scope, query.get("message").map(String::as_str))
             .await
-            .map_err(|error| unavailable(&error))?;
-        bilibi_base::agent_api::hello(
-            &instance,
-            Some(&agent.scope),
-            query.get("message").map(String::as_str),
-        )
-        .ok_or_else(invalid_request)
+            .map_err(api_error)?
+            .ok_or_else(invalid_request)
     }
     .await;
     agent.answer(Some("agent_api.hello".into()), Vec::new(), result)
@@ -1378,9 +1405,9 @@ async fn describe(State(app): State<App>, Path(key): Path<String>, request: Requ
         Ok(client) => app
             .api
             .registry
-            .describe(&**client, &agent.scope, &key)
+            .describe_for_door(&**client, &agent.scope, &key)
             .await
-            .map_err(api_error),
+            .map_err(door_error),
         Err(error) => Err(unavailable(&error.into())),
     };
     agent.answer(None, Vec::new(), result)
@@ -1399,9 +1426,9 @@ async fn guide(State(app): State<App>, Path(key): Path<String>, request: Request
         Ok(client) => app
             .api
             .registry
-            .guide(&**client, &agent.scope, &key)
+            .guide_for_door(&**client, &agent.scope, &key)
             .await
-            .map_err(api_error),
+            .map_err(door_error),
         Err(error) => Err(unavailable(&error.into())),
     };
     agent.answer(None, Vec::new(), result)
@@ -1429,12 +1456,16 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
             Some(tenant) => app
                 .api
                 .plans
-                .seal_tenant_setup(db, &agent.scope, tenant)
+                .seal_tenant_setup_for_door(db, &agent.scope, tenant)
                 .await
-                .map_err(api_error)?,
+                .map_err(door_error)?,
             None => agent.scope.clone(),
         };
-        let answer = app.api.registry.read(db, &scope, &key, &input).await;
+        let answer = app
+            .api
+            .registry
+            .read_for_door(db, &scope, &key, &input)
+            .await;
         if let Ok(answer) = &answer {
             targets.push(agent_targets::read(
                 &app.api.records,
@@ -1443,7 +1474,7 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
                 Some(answer),
             ));
         }
-        answer.map_err(api_error)
+        answer.map_err(door_error)
     }
     .await;
     let result = with_record_urls(&app, result);
@@ -1498,19 +1529,31 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             trace: &agent.trace,
         };
         match tenant {
-            Some(tenant) => {
-                app.api
-                    .plans
-                    .preview(
-                        db,
-                        &app.api.plans.tenant_setup(&authority, tenant),
-                        &operations,
-                    )
-                    .await
-            }
-            None => app.api.plans.preview(db, &authority, &operations).await,
+            Some(tenant) => app
+                .api
+                .plans
+                .preview(
+                    db,
+                    &app.api.plans.tenant_setup(&authority, tenant),
+                    &operations,
+                )
+                .await
+                .map_err(|error| match error {
+                    bilibi_base::agent_api::Error::Forbidden
+                    | bilibi_base::agent_api::Error::Backend(Error::Forbidden) => refusal(
+                        StatusCode::FORBIDDEN,
+                        bilibi_base::agent_api::MissingCapability::for_tenant_setup()
+                            .door_error_json(),
+                    ),
+                    other => api_error(other),
+                }),
+            None => app
+                .api
+                .plans
+                .preview(db, &authority, &operations)
+                .await
+                .map_err(api_error),
         }
-        .map_err(api_error)
     }
     .await;
     let result = with_record_urls(&app, result);
@@ -1555,12 +1598,17 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             trace: &agent.trace,
         };
         let committed = match tenant {
-            Some(tenant) => match app.api.plans.seal_tenant_setup(db, &scope, tenant).await {
+            Some(tenant) => match app
+                .api
+                .plans
+                .seal_tenant_setup_for_door(db, &scope, tenant)
+                .await
+            {
                 Ok(scope) => {
                     let authority = app.api.plans.tenant_setup(&authority, tenant);
                     app.api
                         .plans
-                        .commit_with_review(db, &scope, &authority, &operations, review)
+                        .commit_with_review_for_door(db, &scope, &authority, &operations, review)
                         .await
                 }
                 Err(error) => Err(error),
@@ -1568,7 +1616,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             None => {
                 app.api
                     .plans
-                    .commit_with_review(db, &scope, &authority, &operations, review)
+                    .commit_with_review_for_door(db, &scope, &authority, &operations, review)
                     .await
             }
         };
@@ -1577,15 +1625,14 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         }
         match committed {
             Ok(answer) => Ok(answer),
-            Err(bilibi_base::agent_api::Error::Backend(Error::StepUpRequired {
-                operation,
-                reason,
-            })) => {
+            Err(bilibi_base::agent_api::DoorError::Other(
+                bilibi_base::agent_api::Error::Backend(Error::StepUpRequired { operation, reason }),
+            )) => {
                 let mut body = bilibi_base::step_up::refusal(operation, reason);
                 attach_step_up_link(db, &app, &scope, &operations, &mut body).await;
                 Err(refusal(StatusCode::FORBIDDEN, body))
             }
-            Err(error) => Err(api_error(error)),
+            Err(error) => Err(door_error(error)),
         }
     }
     .await;

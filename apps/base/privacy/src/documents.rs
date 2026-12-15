@@ -749,6 +749,17 @@ pub(crate) async fn purge_exports(privacy: &Privacy, db: &mut Db, scope: &Scope)
     Ok(!failed)
 }
 
+/// Outcome when reading a request's export package or certificate within an inline size cap.
+pub(crate) enum RequestDocumentError {
+    TooLarge { max_bytes: usize, byte_size: i64 },
+    Backend(Error),
+}
+impl From<Error> for RequestDocumentError {
+    fn from(error: Error) -> Self {
+        Self::Backend(error)
+    }
+}
+
 impl Privacy {
     /// The request's export bundle or certificate, read through Artifacts so the
     /// download is audited. Returns the content type, bytes and file name. A
@@ -762,8 +773,39 @@ impl Privacy {
         id: i64,
         reason: Option<&str>,
     ) -> Result<(String, Vec<u8>, String)> {
+        self.request_document_bounded(db, scope, id, reason, None)
+            .await
+            .map(|(content_type, bytes, name, _)| (content_type, bytes, name))
+            .map_err(|error| match error {
+                RequestDocumentError::TooLarge { .. } => Error::Invalid,
+                RequestDocumentError::Backend(error) => error,
+            })
+    }
+
+    /// [`request_document`](Self::request_document) bounded to `max_bytes` for
+    /// inline reads (such as AI Connect), returning `(content_type, bytes, file_name, sha256)`.
+    pub(crate) async fn request_document_within(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        reason: Option<&str>,
+        max_bytes: usize,
+    ) -> std::result::Result<(String, Vec<u8>, String, String), RequestDocumentError> {
+        self.request_document_bounded(db, scope, id, reason, Some(max_bytes))
+            .await
+    }
+
+    async fn request_document_bounded(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        reason: Option<&str>,
+        max_bytes: Option<usize>,
+    ) -> std::result::Result<(String, Vec<u8>, String, String), RequestDocumentError> {
         let (company, artifact, name, reveal) = {
-            let client = db.get().await?;
+            let client = db.get().await.map_err(Error::from)?;
             let request = self.request(&**client, scope, id).await?;
             // An export's reveal is checked before its bytes are read and recorded
             // once they are, before they are returned.
@@ -780,20 +822,34 @@ impl Privacy {
                         format!("privacy-request-{id}-certificate.pdf"),
                         None,
                     ),
-                    (None, None) => return Err(Error::NotFound),
+                    (None, None) => return Err(Error::NotFound.into()),
                 };
             (request.company, artifact, name, reveal)
         };
-        let document = self
-            .artifacts
-            .for_owner(scope, company, &DOCUMENTS)
-            .read(db, &artifact)
-            .await
-            .map_err(artifact_error)?;
+        let owned = self.artifacts.for_owner(scope, company, &DOCUMENTS);
+        let document = match max_bytes {
+            Some(limit) => owned.read_within(db, &artifact, limit).await,
+            None => owned.read(db, &artifact).await,
+        }
+        .map_err(|error| match error {
+            bilibi_artifacts::Error::TooLarge {
+                max_bytes,
+                byte_size,
+            } => RequestDocumentError::TooLarge {
+                max_bytes,
+                byte_size,
+            },
+            other => RequestDocumentError::Backend(artifact_error(other)),
+        })?;
         if let Some(reveal) = reveal {
-            self.record_export_reveal(db.get_mut().await?, scope, reveal)
+            self.record_export_reveal(db.get_mut().await.map_err(Error::from)?, scope, reveal)
                 .await?;
         }
-        Ok((document.metadata.content_type, document.bytes, name))
+        Ok((
+            document.metadata.content_type,
+            document.bytes,
+            name,
+            document.metadata.sha256,
+        ))
     }
 }

@@ -85,9 +85,9 @@ pub(super) async fn create(
     let opts = options(client, true).await?;
     let mut fields = Vec::new();
     for (name, kind, placeholder) in [
+        ("name", InputKind::Text, "Company display name"),
         ("parent_id", InputKind::Select, ""),
         ("status", InputKind::Select, ""),
-        ("name", InputKind::Text, "Company display name"),
         ("code", InputKind::Text, ""),
         (
             "legal_name",
@@ -108,11 +108,7 @@ pub(super) async fn create(
             fields.push(render(&RestrictedField::new(&id, label))?);
             continue;
         }
-        let field_errors: Vec<String> = errors
-            .iter()
-            .filter(|e| e.field == name)
-            .map(|e| e.message.clone())
-            .collect();
+        let field_errors = told(errors, name, label);
         if name == "parent_id" {
             let selected = parent
                 .chosen
@@ -170,6 +166,9 @@ pub(super) async fn create(
             "name" => field.attr("maxlength", "160"),
             _ => field.attr("maxlength", "255"),
         };
+        if name == "name" {
+            field.attrs.autofocus = true;
+        }
         fields.push(render(&field)?);
     }
     let custom_definitions =
@@ -183,14 +182,11 @@ pub(super) async fn create(
             ))?);
             continue;
         }
-        let field_errors: Vec<String> = errors
-            .iter()
-            .filter(|error| error.field == definition.id)
-            .map(|error| error.message.clone())
-            .collect();
+        let label = words.field(definition.id, definition.label);
+        let field_errors = told(errors, definition.id, label);
         let mut field = Field::named(definition.id)
             .id(format!("company-{}", definition.id))
-            .label(words.field(definition.id, definition.label))
+            .label(label)
             .value(values.get(definition.id).cloned().unwrap_or_default())
             .errors(field_errors.clone());
         match definition.kind {
@@ -214,7 +210,7 @@ pub(super) async fn create(
                 };
                 extension_fields.push(render(
                     &Combobox::new(format!("company-{}", definition.id), definition.id)
-                        .label(words.field(definition.id, definition.label))
+                        .label(label)
                         .value(value)
                         .options(choices)
                         .errors(field_errors),
@@ -251,11 +247,7 @@ pub(super) async fn create(
         })?);
         for definition in &custom_defs {
             let name = crate::field_contributions::custom_name(&definition.key);
-            let field_errors: Vec<String> = errors
-                .iter()
-                .filter(|error| error.field == name.as_str())
-                .map(|error| error.message.clone())
-                .collect();
+            let field_errors = told(errors, &name, &definition.label);
             let value = values.get(&name).cloned().unwrap_or_default();
             match definition.kind {
                 bilibi_custom_fields::Kind::Choices => {
@@ -370,13 +362,7 @@ pub(super) async fn create(
                         r#"{"industry":"Manufacturing"}"#
                     })
                     .value(values.get(name).cloned().unwrap_or_default())
-                    .errors(
-                        errors
-                            .iter()
-                            .filter(|e| e.field == name)
-                            .map(|e| e.message.clone())
-                            .collect(),
-                    ),
+                    .errors(told(errors, name, label)),
             )
         })
         .collect::<Result<Vec<_>>>()?;
@@ -428,23 +414,33 @@ pub(super) async fn create(
         actions,
     };
     let form = form
-        .submit_event("create_company")
+        .submit_event_unvalidated("create_company")
         .map_err(|_| Error::Internal)?;
     let mut summary = ErrorSummary::new("company-create-errors");
     for error in errors {
+        let label = if error.field == "create_anyway" {
+            "Reason for creating another company".into()
+        } else {
+            fields::ALL
+                .iter()
+                .find(|item| item.id == error.field)
+                .map(|item| words.get(item).to_owned())
+                .unwrap_or_default()
+        };
         summary.push(
             if error.field == "create_anyway" {
                 "company-create-anyway".into()
             } else {
                 format!("company-{}", error.field.replace('_', "-"))
             },
-            &error.message,
+            error_sentence(&label, &error.message),
         );
     }
     let mut candidate_body = Html::EMPTY;
     if likely {
         candidate_body.push(&render(&SectionHeading {
             title: "Possible duplicates",
+            id: "company-duplicates",
             description: if candidates.is_empty() {
                 "Likely duplicate companies exist that you cannot see. Give a reason to create another one."
             } else {
@@ -515,13 +511,11 @@ pub(super) async fn create(
                 .value(reason)
                 .required()
                 .attr("maxlength", "500")
-                .errors(
-                    errors
-                        .iter()
-                        .filter(|e| e.field == "create_anyway")
-                        .map(|e| e.message.clone())
-                        .collect(),
-                ),
+                .errors(told(
+                    errors,
+                    "create_anyway",
+                    "Reason for creating another company",
+                )),
         )?;
         let body = render(&Form {
             id: "company-duplicate-reason-form",
@@ -683,4 +677,12 @@ pub(super) fn operation_input(
         }
     }
     Ok(input)
+}
+
+fn told(errors: &[FieldError], field: &str, label: &str) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| error.field == field)
+        .map(|error| error_sentence(label, &error.message))
+        .collect()
 }

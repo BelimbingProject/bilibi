@@ -148,6 +148,16 @@ impl WriteHandler for ReferenceCreate {
             )
             .map_err(invalid)?;
             let code = &new.code;
+            let key = match kind {
+                ReferenceKind::LegalEntity => "core.company.legal_entity_type.code",
+                ReferenceKind::Department => "core.company.department_type.code",
+            };
+            if client.preview_value_reserved(key, code) {
+                return Err(invalid(vec![FieldError::new(
+                    "code",
+                    "is already used by an earlier operation",
+                )]));
+            }
             if reference_types::code_taken(sql, matches!(kind, ReferenceKind::Department), code)
                 .await?
             {
@@ -156,10 +166,6 @@ impl WriteHandler for ReferenceCreate {
                     "has already been taken",
                 )]));
             }
-            let key = match kind {
-                ReferenceKind::LegalEntity => "core.company.legal_entity_type.code",
-                ReferenceKind::Department => "core.company.department_type.code",
-            };
             if !client.reserve_preview_value(key, code) {
                 return Err(invalid(vec![FieldError::new(
                     "code",
@@ -250,7 +256,7 @@ impl WriteHandler for ReferenceUpdate {
             reference_types::authorize_write(sql, scope, crate::UPDATE).await?;
             let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"].as_i64() != Some(update.version) {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(before["version"].clone()));
             }
             let update = reference_types::normalize_update(
                 &update,
@@ -344,7 +350,7 @@ impl WriteHandler for ReferenceToggle {
             .map_err(write_error)?;
             let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"] != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(before["version"].clone()));
             }
             let current = before["is_active"]
                 .as_bool()
@@ -424,7 +430,7 @@ impl WriteHandler for ReferenceDelete {
             reference_types::authorize_write(sql, scope, crate::DELETE).await?;
             let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"] != version {
-                return Err(bilibi_database::Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(before["version"].clone()));
             }
             reference_types::require_unused(sql, id, matches!(kind, ReferenceKind::Department))
                 .await

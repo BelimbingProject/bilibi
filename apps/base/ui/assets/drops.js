@@ -179,4 +179,23 @@
       detail: {event: 'drop_records', records: parsed.map((record) => `${record.kind}:${record.id}`).join(',')},
     }));
   });
+
+  // ---- Return address for AddToMenu links -----------------------------------
+  // Stamps the current page as `return_to` on cross-module action links so
+  // cancelling the target page's review dialog returns to the source list.
+  const stampReturnTo = (event) => {
+    const link = event.target instanceof Element ? event.target.closest('a[data-add-to-link][href]') : null;
+    if (!link) return;
+    const href = link.getAttribute('href');
+    if (!href) return;
+    const target = URL.parse(href, location.href);
+    if (!target || target.origin !== location.origin || target.pathname === location.pathname || target.pathname.startsWith('//')) return;
+    const here = new URL(location.href);
+    here.searchParams.delete('return_to');
+    target.searchParams.set('return_to', here.pathname + here.search);
+    const next = target.pathname + target.search + target.hash;
+    if (next !== href) link.setAttribute('href', next);
+  };
+  document.addEventListener('click', stampReturnTo, true);
+  document.addEventListener('auxclick', stampReturnTo, true);
 })();

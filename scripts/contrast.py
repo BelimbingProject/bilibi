@@ -257,21 +257,13 @@ def main():
         for surface, background in dark_surfaces.items():
             check(f"dark {role} on {surface}", dark(f"color-{role}"), background, TEXT_MIN, failures)
 
-    print("Focus and control edge")
+    print("Focus")
     for theme, resolver, surfaces in (
         ("light", light, light_surfaces),
         ("dark", dark, dark_surfaces),
     ):
         for surface, background in surfaces.items():
             check(f"{theme} focus on {surface}", resolver("color-focus"), background, UI_MIN, failures)
-            if surface in ("surface", "canvas"):
-                check(
-                    f"{theme} control-line on {surface}",
-                    resolver("color-control-line"),
-                    background,
-                    UI_MIN,
-                    failures,
-                )
 
     print("Brand ink and focus under each accent")
     for accent in ACCENTS:

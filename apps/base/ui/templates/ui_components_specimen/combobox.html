@@ -5,4 +5,6 @@
 <div class="grid gap-x-3 sm:grid-cols-3">{% call form::combobox(combo=controls.combobox_country) %}{% endcall %}{% call form::combobox(combo=controls.combobox_selected) %}{% endcall %}{% call form::combobox(combo=controls.combobox_empty) %}{% endcall %}{% call form::combobox(combo=controls.combobox_inline) %}{% endcall %}</div>
 <p class="mb-3 mt-2 text-xs text-ink-muted">A choice can carry a code. The name comes first and the code follows in muted italics, in the box and in the list. Typing searches both.</p>
 <div class="grid gap-x-3 sm:grid-cols-2">{% call form::combobox(combo=controls.combobox_account) %}{% endcall %}{% call form::combobox(combo=controls.combobox_account_inline) %}{% endcall %}</div>
+<p class="mb-3 mt-2 text-xs text-ink-muted">Choices can fall into groups, such as the ones already used first. Each group shows its heading in the list, and a heading hides while typing leaves its group empty.</p>
+<div class="grid gap-x-3 sm:grid-cols-2">{% call form::combobox(combo=controls.combobox_grouped) %}{% endcall %}</div>
 {% endcall %}

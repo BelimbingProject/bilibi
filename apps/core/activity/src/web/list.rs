@@ -309,6 +309,8 @@ impl Index {
                     self.notice = Some(CalendarNotice::Error(
                         "You do not have permission to create activities.".into(),
                     ));
+                } else if !super::has_filing_company(scope) {
+                    self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
                 } else {
                     match CalendarSlot::from_event(value, &clock.zone) {
                         Ok(slot) => {
@@ -337,6 +339,10 @@ impl Index {
                     self.notice = Some(CalendarNotice::Error(
                         "You do not have permission to create activities.".into(),
                     ));
+                    return Ok(None);
+                }
+                if !super::has_filing_company(scope) {
+                    self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
                     return Ok(None);
                 }
                 if !slot.errors.is_empty() {
@@ -482,6 +488,8 @@ impl Index {
                     ("kind".into(), "all".into()),
                     ("state".into(), "all".into()),
                     ("mine".into(), "any".into()),
+                    ("tag".into(), String::new()),
+                    ("exclude_tag".into(), String::new()),
                 ]));
             }
             "page" => self
@@ -498,7 +506,14 @@ impl Index {
                 }
             }
             "new" => {
-                if self.pages.activities.may_create(db, scope).await? {
+                if !self.pages.activities.may_create(db, scope).await? {
+                    self.flash = Some((
+                        StatusKind::Error,
+                        "You do not have permission to create activities.".into(),
+                    ));
+                } else if !super::has_filing_company(scope) {
+                    self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
+                } else {
                     let kind = match value["kind"].as_str() {
                         Some("call") => Shape::Call,
                         Some("meeting") => Shape::Meeting,
@@ -520,11 +535,6 @@ impl Index {
                     let clock =
                         Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
                     self.dialog = Some(Dialog::new(kind, related, &clock).on_record());
-                } else {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "You do not have permission to create activities.".into(),
-                    ));
                 }
             }
             "close_modal" => self.dialog = None,
@@ -888,8 +898,9 @@ impl Index {
         drawn.items = items;
         drawn.day_marks = marks;
         drawn.follows_browser_zone = clock.display.mode == bilibi_datetime::Mode::Local;
-        drawn.creatable = may_create;
-        drawn.add_above = may_create;
+        let can_file = may_create && super::has_filing_company(scope);
+        drawn.creatable = can_file;
+        drawn.add_above = can_file;
         if let Some((id, zone)) = &self.moving {
             drawn.moving = Some(id.clone());
             drawn.move_timezone = Some(zone.clone());
@@ -919,8 +930,9 @@ impl Index {
 
         let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
         let may_create = self.pages.activities.may_create(db, scope).await?;
+        let can_file = may_create && super::has_filing_company(scope);
         let mut actions = Html::EMPTY;
-        if may_create {
+        if can_file {
             for (kind, label) in [
                 ("call", "Log call"),
                 ("meeting", "New meeting"),
@@ -967,6 +979,9 @@ impl Index {
             actions,
             ..Header::default()
         })?);
+        if may_create && !can_file {
+            body.push(&super::no_desk_alert(db, scope, "activities-no-desk").await?);
+        }
         body.push(&render(Tabs {
             id: "activities-display",
             label: "Show activities as",
@@ -1092,7 +1107,9 @@ impl Index {
                     .filter(|(_, code)| !code.is_empty())
                     .map(|(label, code)| (code.clone(), label.clone()))
                     .collect();
-                let (card, count) = self.table_view(db, scope, &clock, &mut tag_labels).await?;
+                let (card, count) = self
+                    .table_view(db, scope, &clock, &mut tag_labels, may_create)
+                    .await?;
                 body.push(&card);
                 count
             }
@@ -1168,6 +1185,7 @@ impl Index {
         scope: &Scope,
         clock: &Clock,
         tag_labels: &mut HashMap<String, String>,
+        may_create: bool,
     ) -> Result<(Html, usize)> {
         let mut page = self
             .pages
@@ -1266,20 +1284,55 @@ impl Index {
         table.actions = true;
         table.framed = false;
         if page.entries.is_empty() {
-            let clear = render(Button {
-                id: "activities-clear",
-                button_type: "button",
-                event: "clear",
-                body: Html::text("Clear filters"),
-                ..Button::default()
-            })?;
-            table.empty = Some(TableEmpty::State(
+            let filtered = !self.list.search.trim().is_empty()
+                || self.list.filters["kind"] != "all"
+                || self.list.filters["mine"] != "any"
+                || !self.list.filters["tag"].is_empty()
+                || !self.list.filters["exclude_tag"].is_empty()
+                || self.list.filters["state"] == "closed"
+                || self.related.is_some()
+                || self.series.is_some();
+            table.empty = Some(TableEmpty::State(if filtered {
+                let clear = render(Button {
+                    id: "activities-clear",
+                    button_type: "button",
+                    event: "clear",
+                    body: Html::text("Clear filters"),
+                    ..Button::default()
+                })?;
                 EmptyState::missing(
                     "No activities match",
                     "Clear the filters to see every activity you may see.",
                 )
-                .action(clear),
-            ));
+                .action(clear)
+            } else {
+                if may_create && super::has_filing_company(scope) {
+                    EmptyState::missing(
+                        "No activities yet",
+                        "Add a task, call, meeting or note to track work here.",
+                    )
+                    .action(render(Button {
+                        id: "activities-new-task-empty",
+                        button_type: "button",
+                        event: "new",
+                        name: "kind",
+                        value: "task",
+                        variant: ButtonVariant::Primary,
+                        body: Html::text("New task"),
+                        ..Button::default()
+                    })?)
+                } else if may_create {
+                    EmptyState::missing(
+                        "No activities yet",
+                        "Activities are filed under the company on your desk. You have no desk yet.",
+                    )
+                } else {
+                    EmptyState::missing(
+                        "No activities yet",
+                        "Add a task, call, meeting or note to track work here.",
+                    )
+                }
+            }));
         }
         let mut card = render(table)?;
         card.push(&render(Pagination::new(

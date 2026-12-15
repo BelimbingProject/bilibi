@@ -22,7 +22,7 @@ use bilibi_datetime::{DisplayContext, Format, Mode, Precision};
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_records::Records;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{page::*, Badge, BadgeKind, Html};
+use bilibi_ui::{page::*, ActionLink, Alert, Badge, BadgeKind, Html, StatusKind};
 use jiff::{civil, tz::TimeZone, Timestamp};
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -214,6 +214,56 @@ pub(crate) fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
+/// Whether a new activity has a company to be filed under: the reader's desk,
+/// or a customer's own company.
+pub(crate) fn has_filing_company(scope: &Scope) -> bool {
+    crate::store::filing_company(scope).is_some()
+}
+
+/// Backstop when a create control is posted with nothing to file under.
+pub(crate) const NO_DESK: &str = "You have no desk yet, so activities cannot be filed.";
+
+/// The notice a reader sees before they start, when they may create activities
+/// but have no company to file one under. A reader who may open the tenant
+/// page gets the link to the desk; anyone else is told who can give them one.
+pub(crate) async fn no_desk_alert(db: &Db, scope: &Scope, id: &str) -> Result<Html> {
+    if has_filing_company(scope) {
+        return Ok(Html::EMPTY);
+    }
+    let client = db.get().await?;
+    let may_setup = bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await?;
+    let mut body =
+        Html::text("Activities are filed under the company on your desk. You have no desk yet. ");
+    if may_setup {
+        let setup = format!("{id}-setup");
+        body.push(&render(ActionLink {
+            id: &setup,
+            href: "/tenant",
+            body: Html::text("Set up a desk"),
+            ..ActionLink::default()
+        })?);
+    } else {
+        body.push(&Html::text(
+            "Ask a tenant administrator to give you a desk.",
+        ));
+    }
+    render(Alert {
+        kind: StatusKind::Info,
+        id,
+        class: "ui-before",
+        body,
+    })
+}
+
+/// Record kinds an activity may relate to: every mounted kind except an activity.
+pub(crate) fn related_kinds(records: &Records) -> Vec<&'static str> {
+    records
+        .kinds()
+        .map(|kind| kind.key)
+        .filter(|key| *key != crate::RECORD)
+        .collect()
+}
+
 pub(crate) fn event(value: &Value) -> Result<&str> {
     value
         .get("type")
@@ -356,7 +406,9 @@ pub(crate) fn refusal(
             return Err(error)
         }
         E::Forbidden | E::Backend(Error::Forbidden) => Refusal::Message(forbidden.into()),
-        E::Backend(Error::Conflict) | E::PlanRejected(_) => Refusal::Message(STALE.into()),
+        E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_) => {
+            Refusal::Message(STALE.into())
+        }
         E::NotFound => Refusal::Message("The activity could not be found.".into()),
         E::InvalidInput(fields) => match fields.get("already_closed") {
             Some(_) => Refusal::Message("This activity is already done.".into()),

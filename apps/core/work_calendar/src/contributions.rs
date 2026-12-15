@@ -91,7 +91,7 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "core/work_calendar",
-    bilibi_menu::MenuItem::page("admin.work-calendar", "Calendars", CALENDARS_PATH)
+    bilibi_menu::MenuItem::page("admin.work-calendar", "Work calendars", CALENDARS_PATH)
         .under("admin.work-calendars")
         .icon("calendar-days")
         .requires(bilibi_menu::Requirement::Capability(LIST))
@@ -111,13 +111,13 @@ bilibi_menu::contribute!(
 );
 
 // The calendars as a Grid table, keyed by the code other modules store: the
-// zone in force today and the included sets as the list shows them. Every
+// zone in force today and the included sets by label, as the list shows them. Every
 // field is one the list draws itself, so none is open to restriction.
 static GRID: GridContribution = GridContribution {
     record_fields: &[],
     tables: &[TableDecl::new("work_calendars", "Work calendars", LIST,
         Source::tenant(concat!("SELECT c.code,c.name,c.status,c.substitute,", zone_in_force!(), " AS timezone,\
-            (SELECT string_agg(s.code, ', ' ORDER BY s.code) FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id) AS holiday_sets \
+            (SELECT string_agg(s.name, ', ' ORDER BY s.code) FROM core_work_calendar_includes i JOIN core_work_calendar_holiday_sets s ON s.tenant_id=i.set_tenant_id AND s.id=i.holiday_set_id WHERE i.tenant_id=c.tenant_id AND i.calendar_id=c.id) AS holiday_sets \
             FROM core_work_calendars c WHERE c.tenant_id=$1")), "code", &[
             Field::new("code", "Code", FieldType::String).protected(),
             Field::new("name", "Label", FieldType::String).protected(),

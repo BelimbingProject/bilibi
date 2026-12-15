@@ -72,6 +72,7 @@ fn tile(day: &Day, month: Date, today: Date) -> Result<Html> {
         date: &day.date.day().to_string(),
         description: &description,
         outside: day.date.first_of_month() != month,
+        today: day.date == today,
         lines,
     })
 }
@@ -171,7 +172,7 @@ impl Month {
         let subtitle = if zone.is_empty() {
             caption.clone()
         } else {
-            format!("{caption} · hours in {zone}")
+            format!("{caption} · hours in {}", zone_label(zone))
         };
         let header = render(Header {
             title: Html::text(&calendar.name),

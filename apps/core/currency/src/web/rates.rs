@@ -17,10 +17,11 @@ use bilibi_database::{Error, Result};
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome, Combobox,
-    CommitStates, ConfirmDialog, CreateButton, Field, FlexRow, FlexTable, Form, Html, IconButton,
-    IconKind, InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, Modal,
-    PageCounts, Pagination, SectionHeading, StatusKind, TableEmpty,
+    error_sentence, params, Attrs, BuiltinColumn, Button, ButtonVariant, Card, Choice,
+    ColumnsOutcome, Combobox, CommitStates, ConfirmDialog, CreateButton, ErrorSummary, Field,
+    FlexRow, FlexTable, Form, Html, IconButton, IconKind, InlineEdit, InlineField, InputKind,
+    ListColumns, ListSpec, ListState, Modal, PageCounts, Pagination, SectionHeading, StatusKind,
+    TableEmpty,
 };
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -74,10 +75,35 @@ fn rate_columns() -> Vec<BuiltinColumn> {
 }
 
 /// The new-rate dialog: what the person typed and what the contract refused.
+/// A refusal stays beside its field only until that field changes.
 #[derive(Default)]
 struct Draft {
     values: HashMap<String, String>,
     errors: BTreeMap<String, Vec<String>>,
+}
+/// The new-rate dialog's fields: the contract's key, the control's id (where
+/// the error summary's link goes) and the label a person reads.
+const RATE_FIELDS: [(&str, &str, &str); 5] = [
+    ("from", "rate_from", "From currency"),
+    ("to", "rate_to", "To currency"),
+    ("effective_on", "currency-rate-new-date", "Applies from"),
+    ("rate", "currency-rate-new-rate", "Rate"),
+    ("source_note", "currency-rate-new-note", "Source"),
+];
+/// A refusal of the new-rate dialog as sentences, each naming its field.
+fn rate_errors(key: &str, messages: &[String]) -> Vec<String> {
+    let label = RATE_FIELDS
+        .iter()
+        .find(|(field, _, _)| *field == key)
+        .map_or(key, |(_, _, label)| label);
+    messages
+        .iter()
+        .map(|message| error_sentence(label, message))
+        .collect()
+}
+/// A rate's date as every table and sentence shows it, `14 Dec 2026`.
+fn day(date: Date) -> String {
+    bilibi_datetime::DisplayContext::anonymous().render_date(date)
 }
 /// The currency conversion calculator: two amounts, each with its currency,
 /// the date to convert on, and the line that names the rate used or why
@@ -210,20 +236,37 @@ impl Rates {
                 self.draft = Some(draft);
             }
             "close_new" => self.draft = None,
+            // A change in the dialog: keep what was typed, and drop the
+            // refusal of each field the person has changed since.
+            "edit_rate" => {
+                let posted = params::form_values_checked(value, "rate", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(draft) = self.draft.as_mut() {
+                    let changed = |key: &str| {
+                        posted.get(key).map(|value| value.trim())
+                            != draft.values.get(key).map(|value| value.trim())
+                    };
+                    let pair_changed = changed("from") || changed("to");
+                    draft
+                        .errors
+                        .retain(|key, _| !changed(key) && !(key == "to" && pair_changed));
+                    draft.values = posted;
+                }
+                self.rows_changed = false;
+            }
             "create_rate" => {
                 let posted = params::form_values_checked(value, "rate", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 let field =
                     |key: &str| posted.get(key).map_or("", String::as_str).trim().to_owned();
                 let pair = format!("{}/{}", field("from"), field("to"));
-                let mut input = json!({
-                    "from": field("from"),
-                    "to": field("to"),
-                    "effective_on": field("effective_on"),
-                    "rate": field("rate"),
-                });
-                if !field("source_note").is_empty() {
-                    input["source_note"] = json!(field("source_note"));
+                // A field left empty is left out, so the refusal says it is
+                // required instead of that an empty text is not a date.
+                let mut input = json!({});
+                for key in ["from", "to", "effective_on", "rate", "source_note"] {
+                    if !field(key).is_empty() {
+                        input[key] = json!(field(key));
+                    }
                 }
                 let result = self
                     .pages
@@ -355,7 +398,9 @@ impl Rates {
                         StatusKind::Success,
                         format!(
                             "The rate for {}/{} from {} was deleted.",
-                            rate.from, rate.to, rate.effective_on
+                            rate.from,
+                            rate.to,
+                            day(rate.effective_on)
                         ),
                     ),
                     Err(message) => (StatusKind::Error, message),
@@ -583,13 +628,7 @@ impl Rates {
                     "pair",
                     Html::text(&format!("1 {} → {}", rate.from, rate.to)),
                 )
-                .slot(
-                    "effective",
-                    Html::text(
-                        &bilibi_datetime::DisplayContext::anonymous()
-                            .render_date(rate.effective_on),
-                    ),
-                )
+                .slot("effective", Html::text(&day(rate.effective_on)))
                 .slot(
                     "rate",
                     render(InlineEdit {
@@ -622,7 +661,9 @@ impl Rates {
                         "delete",
                         &format!(
                             "Delete the {} to {} rate from {}",
-                            rate.from, rate.to, rate.effective_on
+                            rate.from,
+                            rate.to,
+                            day(rate.effective_on)
                         ),
                     )
                 })?;
@@ -686,7 +727,7 @@ impl Rates {
             (Some(rate), _) => render(ConfirmDialog{ id: "currency-rate-delete-confirm",
                 consequence: &format!(
                     "Delete the {} to {} rate from {}?",
-                    rate.from, rate.to, rate.effective_on
+                    rate.from, rate.to, day(rate.effective_on)
                 ),
                 detail: "Conversions already stored keep the rate they used. Later conversions use the previous rate, if it is recent enough.",
                 confirm: "Delete",
@@ -787,7 +828,13 @@ impl Rates {
 
     fn new_dialog(&self, current: &[Currency], draft: &Draft) -> Result<Html> {
         let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
-        let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
+        let errors = |key: &str| {
+            draft
+                .errors
+                .get(key)
+                .map(|messages| rate_errors(key, messages))
+                .unwrap_or_default()
+        };
         let options: Vec<Choice> = current.iter().map(|currency| currency.choice()).collect();
         let combo = |key: &str, label: &str, hint: &str| {
             Combobox::new(format!("rate_{key}"), format!("rate[{key}]"))
@@ -797,8 +844,32 @@ impl Rates {
                 .placeholder("Choose a currency")
                 .hint(hint)
                 .errors(errors(key))
+                .attrs(Attrs {
+                    required: true,
+                    ..Attrs::default()
+                })
         };
-        let mut body = render(combo("from", "From currency", "The currency you hold."))?;
+        // The refusal's summary leads the form, each line a link to its field.
+        let mut summary = ErrorSummary::new("currency-rate-new-errors").before("adding");
+        for (key, target, _) in RATE_FIELDS {
+            for message in errors(key) {
+                summary.push(target, message);
+            }
+        }
+        // A key no field shows still reaches the person.
+        for (key, messages) in &draft.errors {
+            if !RATE_FIELDS.iter().any(|(field, _, _)| field == key) {
+                for message in rate_errors(key, messages) {
+                    summary.push("currency-rate-new-form", message);
+                }
+            }
+        }
+        let mut body = render(summary)?;
+        body.push(&render(combo(
+            "from",
+            "From currency",
+            "The currency you hold.",
+        ))?);
         body.push(&render(combo(
             "to",
             "To currency",
@@ -846,13 +917,18 @@ impl Rates {
             body: Html::text("Add rate"),
             ..Button::default()
         })?);
-        let form = render(Form {
+        // Each change reaches the page, which drops the refusal of a field
+        // once it changes; Add rate submits.
+        let form = Form {
             id: "currency-rate-new-form",
-            event: "create_rate",
+            event: "edit_rate",
+            change: true,
             body,
             actions,
             ..Form::default()
-        })?;
+        }
+        .submit_event("create_rate")
+        .map_err(|_| Error::Internal)?;
         render(Modal {
             id: "currency-rate-new-dialog",
             title: "New exchange rate",

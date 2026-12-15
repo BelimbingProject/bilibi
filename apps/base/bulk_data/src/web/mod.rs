@@ -281,11 +281,11 @@ inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.index", provenanc
     method: Method::Get, path: INDEX, service: PAGES, operation: "index",
     access: Access::Capability(VIEW), framed: true,
 }) }
-inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.exports", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.exports", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: EXPORTS, service: PAGES, operation: "exports",
     access: Access::Capability(crate::EXPORT_VIEW), framed: true,
 }) }
-inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.updates", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.updates", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: UPDATES, service: PAGES, operation: "updates",
     access: Access::Capability(crate::UPDATE_VIEW), framed: true,
 }) }
@@ -303,11 +303,11 @@ inventory::submit! { Contribution::new(DOWNLOADS, "base/bulk_data.failed-rows", 
 inventory::submit! { Contribution::new(DOWNLOADS, "base/bulk_data.template", provenance!(), &Download {
     path: "/imports/template", service: TEMPLATES, operation: "template", access: Access::Capability(VIEW),
 }) }
-inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.export", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.export", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/exports/{id}", service: PAGES, operation: "export",
     access: Access::Capability(crate::EXPORT_VIEW), framed: true,
 }) }
-inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.update", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.update", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/updates/{id}", service: PAGES, operation: "update",
     access: Access::Capability(crate::UPDATE_VIEW), framed: true,
 }) }

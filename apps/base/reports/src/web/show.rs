@@ -952,13 +952,11 @@ impl Show {
     fn header(&self, report: &Report, can: Can) -> Result<Html> {
         let mut actions = Html::EMPTY;
         if can.export && report.builtin.is_none() && !self.too_heavy {
-            actions.push(&render(ActionLink {
+            actions.push(&render(Button {
                 id: "report-export",
-                icon: "export",
-                title: "Download the whole result as CSV",
                 href: &self.export_href(report, false),
                 body: Html::text("Download CSV"),
-                ..ActionLink::default()
+                ..Button::default()
             })?);
             actions.push(&render(Button {
                 id: "report-export-pdf",
@@ -986,13 +984,6 @@ impl Show {
                 ..Button::default()
             })?);
         }
-        let actions = if actions.is_empty() {
-            actions
-        } else {
-            render(Row {
-                parts: vec![actions],
-            })?
-        };
         render(Header {
             title: Html::text(&report.name),
             subtitle: &report.description,

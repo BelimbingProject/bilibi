@@ -446,6 +446,12 @@ impl WriteHandler for Change {
         "base/settings_editor"
     }
 
+    fn scrub_input(&self, input: &mut Value) {
+        if matches!(self, Self::Set) {
+            crate::agent::scrub_secret_value(core().ok().map(|c| c.settings.as_ref()), input);
+        }
+    }
+
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

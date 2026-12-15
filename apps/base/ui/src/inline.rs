@@ -152,6 +152,11 @@ impl CommitStates {
     pub fn clear_saved(&mut self) {
         self.0.retain(|_, status| status.kind() != "saved");
     }
+    /// Drops every recorded outcome (for example after a lifecycle change makes
+    /// the record read-only or switches the panel's company).
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// Unique across pages, sessions and restarts (a browser tab outlives a server), so the

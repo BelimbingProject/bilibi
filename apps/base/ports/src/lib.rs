@@ -15,14 +15,18 @@
 //! A port that writes is a `WritePort`: the consumer calls `Ports::write` with
 //! its own `MutationTransaction`, and the provider's audited write commits or
 //! rolls back with the consumer's.
+mod tax_codes;
+
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{
     Catalog, Consumer, Entry, Layer, Module, RegistryError, Result as RegistryResult, Service,
 };
 use bilibi_tenancy::Scope;
+pub use rust_decimal::Decimal;
 use serde::{de::DeserializeOwned, Serialize};
 pub use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
+pub use tax_codes::{TaxCode, TaxCodeCatalog, TaxCodeFuture, TaxCodeProvider, TAX_CODES};
 use tokio_postgres::{Client, Transaction};
 
 /// The catalog providers contribute to:
@@ -214,6 +218,7 @@ pub struct Ports {
     providers: BTreeMap<&'static str, &'static dyn PortProvider>,
     writers: BTreeMap<&'static str, &'static dyn PortWriter>,
     facts: Vec<&'static RecordFact>,
+    tax_codes: Option<&'static dyn TaxCodeProvider>,
 }
 impl Ports {
     /// A provider must depend on `base/ports`, so the graph shows which
@@ -261,10 +266,24 @@ impl Ports {
             }
             facts.push(fact);
         }
+        let mut tax_codes = None;
+        for entry in catalog.entries::<TaxCodeCatalog>(TAX_CODES)? {
+            declared(entry)?;
+            if tax_codes
+                .replace(entry.get::<TaxCodeCatalog>()?.provider)
+                .is_some()
+            {
+                return Err(RegistryError::Contribution(format!(
+                    "at most one module may contribute to {TAX_CODES}; duplicate {}",
+                    entry.id
+                )));
+            }
+        }
         Ok(Self {
             providers,
             writers,
             facts,
+            tax_codes,
         })
     }
     /// Read facts concurrently within one 100 ms deadline, omitting failures.
@@ -342,6 +361,36 @@ impl Ports {
             .unwrap_or_default();
         values.sort_by_key(|(index, _)| *index);
         values.into_iter().filter_map(|(_, value)| value).collect()
+    }
+    /// Whether a mounted module supplies the company tax-code catalog
+    /// ([`TAX_CODES`]).
+    pub fn tax_codes_available(&self) -> bool {
+        self.tax_codes.is_some()
+    }
+    /// Lists a company's active tax codes from the mounted [`TAX_CODES`]
+    /// provider, running read-only on the caller's client and sealed `scope`.
+    ///
+    /// Returns `Ok(None)` when no provider is mounted, so callers fall back to
+    /// free text. Returns `Ok(Some(codes))` when a provider is mounted; an
+    /// empty `Vec` means the company has no active tax codes configured
+    /// (distinct from unmounted `Ok(None)`). Returns `Err(Error::Invalid)` if a
+    /// provider is mounted and `company_id <= 0`.
+    pub async fn tax_codes<'a>(
+        &self,
+        client: impl Into<PortClient<'a>>,
+        scope: &'a Scope,
+        company_id: i64,
+    ) -> Result<Option<Vec<TaxCode>>> {
+        let Some(provider) = self.tax_codes else {
+            return Ok(None);
+        };
+        if company_id <= 0 {
+            return Err(Error::Invalid);
+        }
+        provider
+            .list(client.into(), scope, company_id)
+            .await
+            .map(Some)
     }
     /// Whether a mounted module provides `id`, for a page that withholds a
     /// control rather than offering one that would answer `Unavailable`.

@@ -244,7 +244,8 @@
       this.onPointerCancel = event => { this.finishSlot(event, false); this.finishResize(event, false) }
 
       // The month grid: arrow keys move between days (a grid with one tab stop).
-      // When the calendar itself has focus and no text field or dialog does,
+      // When the calendar itself has focus, or nothing on the page does (after
+      // a click on an empty part of it), and no text field or dialog does,
       // single keys jump views and ranges: D/W/M/A the view, T today, arrows
       // the previous and next range, and ? the shortcuts legend.
       this.shortcut = key => {
@@ -312,6 +313,15 @@
       this.el.addEventListener("pointerup", this.onPointerUp)
       this.el.addEventListener("pointercancel", this.onPointerCancel)
       this.el.addEventListener("keydown", this.onKeyDown)
+      // A key with nothing focused lands on the body or the page's main
+      // region, outside the calendar. Only a page's one calendar takes it.
+      this.onPageKeyDown = event => {
+        if (event.defaultPrevented || this.el.contains(event.target)) return
+        const idle = event.target === document.body || event.target === document.getElementById("app-content")
+        if (!idle || document.querySelectorAll('[data-hook="Calendar"]').length !== 1) return
+        if (this.shortcutsEnabled(event) && this.shortcut(event.key === "?" ? "?" : event.key.toLowerCase())) event.preventDefault()
+      }
+      document.addEventListener("keydown", this.onPageKeyDown)
     },
 
     destroyed() {
@@ -327,6 +337,7 @@
       this.el.removeEventListener("pointerup", this.onPointerUp)
       this.el.removeEventListener("pointercancel", this.onPointerCancel)
       this.el.removeEventListener("keydown", this.onKeyDown)
+      document.removeEventListener("keydown", this.onPageKeyDown)
     },
   }
 
@@ -350,7 +361,9 @@
   })
   // The shortcuts button toggles the legend the calendar prints under its
   // toolbar; the legend is a plain hidden block, so it needs no state on the
-  // server and survives a live patch of the calendar.
+  // server. Both carry data-live-ignore, so the open legend and the button's
+  // aria-expanded survive a live patch of the calendar (another range, view or
+  // filter), which the server always draws closed.
   registry.registerHook("ShortcutsHelp", {
     mounted() {
       this.toggle = event => {

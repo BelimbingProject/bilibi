@@ -181,6 +181,21 @@ pub fn error_sentence(label: &str, message: &str) -> String {
     sentence
 }
 
+/// A summary line for a field error: "Label: Message." for a message that is
+/// already a sentence, unless it starts with the label; a rule message
+/// ("must be at most 255 characters") reads as in `error_sentence`.
+pub fn summary_sentence(label: &str, message: &str) -> String {
+    let message = message.trim();
+    let label = label.trim();
+    if label.is_empty()
+        || !message.starts_with(char::is_uppercase)
+        || message.to_lowercase().starts_with(&label.to_lowercase())
+    {
+        return error_sentence(label, message);
+    }
+    error_sentence("", &format!("{label}: {message}"))
+}
+
 /// The space-separated id list for `aria-describedby`: the hint, then each
 /// error line, or nothing when there is nothing to point at.
 pub fn described_by(id: &str, hint: bool, errors: usize) -> String {
@@ -340,6 +355,9 @@ pub struct Choice {
     /// italic by a combobox in the box and in the list, and searched like
     /// the name. A native select ignores it.
     pub detail: String,
+    /// The heading a combobox shows above this option and the ones after it
+    /// that share it, such as "Already used". A native select ignores it.
+    pub group: String,
     /// An instant displayed alongside a combobox option.
     pub(crate) instant: Option<crate::flex_table::Instant>,
 }
@@ -350,6 +368,7 @@ impl Choice {
             label: label.into(),
             value: value.into(),
             detail: String::new(),
+            group: String::new(),
             instant: None,
         }
     }
@@ -366,6 +385,12 @@ impl Choice {
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
+        self
+    }
+
+    /// Puts the option under a combobox heading; see [`Choice::group`].
+    pub fn group(mut self, group: impl Into<String>) -> Self {
+        self.group = group.into();
         self
     }
 
@@ -1446,6 +1471,28 @@ impl Combobox {
         }
     }
 
+    /// The heading drawn above option `index`: its group, when it starts a
+    /// new group and the options fall into more than one, so a list of one
+    /// group shows no heading.
+    pub fn group_heading(&self, index: &usize) -> Option<&str> {
+        let group = self.options.get(*index)?.group.as_str();
+        let first = self.options.first()?.group.as_str();
+        let grouped = self.options.iter().any(|option| option.group != first);
+        let starts = *index == 0 || self.options[*index - 1].group != group;
+        (grouped && starts && !group.is_empty()).then_some(group)
+    }
+
+    /// The index of the option whose heading names option `index`'s group,
+    /// for its `aria-describedby`: a screen reader hears the group too.
+    pub fn group_start(&self, index: &usize) -> Option<usize> {
+        let group = self.options.get(*index)?.group.as_str();
+        (0..=*index)
+            .rev()
+            .take_while(|at| self.options[*at].group == group)
+            .last()
+            .filter(|start| self.group_heading(start).is_some())
+    }
+
     pub fn selected(&self) -> Option<&Choice> {
         self.options
             .iter()
@@ -2034,24 +2081,32 @@ pub struct Form<'a> {
 impl Form<'_> {
     /// Renders this form with `submit_event` as the event raised by submission.
     pub fn submit_event(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, false, "")
+        self.with_attributes(submit_event, false, "", false)
+    }
+
+    /// Like [`Form::submit_event`], and sets `novalidate`. The browser checks
+    /// `type="email"` and other constraints before the submit event, so a
+    /// form that must name every field error on one submit skips that check
+    /// and lets the server report them.
+    pub fn submit_event_unvalidated(&self, submit_event: &str) -> askama::Result<Html> {
+        self.with_attributes(submit_event, false, "", true)
     }
 
     /// Like [`Form::submit_event`], and marks the form
     /// `data-preserve-newer-draft`: its typed values survive a socket remount
     /// and a step-up return (`docs/live-pages.md`).
     pub fn submit_event_keeping_draft(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, true, "")
+        self.with_attributes(submit_event, true, "", false)
     }
 
     /// Posts this form with the session token, so it runs when JavaScript is off.
     pub fn posting(&self, csrf: &str) -> askama::Result<Html> {
-        self.with_attributes("", false, csrf)
+        self.with_attributes("", false, csrf, false)
     }
 
     /// [`Form::submit_event`] that also posts with the session token.
     pub fn submit_event_posting(&self, submit_event: &str, csrf: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, false, csrf)
+        self.with_attributes(submit_event, false, csrf, false)
     }
 
     fn with_attributes(
@@ -2059,9 +2114,10 @@ impl Form<'_> {
         submit_event: &str,
         keep_draft: bool,
         csrf: &str,
+        novalidate: bool,
     ) -> askama::Result<Html> {
         let form = Html::render(self)?;
-        if submit_event.is_empty() && !keep_draft && csrf.is_empty() {
+        if submit_event.is_empty() && !keep_draft && csrf.is_empty() && !novalidate {
             return Ok(form);
         }
         let mut markup = form.as_str().to_owned();
@@ -2069,6 +2125,9 @@ impl Form<'_> {
             .find('>')
             .expect("the shared Form template renders an opening form tag");
         let mut attributes = String::new();
+        if novalidate {
+            attributes.push_str(" novalidate");
+        }
         if !csrf.is_empty() {
             attributes.push_str(" method=\"post\"");
         }

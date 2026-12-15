@@ -230,7 +230,7 @@ fn write_message(error: AgentError, action: &str) -> Result<String> {
             })
             .collect::<Vec<_>>()
             .join(". ")),
-        AgentError::Backend(Error::Conflict) => {
+        AgentError::Backend(Error::Conflict | Error::Stale { .. }) => {
             Ok("This saved query changed. Reload the page before trying again.".into())
         }
         AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => {

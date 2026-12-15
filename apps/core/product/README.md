@@ -6,7 +6,7 @@ For example, create “Annual support” with the base unit “year”. CX, Comm
 
 ## Shared facts
 
-Core stores only the facts in [ADR 22](../../../docs/architecture/decisions/22-shared-products-in-core.md): code, name, goods or service, base unit, optional category, active or retired status, and dated selling prices. An omitted code is generated. Codes are stable; other facts use version-checked edits.
+Core stores only the facts in [ADR 22](../../../docs/architecture/decisions/22-shared-products-in-core.md): code, name, goods or service, base unit, optional category, active or retired status, and dated selling prices. An omitted code is generated. A new code holds only letters, digits and `-`, `_`, `.` or `/`, with no spaces. Codes are stable; other facts use version-checked edits.
 
 - Products belong to the tenant. There is one Products list, one record page and one create operation.
 - Each price names a selling company, currency and effective date. The amount is per base unit.
@@ -38,7 +38,7 @@ Domains contribute a Module Registry `Embed` with `EmbedContext::Record { kind: 
 
 ## Pages and operations
 
-`/products` searches by code or name, filters by category or status and sorts by column. Creation opens one dialog. `/products/{id}` reads first and edits in place. Selling prices follow the selected work company, chosen in the desk switcher; switching desk reloads the page. With no company chosen the section points to the desk switcher, or says a tenant owner must give a desk. An archived company's prices read and take no new price. The submitted price explicitly carries the displayed selling company and is authorized again.
+`/products` searches by code or name, filters by status or by any part of the category in any case and sorts by column. Creation opens one dialog. `/products/{id}` reads first and edits in place. Selling prices follow the selected work company, chosen in the desk switcher; switching desk reloads the page. With no company chosen the section points to the desk switcher, or says a tenant owner must give a desk. An archived company's prices read and take no new price. The submitted price explicitly carries the displayed selling company and is authorized again.
 
 | Agent operation | Capability |
 | --- | --- |

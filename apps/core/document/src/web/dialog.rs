@@ -718,7 +718,10 @@ impl NewDocument {
             state
                 .field(words, "documents", prefix, "name", "Name")
                 .attr("maxlength", "255")
-                .hint("The file's name when left blank."),
+                .hint(match self.source() {
+                    Source::Internal => "The file's name when left blank.",
+                    Source::External => "Required for a link.",
+                }),
             state
                 .field(words, "documents", prefix, "publish_date", "Publish date")
                 .kind(InputKind::Date)

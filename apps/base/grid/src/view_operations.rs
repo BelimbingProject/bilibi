@@ -92,6 +92,28 @@ async fn authorized_page(
     Ok(metadata)
 }
 
+pub(crate) async fn page_for_reader(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    page: &str,
+) -> bilibi_agent_api::Result<&'static PageMetadata> {
+    authorized_page(client, scope, page)
+        .await?
+        .ok_or_else(|| bilibi_agent_api::invalid("page", "choose a registered list page"))
+}
+
+pub(crate) async fn page_for_commit(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    page: &str,
+) -> bilibi_agent_api::Result<&'static PageMetadata> {
+    let metadata = metadata(page)
+        .map_err(|_| Error::Internal)?
+        .ok_or_else(|| bilibi_agent_api::invalid("page", "choose a registered list page"))?;
+    bilibi_authz::authorize_proof(client, scope, metadata.capability).await?;
+    Ok(metadata)
+}
+
 async fn save_page(
     client: &dyn OperationClient,
     scope: &Scope,

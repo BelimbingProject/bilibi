@@ -153,6 +153,36 @@ pub(crate) fn grid_values(event: &Value) -> HashMap<String, String> {
         .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
         .collect()
 }
+/// GeoNames postal code coordinate accuracy (1–6) as a human-readable label.
+pub(crate) fn accuracy_label(value: i16) -> &'static str {
+    match value {
+        1 => "1 · Estimated",
+        2 => "2 · Approximate",
+        3 => "3 · Locality",
+        4 => "4 · GeoNames place",
+        5 => "5 · Postal area",
+        6 => "6 · Address centroid",
+        _ => "Unknown",
+    }
+}
+
+/// Normalises GeoNames calling codes (`93`, `+1-684`, `+1-787 and 1-939`)
+/// to one consistent `+<code...>` format.
+pub(crate) fn format_phone(raw: &str) -> String {
+    raw.split(" and ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            if part.starts_with('+') {
+                part.to_owned()
+            } else {
+                format!("+{part}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Thousands separated
 /// by commas, no locale.
 pub(crate) fn format_integer(value: i64) -> String {
@@ -288,7 +318,7 @@ impl Page<Scope, Error> for Pages {
         Some(match operation {
             "countries" => "Countries",
             "admin1" => "First-level divisions",
-            "postcodes" => "Geonames Postcodes",
+            "postcodes" => "Postcodes",
             _ => return None,
         })
     }

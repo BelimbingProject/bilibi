@@ -196,6 +196,11 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/settings_editor"
     }
+    fn scrub_input(&self, input: &mut Value) {
+        if matches!(self, Self::Set) {
+            crate::agent::scrub_secret_value(bound().ok().map(|b| b.settings.as_ref()), input);
+        }
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

@@ -42,8 +42,10 @@ fn subscriber_json(state: &SubscriberState) -> Value {
             "delivered_at": time(last.delivered_at),
         })),
         "pending": state.pending,
+        "held": state.held,
         "failing": state.failing,
         "first_pending": state.first_pending,
+        "last_error": state.last_error,
         "missed": state.missed,
         "missed_more": state.missed_more,
         "first_missed": state.first_missed,
@@ -74,7 +76,18 @@ impl ReadHandler for Read {
             let data = match self {
                 Self::Subscribers => {
                     let states = events.subscriber_states(client, scope).await?;
-                    json!({"subscribers": states.iter().map(subscriber_json).collect::<Vec<_>>()})
+                    let delivery_allowed =
+                        crate::operator::delivery_allowed_for(&**client, scope.tenant()).await?;
+                    let mut out = json!({
+                        "delivery_allowed": delivery_allowed,
+                        "subscribers": states.iter().map(subscriber_json).collect::<Vec<_>>(),
+                    });
+                    if !delivery_allowed {
+                        out["warning"] = json!(
+                            "Event delivery is paused for this tenant (domain-events is denied). Allow event subscriptions via base.authz_agent.automation_consent.set before replaying waiting events."
+                        );
+                    }
+                    out
                 }
                 Self::Deliveries => {
                     let rows = events
@@ -90,7 +103,7 @@ impl ReadHandler for Read {
                         "event_id": row.event_id, "name": row.name, "version": row.version,
                         "subject": row.subject, "key": row.key, "recorded_at": row.recorded_at,
                         "subscriber": row.subscriber, "mounted": row.mounted, "attempts": row.attempts,
-                        "last_error": row.last_error, "failed_at": row.failed_at, "delivered_at": row.delivered_at,
+                        "last_error": row.last_error, "failed_at": row.failed_at, "held_at": row.held_at, "delivered_at": row.delivered_at,
                     })).collect::<Vec<_>>()})
                 }
             };
@@ -140,8 +153,11 @@ impl Replay {
             .replay_review(client, scope, subscriber, from, limit)
             .await
             .map_err(refusal)?;
+        let delivery_allowed =
+            crate::operator::delivery_allowed_for(client, scope.tenant()).await?;
         let mut facts = review.to_json();
         facts["subscriber"] = json!(subscriber);
+        facts["delivery_allowed"] = json!(delivery_allowed);
         let erased = if review.erased > 0 {
             format!(
                 "; {} events a personal-data erasure changed are left out",
@@ -150,13 +166,18 @@ impl Replay {
         } else {
             String::new()
         };
+        let paused = if !delivery_allowed && review.pending > 0 {
+            "; warning: event delivery is currently paused for this tenant — allow event subscriptions before replaying"
+        } else {
+            ""
+        };
         facts["summary"] = json!(if review.pending == 0 {
             format!(
                 "Nothing to replay to {subscriber}: every event in the batch is delivered{erased}"
             )
         } else {
             format!(
-                "Hand {} events to {subscriber} ({} new deliveries); delivered events are skipped{erased}",
+                "Hand {} events to {subscriber} ({} new deliveries); delivered events are skipped{erased}{paused}",
                 review.pending, review.created
             )
         });
@@ -224,10 +245,10 @@ fn replay_schema() -> Value {
     }})
 }
 fn subscribers_output() -> Value {
-    json!({"type":"object","description":"Each subscriber: key, mounted, event names it reads, last delivered event, pending and failing deliveries, missed events (no delivery at all; missed_more when the count stopped early, so there are at least that many) and gap_from, the event a replay closing the gap starts at."})
+    json!({"type":"object","description":"Whether cross-domain event delivery is currently allowed in this tenant (delivery_allowed, plus warning when paused) and each subscriber: key, mounted, event names it reads, last delivered event, pending, held (pre-upgrade deliveries waiting for explicit replay while new events flow normally) and failing deliveries, last_error (bounded code of the earliest failing delivery such as actor_refused), missed events (no delivery at all; missed_more when the count stopped early, so there are at least that many) and gap_from, the event a replay closing the gap starts at."})
 }
 fn deliveries_output() -> Value {
-    json!({"type":"object","description":"Deliveries in event then subscriber order: event, version, subject, key, subscriber, mounted, attempts, last failure code and receipt time."})
+    json!({"type":"object","description":"Deliveries in event then subscriber order: event, version, subject, key, subscriber, mounted, attempts, last failure code, hold time and receipt time."})
 }
 fn replay_output() -> Value {
     json!({"type":"object","description":"The batch looked at (from, through, next), deliveries created and events now pending for the subscriber; pending 0 means nothing was written. erased counts events a personal-data erasure changed, which get no delivery."})
@@ -239,6 +260,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/events", Provenance { 
         Operation { key:"base.events.delivery.list", title:"List event deliveries", summary:"This tenant's event deliveries from an event ID on, with attempts and the last failure code.", keywords:&["event","delivery","pending","failure"], capability:VIEW, input:deliveries_schema, output:deliveries_output, handler:Handler::Read(&Read::Deliveries),channels:Channels::Every,step_up:&[] },
         Operation { key:"base.events.replay", title:"Replay events to a subscriber", summary:"Hand a mounted subscriber the events it has no delivery for, and requeue its pending ones, from an event ID or a time on. Delivered events are skipped, so a repeat does nothing. Step-up: base.events.replay.", keywords:&["event","replay","subscriber","remount","gap","delivery"], capability:REPLAY, input:replay_schema, output:replay_output, handler:Handler::SafeWrite(&Replay),channels:Channels::Every,step_up:&[STEP_UP_REPLAY] },
     ],
-    guides: &[Guide { key:"base.events", title:"Event replay", summary:"Find a subscriber's gap after a remount and close it.", keywords:&["event","replay","remount","gap","subscriber"], capability:VIEW,
-        body:"A module in one Domain or Extension reacts to another's facts through events. Deliveries are created for the subscribers mounted when an event is recorded, so a subscriber unmounted at that time never receives it. List subscribers with base.events.subscriber.list: missed counts events it has no delivery for and gap_from is where a replay closing the gap starts. Replay with base.events.replay from gap_from (or an earlier event or a time): plan, show the review to the person, then commit. Replaying is safe to repeat; delivered events are skipped. If next is not null, plan again from next. Delivery runs in the background; read the subscriber list again to see it finish. A commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code." }],
+    guides: &[Guide { key:"base.events", title:"Event replay", summary:"Check event delivery health, find a subscriber's gap or blocked deliveries, and replay them.", keywords:&["event","replay","remount","gap","subscriber","paused","blocked"], capability:VIEW,
+        body:"A module in one Domain or Extension reacts to another's facts through events. Cross-domain event delivery (domain-events) is allowed by default via a standing grant unless a tenant administrator explicitly paused it on Automation access. List subscribers with base.events.subscriber.list: delivery_allowed tells whether delivery is active, failing and last_error surface blocked or failing deliveries (such as actor_refused when paused), missed counts events a subscriber has no delivery for, and gap_from is where a replay closing the gap starts. If delivery_allowed is false, allow event subscriptions through base.authz_agent.automation_consent.set (kind=events, granted=true) first, then replay with base.events.replay from gap_from (or an earlier event or a time): plan, show the review to the person, then commit. Replaying is safe to repeat; delivered events are skipped. If next is not null, plan again from next. Delivery runs in the background; read the subscriber list again to see it finish. A commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code." }],
 }) }

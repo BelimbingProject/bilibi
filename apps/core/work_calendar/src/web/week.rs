@@ -16,6 +16,12 @@ pub(super) const DAYS: [(&str, &str); 7] = [
     ("saturday", "Saturday"),
     ("sunday", "Sunday"),
 ];
+/// What each day type means, wherever a person picks or reads one.
+pub(super) const TYPES_EXPLAINED: &str = "Off is a non-working day such as Saturday in a five-day week. Rest is the weekly rest day. Holiday closes the day for a holiday. Only a working day has hours.";
+/// The week editor's line: how hours are typed and what each type means.
+pub(super) fn description() -> String {
+    format!("Opening hours as HH:MM-HH:MM, several separated by commas. An end before the start runs past midnight, as in 22:00-02:00. {TYPES_EXPLAINED}")
+}
 /// The type choices, in the order a person meets them.
 pub(super) fn types() -> Vec<Choice> {
     [
@@ -113,18 +119,15 @@ pub(super) fn periods(text: &str) -> Vec<String> {
         .filter(|period| !period.is_empty())
         .collect()
 }
-/// The `week` a contract takes. Only a working day sends its hours, so hours
-/// left in a day changed to rest are not refused.
+/// The `week` a contract takes. Every day sends the hours typed for it, so
+/// hours left on a day that is not working are refused beside that day's
+/// Hours field instead of being dropped without a word.
 pub(super) fn input(posted: &HashMap<String, String>) -> Value {
     let get = |key: String| posted.get(&key).map_or("", String::as_str);
     let mut week = serde_json::Map::new();
     for (day, _) in DAYS {
         let day_type = get(format!("{day}_type"));
-        let hours = if day_type == "working" {
-            periods(get(format!("{day}_periods")))
-        } else {
-            Vec::new()
-        };
+        let hours = periods(get(format!("{day}_periods")));
         week.insert(day.into(), json!({"type": day_type, "periods": hours}));
     }
     Value::Object(week)

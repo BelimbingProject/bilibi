@@ -118,34 +118,49 @@ async fn main() -> Result<(), Error> {
         );
         println!("Renamed {old} to {expected}");
     }
-    for (scope, browser, operation, expected) in [
+    for (scope, browser, operation, expected_code, expected_scope_reason) in [
         (
             &viewer_scope,
             &viewer_browser,
             rename(1, 1, "Forbidden"),
-            json!({"code":"missing_capability"}),
+            "missing_capability",
+            Some("missing_grant"),
         ),
         (
             &own_scope,
             &own_browser,
             rename(1, 1, "Forbidden"),
-            json!({"code":"missing_capability"}),
+            "missing_capability",
+            Some("target_not_allowed"),
         ),
         (
             &admin_scope,
             &admin_browser,
             rename(2, 1, "Stale"),
-            json!({"code":"rejected","reason":"record_changed"}),
+            "rejected",
+            None,
         ),
     ] {
         let Err(ContractError::PlanRejected(results)) =
             plans.commit(db, scope, browser, &operation).await
         else {
-            panic!("expected rename refusal {expected}");
+            panic!("expected rename refusal {expected_code}");
         };
         assert_eq!(results[0]["valid"], false);
-        assert_eq!(results[0]["error"], expected);
-        println!("Rename refused with {expected}");
+        let error = &results[0]["error"];
+        assert_eq!(error["code"], expected_code);
+        if let Some(scope_reason) = expected_scope_reason {
+            assert_eq!(error["capability"], bilibi_tenancy::RENAME);
+            assert_eq!(error["scope"], "tenant");
+            assert_eq!(error["scope_reason"], scope_reason);
+            assert!(error["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
+        } else {
+            assert_eq!(
+                error,
+                &json!({"code":"rejected","reason":"record_changed","current_revision":3})
+            );
+        }
+        println!("Rename refused with {error}");
     }
     let client = db.get().await?;
     for (id, name, version) in [(1_i64, "Example Labs", 1_i64), (2, "Own workspace", 3)] {

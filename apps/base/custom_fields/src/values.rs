@@ -246,13 +246,12 @@ impl CustomFields {
                         && !domain.contains('@')
                         && domain.split('.').all(|part| !part.is_empty())
                 });
-                if text.len() <= 254
-                    && shaped
-                    && !text.chars().any(|c| c.is_whitespace() || c.is_control())
-                {
-                    owned()
+                if !shaped || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    Err("must be an email address, like ada@example.com".into())
+                } else if text.len() > 254 {
+                    Err("must be 254 characters or fewer".into())
                 } else {
-                    Err("must be an email address of at most 254 bytes".into())
+                    owned()
                 }
             }
             Kind::Phone => {

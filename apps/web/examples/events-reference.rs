@@ -35,8 +35,7 @@
 //! the subscriber's copy table to show its effects; it names neither crate.
 use bilibi_authz::{grants::Grants, SystemScope};
 use bilibi_base::events::{
-    Event, Events, On, Subscribe, Subscriber, SubscriberFuture, DELIVER, PRINCIPAL, SERVICE,
-    SUBSCRIBERS,
+    Event, Events, On, Subscribe, Subscriber, SubscriberFuture, SERVICE, SUBSCRIBERS,
 };
 use bilibi_base::queue::{Config, Executor, Queue};
 use bilibi_database::{Db, Error, MutationBoundary, Result};
@@ -261,6 +260,7 @@ impl Proof {
                 && state.pending == 1
                 && state.failing == 1
                 && state.first_pending == Some(ids[2])
+                && state.last_error.as_deref() == Some("subscriber_refused")
                 && state
                     .last_delivered
                     .is_some_and(|last| last.event_id == ids[1])
@@ -405,11 +405,12 @@ async fn main() -> Result<()> {
         .get::<Authentication>("base/tenancy.authentication")?
         .authenticate(&**client, 1, 4, "events".into())
         .await?;
+    let allowed = events.delivery_allowed(&**client, &admin).await?;
+    println!("domain-events delivery allowed by default: {allowed}");
+    if !allowed {
+        return Err(Error::Forbidden);
+    }
     db.release();
-    // Declaration grants nothing: the tenant admin grants delivery once.
-    grants
-        .set_system(db, &admin, PRINCIPAL, DELIVER, Some(true))
-        .await?;
     let proof = Proof {
         boundary: services.get("base/database.mutations")?,
         queue: services.get("base/queue.store")?,

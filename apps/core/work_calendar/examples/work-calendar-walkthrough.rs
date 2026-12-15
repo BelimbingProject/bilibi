@@ -444,6 +444,22 @@ async fn main() -> Result<(), Failure> {
         Err(error) => println!("days: refused — {error}"),
     }
 
+    println!("== hours on a day that is not working are refused, and nothing is saved");
+    let version = admin.version(db, "core.work_calendar.get", "office").await;
+    let refused = admin.write(db, "core.work_calendar.rule.set", json!({"code": "office", "version": version, "effective_from": "2027-02-01", "week": week(&["09:00-18:00"], json!({"type": "off", "periods": ["09:00-13:00"]}), json!({"type": "rest"}))})).await;
+    show("off saturday with hours", refused.clone());
+    let refusal = refused.expect_err("hours on an off day must be refused");
+    assert!(
+        refusal.contains("week.saturday.periods")
+            && refusal.contains("only a working day has opening hours"),
+        "the refusal names Saturday's hours: {refusal}"
+    );
+    assert_eq!(
+        admin.version(db, "core.work_calendar.get", "office").await,
+        version,
+        "a refused week saves nothing"
+    );
+
     println!(
         "== substitutes under a Friday-Saturday weekend (Friday rest, Saturday off, rest_and_off)"
     );

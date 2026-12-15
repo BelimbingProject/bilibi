@@ -148,7 +148,7 @@ pub fn validate(input: &PersonInput) -> std::result::Result<PersonInput, Vec<Fie
     validate_keeping(input, None)
 }
 /// A phone is digits with `+ - ( ) .` and spaces, and at least one digit.
-fn phone_shaped(phone: &str) -> bool {
+pub fn phone_shaped(phone: &str) -> bool {
     phone.chars().any(|c| c.is_ascii_digit())
         && phone
             .chars()
@@ -177,11 +177,13 @@ pub fn validate_keeping(
                 && !domain.contains('@')
                 && !email.chars().any(|c| c.is_whitespace() || c.is_control())
         });
-        if email.len() > 254 || !shaped {
+        if !shaped {
             errors.push(error(
                 "email",
-                "must be a valid email address of at most 254 bytes",
+                "must be an email address, like ada@example.com",
             ));
+        } else if email.len() > 254 {
+            errors.push(error("email", "must be 254 characters or fewer"));
         }
     }
     if input.phone.as_ref().is_some_and(|v| v.chars().count() > 64) {
@@ -306,6 +308,13 @@ pub fn kind_key(kind: PersonKind) -> &'static str {
     match kind {
         PersonKind::Human => "human",
         PersonKind::Agent => "agent",
+    }
+}
+
+pub fn kind_label(kind: PersonKind) -> &'static str {
+    match kind {
+        PersonKind::Human => "Human",
+        PersonKind::Agent => "Agent",
     }
 }
 

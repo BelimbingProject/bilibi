@@ -23,7 +23,7 @@
 {% call ui::card(id="ai-connect", title="How to connect your AI bot to Bilibi") %}
 <div class="ui-surface" data-hook="ClipboardCopy">
 <p class="text-ink-muted">Give this prompt to your AI bot. If it needs approval, open the link it gives you on this device.</p>
-{% call ui::copy_box(id="ai-prompt", label="Prompt for your AI bot", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
+{% call ui::copy_box(id="ai-prompt", label="Connection prompt", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
 <p class="text-ink-muted">If the app gives you a code without a link, enter it here.</p>
 {% call ui::button(id="ai-device", href=device_href, variant=bilibi_ui::ButtonVariant::Primary) %}Enter a code{% endcall %}
 </div>

@@ -114,8 +114,9 @@ fn check_display_version(
     current: Option<&str>,
 ) -> bilibi_agent_api::Result<()> {
     if let Some(expected) = input["version"].as_str() {
-        if expected != display_version(scope, current) {
-            return Err(Error::Conflict.into());
+        let current_version = display_version(scope, current);
+        if expected != current_version {
+            return Err(bilibi_agent_api::record_changed(current_version));
         }
     }
     Ok(())

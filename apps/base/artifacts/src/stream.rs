@@ -65,6 +65,7 @@ impl<O: Owner> Owned<'_, O> {
             db,
             false,
             id,
+            None,
             &(),
             |_, _| Box::pin(async { Ok(()) }),
             storage::open_and_verify,

@@ -91,20 +91,23 @@ impl AddressService {
     /// Normalize and check the location against Geonames: the only way to a
     /// `ValidAddress`, which every store write takes.
     pub async fn validate(&self, db: &Db, input: &AddressInput) -> WriteResult<ValidAddress> {
-        let input = model::normalize(input).map_err(WriteError::Invalid)?;
+        let mut input = model::normalize(input).map_err(WriteError::Invalid)?;
         if input.country_iso.is_some() {
             let client = db.get().await.map_err(Error::from)?;
-            location::check(&**client, &self.geonames, &input).await?;
+            location::check(&**client, &self.geonames, &mut input).await?;
         }
         Ok(ValidAddress(input))
     }
-    async fn validate_on(
+    async fn validate_keeping_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         input: &AddressInput,
+        stored_phone: Option<&str>,
+        stored_postcode: Option<&str>,
     ) -> WriteResult<ValidAddress> {
-        let input = model::normalize(input).map_err(WriteError::Invalid)?;
-        location::check(client, &self.geonames, &input).await?;
+        let mut input = model::normalize_keeping(input, stored_phone, stored_postcode)
+            .map_err(WriteError::Invalid)?;
+        location::check(client, &self.geonames, &mut input).await?;
         Ok(ValidAddress(input))
     }
     /// The location cascade a form runs as values change (see `location`).
@@ -231,13 +234,31 @@ impl AddressService {
         id: AddressId,
         update: &Update,
     ) -> WriteResult<Address> {
-        let input = self.validate(db, &update.address).await?;
+        // Refuse pure input errors before taking a pool connection (ADR 38);
+        // phone and postcode shape are checked below against the stored row.
+        model::normalize_keeping(
+            &update.address,
+            update.address.phone.as_deref().map(str::trim),
+            update.address.postcode.as_deref().map(str::trim),
+        )
+        .map_err(WriteError::Invalid)?;
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(&mut *client, scope.mutation_context("address.update"))
             .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
+        let existing = store::read(tx.sql(), &scope, id).await.ok();
+        let input = self
+            .validate_keeping_on(
+                tx.sql(),
+                &update.address,
+                existing.as_ref().and_then(|a| a.address.phone.as_deref()),
+                existing
+                    .as_ref()
+                    .and_then(|a| a.address.postcode.as_deref()),
+            )
+            .await?;
         let result = store::update(&mut tx, &scope, id, update.version, &input, false).await?;
         tx.commit().await?;
         Ok(result)
@@ -341,7 +362,7 @@ impl AddressService {
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/address", layer: bilibi_module_registry::Layer::Core,
-        dependencies: &["base/audit", "base/agent_api", "base/bulk_data", "base/database", "base/tenancy", "base/authz", "base/grid", "base/locale", "base/ui", "base/menu", "base/records", "base/personal_data", "core/party", "core/company", "core/person", "core/geonames"],
+        dependencies: &["base/audit", "base/agent_api", "base/bulk_data", "base/database", "base/datetime", "base/tenancy", "base/authz", "base/grid", "base/locale", "base/ui", "base/menu", "base/records", "base/personal_data", "core/party", "core/company", "core/person", "core/geonames"],
         migrations: &[MIGRATION, PERSONAL_DATA_MIGRATION, SUBJECT_LINEAGE_MIGRATION],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             CHANGES.set(broadcast::channel(128).0).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate address change sender".into()))?;
@@ -361,6 +382,9 @@ inventory::submit! {
             Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
                 addresses: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+                views: services.get(bilibi_grid::PAGE_VIEWS)?,
+                display: services.get("base/datetime.display")?,
+                locales: services.get("base/locale.locales")?,
             }))))
         }}],
     }
@@ -369,6 +393,6 @@ inventory::submit! {
 // Address page and panel events share the contracts agent doors use.
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/address.pages", bilibi_module_registry::Provenance { module: "core/address", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/address.pages",
-    contracts: &[("create","core.address.create"),("save_field","core.address.update"),("save_location","core.address.update"),("request_delete","core.address.delete"),("delete","core.address.delete"),("attach_address","core.address.company.attach"),("attach_address","core.address.person.attach"),("save_create_address","core.address.company.create_and_attach"),("save_create_address","core.address.person.create_and_attach"),("save_address_kinds","core.address.company.update_attachment"),("save_address_kinds","core.address.person.update_attachment"),("toggle_address_primary","core.address.company.update_attachment"),("toggle_address_primary","core.address.person.update_attachment"),("save_address_priority","core.address.company.update_attachment"),("save_address_priority","core.address.person.update_attachment"),("request_detach","core.address.company.detach"),("request_detach","core.address.person.detach"),("detach_address","core.address.company.detach"),("detach_address","core.address.person.detach")],
+    contracts: &[("grid","base.grid.view.save"),("grid","base.grid.view.delete"),("create","core.address.create"),("save_field","core.address.update"),("save_location","core.address.update"),("request_delete","core.address.delete"),("delete","core.address.delete"),("attach_address","core.address.company.attach"),("attach_address","core.address.person.attach"),("save_create_address","core.address.company.create_and_attach"),("save_create_address","core.address.person.create_and_attach"),("save_address_kinds","core.address.company.update_attachment"),("save_address_kinds","core.address.person.update_attachment"),("toggle_address_primary","core.address.company.update_attachment"),("toggle_address_primary","core.address.person.update_attachment"),("save_address_priority","core.address.company.update_attachment"),("save_address_priority","core.address.person.update_attachment"),("request_detach","core.address.company.detach"),("request_detach","core.address.person.detach"),("detach_address","core.address.company.detach"),("detach_address","core.address.person.detach")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

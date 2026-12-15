@@ -252,6 +252,16 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert_eq!(secret_refused["valid"], false);
+    assert_eq!(
+        secret_refused["operations"][0]["input"],
+        json!({ "key": secret_key })
+    );
+    assert!(
+        !secret_refused
+            .to_string()
+            .contains("disposable-walkthrough-placeholder"),
+        "refused encrypted setting.set plan must not echo secret value"
+    );
 
     let rpm_set = ai
         .write(

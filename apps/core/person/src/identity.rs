@@ -544,7 +544,7 @@ async fn prepare_update(
         validate_keeping(&update.identity, old.phone.as_deref()).map_err(WriteError::Validation)?;
     restricted_input(&input, &masked)?;
     if old.version != update.version {
-        return Err(Error::Conflict.into());
+        return Err(Error::stale(old.version).into());
     }
     if old.retired_at.is_some() {
         return Err(WriteError::Retired);
@@ -591,7 +591,7 @@ pub async fn preview_retire(
     authorize_key(client, scope, RETIRE).await?;
     let person = raw(client, scope, id, false).await?;
     if person.version != version {
-        return Err(Error::Conflict.into());
+        return Err(Error::stale(person.version).into());
     }
     if person.system_key.is_some() {
         return Err(WriteError::SystemIdentity);
@@ -613,7 +613,7 @@ pub async fn retire(
     authorize_key(tx.sql(), scope, RETIRE).await?;
     let old = raw(tx.sql(), scope, id, true).await?;
     if old.version != version {
-        return Err(Error::Conflict.into());
+        return Err(Error::stale(old.version).into());
     }
     if old.system_key.is_some() {
         return Err(WriteError::SystemIdentity);
@@ -642,7 +642,7 @@ pub(crate) async fn preview_import_undo(
     authorize_key(client, scope, IMPORT).await?;
     let person = raw(client, scope, id, false).await?;
     if person.version != version {
-        return Err(Error::Conflict.into());
+        return Err(Error::stale(person.version).into());
     }
     if person.system_key.is_some() {
         return Err(WriteError::SystemIdentity);
@@ -662,7 +662,7 @@ pub(crate) async fn undo_import(
     authorize_key(tx.sql(), scope, IMPORT).await?;
     let old = raw(tx.sql(), scope, id, true).await?;
     if old.version != version {
-        return Err(Error::Conflict.into());
+        return Err(Error::stale(old.version).into());
     }
     if old.system_key.is_some() {
         return Err(WriteError::SystemIdentity);

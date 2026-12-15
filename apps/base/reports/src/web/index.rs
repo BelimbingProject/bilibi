@@ -12,10 +12,10 @@ use bilibi_ui::{
     choices, error_sentence,
     list_state::{PageCounts, FILTERS_FORM},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
-    ColumnsOutcome, CreateButton, ErrorSummary, Field, Filter, FilterToolbar, FlashMap, FlexRow,
-    FlexTable, Header, Html, InputKind, ListColumns, ListSpec, ListState, Modal, Pagination,
-    RecordLink, StatusKind, TableEmpty, ToolbarControl,
+    params, summary_sentence, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
+    ColumnType, ColumnsOutcome, CreateButton, ErrorSummary, Field, Filter, FilterToolbar, FlashMap,
+    FlexRow, FlexTable, Header, Html, InputKind, ListColumns, ListSpec, ListState, Modal,
+    Pagination, RecordLink, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -544,7 +544,7 @@ fn new_dialog(draft: &NewDraft, types: &HashMap<String, String>) -> Result<Html>
         for (key, message) in &draft.errors {
             summary.push(
                 format!("report_{key}"),
-                error_sentence(label_for(key), message),
+                summary_sentence(label_for(key), message),
             );
         }
         body.push(&render(summary)?);

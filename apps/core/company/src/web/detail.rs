@@ -295,11 +295,13 @@ pub(super) async fn detail(
     if !hierarchy.ancestors.is_empty() {
         sections.push(parent_chain(&hierarchy)?);
     }
-    // Our own structure counts describe us, not the customer: they belong
-    // under Structure with the companies and departments they count.
-    let (structure_facts, overview_facts): (Vec<_>, Vec<_>) = key_facts
+    // Our own structure counts already appear on the Subsidiaries and Departments
+    // headings under Structure; keep the page's Key facts strip focused on the
+    // company's contact details and contributed record facts.
+    let overview_facts: Vec<_> = key_facts
         .iter()
-        .partition(|fact| matches!(fact.label.as_str(), "Sub-companies" | "Departments"));
+        .filter(|fact| !matches!(fact.label.as_str(), "Sub-companies" | "Departments"))
+        .collect();
     let mut overview_items = Vec::new();
     if !masked.contains("phone") && !company.phone.trim().is_empty() {
         overview_items.push(StatItem::link(
@@ -386,15 +388,6 @@ pub(super) async fn detail(
             .await?;
         }
         "structure" => {
-            if !structure_facts.is_empty() {
-                sections.push(render(&RecordFacts {
-                    id: "company-structure-facts",
-                    items: structure_facts
-                        .iter()
-                        .map(|fact| StatItem::text(&fact.label, &fact.value))
-                        .collect(),
-                })?);
-            }
             let connection = db.get().await?;
             let client = &**connection;
             sections.push(
@@ -582,7 +575,7 @@ async fn overview_tab(
     let current_parent = match company.parent_id {
         Some(parent_id) => client
             .query_opt(
-                "SELECT COALESCE(NULLIF(legal_name,''),name) FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+                "SELECT COALESCE(NULLIF(btrim(name),''),COALESCE(legal_name,'')) FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
                 &[&scope.tenant(), &parent_id],
             )
             .await?

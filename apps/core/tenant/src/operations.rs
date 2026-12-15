@@ -119,7 +119,7 @@ impl WriteHandler for Rename {
                 .await?
                 .map_err(crate::tenant_errors)?;
             if tenant.name_version != version {
-                return Err(Error::Conflict.into());
+                return Err(bilibi_agent_api::record_changed(tenant.name_version));
             }
             Ok(json!({"summary":format!("Rename tenant “{}” to “{}”", tenant.name, name), "tenant":rename_identity(&tenant), "name":name}).into())
         })

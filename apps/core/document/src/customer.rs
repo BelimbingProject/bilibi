@@ -702,6 +702,7 @@ pub(crate) async fn read(
         Ok(file) => Ok(File {
             file_name,
             content_type: file.metadata.content_type.clone(),
+            sha256: file.metadata.sha256.clone(),
             bytes: file.bytes,
         }),
         Err(error @ (WriteError::Forbidden | WriteError::NotFound)) => {

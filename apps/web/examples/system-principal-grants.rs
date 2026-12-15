@@ -133,8 +133,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &browser,
             label,
             &[operation(
-                bilibi_base::events::PRINCIPAL,
-                bilibi_base::events::DELIVER,
+                bilibi_base::schedule::PRINCIPAL,
+                bilibi_base::schedule::TENANT_WORK,
                 rule,
                 expected,
             )],
