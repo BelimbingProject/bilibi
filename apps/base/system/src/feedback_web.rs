@@ -40,7 +40,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="space-y-0.5"><p class="font-medium text-ink">{{ summary }}</p>{% if !details.is_empty() %}<p class="whitespace-pre-wrap text-xs text-ink-muted">{{ details }}</p>{% endif %}</div>"#,
+    source = r#"<div class="max-w-lg space-y-0.5 whitespace-normal"><p class="font-medium text-ink">{{ summary }}</p>{% if !details.is_empty() %}<p class="whitespace-pre-wrap text-xs text-ink-muted">{{ details }}</p>{% endif %}</div>"#,
     ext = "html"
 )]
 struct SummaryCell<'a> {
@@ -50,7 +50,16 @@ struct SummaryCell<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex flex-wrap items-center gap-1">{{ actions }}</div>"#,
+    source = r#"<span class="block max-w-[14rem] break-all text-xs text-ink-muted">{{ area }}</span>"#,
+    ext = "html"
+)]
+struct AreaCell<'a> {
+    area: &'a str,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="flex flex-wrap items-center justify-end gap-1">{{ actions }}</div>"#,
     ext = "html"
 )]
 struct ActionCell {
@@ -76,10 +85,8 @@ impl Inbox {
                     ("kind", "Kind"),
                     ("summary", "Feedback"),
                     ("area", "Page / Area"),
-                    ("version", "Version"),
-                    ("created_at", "Submitted (UTC)"),
                     ("status", "Status"),
-                    ("actions", "Actions"),
+                    ("created_at", "Submitted"),
                 ]
                 .into_iter()
                 .map(|(id, label)| BuiltinColumn::new(id, label))
@@ -170,28 +177,23 @@ impl Inbox {
                     ..Button::default()
                 })?);
             }
-            rows.push(
-                FlexRow::new(entry.id.to_string())
-                    .slot("source", Html::text(&source_label))
-                    .slot("kind", kind_badge)
-                    .slot(
-                        "summary",
-                        render(&SummaryCell {
-                            summary: &entry.summary,
-                            details: &entry.details,
-                        })?,
-                    )
-                    .slot("area", Html::text(&entry.area))
-                    .slot("version", Html::text(&entry.app_version))
-                    .slot("created_at", Html::text(&entry.created_at))
-                    .slot("status", status_badge)
-                    .slot(
-                        "actions",
-                        render(&ActionCell {
-                            actions: action_html,
-                        })?,
-                    ),
-            );
+            let mut row = FlexRow::new(entry.id.to_string())
+                .slot("source", Html::text(&source_label))
+                .slot("kind", kind_badge)
+                .slot(
+                    "summary",
+                    render(&SummaryCell {
+                        summary: &entry.summary,
+                        details: &entry.details,
+                    })?,
+                )
+                .slot("area", render(&AreaCell { area: &entry.area })?)
+                .slot("status", status_badge)
+                .slot("created_at", Html::text(&entry.created_at));
+            row.actions = render(&ActionCell {
+                actions: action_html,
+            })?;
+            rows.push(row);
         }
 
         let toolbar = render(FilterToolbar::new(
@@ -233,8 +235,12 @@ impl Inbox {
 
         let mut table =
             FlexTable::new("feedback-table", self.columns.flex_columns(), rows).counts(counts);
+        table.event = "feedback_grid";
         table.caption = "Feedback";
         table.framed = false;
+        table.actions = true;
+        table.zoom = self.columns.zoom;
+        table.suggestions = self.columns.flex_suggestions();
         if table.rows.is_empty() {
             table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No feedback yet",
@@ -268,7 +274,12 @@ impl Inbox {
             body: card_body,
             ..Card::default()
         })?);
-        Ok(content.to_string())
+        Ok(render(&bilibi_ui::Page {
+            id: "system-feedback-page",
+            body: content,
+            ..bilibi_ui::Page::default()
+        })?
+        .to_string())
     }
 }
 
@@ -286,6 +297,11 @@ impl LiveState<Scope, Error> for Inbox {
                     let event = v.get("event").and_then(Value::as_str).unwrap_or("");
                     match event {
                         "clear-flash" => self.flash = None,
+                        "feedback_grid" => {
+                            let values = params::string_values_checked(v, params::FIELD_LIMIT)
+                                .map_err(|_| Error::Invalid)?;
+                            self.columns.handle(&values);
+                        }
                         "filters" => {
                             let values =
                                 params::form_values_checked(v, "filters", params::FIELD_LIMIT)

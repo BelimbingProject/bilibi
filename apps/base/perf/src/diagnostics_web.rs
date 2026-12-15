@@ -592,13 +592,9 @@ impl LiveState<Scope, Error> for State {
 
 bilibi_menu::contribute!(
     "base/perf",
-    bilibi_menu::MenuItem::page(
-        "admin.system.diagnostics-list",
-        "Diagnostics",
-        DIAGNOSTICS_PATH
-    )
-    .under("admin.system.diagnostics")
-    .icon("information-circle")
-    .requires(bilibi_menu::Requirement::Capability(VIEW))
-    .order(5)
+    bilibi_menu::MenuItem::page("admin.system.diagnostics", "Diagnostics", DIAGNOSTICS_PATH)
+        .under("admin.system")
+        .icon("information-circle")
+        .requires(bilibi_menu::Requirement::Capability(VIEW))
+        .order(20)
 );

@@ -51,7 +51,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div id="{{ id }}">{{ notice }}{{ summary }}{{ desks }}{{ deskless }}{{ dialog }}</div>"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::page(id=id) %}{{ notice }}{{ summary }}{{ desks }}{{ deskless }}{{ dialog }}{% endcall %}"#,
     ext = "html"
 )]
 struct View<'a> {

@@ -17,8 +17,6 @@ Mounted Domain and Extension checkouts are gitignored, which Tailwind honours, s
 
 The UI build script sorts the symbols in each icon sprite so filesystem order cannot change the served bytes. It writes the generated sprites and Rust catalogue only when their bytes change.
 
-`css/legacy-compat.css` temporarily styles the untranslated legacy pages inside the shell's `#app-content`, using the shared semantic colors; it stops at a `[data-shared-ui]` subtree. The shell chrome itself uses source classes. Remove this compatibility sheet when the legacy pages have been translated; new components use shared source classes rather than extending it.
-
 ## URLs and browser caching
 
 Use `bilibi_ui::Assets::url("/assets/app.css")` in shared templates to link an embedded asset with its content version.

@@ -21,7 +21,6 @@
 /* Mounted Domain and Extension checkouts are gitignored, which Tailwind
  * honours even under a listed directory; build.cjs adds an explicit @source for
  * each mounted container instead. */
-@import "./legacy-compat.css";
 
 /* The icon's default display belongs below utilities: `hidden` and
  * group visibility classes must win when two state glyphs share a control. */
@@ -259,6 +258,7 @@
   --color-surface-sunken: var(--color-stone-200);
   --color-surface-muted: var(--color-stone-100);
   --color-surface-sidebar: var(--color-stone-100);
+  --color-surface-grid: #f3eee4;
 
   /* Structure. */
   --color-high-contrast-line: color-mix(in srgb, var(--color-ink) 20%, transparent);
@@ -375,6 +375,7 @@
     --color-surface-sunken: color-mix(in srgb, var(--color-stone-800) 70%, var(--color-stone-900));
     --color-surface-muted: var(--color-stone-800);
     --color-surface-sidebar: color-mix(in srgb, var(--color-stone-900) 70%, var(--color-stone-950));
+    --color-surface-grid: color-mix(in srgb, var(--color-stone-950) 45%, var(--color-stone-900));
     --color-high-contrast-line: color-mix(in srgb, var(--color-ink) 20%, transparent);
     --color-line: color-mix(in srgb, var(--color-ink) 12%, transparent);
     --color-low-contrast-line: color-mix(in srgb, var(--color-ink) 6%, transparent);
@@ -442,6 +443,7 @@
   --color-surface-sunken: color-mix(in srgb, var(--color-stone-800) 70%, var(--color-stone-900));
   --color-surface-muted: var(--color-stone-800);
   --color-surface-sidebar: color-mix(in srgb, var(--color-stone-900) 70%, var(--color-stone-950));
+  --color-surface-grid: color-mix(in srgb, var(--color-stone-950) 45%, var(--color-stone-900));
   --color-high-contrast-line: color-mix(in srgb, var(--color-ink) 20%, transparent);
   --color-line: color-mix(in srgb, var(--color-ink) 12%, transparent);
   --color-low-contrast-line: color-mix(in srgb, var(--color-ink) 6%, transparent);
@@ -2134,7 +2136,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   outline-offset: 2px;
   --tw-ring-shadow: 0 0 #0000;
 }
-:is(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus-visible {
+:is(input:not([type="checkbox"]):not([type="radio"]), textarea, select, .ui-button):focus-visible {
   outline: none;
   border-color: var(--color-focus);
   box-shadow: none;
@@ -2156,6 +2158,10 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 /* The outer shell owns connection/reconnecting banners; never duplicate them inside tile iframes. */
 [data-framed="true"] :is([data-connection], [data-updating]) {
   display: none;
+}
+/* Give grids inside cards a dedicated recessed surface token (`surface-grid`). */
+[data-card] [data-table-region] {
+  background: var(--color-surface-grid);
 }
 
 /* Keep the 2px focus indicator on the picker border, clear of the list. */

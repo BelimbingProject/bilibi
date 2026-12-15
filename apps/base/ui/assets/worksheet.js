@@ -552,7 +552,9 @@
       for (const col of this.columns) {
         if (col.kind === 'computed') continue;
         const field = tr.querySelector(`[data-grid-cell="${col.key}"]`);
-        const raw = field ? field.value : '';
+        const raw = field
+          ? field.value
+          : (tr.querySelector(`[data-grid-computed="${col.key}"]`)?.textContent ?? '');
         vars[col.key] = parseNumber(raw);
       }
       for (const col of this.columns) {
@@ -615,6 +617,19 @@
       for (const tr of this.realRows()) {
         for (const field of tr.querySelectorAll('[data-grid-cell][data-cell-kind="number"]')) {
           this.formatNumericCell(field);
+        }
+        if (this.readonly) {
+          for (const col of this.columns) {
+            if (col.kind !== 'number') continue;
+            const span = tr.querySelector(`[data-grid-computed="${col.key}"]`);
+            if (!span) continue;
+            const raw = span.textContent.trim();
+            if (!raw) continue;
+            const val = parseNumber(raw);
+            if (!Number.isFinite(val)) continue;
+            const fmt = this.colFormat(col.key);
+            this.setText(span, formatNumber(val, fmt.decimals, fmt.grouping));
+          }
         }
       }
     },

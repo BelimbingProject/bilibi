@@ -465,12 +465,8 @@ contribute!(
         .under("admin.system")
         .order(10)
 );
-contribute!(
-    "base/menu",
-    MenuItem::container("admin.system.diagnostics", "Diagnostics")
-        .under("admin.system")
-        .order(20)
-);
+// "admin.system.diagnostics" is contributed directly by `apps/base/perf`
+// as a page (`/system/diagnostics`) that also parents `Menu Inspector` and `Performance`.
 contribute!(
     "base/menu",
     MenuItem::container("admin.system.integrations", "Integrations")
