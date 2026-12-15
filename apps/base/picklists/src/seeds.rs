@@ -81,7 +81,7 @@ async fn reconcile_tenant(
                 )
                 .await?;
             // An empty `old` records a create.
-            changes.push(change(json!({}), &PickValue::from_row(&row, list)?));
+            changes.push(change(json!({}), &PickValue::from_row(&row, Some(list))?));
             count += 1;
         }
     }
@@ -148,13 +148,16 @@ async fn reconcile_locked(
             )
             .await?;
         if let Some(row) = existing {
-            let before = PickValue::from_row(&row, list)?;
+            let before = PickValue::from_row(&row, Some(list))?;
             if before.retired() {
                 let row = client.query_one(
                     &format!("UPDATE base_picklist_values SET retired_on=NULL, version=version+1 WHERE tenant_id=$1 AND list=$2 AND code=$3 RETURNING {COLUMNS}"),
                     &[&tenant, &list.key, &value.code],
                 ).await?;
-                changes.push(change(before.to_json(), &PickValue::from_row(&row, list)?));
+                changes.push(change(
+                    before.to_json(),
+                    &PickValue::from_row(&row, Some(list))?,
+                ));
             }
         } else if count < VALUES_MAX {
             let position = (index as i32 + 1) * 10;
@@ -164,7 +167,7 @@ async fn reconcile_locked(
                 &format!("INSERT INTO base_picklist_values(tenant_id,list,code,label,hint,position,is_default,parent_codes) SELECT $1,$2,$3,$4,$5,$6,$7 AND NOT EXISTS(SELECT 1 FROM base_picklist_values WHERE tenant_id=$1 AND list=$2 AND is_default),$8 RETURNING {COLUMNS}"),
                 &[&tenant, &list.key, &value.code, &value.label, &value.hint, &position, &default, &parents],
             ).await?;
-            changes.push(change(json!({}), &PickValue::from_row(&row, list)?));
+            changes.push(change(json!({}), &PickValue::from_row(&row, Some(list))?));
             count += 1;
         }
     }
@@ -188,7 +191,7 @@ async fn reconcile_last(
     else {
         return Ok(Vec::new());
     };
-    let before = PickValue::from_row(&row, list)?;
+    let before = PickValue::from_row(&row, Some(list))?;
     let row = client
         .query_one(
             &format!("UPDATE base_picklist_values SET position=(SELECT max(position)+10 FROM base_picklist_values WHERE tenant_id=$1 AND list=$2),version=version+1,updated_at=now() WHERE tenant_id=$1 AND list=$2 AND code=$3 RETURNING {COLUMNS}"),
@@ -197,7 +200,7 @@ async fn reconcile_last(
         .await?;
     Ok(vec![change(
         before.to_json(),
-        &PickValue::from_row(&row, list)?,
+        &PickValue::from_row(&row, Some(list))?,
     )])
 }
 

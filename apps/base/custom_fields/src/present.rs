@@ -73,16 +73,20 @@ impl CustomFields {
 
     /// What a choice or several-choices editor offers: the list's active
     /// values, then each held code the list no longer offers, marked retired,
-    /// so saving another field never drops it.
+    /// so saving another field never drops it. For a dependent field, pass
+    /// the record's value of `Definition::parent_field` as `parent`: only the
+    /// values under it are offered, and none without one. Supply held codes
+    /// only for values already saved on this record.
     pub async fn choice_options(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         definition: &Definition,
         held: &[&str],
+        parent: Option<&str>,
     ) -> Result<Vec<Choice>> {
         let list = definition.picklist.as_deref().ok_or(Error::Internal)?;
-        let mut options = self.picklists.choices(client, scope, list, None).await?;
+        let mut options = self.picklists.choices(client, scope, list, parent).await?;
         for code in held.iter().filter(|code| !code.is_empty()) {
             if options.iter().any(|option| option.value == *code) {
                 continue;
@@ -91,10 +95,36 @@ impl CustomFields {
                 .picklists
                 .label(client, scope, list, code)
                 .await?
-                .map_or_else(|| (*code).to_owned(), |l| format!("{} (Retired)", l.text));
+                .map_or_else(
+                    || (*code).to_owned(),
+                    |label| {
+                        if label.retired {
+                            format!("{} (Retired)", label.text)
+                        } else {
+                            label.text
+                        }
+                    },
+                );
             options.push(Choice::new(label, (*code).to_owned()));
         }
         Ok(options)
+    }
+
+    /// All active choices, regardless of parent, for standalone list filters.
+    pub async fn choice_filter_options(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        definition: &Definition,
+    ) -> Result<Vec<Choice>> {
+        let list = definition.picklist.as_deref().ok_or(Error::Internal)?;
+        Ok(self
+            .picklists
+            .active_choices(client, scope, list)
+            .await?
+            .into_iter()
+            .map(|choice| Choice::new(choice.label, choice.code))
+            .collect())
     }
 
     /// Names the records `ids` of a record field with the reader's own

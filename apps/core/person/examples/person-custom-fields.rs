@@ -146,7 +146,9 @@ async fn main() -> Result<(), Failure> {
     bilibi_picklists::provision_deployment(&**client, 1).await?;
     // A list whose first two values are free: a locked value cannot be retired.
     let mut picked = None;
-    for (key, _) in fields.choice_lists() {
+    let choices = fields.choice_lists(&**client, admin).await?;
+    for list in choices.iter().filter(|list| list.parent.is_none()) {
+        let key = list.key.as_str();
         let free: Vec<_> = lists
             .values(&**client, admin, key, false)
             .await?

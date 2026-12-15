@@ -159,6 +159,34 @@ pub(crate) fn code_shaped(code: &str, max: usize) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
 }
+/// A code made from a label when the person gives none: its ASCII letters
+/// and digits in lower case, every other run as one `_`. Empty when the
+/// label has none (a name in another script).
+pub(crate) fn code_from(label: &str, max: usize) -> String {
+    let mut code = String::new();
+    for c in label.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            code.push(c.to_ascii_lowercase());
+        } else if !code.is_empty() && !code.ends_with('_') {
+            code.push('_');
+        }
+        if code.len() >= max {
+            break;
+        }
+    }
+    code.trim_end_matches('_').to_owned()
+}
+/// `base`, then `base_2`, `base_3`…: the first candidate that fits `max`.
+pub(crate) fn code_candidates(base: &str, max: usize) -> impl Iterator<Item = String> + '_ {
+    (1..=crate::VALUES_MAX + 1).map(move |n| {
+        if n == 1 {
+            base.to_owned()
+        } else {
+            let suffix = format!("_{n}");
+            format!("{}{suffix}", &base[..base.len().min(max - suffix.len())])
+        }
+    })
+}
 fn text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max
 }

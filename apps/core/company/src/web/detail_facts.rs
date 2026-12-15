@@ -223,6 +223,11 @@ pub(super) async fn custom_facts<'a>(
     for definition in custom_defs {
         let name = crate::field_contributions::custom_name(&definition.key);
         let stored = held.get(&definition.key);
+        let parent = definition
+            .parent_field
+            .as_deref()
+            .and_then(|key| held.get(key))
+            .and_then(Value::as_str);
         let value = stored.and_then(Value::as_str).unwrap_or_default();
         let id_attr = format!("company-{}", name.replace('_', "-"));
         if definition.kind == bilibi_custom_fields::Kind::Reference {
@@ -289,7 +294,7 @@ pub(super) async fn custom_facts<'a>(
                     .value(value)
                     .options(
                         custom_fields
-                            .choice_options(client, scope, definition, &[value])
+                            .choice_options(client, scope, definition, &[value], parent)
                             .await?,
                     )
                     .wrapper_class("mb-0");
@@ -312,7 +317,7 @@ pub(super) async fn custom_facts<'a>(
                     .in_fact()
                     .options(
                         custom_fields
-                            .choice_options(client, scope, definition, &codes)
+                            .choice_options(client, scope, definition, &codes, parent)
                             .await?,
                     )
                     .values(codes.iter().map(|code| (*code).to_owned()).collect())

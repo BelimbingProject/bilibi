@@ -9,11 +9,13 @@ mod declaration;
 mod labels;
 mod operations;
 mod seeds;
+mod tenant;
 mod values;
 mod web;
 
 pub use declaration::{PickList, Reach, Start, CODE_MAX, HINT_MAX, LABEL_MAX, LISTS, VALUES_MAX};
 pub use seeds::{provision, provision_deployment};
+pub use tenant::ListInfo;
 pub use values::{
     ActiveChoice, Checked, FieldError, Label, NewValue, PickLists, PickValue, Refusal, ValueUpdate,
 };
@@ -140,7 +142,7 @@ inventory::submit! {
     Module {
         id: "base/picklists", layer: bilibi_module_registry::Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/locale", "base/ui", "base/audit", "base/agent_api", "base/menu"],
-        migrations: &[("base-picklists-001-values", include_str!("../migrations/001-values.sql"))],
+        migrations: &[("base-picklists-001-values", include_str!("../migrations/001-values.sql")), ("base-picklists-002-tenant-lists", include_str!("../migrations/002-tenant-lists.sql"))],
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let lists = Arc::new(build(services)?);
@@ -166,6 +168,8 @@ inventory::submit! { Contribution::new(ROUTES, "base/picklists.values", provenan
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
     service: PAGES,
     contracts: &[
+        ("create_list", "base.picklists.list.create"),
+        ("rename_list", "base.picklists.list.rename"),
         ("create", "base.picklists.value.create"),
         ("save_field", "base.picklists.value.update"),
         ("move_up", "base.picklists.value.reorder"),

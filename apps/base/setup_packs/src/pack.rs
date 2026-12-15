@@ -63,6 +63,8 @@ pub(crate) struct Field {
     #[serde(skip_serializing_if = "Option::is_none")]
     picklist: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    parent_field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     watcher_condition: bool,
 }
@@ -76,6 +78,7 @@ impl From<Definition> for Field {
             help: field.help,
             kind: field.kind.as_str().into(),
             picklist: field.picklist,
+            parent_field: field.parent_field,
             target: field.target,
             watcher_condition: field.watcher_condition,
         }
@@ -91,6 +94,7 @@ impl From<&Field> for NewField {
             help: field.help.clone(),
             kind: field.kind.clone(),
             picklist: field.picklist.clone(),
+            parent_field: field.parent_field.clone(),
             target: field.target.clone(),
             watcher_condition: field.watcher_condition,
         }
@@ -595,9 +599,10 @@ impl SetupPacks {
     ) -> Result<()> {
         let picklists: BTreeSet<_> = self
             .fields
-            .choice_lists()
+            .choice_lists(tx, scope)
+            .await?
             .into_iter()
-            .map(|(key, _)| key)
+            .map(|list| list.key)
             .collect();
         let mut pending = BTreeMap::new();
         // Hold record-type locks in the same order across imports. Preserve
@@ -619,7 +624,7 @@ impl SetupPacks {
             if let Some(list) = field
                 .picklist
                 .as_deref()
-                .filter(|key| !picklists.contains(key))
+                .filter(|key| !picklists.contains(*key))
             {
                 diff.missing.push(Issue {
                     entry: entry.clone(),

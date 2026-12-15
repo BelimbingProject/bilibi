@@ -470,6 +470,12 @@ impl Draft {
             let picking = self.picking.get(&name);
             let entered = super::custom::Entered {
                 text: self.custom.get(&name).map_or("", String::as_str),
+                parent: definition
+                    .parent_field
+                    .as_ref()
+                    .and_then(|key| self.custom.get(&crate::custom::name(key)))
+                    .map(String::as_str)
+                    .filter(|code| !code.is_empty()),
                 codes: self.codes.get(&name).map_or(&[], Vec::as_slice),
                 query: picking.map_or("", |p| p.typed.as_str()),
                 hits: picking.map_or(&[], |p| p.hits.as_slice()),

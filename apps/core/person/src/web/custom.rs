@@ -13,8 +13,8 @@ use bilibi_datetime::DisplayContext;
 use bilibi_records::{Reference, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Field, Html, InlineChoice, InlineEdit, InlineField, InputKind, MultiSelect, PickerHit,
-    RecordPicker,
+    Combobox, Field, Html, InlineChoice, InlineEdit, InlineField, InputKind, MultiSelect,
+    PickerHit, RecordPicker,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -214,13 +214,19 @@ impl Shown<'_> {
         &self,
         db: &Db,
         definition: &Definition,
-        value: Option<&Value>,
+        stored: &crate::Custom,
         mut field: InlineField,
         picking: Option<Picking<'_>>,
     ) -> Result<Html> {
         if let Some(help) = &definition.help {
             field = field.hint(help.clone());
         }
+        let value = stored.get(&definition.key);
+        let parent = definition
+            .parent_field
+            .as_deref()
+            .and_then(|key| stored.get(key))
+            .and_then(Value::as_str);
         let held = inline_value(definition, value);
         match definition.kind {
             Kind::Choice | Kind::Choices => {
@@ -228,7 +234,7 @@ impl Shown<'_> {
                     Kind::Choices => codes_of(value),
                     _ => value.and_then(Value::as_str).into_iter().collect(),
                 };
-                let options = options(db, self.scope, definition, &codes).await?;
+                let options = options(db, self.scope, definition, &codes, parent).await?;
                 let editor = if definition.kind == Kind::Choices {
                     field = field.allow_empty();
                     render(
@@ -239,16 +245,11 @@ impl Shown<'_> {
                             .values(codes.iter().map(|code| (*code).to_owned()).collect()),
                     )?
                 } else {
-                    let mut choices = vec![bilibi_ui::Choice::new("—".to_owned(), String::new())];
-                    choices.extend(options);
                     render(
-                        Field::named(&field.name)
-                            .id(format!("{}-select", field.id))
-                            .label_class("sr-only")
-                            .label(&definition.label)
-                            .kind(InputKind::Select)
+                        Combobox::new(format!("{}-select", field.id), &field.name)
+                            .aria_label(&definition.label)
                             .value(&held)
-                            .options(choices),
+                            .options(options),
                     )?
                 };
                 render(InlineChoice {
@@ -342,10 +343,11 @@ async fn options(
     scope: &Scope,
     definition: &Definition,
     held: &[&str],
+    parent: Option<&str>,
 ) -> Result<Vec<bilibi_ui::Choice>> {
     let client = db.get().await?;
     crate::custom::fields()?
-        .choice_options(&**client, scope, definition, held)
+        .choice_options(&**client, scope, definition, held, parent)
         .await
 }
 
@@ -353,6 +355,7 @@ async fn options(
 /// codes of several choices, or a record field's search, hits and choice.
 pub(super) struct Entered<'a> {
     pub text: &'a str,
+    pub parent: Option<&'a str>,
     pub codes: &'a [String],
     pub query: &'a str,
     pub hits: &'a [PickerHit],
@@ -391,17 +394,36 @@ pub(super) async fn control(
     };
     match definition.kind {
         Kind::Choice => {
-            let mut choices = vec![bilibi_ui::Choice::new("—".to_owned(), String::new())];
-            choices.extend(options(db, scope, definition, &[entered.text]).await?);
-            render(field(InputKind::Select).options(choices))
+            let choices = options(db, scope, definition, &[], entered.parent).await?;
+            let value = if choices.iter().any(|choice| choice.value == entered.text) {
+                entered.text
+            } else {
+                ""
+            };
+            let mut select = Combobox::new(&id, format!("person[{name}]"))
+                .label(&definition.label)
+                .value(value)
+                .options(choices)
+                .errors(errors);
+            select.attrs.disabled = !enabled;
+            if let Some(help) = &definition.help {
+                select = select.hint(help);
+            }
+            render(select)
         }
         Kind::Choices => {
-            let codes: Vec<&str> = entered.codes.iter().map(String::as_str).collect();
+            let choices = options(db, scope, definition, &[], entered.parent).await?;
+            let codes = entered
+                .codes
+                .iter()
+                .filter(|code| choices.iter().any(|choice| &choice.value == *code))
+                .cloned()
+                .collect();
             let mut select = MultiSelect::in_form("person", &name)
                 .id(&id)
                 .label(&definition.label)
-                .options(options(db, scope, definition, &codes).await?)
-                .values(entered.codes.to_vec())
+                .options(choices)
+                .values(codes)
                 .errors(errors);
             if let Some(help) = &definition.help {
                 select = select.hint(help);
@@ -615,7 +637,12 @@ pub(super) async fn controls(
                 Kind::Choice | Kind::Choices => {
                     let mut choices = vec![any()];
                     // Active values only: a filter offers no retired one.
-                    choices.extend(options(db, scope, definition, &[]).await?);
+                    let client = db.get().await?;
+                    choices.extend(
+                        crate::custom::fields()?
+                            .choice_filter_options(&**client, scope, definition)
+                            .await?,
+                    );
                     ToolbarControl::select(&id, &key, &label, value, choices)
                 }
                 Kind::Boolean => ToolbarControl::select(

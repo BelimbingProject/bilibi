@@ -340,7 +340,9 @@ impl Detail {
             });
             items.push(Fact {
                 title: &definition.label,
-                value: shown.fact(db, definition, stored, field, picking).await?,
+                value: shown
+                    .fact(db, definition, &person.custom, field, picking)
+                    .await?,
                 ..Fact::default()
             });
         }

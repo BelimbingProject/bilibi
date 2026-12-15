@@ -26,6 +26,8 @@ We rejected making every value list operator-editable because retiring a value t
 
 Module code may name only locked pick-list codes; naming an unlocked code is a defect because the operator may retire it. See the [pick-lists contract](../../../apps/base/picklists/README.md) for stable codes, retirement and starting-value reconciliation.
 
+[ADR 45, slice 1](./45-tenant-defined-record-types.md#build-slices) extends this decision to lists a tenant creates for custom fields. Module code only names lists declared in code and only branches on locked values.
+
 ## Consequences
 
 - A new module offers a curated dropdown with a declaration and a production seed entry, without bespoke table, seed logic or admin page.

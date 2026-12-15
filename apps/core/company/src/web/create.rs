@@ -231,8 +231,8 @@ pub(super) async fn create(
             additional_fields.push(field);
         }
     }
-    let custom_defs = crate::field_contributions::custom_fields()
-        .map_err(|_| Error::Internal)?
+    let custom_fields = crate::field_contributions::custom_fields().map_err(|_| Error::Internal)?;
+    let custom_defs = custom_fields
         .active(
             client,
             scope,
@@ -249,29 +249,33 @@ pub(super) async fn create(
             let name = crate::field_contributions::custom_name(&definition.key);
             let field_errors = told(errors, &name, &definition.label);
             let value = values.get(&name).cloned().unwrap_or_default();
+            let parent = definition
+                .parent_field
+                .as_ref()
+                .and_then(|key| values.get(&crate::field_contributions::custom_name(key)))
+                .map(String::as_str)
+                .filter(|code| !code.is_empty());
             match definition.kind {
                 bilibi_custom_fields::Kind::Choices => {
                     let posted = values
                         .get(&format!("{name}[]"))
                         .cloned()
                         .unwrap_or_default();
-                    let codes: Vec<String> =
+                    let mut codes: Vec<String> =
                         bilibi_custom_fields::codes_of(Some(&bilibi_custom_fields::codes_value([
                             posted.as_str(),
                         ])))
                         .into_iter()
                         .map(str::to_owned)
                         .collect();
-                    let held: Vec<&str> = codes.iter().map(String::as_str).collect();
+                    let options = custom_fields
+                        .choice_options(client, scope, definition, &[], parent)
+                        .await?;
+                    codes.retain(|code| options.iter().any(|option| &option.value == code));
                     let mut select =
                         MultiSelect::new(format!("company-{}", name.replace('_', "-")), &name)
                             .label(&definition.label)
-                            .options(
-                                crate::field_contributions::custom_fields()
-                                    .map_err(|_| Error::Internal)?
-                                    .choice_options(client, scope, definition, &held)
-                                    .await?,
-                            )
+                            .options(options)
                             .values(codes)
                             .errors(field_errors);
                     if let Some(help) = &definition.help {
@@ -302,7 +306,7 @@ pub(super) async fn create(
             if let (bilibi_custom_fields::Kind::Choice, Some(list)) =
                 (definition.kind, definition.picklist.as_deref())
             {
-                let value = if values.contains_key(&name) {
+                let value = if values.contains_key(&name) || definition.parent_field.is_some() {
                     value
                 } else {
                     picklists
@@ -310,11 +314,19 @@ pub(super) async fn create(
                         .await?
                         .unwrap_or_default()
                 };
+                let options = custom_fields
+                    .choice_options(client, scope, definition, &[], parent)
+                    .await?;
+                let value = if options.iter().any(|choice| choice.value == value) {
+                    value
+                } else {
+                    String::new()
+                };
                 additional_fields.push(&render(
                     &Combobox::new(format!("company-{}", name.replace('_', "-")), &name)
                         .label(&definition.label)
                         .value(value)
-                        .options(picklists.choices(client, scope, list, None).await?)
+                        .options(options)
                         .errors(field_errors),
                 )?);
                 continue;
