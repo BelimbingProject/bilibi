@@ -34,10 +34,6 @@ const DENIED: &str = "You do not have permission to build reports.";
 /// Own columns a new rows report starts with.
 const STARTER_COLUMNS: usize = 5;
 
-/// When a tenant has at most this many matching stored reports, merge them with
-/// built-ins in memory so every sort column interleaves both seamlessly.
-const MERGE_SORT_LIMIT: u64 = 200;
-
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: [
@@ -361,43 +357,57 @@ impl Index {
             _ => ListSort::Name,
         };
         let descending = self.state.sort_dir == Some(SortDir::Desc);
+        let mut builtins = builtins;
+        builtins.sort_by(|a, b| compare_reports(a, b, &types, sort, descending));
+        let (record_type_ids, record_type_labels): (Vec<String>, Vec<String>) = types
+            .iter()
+            .map(|(id, label)| (id.clone(), label.clone()))
+            .unzip();
         let size = self.state.page_size.max(1);
-        let page_query = |offset: u64, limit: u64| PageQuery {
-            search: &search,
-            record_types: narrowed.as_deref(),
-            sort,
-            descending,
-            offset: i64::try_from(offset).unwrap_or(i64::MAX),
-            limit: i64::try_from(limit).unwrap_or(i64::MAX),
+        let builtin_count = builtins.len() as u64;
+        let window = |offset: u64| {
+            let sql_start = offset.saturating_sub(builtin_count);
+            let sql_limit = size.saturating_add(offset.min(builtin_count));
+            (
+                sql_start,
+                PageQuery {
+                    search: &search,
+                    record_types: narrowed.as_deref(),
+                    record_type_ids: &record_type_ids,
+                    record_type_labels: &record_type_labels,
+                    sort,
+                    descending,
+                    offset: i64::try_from(sql_start).unwrap_or(i64::MAX),
+                    limit: i64::try_from(sql_limit).unwrap_or(i64::MAX),
+                },
+            )
         };
-        let (mut entries, stored) = pages
+        let (mut sql_start, query) = window(self.state.offset());
+        let (mut saved_window, mut stored) = pages
             .reports
-            .page_query(db, scope, &page_query(0, MERGE_SORT_LIMIT))
+            .page_query(db, scope, &query)
             .await
             .map_err(super::page_error)?;
-        let total = stored + builtins.len() as u64;
-        self.state.clamp_to_last_page(total.div_ceil(size), true);
-        let entries = if stored <= MERGE_SORT_LIMIT {
-            entries.extend(builtins);
-            sort_reports(&mut entries, &types, sort, descending);
-            entries
-                .into_iter()
-                .skip(self.state.offset() as usize)
-                .take(size as usize)
-                .collect()
-        } else {
-            let (mut page_entries, stored) = pages
+        let mut total = stored + builtin_count;
+        if self.state.clamp_to_last_page(total.div_ceil(size), true) {
+            let (clamped_start, clamped_query) = window(self.state.offset());
+            sql_start = clamped_start;
+            (saved_window, stored) = pages
                 .reports
-                .page_query(db, scope, &page_query(self.state.offset(), size))
+                .page_query(db, scope, &clamped_query)
                 .await
                 .map_err(super::page_error)?;
-            let mut builtins = builtins;
-            sort_reports(&mut builtins, &types, sort, descending);
-            let skip = self.state.offset().saturating_sub(stored) as usize;
-            let room = (size as usize).saturating_sub(page_entries.len());
-            page_entries.extend(builtins.into_iter().skip(skip).take(room));
-            page_entries
-        };
+            total = stored + builtin_count;
+        }
+        let entries = merge_page(
+            saved_window,
+            builtins,
+            stored,
+            sql_start,
+            self.state.offset(),
+            size as usize,
+            |a, b| compare_reports(a, b, &types, sort, descending),
+        );
         let counts = PageCounts::new(self.state.page, self.state.page_size, total);
         self.rows = entries;
         if self.rows_changed {
@@ -579,12 +589,24 @@ fn sharing_rank(report: &Report) -> u8 {
     }
 }
 
-fn sort_reports(
-    reports: &mut [Report],
+/// Total order matching `store::page`'s SQL `ORDER BY` so saved and built-in
+/// reports merge seamlessly at any count without a cutoff.
+fn compare_reports(
+    a: &Report,
+    b: &Report,
     types: &HashMap<String, String>,
     sort: ListSort,
     descending: bool,
-) {
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let tie = || {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.builtin.is_some().cmp(&b.builtin.is_some()))
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.builtin.cmp(&b.builtin))
+    };
     let record_label = |r: &Report| {
         types
             .get(&r.record_type)
@@ -592,40 +614,91 @@ fn sort_reports(
             .unwrap_or(&r.record_type)
             .to_lowercase()
     };
-    reports.sort_by(|a, b| {
-        let primary = match sort {
-            ListSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            ListSort::RecordType => record_label(a).cmp(&record_label(b)),
-            ListSort::Kind => kind_label(a.kind).cmp(kind_label(b.kind)),
-            ListSort::Sharing => sharing_rank(a).cmp(&sharing_rank(b)),
-            ListSort::Updated => {
-                // Built-ins have no updated timestamp; keep them at the end in both directions.
-                return match (a.updated_at.is_empty(), b.updated_at.is_empty()) {
-                    (true, true) => a
-                        .name
-                        .to_lowercase()
-                        .cmp(&b.name.to_lowercase())
-                        .then_with(|| row_key(a).cmp(&row_key(b))),
-                    (true, false) => std::cmp::Ordering::Greater,
-                    (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => {
-                        let cmp = a.updated_at.cmp(&b.updated_at);
-                        let cmp = if descending { cmp.reverse() } else { cmp };
-                        cmp.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                            .then_with(|| row_key(a).cmp(&row_key(b)))
-                    }
-                };
+    let primary = match sort {
+        ListSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        ListSort::RecordType => record_label(a).cmp(&record_label(b)),
+        ListSort::Kind => kind_label(a.kind).cmp(kind_label(b.kind)),
+        ListSort::Sharing => sharing_rank(a).cmp(&sharing_rank(b)),
+        ListSort::Updated => {
+            // Built-ins have no updated timestamp; keep them at the end in both directions.
+            return match (a.updated_at.is_empty(), b.updated_at.is_empty()) {
+                (true, true) => tie(),
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    let cmp = a.updated_at.cmp(&b.updated_at);
+                    let cmp = if descending { cmp.reverse() } else { cmp };
+                    cmp.then_with(tie)
+                }
+            };
+        }
+    };
+    let ordered = if descending {
+        primary.reverse()
+    } else {
+        primary
+    };
+    ordered.then_with(tie)
+}
+
+/// Merges a SQL-sorted window `saved[sql_start..]` with all sorted `builtins`
+/// and returns slice `[offset .. offset + size)` of the combined ordering.
+/// Because `sql_start = offset.saturating_sub(builtins.len())`, every item in
+/// `saved[..sql_start]` and every built-in strictly before `saved[sql_start]`
+/// precedes `offset` in the merged order.
+fn merge_page(
+    saved: Vec<Report>,
+    builtins: Vec<Report>,
+    stored_total: u64,
+    sql_start: u64,
+    offset: u64,
+    size: usize,
+    cmp: impl Fn(&Report, &Report) -> std::cmp::Ordering,
+) -> Vec<Report> {
+    use std::cmp::Ordering;
+    let Some(first_saved) = saved.first() else {
+        if stored_total == 0 {
+            return builtins
+                .into_iter()
+                .skip(offset as usize)
+                .take(size)
+                .collect();
+        }
+        return Vec::new();
+    };
+    let b_before = if sql_start == 0 {
+        0
+    } else {
+        builtins.partition_point(|b| cmp(b, first_saved) == Ordering::Less)
+    };
+    let skip = offset.saturating_sub(sql_start + b_before as u64) as usize;
+    let mut saved_iter = saved.into_iter().peekable();
+    let mut builtin_iter = builtins.into_iter().skip(b_before).peekable();
+    let mut out = Vec::with_capacity(size);
+    let mut skipped = 0usize;
+    while out.len() < size {
+        let next = match (saved_iter.peek(), builtin_iter.peek()) {
+            (Some(s), Some(b)) => {
+                if cmp(s, b) != Ordering::Greater {
+                    saved_iter.next()
+                } else {
+                    builtin_iter.next()
+                }
             }
+            (Some(_), None) => saved_iter.next(),
+            (None, Some(_)) => builtin_iter.next(),
+            (None, None) => break,
         };
-        let ordered = if descending {
-            primary.reverse()
+        let Some(item) = next else {
+            break;
+        };
+        if skipped < skip {
+            skipped += 1;
         } else {
-            primary
-        };
-        ordered
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| row_key(a).cmp(&row_key(b)))
-    });
+            out.push(item);
+        }
+    }
+    out
 }
 
 pub(crate) fn kind_label(kind: Kind) -> &'static str {

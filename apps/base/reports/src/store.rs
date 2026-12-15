@@ -69,6 +69,9 @@ pub enum ListSort {
 pub struct PageQuery<'a> {
     pub search: &'a str,
     pub record_types: Option<&'a [String]>,
+    /// `(id, label)` lookup for sorting by displayed record type label.
+    pub record_type_ids: &'a [String],
+    pub record_type_labels: &'a [String],
     pub sort: ListSort,
     pub descending: bool,
     pub offset: i64,
@@ -89,8 +92,10 @@ pub async fn page(
     const MATCH: &str = "(($3 = '' OR position(lower($3) in lower(r.name)) > 0 OR position(lower($3) in lower(r.description)) > 0) AND ($4::text[] IS NULL OR r.record_type = ANY($4)))";
     let dir = if query.descending { "DESC" } else { "ASC" };
     let order = match query.sort {
-        ListSort::Name => format!("lower(r.name) {dir}, r.id {dir}"),
-        ListSort::RecordType => format!("lower(r.record_type) {dir}, lower(r.name) ASC, r.id ASC"),
+        ListSort::Name => format!("lower(r.name) {dir}, r.id ASC"),
+        ListSort::RecordType => format!(
+            "lower(COALESCE(rt.label, r.record_type)) {dir}, lower(r.name) ASC, r.id ASC"
+        ),
         ListSort::Kind => format!(
             "CASE r.kind WHEN 'rows' THEN 'List' WHEN 'matrix' THEN 'Matrix' WHEN 'summary' THEN 'Summary' ELSE r.kind END {dir}, lower(r.name) ASC, r.id ASC"
         ),
@@ -108,8 +113,17 @@ pub async fn page(
         .get(0);
     let rows = sql
         .query(
-            &format!("SELECT {COLUMNS} FROM base_reports r WHERE {VISIBLE} AND {MATCH} ORDER BY {order} OFFSET $5 LIMIT $6"),
-            &[&tenant, &reader, &query.search, &query.record_types, &query.offset, &query.limit],
+            &format!("SELECT {COLUMNS} FROM base_reports r LEFT JOIN unnest($7::text[], $8::text[]) AS rt(id, label) ON rt.id = r.record_type WHERE {VISIBLE} AND {MATCH} ORDER BY {order} OFFSET $5 LIMIT $6"),
+            &[
+                &tenant,
+                &reader,
+                &query.search,
+                &query.record_types,
+                &query.offset,
+                &query.limit,
+                &query.record_type_ids,
+                &query.record_type_labels,
+            ],
         )
         .await?;
     let reports = rows

@@ -528,6 +528,8 @@ impl Reports {
             &store::PageQuery {
                 search,
                 record_types,
+                record_type_ids: &[],
+                record_type_labels: &[],
                 sort: store::ListSort::Name,
                 descending: false,
                 offset: clamp(offset),
