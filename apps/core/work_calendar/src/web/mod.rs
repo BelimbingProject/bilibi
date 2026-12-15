@@ -578,52 +578,8 @@ fn dialog_actions(verb: &str, working: &str, cancel: &str) -> Result<Html> {
 /// A zone as people read it: its name with its offset from UTC now,
 /// `Asia/Kuala_Lumpur` as "Asia/Kuala Lumpur (UTC+08:00)".
 fn zone_label(zone: &str) -> String {
-    match zone_offset(zone) {
+    match bilibi_datetime::utc_offset_label(zone, jiff::Timestamp::now()) {
         Some(offset) => format!("{} ({offset})", zone.replace('_', " ")),
         None => zone.replace('_', " "),
     }
-}
-/// "UTC+08:00" now, or nothing for a zone this build does not know.
-fn zone_offset(zone: &str) -> Option<String> {
-    let seconds = jiff::tz::TimeZone::get(zone)
-        .ok()?
-        .to_offset(jiff::Timestamp::now())
-        .seconds();
-    let minutes = seconds.abs() / 60;
-    Some(format!(
-        "UTC{}{:02}:{:02}",
-        if seconds < 0 { '-' } else { '+' },
-        minutes / 60,
-        minutes % 60
-    ))
-}
-/// The Zone of a dialog: a box that searches every zone by name, each with
-/// its offset now, so a zone is picked rather than typed.
-fn zone_field(
-    id: &str,
-    name: &str,
-    label: &str,
-    value: String,
-    errors: Vec<String>,
-) -> Result<Html> {
-    let options = bilibi_datetime::timezones()
-        .into_iter()
-        .map(|zone| {
-            let detail = zone_offset(&zone).unwrap_or_default();
-            bilibi_ui::Choice::new(zone.replace('_', " "), zone).detail(detail)
-        })
-        .collect();
-    render(
-        bilibi_ui::Combobox::new(id, name)
-            .label(label)
-            .options(options)
-            .value(value)
-            .placeholder("Type a city, such as Kuala Lumpur")
-            .hint("Opening hours are read in this time zone.")
-            .errors(errors)
-            .attrs(bilibi_ui::Attrs {
-                required: true,
-                ..bilibi_ui::Attrs::default()
-            }),
-    )
 }
