@@ -129,14 +129,32 @@ const UNSUPPORTED_TEXT: &str = "The row contains text with an unsupported NUL ch
 const MAX_PREVIEW_FIELDS: usize = 8;
 const MAX_PREVIEW_VALUE_CHARS: usize = 120;
 
-/// Compact non-restricted field snapshot saved beside each row result so
-/// people can inspect live imported values directly on `/imports/{id}`.
-fn row_snapshot(input: &Map<String, Value>) -> Option<Value> {
-    let mut out = Map::new();
+fn insert_path(target: &mut Map<String, Value>, path: &str, value: Value) {
+    let Some((head, tail)) = path.split_once('.') else {
+        target.insert(path.to_owned(), value);
+        return;
+    };
+    let child = target
+        .entry(head.to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !child.is_object() {
+        *child = Value::Object(Map::new());
+    }
+    if let Value::Object(map) = child {
+        insert_path(map, tail, value);
+    }
+}
+
+fn push_snapshot(out: &mut Map<String, Value>, prefix: &str, input: &Map<String, Value>) {
     for (key, value) in input {
         if out.len() >= MAX_PREVIEW_FIELDS {
             break;
         }
+        let full = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
         let display = match value {
             Value::Null => continue,
             Value::String(text) => {
@@ -166,14 +184,21 @@ fn row_snapshot(input: &Map<String, Value>) -> Option<Value> {
                 ))
             }
             Value::Object(obj) => {
-                if obj.is_empty() {
-                    continue;
+                if !obj.is_empty() {
+                    push_snapshot(out, &full, obj);
                 }
-                Value::String(format!("{} fields", obj.len()))
+                continue;
             }
         };
-        out.insert(key.clone(), display);
+        out.insert(full, display);
     }
+}
+
+/// Compact non-restricted field snapshot saved beside each row result so
+/// people can inspect live imported values directly on `/imports/{id}`.
+fn row_snapshot(input: &Map<String, Value>) -> Option<Value> {
+    let mut out = Map::new();
+    push_snapshot(&mut out, "", input);
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
@@ -221,7 +246,12 @@ pub(crate) fn refusal(error: &ContractError, offered: &[Field]) -> Option<String
                 let name = path.rsplit('.').next().unwrap_or(path);
                 let label = offered
                     .iter()
-                    .find(|field| field.name == name)
+                    .find(|field| field.name == *path)
+                    .or_else(|| {
+                        offered
+                            .iter()
+                            .find(|field| field.name.rsplit('.').next() == Some(name))
+                    })
                     .map_or(path.as_str(), |field| field.label.as_str());
                 format!("{label}: {}", messages.join(", "))
             })
@@ -313,7 +343,7 @@ impl Work<'_> {
             };
             match value {
                 Ok(Some(value)) => {
-                    input.insert(field.name.clone(), value);
+                    insert_path(&mut input, &field.name, value);
                 }
                 Ok(None) => {}
                 Err(message) => problems.push(format!("{}: {message}", field.label)),
@@ -367,7 +397,13 @@ impl Work<'_> {
                 .value_restricted(key, value, &self.restricted)
             {
                 problems.push("The row includes a field you cannot import.".to_owned());
-            } else if self.offered.iter().any(|field| field.name == *key) {
+            } else if self.offered.iter().any(|field| {
+                field.name == *key
+                    || field
+                        .name
+                        .strip_prefix(key.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+            }) {
                 visible.insert(key.clone(), value.clone());
             } else if !self.registered.input_schema["properties"]
                 .as_object()

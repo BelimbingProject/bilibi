@@ -639,7 +639,7 @@ async fn main() -> Result<()> {
             &admin,
             "core.address.create",
             "ada-addresses.csv",
-            b"Address\r\n\"{\"\"line1\"\":\"\"Detached private street\"\"}\"\r\n",
+            b"Address line 1\r\nDetached private street\r\n",
         )
         .await?
         .map_err(|why| format!("address upload refused: {why}"))?;
@@ -649,7 +649,7 @@ async fn main() -> Result<()> {
             &admin,
             "core.address.person.create_and_attach",
             "ada-racing-address.csv",
-            b"Address\r\n\"{\"\"line1\"\":\"\"Concurrent private street\"\"}\"\r\n",
+            b"Address line 1\r\nConcurrent private street\r\n",
         )
         .await?
         .map_err(|why| format!("attached address upload refused: {why}"))?;
@@ -1212,8 +1212,8 @@ async fn main() -> Result<()> {
         "base.bulk_data.import.start",
         json!({"run_id": racing_address_import, "version": version, "mapping": {"fields": [
             {"field": "person_id", "value": ada.get().to_string()},
-            {"field": "attachment", "value": r#"{"kinds":["other"]}"#},
-            {"field": "address", "column": "Address"}
+            {"field": "attachment.kinds", "value": r#"["other"]"#},
+            {"field": "address.line1", "column": "Address line 1"}
         ]}}),
     )
     .await?;

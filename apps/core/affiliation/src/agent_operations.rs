@@ -398,7 +398,7 @@ impl WriteHandler for Write {
     fn record_name(&self) -> Option<&'static str> {
         match self {
             Self::Create => Some("Affiliation"),
-            Self::Contact => Some("Contact"),
+            Self::Contact => Some("Company contact"),
             _ => None,
         }
     }

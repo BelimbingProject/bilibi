@@ -1387,7 +1387,7 @@ fn create_schema() -> Value {
         "legal_entity_type_id":crate::web::fields::LEGAL_ENTITY_TYPE_ID.input(json!({"minimum":1})),
         "scope_activities":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Structured business-activity data. Integers in reviews must fit within -9007199254740991..9007199254740991; use strings for larger IDs."},
         "metadata":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Structured Company metadata. Integers in reviews must fit within -9007199254740991..9007199254740991; use strings for larger IDs."},
-        "create_anyway":{"type":"object","required":["candidate_ids","reason"],"properties":{
+        "create_anyway":{"type":"object","x-bilibi-import-exclude":true,"required":["candidate_ids","reason"],"properties":{
             "candidate_ids":{"type":"array","items":{"type":"integer","minimum":1}},
             "reason":{"type":"string","maxLength":500}
         }}
@@ -1397,10 +1397,10 @@ fn create_schema() -> Value {
         for (_, field) in fields {
             schema["properties"][field.id] = match field.kind {
                 crate::CompanyFieldKind::Text { max_length } => {
-                    json!({"type":"string","maxLength":max_length,"description":field.label})
+                    json!({"type":"string","title":field.label,"maxLength":max_length,"description":field.label})
                 }
                 crate::CompanyFieldKind::Date => {
-                    json!({"type":"string","format":"date","description":field.label})
+                    json!({"type":"string","format":"date","title":field.label,"description":field.label})
                 }
                 crate::CompanyFieldKind::Choice { picklist } => {
                     json!({"type":"string","title":field.label,"x-bilibi-picklist":picklist})

@@ -440,7 +440,11 @@ impl Index {
         table.framed = false;
         table.actions = may_create;
         if total == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text("No imports yet.")));
+            table.empty = Some(TableEmpty::Content(Html::text(if may_create {
+                "No imports yet. Use + Import to upload a CSV or JSONL file."
+            } else {
+                "No imports yet."
+            })));
         }
         let mut body = render(table)?;
         body.push(&render(Pagination::new(

@@ -215,7 +215,7 @@ pub(super) struct Detail {
 }
 
 fn dom(name: &str) -> String {
-    name.replace('_', "-")
+    name.replace(['_', '.'], "-")
 }
 
 fn row_count_text(count: i32) -> String {
@@ -1919,7 +1919,7 @@ impl Detail {
             })?);
         }
         let mut outcomes = vec![
-            ("All rows", "all"),
+            ("All results", "all"),
             ("Errors", "error"),
             ("Create", "create"),
             ("Update", "update"),
@@ -1929,41 +1929,47 @@ impl Detail {
         }
         outcomes.push(("Skip", "skip"));
         let form = self.state.filters_form();
-        html.push(&render(FilterToolbar::new(
-            "import-results-filters",
-            vec![
-                ToolbarControl::select(
-                    "import-results-pass",
-                    "pass",
-                    "Which pass",
-                    &form["pass"],
-                    choices(&[
-                        ("Latest", "latest"),
-                        ("Check", "preview"),
-                        ("Import", "run"),
-                    ]),
-                ),
+        let mut filter_controls = vec![
+            ToolbarControl::select(
+                "import-results-pass",
+                "pass",
+                "Which pass",
+                &form["pass"],
+                choices(&[
+                    ("Latest pass", "latest"),
+                    ("Check pass", "preview"),
+                    ("Import pass", "run"),
+                ]),
+            ),
+            ToolbarControl::select(
+                "import-results-outcome",
+                "outcome",
+                "Filter by result",
+                &form["outcome"],
+                choices(&outcomes),
+            ),
+        ];
+        if self.show_undo || self.state.filters["undo"] != "all" {
+            filter_controls.insert(
+                1,
                 ToolbarControl::select(
                     "import-results-undo",
                     "undo",
                     "Filter by undo result",
                     &form["undo"],
                     choices(&[
-                        ("All", "all"),
+                        ("All undo results", "all"),
                         ("Left in place", "left"),
                         ("Removed", "removed"),
                         ("Changed", "edited"),
                         ("Could not remove", "error"),
                     ]),
                 ),
-                ToolbarControl::select(
-                    "import-results-outcome",
-                    "outcome",
-                    "Filter by result",
-                    &form["outcome"],
-                    choices(&outcomes),
-                ),
-            ],
+            );
+        }
+        html.push(&render(FilterToolbar::new(
+            "import-results-filters",
+            filter_controls,
         ))?);
         let compact = self.columns.mode() == RowMode::Compact;
         let path = info.and_then(|info| info.path);

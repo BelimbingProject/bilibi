@@ -215,10 +215,18 @@ impl BulkData {
             return Err(Error::NotFound);
         }
         let (offered, _) = self.offered(client, &at, registered).await?;
-        let bytes = crate::csv::write(
-            offered.iter().map(|field| field.name.as_str()),
-            std::iter::empty::<Vec<String>>(),
-        );
+        let mut seen = HashSet::new();
+        let headers: Vec<&str> = offered
+            .iter()
+            .map(|field| {
+                if seen.insert(field.label.as_str()) {
+                    field.label.as_str()
+                } else {
+                    field.name.as_str()
+                }
+            })
+            .collect();
+        let bytes = crate::csv::write(headers, std::iter::empty::<Vec<String>>());
         let slug: String = registered
             .key
             .chars()
@@ -304,17 +312,21 @@ fn apply_choice_pairs(field: &mut Field, pairs: &[(String, String)]) {
     field.choice_labels = pairs.iter().cloned().collect();
 }
 
+fn property_schema<'a>(schema: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = schema;
+    for segment in path.split('.') {
+        current = current.get("properties")?.as_object()?.get(segment)?;
+    }
+    Some(current)
+}
+
 fn assign_listed_choices(
     fields: &mut [Field],
     schema: &Value,
     codes: &BTreeMap<String, Vec<(String, String)>>,
 ) {
-    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
-        return;
-    };
     for field in fields {
-        let Some(key) = properties
-            .get(&field.name)
+        let Some(key) = property_schema(schema, &field.name)
             .and_then(|property| property.get("x-bilibi-picklist"))
             .and_then(Value::as_str)
         else {
