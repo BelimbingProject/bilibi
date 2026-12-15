@@ -278,7 +278,13 @@ fn lines(result: &RunResult) -> BTreeMap<String, Vec<String>> {
             .map(|(keys, _, rows, values)| {
                 let key = keys
                     .iter()
-                    .map(|k| k.as_str().unwrap_or("").to_owned())
+                    .map(|k| {
+                        k.get("stored_id")
+                            .and_then(Value::as_str)
+                            .or_else(|| k.as_str())
+                            .unwrap_or("")
+                            .to_owned()
+                    })
                     .collect::<Vec<_>>()
                     .join("|");
                 let mut all = vec![number(&json!(rows))];
