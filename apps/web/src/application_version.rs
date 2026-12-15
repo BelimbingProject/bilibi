@@ -48,9 +48,9 @@ pub(super) fn application_version(
     })
 }
 
-/// A development build says which commit and when the running program was
-/// built, so `./bilibi update` is visible: `v0.2.1 · abc1234 · built 14:07`,
-/// with each mounted component on its own line in the hover popover.
+/// A development build says its version and when the running program was
+/// built, so `./bilibi update` is visible: `v0.2.1 · build 1214-20:02`,
+/// with each mounted component and its commit hash on its own line in the hover popover.
 fn development_badge(composition: &Composition, display: &DisplayContext) -> VersionBadge {
     let mut text = format!("v{}", composition.version);
     let mut title = "Development build".to_owned();
@@ -60,8 +60,6 @@ fn development_badge(composition: &Composition, display: &DisplayContext) -> Ver
         title.push_str(" · uncommitted changes");
     }
     if let Some(commit) = composition.commit {
-        text.push_str(" · ");
-        text.push_str(short(commit));
         components.push(VersionComponent {
             name: "Platform".to_owned(),
             commit: short(commit).to_owned(),
@@ -85,13 +83,13 @@ fn development_badge(composition: &Composition, display: &DisplayContext) -> Ver
     let built = build_time().map(|at| {
         let rendered = display.render(at, Format::DateTime, Precision::Minute);
         let zone = jiff::tz::TimeZone::get(&display.timezone).unwrap_or(jiff::tz::TimeZone::UTC);
-        text.push_str(" · built ");
+        text.push_str(" · build ");
         BuildTime {
-            format: "time",
-            short_company: at.to_zoned(zone).strftime("%H:%M").to_string(),
+            format: "build",
+            short_company: at.to_zoned(zone).strftime("%m%d-%H:%M").to_string(),
             short_utc: at
                 .to_zoned(jiff::tz::TimeZone::UTC)
-                .strftime("%H:%M")
+                .strftime("%m%d-%H:%M")
                 .to_string(),
             instant: bilibi_ui::Instant::new(
                 &rendered.iso,
@@ -122,7 +120,7 @@ fn short(commit: &str) -> &str {
 }
 
 /// A nightly (`nightly-YYYY-MM-DD`, or `nightly-YYYY-MM-DD-HHMM` when one day
-/// has several) says when it was built: `build mmdd-hhmm` in the top-bar time
+/// has several) says when it was built: `build mmdd-hh:mm` in the top-bar time
 /// zone from the record's `built_at` instant, or `build mmdd` from the tag's
 /// date when the record has no valid `built_at`.
 fn nightly_badge(
@@ -150,7 +148,7 @@ fn nightly_badge(
             components: Vec::new(),
         });
     };
-    let short = |zone: jiff::tz::TimeZone| built.to_zoned(zone).strftime("%m%d-%H%M").to_string();
+    let short = |zone: jiff::tz::TimeZone| built.to_zoned(zone).strftime("%m%d-%H:%M").to_string();
     let short_utc = short(jiff::tz::TimeZone::UTC);
     let short_company = jiff::tz::TimeZone::get(&display.timezone)
         .map(short)

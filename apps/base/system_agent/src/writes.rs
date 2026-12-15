@@ -258,7 +258,19 @@ async fn commit(
             }))
         }
         Write::DiagnosticsClear => {
-            let cleared = bound.recorder.clear_diagnostics_in(tx, scope).await?;
+            let sev = input.get("severity").and_then(Value::as_str);
+            let src = input.get("source").and_then(Value::as_str);
+            let kind = input.get("kind").and_then(Value::as_str);
+            let cleared = match (sev, src, kind) {
+                (Some(s), Some(src), Some(k)) => {
+                    bound
+                        .recorder
+                        .clear_diagnostic_in(tx, scope, s, src, k)
+                        .await?
+                }
+                (None, None, None) => bound.recorder.clear_diagnostics_in(tx, scope).await?,
+                _ => return Err(bilibi_database::Error::Invalid.into()),
+            };
             Ok(json!({
                 "cleared_groups": cleared.groups,
                 "cleared_errors": cleared.errors,
