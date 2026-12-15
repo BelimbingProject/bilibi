@@ -9,8 +9,8 @@ use crate::{ColumnInfo, Kind, Report};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::{
-    choices, summary_sentence, AddMore, Button, ButtonVariant, Choice, ErrorSummary, Field, Html,
-    IconButton, IconKind, InputKind, MultiSelect,
+    choices, error_sentence, summary_sentence, AddMore, Button, ButtonVariant, Choice,
+    ErrorSummary, Field, Html, IconButton, IconKind, InputKind, MultiSelect,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -459,7 +459,13 @@ impl Builder {
         };
         let numeric = |spec: &str| matches!(ty(spec), "integer" | "float" | "decimal");
 
-        let mut summary = Vec::new();
+        let field_errors = |key: &str, label: &str| -> Vec<String> {
+            self.errors
+                .get(key)
+                .map(|ms| ms.iter().map(|m| error_sentence(label, m)).collect())
+                .unwrap_or_default()
+        };
+        let mut out = Html::EMPTY;
         if !self.errors.is_empty() {
             let mut list = ErrorSummary::new("report-builder-errors");
             for (key, messages) in &self.errors {
@@ -470,7 +476,7 @@ impl Builder {
                     );
                 }
             }
-            summary.push(render(list)?);
+            out.push(&render(list)?);
         }
         let about = vec![
             render(field("oversight", "Include subsidiaries")
@@ -481,7 +487,7 @@ impl Builder {
                     .hint("Example: Monthly sales")
                     .value(&self.name)
                     .required()
-                    .errors(self.errors.get("name").cloned().unwrap_or_default()),
+                    .errors(field_errors("name", "Label")),
             )?,
             render(
                 field("description", "Description")
@@ -513,12 +519,7 @@ impl Builder {
                         .collect(),
                 )
                 .hint("Fields one link away read as Link › Field.")
-                .errors(
-                    self.errors
-                        .get("definition.columns")
-                        .cloned()
-                        .unwrap_or_default(),
-                );
+                .errors(field_errors("definition.columns", "Columns"));
             columns.values = self.columns.clone();
             columns.selection_label = ":count column|:count columns".into();
             columns.placeholder = "Choose columns…".into();
@@ -632,12 +633,7 @@ impl Builder {
                             .kind(InputKind::Number)
                             .value(&self.min_count)
                             .hint("Leave blank to show every group.")
-                            .errors(
-                                self.errors
-                                    .get("definition.min_count")
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            ),
+                            .errors(field_errors("definition.min_count", "Minimum per group")),
                     )?,
                     render(
                         field("min_count_column", "Count distinct")
@@ -645,12 +641,10 @@ impl Builder {
                             .options(column_choices("All matching records", &|_| true))
                             .value(&self.min_count_column)
                             .hint("Count distinct values of one field instead of rows.")
-                            .errors(
-                                self.errors
-                                    .get("definition.min_count_column")
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            ),
+                            .errors(field_errors(
+                                "definition.min_count_column",
+                                "Count distinct",
+                            )),
                     )?,
                 ]);
             }
@@ -758,8 +752,7 @@ impl Builder {
         } else {
             Html::EMPTY
         };
-        render(BuilderView {
-            summary,
+        let body = render(BuilderView {
             about,
             wide,
             shape_heading: if self.kind == "matrix" {
@@ -778,8 +771,19 @@ impl Builder {
             },
             filters,
             add_filter,
+        })?;
+        let form = bilibi_ui::Form {
+            id: "report-builder",
+            event: "edit_definition",
+            change: true,
+            class: "",
+            body,
             actions,
-        })
+        }
+        .submit_event_unvalidated("save_definition")
+        .map_err(|_| bilibi_database::Error::Internal)?;
+        out.push(&form);
+        Ok(out)
     }
 }
 
@@ -834,8 +838,6 @@ struct FilterView {
 #[derive(Template)]
 #[template(path = "reports_builder.html")]
 struct BuilderView {
-    /// The error summary, when there are errors.
-    summary: Vec<Html>,
     about: Vec<Html>,
     shape_heading: &'static str,
     /// A rows report's column picker, across the whole section.
@@ -846,5 +848,4 @@ struct BuilderView {
     filters_note: &'static str,
     filters: Vec<FilterView>,
     add_filter: Vec<Html>,
-    actions: Html,
 }

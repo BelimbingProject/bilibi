@@ -16,9 +16,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, ActionLink, Alert, Badge, BadgeKind, Button, ButtonVariant, Card, ColumnsOutcome,
-    ConfirmDialog, Fact, Facts, Field, FlashMap, Header, Html, IconButton, IconKind, InputKind,
-    ListColumns, MultiSelect, StatusKind, Tab, Tabs,
+    params, ActionLink, Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card,
+    ColumnsOutcome, ConfirmDialog, Fact, Facts, Field, FlashMap, Header, Html, IconButton,
+    IconKind, InputKind, ListColumns, MultiSelect, StatusKind, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -441,7 +441,8 @@ impl Show {
             }
             "reset_definition" => self.builder = Some(Builder::from_report(&report)),
             "save_definition" if report.owned => {
-                self.save_definition(db, scope, credential, &report).await?
+                self.save_definition(db, scope, credential, &report, value)
+                    .await?
             }
             // Discard changes is a submit of the Sharing form (see `sharing`), so
             // the browser resets the form's controls with the server's draft.
@@ -551,7 +552,7 @@ impl Show {
             }
             // Checked before the browser is sent to the file, so a PDF this
             // result cannot make is refused here in words, not as a 403.
-            "download_pdf" if report.builtin.is_none() => {
+            "download_pdf" => {
                 let input = RunInput {
                     answers: answers(&report, &self.answers),
                     drill: self.drill.iter().map(|d| d.filter.clone()).collect(),
@@ -559,12 +560,21 @@ impl Show {
                     as_rows: self.as_rows,
                     background: false,
                 };
-                match self
-                    .pages
-                    .reports
-                    .exportable(db, scope, report.id, &input, crate::Format::Pdf)
-                    .await
-                {
+                let check = match report.builtin {
+                    Some(key) => {
+                        self.pages
+                            .reports
+                            .exportable_builtin(db, scope, key, &input, crate::Format::Pdf)
+                            .await
+                    }
+                    None => {
+                        self.pages
+                            .reports
+                            .exportable(db, scope, report.id, &input, crate::Format::Pdf)
+                            .await
+                    }
+                };
+                match check {
                     Ok(()) => return Ok(Some((self.export_href(&report, true), None))),
                     Err(ReportError::Database(error)) => return Err(error),
                     Err(ReportError::Forbidden) => self.refused(Refusal::Message(
@@ -754,10 +764,12 @@ impl Show {
         scope: &Scope,
         credential: &str,
         report: &Report,
+        value: &Value,
     ) -> Result<()> {
         let Some(builder) = self.builder.as_mut() else {
             return Ok(());
         };
+        builder.read(value);
         builder.errors.clear();
         let input = builder.input(report);
         match self
@@ -946,12 +958,17 @@ impl Show {
         if pdf {
             query.insert("format".into(), "pdf".into());
         }
-        params::address(&format!("{}/export", report_path(report.id)), &query)
+        params::address(&format!("{}/export", page_path(report)), &query)
     }
 
     fn header(&self, report: &Report, can: Can) -> Result<Html> {
-        let mut actions = Html::EMPTY;
-        if can.export && report.builtin.is_none() && !self.too_heavy {
+        let mut actions = render(BackLink {
+            href: super::INDEX,
+            id: "report-back",
+            title: "Back to reports",
+            ..BackLink::default()
+        })?;
+        if can.export && !self.too_heavy {
             actions.push(&render(Button {
                 id: "report-export",
                 href: &self.export_href(report, false),
@@ -971,7 +988,7 @@ impl Show {
             actions.push(&render(IconButton {
                 id: "report-copy",
                 event: "request_copy",
-                ..IconButton::new("duplicate", "Copy report")
+                ..IconButton::new("duplicate", "Duplicate report")
             })?);
         }
         if can.author && report.owned {
@@ -1064,10 +1081,8 @@ impl Show {
         // A drill-down read from the address is named here, from the
         // reader's own columns; one drilled on this page keeps its label.
         for drill in self.drill.iter_mut().filter(|d| d.label.is_empty()) {
-            let column = offered
-                .iter()
-                .find(|c| c.spec == drill.filter.column)
-                .map_or(drill.filter.column.as_str(), |c| c.label.as_str());
+            let info = offered.iter().find(|c| c.spec == drill.filter.column);
+            let column = info.map_or(drill.filter.column.as_str(), |c| c.label.as_str());
             let value = match &drill.filter.value {
                 Value::Null => "(none)".into(),
                 Value::Object(range) => format!(
@@ -1075,6 +1090,9 @@ impl Show {
                     range.get("min").map_or_else(String::new, result::cell),
                     range.get("max").map_or_else(String::new, result::cell)
                 ),
+                value if info.is_some_and(|c| c.ty == "choice") => {
+                    crate::naming::enum_label(&result::cell(value))
+                }
                 value => result::cell(value),
             };
             drill.label = format!("{column}: {value}");
@@ -1558,7 +1576,7 @@ impl Show {
             let message = if report.owned {
                 "You can no longer change reports. Ask an administrator for permission to build reports."
             } else {
-                "Only its author can change this report. Copy it to make your own version."
+                "Only its author can change this report. Duplicate it to make your own version."
             };
             out.push(&alert(
                 "report-definition-readonly",

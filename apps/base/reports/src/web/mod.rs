@@ -35,6 +35,7 @@ pub const SHOW: &str = "/reports/{id}";
 pub const BUILTIN: &str = "/built-in-reports/{key}";
 pub(crate) const BUILTIN_BASE: &str = "/built-in-reports";
 pub const EXPORT_PATH: &str = "/reports/{id}/export";
+pub const BUILTIN_EXPORT_PATH: &str = "/built-in-reports/{key}/export";
 
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
@@ -183,19 +184,20 @@ pub(crate) fn page_error(error: ReportError) -> Error {
 }
 
 /// A built-in's key from its address; the facade still checks it exists.
+pub(crate) fn builtin_key_str(raw: Option<&str>) -> Result<String> {
+    raw.filter(|key| {
+        !key.is_empty()
+            && key.len() <= 64
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+    .map(str::to_owned)
+    .ok_or(Error::NotFound)
+}
+
 fn builtin_key(request: &PageRequest<'_, Scope>) -> Result<String> {
-    request
-        .path
-        .get("key")
-        .filter(|key| {
-            !key.is_empty()
-                && key.len() <= 64
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
-        .cloned()
-        .ok_or(Error::NotFound)
+    builtin_key_str(request.path.get("key").map(String::as_str))
 }
 
 fn report_id(request: &PageRequest<'_, Scope>) -> Result<i64> {

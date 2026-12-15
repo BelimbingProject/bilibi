@@ -19,6 +19,32 @@ fn picklist(column: &Column) -> Option<&'static str> {
     .then_some(list)
 }
 
+/// Whether a column draws codes of a closed enum field (not backed by a
+/// pick-list), as itself or as a rollup that draws its codes.
+fn closed_enum(column: &Column) -> bool {
+    use bilibi_grid::{Agg, FieldType};
+    let Some(field) = column.field else {
+        return false;
+    };
+    field.ty == FieldType::Enum
+        && field.picklist.is_none()
+        && matches!(
+            column.agg,
+            None | Some(Agg::List | Agg::Min | Agg::Max | Agg::Latest)
+        )
+}
+
+/// A closed enum code in sentence case, as record pages show it (`"active"` ->
+/// `"Active"`, `"in_progress"` -> `"In progress"`).
+pub(crate) fn enum_label(code: &str) -> String {
+    let spaced = code.replace('_', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 /// The pick-list service, once every Grid field's list is one a module
 /// declares: a misspelt key would otherwise only show when a report runs.
 pub(crate) fn picklists(
@@ -96,9 +122,9 @@ impl Reports {
         Ok(names)
     }
 
-    /// Each cell of a column that holds pick-list codes shows their labels
-    /// in the reader's language: one code, or several joined by `, `, as a
-    /// list rollup draws them. A group key keeps its code for drilling in.
+    /// Each cell of a column that holds pick-list or closed-enum codes shows
+    /// their labels: one code, or several joined by `, `, as a list rollup
+    /// draws them. A group key keeps its stored code for drilling in.
     pub(crate) async fn name_codes(
         &self,
         db: &mut Db,
@@ -109,32 +135,50 @@ impl Reports {
     ) -> Outcome<()> {
         let mut lists: BTreeMap<&str, std::collections::HashMap<String, String>> = BTreeMap::new();
         for (i, column) in columns.iter().enumerate() {
-            let Some(list) = picklist(column) else {
-                continue;
-            };
-            if !lists.contains_key(list) {
-                let client = db.get().await.map_err(Error::from)?;
-                let labels = self.picklists.labels(&**client, scope, list).await?;
-                lists.insert(list, labels);
-            }
-            let labels = &lists[list];
-            for row in rows.iter_mut() {
-                let Some(value) = row.get_mut(i) else {
-                    continue;
-                };
-                let Value::String(codes) = &*value else {
-                    continue;
-                };
-                let label = codes
-                    .split(", ")
-                    .map(|code| labels.get(code).map_or(code, String::as_str))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                *value = if group_keys {
-                    json!({"stored_id": codes, "label": label})
-                } else {
-                    Value::String(label)
-                };
+            if let Some(list) = picklist(column) {
+                if !lists.contains_key(list) {
+                    let client = db.get().await.map_err(Error::from)?;
+                    let labels = self.picklists.labels(&**client, scope, list).await?;
+                    lists.insert(list, labels);
+                }
+                let labels = &lists[list];
+                for row in rows.iter_mut() {
+                    let Some(value) = row.get_mut(i) else {
+                        continue;
+                    };
+                    let Value::String(codes) = &*value else {
+                        continue;
+                    };
+                    let label = codes
+                        .split(", ")
+                        .map(|code| labels.get(code).map_or(code, String::as_str))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    *value = if group_keys {
+                        json!({"stored_id": codes, "label": label})
+                    } else {
+                        Value::String(label)
+                    };
+                }
+            } else if closed_enum(column) {
+                for row in rows.iter_mut() {
+                    let Some(value) = row.get_mut(i) else {
+                        continue;
+                    };
+                    let Value::String(codes) = &*value else {
+                        continue;
+                    };
+                    let label = codes
+                        .split(", ")
+                        .map(enum_label)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    *value = if group_keys {
+                        json!({"stored_id": codes, "label": label})
+                    } else {
+                        Value::String(label)
+                    };
+                }
             }
         }
         Ok(())
