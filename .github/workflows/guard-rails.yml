@@ -39,3 +39,7 @@ jobs:
         run: python3 scripts/exceptions.py --base "origin/${{ github.base_ref }}"
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
+      - name: Page changes include browser proof
+        run: python3 scripts/browser-proof-check.py --base "origin/${{ github.base_ref }}"
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}

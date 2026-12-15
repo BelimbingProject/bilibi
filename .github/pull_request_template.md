@@ -2,6 +2,10 @@ Agents:
 
 <!-- Identify agents using the self-reporting format in docs/architecture/decisions/README.md#header-rule. -->
 
+## Browser proof
+
+<!-- For changed pages, list the pages and the desktop and phone review, screenshots and console/page errors. If there is no visible change, write "no visible change: <reason>". -->
+
 ## Upgrade notes for agents
 
 <!--
