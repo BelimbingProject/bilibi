@@ -668,7 +668,9 @@ async fn main() -> Result<(), Failure> {
         return Err("cancelled product undo did not remove exactly untouched products".into());
     }
 
-    println!("\n== 6. JSONL load + Undo on core.company.create (/record/version pointer)");
+    println!(
+        "\n== 6. JSONL load + null cells + Undo on core.company.create (/record/version pointer)"
+    );
     let tabular_check = admin
         .write(
             db,
@@ -676,7 +678,11 @@ async fn main() -> Result<(), Failure> {
             json!({
                 "record_type": "core.company.create", "dry_run": true,
                 "columns": ["name", "status"],
-                "rows": [["Company with explicit null", null], ["Company with omitted status"]]
+                "rows": [
+                    ["Company with null status", null],
+                    ["Company with omitted status"],
+                    [null, "active"]
+                ]
             }),
         )
         .await?;
@@ -684,16 +690,20 @@ async fn main() -> Result<(), Failure> {
         .settle(db, tabular_check["id"].as_i64().ok_or("missing check id")?)
         .await;
     if checked.state != RunState::Previewed
-        || checked.preview.create != 1
+        || checked.preview.create != 2
         || checked.preview.error != 1
     {
-        return Err("tabular preview did not distinguish omitted status from explicit null".into());
+        return Err(
+            "tabular preview did not treat null optional cells as absent while rejecting null required name"
+                .into(),
+        );
     }
     let co_jsonl = [
         json!({"name": "Alpha Universal Co", "code": "UNIVCO1", "status": "active"}).to_string(),
         json!({"name": "Beta Universal Co", "code": "UNIVCO2", "status": "active"}).to_string(),
         json!({"name": "Gamma Universal Co", "code": "UNIVCO3", "status": "pending"}).to_string(),
         json!({"name": "Null Status Co", "code": "UNIVCO4", "status": null}).to_string(),
+        json!({"name": "Bad Status Co", "code": "UNIVCO5", "status": "bogus"}).to_string(),
     ]
     .join("\n");
     if admin
@@ -726,9 +736,9 @@ async fn main() -> Result<(), Failure> {
         co_done.run.create,
         co_done.run.error
     );
-    if co_done.state != RunState::Completed || co_done.run.create != 3 || co_done.run.error != 1 {
+    if co_done.state != RunState::Completed || co_done.run.create != 4 || co_done.run.error != 1 {
         return Err(
-            "company JSONL load did not create three companies and reject the null status".into(),
+            "company JSONL load did not accept null status and reject invalid status".into(),
         );
     }
     let linked_company: i64 = sql
@@ -792,7 +802,7 @@ async fn main() -> Result<(), Failure> {
         co_undone.undo.edited
     );
     if co_undone.state != RunState::Undone
-        || co_undone.undo.removed != 1
+        || co_undone.undo.removed != 2
         || co_undone.undo.edited != 1
         || co_undone.undo.error != 1
         || remaining_cos != ["UNIVCO1", "UNIVCO2"]
@@ -950,7 +960,7 @@ async fn main() -> Result<(), Failure> {
     for (record_type, csv) in [
         (
             "core/person.contacts",
-            "Name,Email\nRenamed Person,auto.mapped@import.test\n",
+            "Name,Email,Phone\nAuto Mapped Person,auto.mapped@import.test,+60 3-9999 0001\n",
         ),
         (
             "core.company.create",
@@ -1014,7 +1024,8 @@ async fn main() -> Result<(), Failure> {
         ("update", "Auto Mapped Company Sdn Bhd", 1, 0, 0),
         ("update", "Auto Mapped Company Sdn Bhd", 1, 0, 0),
     ] {
-        let csv = format!("Name,Email,Company\nRenamed Person,auto.mapped@import.test,{company}\n");
+        let csv =
+            format!("Name,Email,Company\nAuto Mapped Person,auto.mapped@import.test,{company}\n");
         let load = admin
             .write(
                 db,
@@ -1089,6 +1100,191 @@ async fn main() -> Result<(), Failure> {
                 return Err(format!("{duplicates} {pass} must record {expected:?}").into());
             }
         }
+    }
+
+    println!(
+        "\n== 6g. Contact sharing an email with a different person is reported clearly (#1209 2c)"
+    );
+    for (duplicates, dry_run) in [
+        ("skip", true),
+        ("skip", false),
+        ("update", true),
+        ("update", false),
+    ] {
+        let collision = admin
+            .write(
+                db,
+                "base.bulk_data.import.load",
+                json!({
+                    "record_type": "core/person.contacts",
+                    "duplicates": duplicates,
+                    "dry_run": dry_run,
+                    "columns": ["name", "email", "phone", "company", "code"],
+                    "rows": [["Different Person", "auto.mapped@import.test", null, null, null]]
+                }),
+            )
+            .await?;
+        let cid = collision["id"].as_i64().ok_or("missing collision run")?;
+        let run = admin.settle(db, cid).await;
+        let counts = if dry_run { run.preview } else { run.run };
+        let pass_name = if dry_run { "preview" } else { "run" };
+        let rows = admin
+            .read(
+                db,
+                "base.bulk_data.import.rows",
+                json!({"id": cid, "pass": pass_name}),
+            )
+            .await?;
+        let message = rows[0]["message"].as_str().unwrap_or("");
+        if counts.error != 1
+            || counts.skip != 0
+            || counts.update != 0
+            || !message.contains("auto.mapped@import.test")
+            || !message.contains("Auto Mapped Person")
+        {
+            return Err(format!(
+                "contact email conflict ({duplicates}, dry_run={dry_run}) must fail clearly, got counts={counts:?} message={message:?}"
+            )
+            .into());
+        }
+    }
+    let unchanged_name: String = sql
+        .query_one(
+            "SELECT name FROM persons WHERE tenant_id=1 AND email='auto.mapped@import.test'",
+            &[],
+        )
+        .await?
+        .get(0);
+    if unchanged_name != "Auto Mapped Person" {
+        return Err(format!(
+            "contact email conflict must not overwrite existing contact name, got {unchanged_name}"
+        )
+        .into());
+    }
+    for dry_run in [true, false] {
+        let in_file = admin
+            .write(
+                db,
+                "base.bulk_data.import.load",
+                json!({
+                    "record_type": "core/person.contacts",
+                    "duplicates": "skip",
+                    "dry_run": dry_run,
+                    "columns": ["name", "email", "phone"],
+                    "rows": [
+                        ["Alice Shared", "shared.inbox@import.test", null],
+                        ["Bob Shared", "SHARED.INBOX@import.test", null]
+                    ]
+                }),
+            )
+            .await?;
+        let fid = in_file["id"]
+            .as_i64()
+            .ok_or("missing in-file conflict run")?;
+        let run = admin.settle(db, fid).await;
+        let counts = if dry_run { run.preview } else { run.run };
+        let pass_name = if dry_run { "preview" } else { "run" };
+        let rows = admin
+            .read(
+                db,
+                "base.bulk_data.import.rows",
+                json!({"id": fid, "pass": pass_name}),
+            )
+            .await?;
+        let second_message = rows[1]["message"].as_str().unwrap_or("");
+        if counts.create != 1
+            || counts.error != 1
+            || counts.skip != 0
+            || !second_message.contains("Alice Shared")
+        {
+            return Err(format!(
+                "in-file contact email collision (dry_run={dry_run}) must create first and fail second, got counts={counts:?} msg={second_message:?}"
+            )
+            .into());
+        }
+    }
+    let create_anyway = admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({
+                "record_type": "core/person.contacts",
+                "duplicates": "create",
+                "columns": ["name", "email", "phone", "company"],
+                "rows": [["Bob Shared", "shared.inbox@import.test", null, null]]
+            }),
+        )
+        .await?;
+    let ca_run = admin
+        .settle(db, create_anyway["id"].as_i64().ok_or("missing ca run")?)
+        .await;
+    if ca_run.run.create != 1 || ca_run.run.error != 0 {
+        return Err("duplicates=create must allow creating a contact sharing an email".into());
+    }
+
+    println!("\n== 6h. Search ranks import guide #1, guide covers key rules, and id aliases run_id (#1209 3b/3c/3d)");
+    let (import_hits, guide) = {
+        let client = db.get().await?;
+        let hits = admin
+            .registry
+            .search(
+                &**client,
+                &admin.scope,
+                "import",
+                bilibi_agent_api::SearchOptions::default(),
+            )
+            .await?;
+        let guide = admin
+            .registry
+            .guide(&**client, &admin.scope, "base.bulk_data")
+            .await?;
+        (hits, guide)
+    };
+    if import_hits.first().and_then(|hit| hit["type"].as_str()) != Some("guide")
+        || import_hits.first().and_then(|hit| hit["key"].as_str()) != Some("base.bulk_data")
+    {
+        return Err(format!(
+            "searching 'import' must rank base.bulk_data guide #1, got {:?}",
+            import_hits.first()
+        )
+        .into());
+    }
+    let guide_body = guide["body"].as_str().unwrap_or("");
+    for needle in [
+        "No desk needed",
+        "review_entries",
+        "company",
+        "duplicates",
+        "different name",
+        "null",
+    ] {
+        if !guide_body.contains(needle) {
+            return Err(format!("import guide missing guidance for {needle:?}").into());
+        }
+    }
+    let by_alias = admin
+        .read(db, "base.bulk_data.import.get", json!({"id": co_run_id}))
+        .await?;
+    if by_alias["id"] != co_run_id {
+        return Err("base.bulk_data.import.get must accept id as alias for run_id".into());
+    }
+    if admin
+        .read(
+            db,
+            "base.bulk_data.import.get",
+            json!({"run_id": co_run_id, "id": co_run_id + 1}),
+        )
+        .await
+        .is_ok()
+    {
+        return Err("conflicting run_id and id must be refused".into());
+    }
+    if admin
+        .read(db, "base.bulk_data.import.get", json!({}))
+        .await
+        .is_ok()
+    {
+        return Err("omitting both run_id and id must be refused".into());
     }
 
     println!("\n== 7. Raw upload (upload_raw, powers POST /api/v1/bulk-data/uploads)");
@@ -1267,7 +1463,12 @@ async fn main() -> Result<(), Failure> {
         &[&(owner + 1000)],
     ).await?.get(0);
     let overview = registry
-        .read(db, &no_desk, "base.bulk_data.import.list", &json!({}))
+        .read(
+            db,
+            &no_desk,
+            "base.bulk_data.import.list",
+            &json!({"page_size": 100}),
+        )
         .await?;
     let runs = overview["result"]
         .as_array()

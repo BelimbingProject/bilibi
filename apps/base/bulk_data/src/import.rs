@@ -374,6 +374,9 @@ impl Work<'_> {
         if !problems.is_empty() {
             return Ok((Planned::Refused(problems.join("; ")), snapshot));
         }
+        // Empty (`null`) cells in structured rows act like blank CSV cells:
+        // omitted so optional fields default cleanly and updates keep existing values.
+        input.retain(|_, value| !value.is_null());
         Ok((self.plan_input(client, input, true).await?, snapshot))
     }
 
@@ -475,6 +478,13 @@ impl Work<'_> {
                             None => Err(error_of(error)),
                         };
                     }
+                }
+                if let Some(conflict) = self
+                    .registered
+                    .duplicate_conflict
+                    .and_then(|guard| (guard.check)(&input, candidate))
+                {
+                    return Ok(Planned::Refused(conflict));
                 }
                 let id = text_id(&candidate[id_key]).ok_or(Error::Internal)?;
                 if self.mapping.duplicates == Policy::Skip {
@@ -1190,6 +1200,76 @@ impl Work<'_> {
             .collect()
     }
 
+    /// Compact candidate facts reserved per match key during a dry run so a
+    /// later row of the same file can report duplicate conflicts before commit.
+    fn candidate_reservations(&self, outcome: Outcome, input: &Value) -> ReservedValues {
+        let (Outcome::Create, Some(guard), Some(input)) = (
+            outcome,
+            self.registered.duplicate_conflict,
+            input.as_object(),
+        ) else {
+            return ReservedValues::new();
+        };
+        let (Some(keys), Some(candidate)) = (guard.keys, guard.candidate) else {
+            return ReservedValues::new();
+        };
+        if self.mapping.duplicates == Policy::Create {
+            return ReservedValues::new();
+        }
+        let keys = keys(input);
+        if keys.is_empty() {
+            return ReservedValues::new();
+        }
+        let snapshot = candidate(input).to_string();
+        keys.into_iter()
+            .map(|key| {
+                (
+                    format!("base.bulk_data.row_candidate:{key}"),
+                    snapshot.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Checks whether a create row in a dry run collides with an earlier row
+    /// of the same file. Returns `Some(Err(conflict))` for a different record
+    /// sharing a match key, `Some(Ok(()))` for the same record repeated, or
+    /// `None` when no earlier row matched.
+    fn prior_candidate_match(
+        &self,
+        outcome: Outcome,
+        input: &Value,
+        prior: &ReservedValues,
+    ) -> Option<std::result::Result<(), String>> {
+        let (Outcome::Create, Some(guard), Some(input)) = (
+            outcome,
+            self.registered.duplicate_conflict,
+            input.as_object(),
+        ) else {
+            return None;
+        };
+        let keys = guard.keys?;
+        if self.mapping.duplicates == Policy::Create {
+            return None;
+        }
+        let mut matched_same = false;
+        for key in keys(input) {
+            let namespace = format!("base.bulk_data.row_candidate:{key}");
+            for (entry_ns, entry_val) in prior.range((namespace.clone(), String::new())..) {
+                if entry_ns != &namespace {
+                    break;
+                }
+                if let Ok(candidate) = serde_json::from_str::<Value>(entry_val) {
+                    if let Some(conflict) = (guard.check)(input, &candidate) {
+                        return Some(Err(conflict));
+                    }
+                    matched_same = true;
+                }
+            }
+        }
+        matched_same.then_some(Ok(()))
+    }
+
     /// Why the real run would refuse a row matching an earlier row of its
     /// file. That record does not exist yet, so the owner checks the values
     /// apart from it: all of a JSON row, as for any match, and what an update
@@ -1267,7 +1347,21 @@ impl Work<'_> {
                 notice,
             } => {
                 let keys = self.row_keys(outcome, &input);
-                if keys.iter().any(|key| prior.contains(key)) {
+                let candidate_match = self.prior_candidate_match(outcome, &input, prior);
+                if let Some(Err(conflict)) = candidate_match {
+                    return Ok(Recorded {
+                        row,
+                        outcome: Outcome::Error,
+                        record: None,
+                        version: None,
+                        key,
+                        message: Some(bounded(conflict)),
+                        links: Vec::new(),
+                        data,
+                        reservations,
+                    });
+                }
+                if candidate_match.is_some() || keys.iter().any(|key| prior.contains(key)) {
                     if let Some(message) = self
                         .earlier_match_refusal(client, contract, &input, structured)
                         .await?
@@ -1306,6 +1400,7 @@ impl Work<'_> {
                         reservations,
                     });
                 }
+                let candidate_keys = self.candidate_reservations(outcome, &input);
                 match self
                     .bulk
                     .jobs
@@ -1332,6 +1427,7 @@ impl Work<'_> {
                     Ok((answer, added)) => {
                         reservations = added;
                         reservations.extend(keys);
+                        reservations.extend(candidate_keys);
                         let (outcome, record, version, mut message, links) = answer;
                         if let Some(note) = notice {
                             message = Some(match message {

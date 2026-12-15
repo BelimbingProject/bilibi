@@ -596,7 +596,7 @@ async fn main() -> Result<(), Failure> {
         .upload(
             db,
             "update.csv",
-            "Name,Email,Note\nCustom Import Updated,custom-import@example.test,Changed\n",
+            "Name,Email,Note\nCustom Import,custom-import@example.test,Changed\n",
         )
         .await?;
     let update_mapping = import_mapping(

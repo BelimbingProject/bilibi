@@ -226,7 +226,7 @@ impl Invite {
             .labels(&**client, scope)
             .await?
             .record("companies", "Company");
-        let companies = crate::invitation_company::companies(&**client, scope.tenant()).await?;
+        let companies = crate::invitation_company::companies(&**client, scope).await?;
         let chosen = if self.untouched && self.replacing.is_none() {
             crate::invitation_company::default_company(&**client, scope).await?
         } else {

@@ -595,7 +595,7 @@ async fn main() -> Result<(), Failure> {
                 header,
                 [
                     "K1,Keyed Person,human,keyed@import.test,".into(),
-                    "K1,Keyed Again,human,keyed@import.test,".into(),
+                    "K1,Keyed Person,human,keyed@import.test,".into(),
                 ],
             ),
         )
