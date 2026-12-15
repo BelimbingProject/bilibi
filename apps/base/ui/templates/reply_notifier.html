@@ -1,0 +1,7 @@
+{#- The AI Chat reply notifier (`ReplyNotifier` in src/chat.rs, hook in
+    assets/hooks.js). The wrapper renders hidden; the hook shows it only while
+    the browser can notify and the person has not yet answered the prompt. -#}
+{%- import "components.html" as ui -%}
+<div id="{{ id }}" data-hook="ReplyNotifier" data-latest-reply="{{ latest }}" data-latest-author="{{ author }}" hidden class="mb-2">
+{% call ui::button(variant=bilibi_ui::ButtonVariant::Secondary, id="{}-ask"|format(id), button_type="button") %}Notify me of replies{% endcall %}
+</div>

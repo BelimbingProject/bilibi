@@ -15,6 +15,7 @@ mod chat_panels;
 mod chat_privacy;
 mod chat_shutoff;
 mod chat_transport;
+mod chat_wake;
 mod chat_web;
 mod confirm_page;
 mod confirmations;

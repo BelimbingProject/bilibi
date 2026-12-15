@@ -920,6 +920,8 @@ pub(crate) struct Agent {
     pub(crate) scope: Scope,
     pub(crate) claims: AgentClaims,
     pub(crate) trace: Trace,
+    /// Counts the chat waiting for this connection (the answer's note).
+    access: Arc<AgentAccess>,
 }
 
 /// HTTP authentication scheme names are case-insensitive; token bytes are not.
@@ -1077,6 +1079,7 @@ pub(crate) async fn authenticate(
         scope: scope.with_client_identity(trace.client_identity.clone()),
         claims,
         trace: trace.clone(),
+        access: app.api.access.clone(),
     })
 }
 
@@ -1092,6 +1095,45 @@ impl Agent {
         targets: Vec<Target>,
         result: Result<Value, Refusal>,
     ) -> Response {
+        self.finish(db, named, operation, targets, result, true)
+            .await
+    }
+
+    /// The answer of `chat_next` and `chat_reply`, which carry no
+    /// waiting-chat note: they are the doors that collect and answer chat.
+    async fn answer_chat(
+        self,
+        db: &mut Db,
+        named: &[&str],
+        operation: Option<String>,
+        result: Result<Value, Refusal>,
+    ) -> Response {
+        self.finish(db, named, operation, Vec::new(), result, false)
+            .await
+    }
+
+    async fn finish(
+        self,
+        db: &mut Db,
+        named: &[&str],
+        operation: Option<String>,
+        targets: Vec<Target>,
+        mut result: Result<Value, Refusal>,
+        note_chat: bool,
+    ) -> Response {
+        // A busy bot learns of waiting chat from any other call (ADR 40): a
+        // count only, never message text.
+        if note_chat {
+            if let Ok(Value::Object(body)) = &mut result {
+                let waiting = self.access.chat_waiting(db, &self.scope).await;
+                if waiting > 0 {
+                    body.insert(
+                        bilibi_base::agent_api::mcp::CHAT_WAITING_FIELD.into(),
+                        json!(waiting),
+                    );
+                }
+            }
+        }
         match &result {
             Ok(answer) => refusal::record(db, &self.scope, named, Ok(answer)).await,
             // A grant that stopped proving live is the sign-in door's refusal.
@@ -1886,11 +1928,10 @@ async fn chat_next(State(app): State<App>, request: Request) -> Response {
     .await;
     let idle = result.as_ref().is_ok_and(is_idle_poll);
     let mut response = agent
-        .answer(
+        .answer_chat(
             db,
             &["chat_next"],
             Some("agent_api.chat_next".into()),
-            Vec::new(),
             result,
         )
         .await;
@@ -1930,11 +1971,10 @@ async fn chat_reply(State(app): State<App>, request: Request) -> Response {
     }
     .await;
     agent
-        .answer(
+        .answer_chat(
             db,
             &["chat_reply"],
             Some("agent_api.chat_reply".into()),
-            Vec::new(),
             result,
         )
         .await

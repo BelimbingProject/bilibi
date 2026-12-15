@@ -83,7 +83,7 @@ mod step_up_gate;
 mod wordmark;
 pub use accent::AccentPicker;
 pub use brand::{Accent, Brand, PRODUCT};
-pub use chat::{MentionChoice, MentionInput, MessageThread, ThreadMessage};
+pub use chat::{MentionChoice, MentionInput, MessageThread, ReplyNotifier, ThreadMessage};
 pub use softphone::{CallAction, CallPhase, PhoneHealth, Softphone, SoftphoneAction};
 pub mod upload;
 pub mod workspace;

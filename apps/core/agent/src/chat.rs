@@ -271,6 +271,10 @@ pub struct AddressableApp {
     pub heard_at: Option<SystemTime>,
     /// An open or recent `chat_next` poll, from [`chat_app_listening`].
     pub listening: bool,
+    /// Staff messages queued for this app that it has not collected yet.
+    pub waiting: i64,
+    /// How the page offers to wake this app when it is not listening.
+    pub(crate) wake: crate::chat_wake::Wake,
 }
 
 /// Summary row for `/ai/chat` (FlexTable).
@@ -453,7 +457,11 @@ impl AgentAccess {
                 .query(
                     "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
                             c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id, \
-                            c.chat_heard_at \
+                            c.chat_heard_at, c.agent_id, \
+                            (SELECT count(*) FROM core_agent_chat_messages m \
+                              WHERE m.connection_id = c.id AND m.tenant_id = $1 \
+                                AND m.user_id = $2 AND m.direction = 'staff' \
+                                AND m.status = 'queued' AND m.erased_at IS NULL) \
                      FROM core_agent_connections c \
                      WHERE c.revoked_at IS NULL \
                        AND c.handle IS NOT NULL \
@@ -470,7 +478,11 @@ impl AgentAccess {
                 .query(
                     "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
                             c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id, \
-                            c.chat_heard_at \
+                            c.chat_heard_at, c.agent_id, \
+                            (SELECT count(*) FROM core_agent_chat_messages m \
+                              WHERE m.connection_id = c.id AND m.tenant_id = $1 \
+                                AND m.user_id = $2 AND m.direction = 'staff' \
+                                AND m.status = 'queued' AND m.erased_at IS NULL) \
                      FROM core_agent_connections c \
                      WHERE c.revoked_at IS NULL \
                        AND c.handle IS NOT NULL \
@@ -493,6 +505,8 @@ impl AgentAccess {
             let conn_user: i64 = row.get(5);
             let conn_identity: Option<i64> = row.get(6);
             let heard_at: Option<SystemTime> = row.get(7);
+            let agent_id: String = row.get(8);
+            let waiting: i64 = row.get(9);
             if !self
                 .holder_live(
                     &**client,
@@ -512,6 +526,8 @@ impl AgentAccess {
                 label,
                 listening: chat_app_listening(heard_at, now),
                 heard_at,
+                waiting,
+                wake: crate::chat_wake::Wake::of(&agent_id),
             });
         }
         Ok(apps)
