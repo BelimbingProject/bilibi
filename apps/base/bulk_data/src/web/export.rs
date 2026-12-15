@@ -44,6 +44,13 @@ impl ExportPage {
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let client = db.get_mut().await?;
         let run = self.pages.bulk.export(&mut *client, scope, self.id).await?;
+        let pg: &tokio_postgres::Client = client;
+        let company = self
+            .pages
+            .bulk
+            .export_run_companies(pg, scope, std::slice::from_ref(&run))
+            .await?
+            .remove(&run.id);
         let display = self.pages.display(client, scope).await?;
         let label = self.pages.bulk.label(&run.record_type).to_owned();
         let mut parts = vec![render(Header {
@@ -74,6 +81,16 @@ impl ExportPage {
                 value: when(&display, "export-started-at", run.created_at)?,
             },
         ];
+        if let Some(company) = company {
+            items.insert(
+                1,
+                Fact {
+                    title: "Company",
+                    id: "export-company",
+                    value: Html::text(&company),
+                },
+            );
+        }
         if let Some(rows) = run.row_count {
             items.push(Fact {
                 title: "Rows",

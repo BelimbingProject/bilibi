@@ -3,8 +3,8 @@
 //! who uploaded a file changes its mapping, and another person's file cells
 //! follow the same rules as the records.
 use crate::{
-    artifact, csv, files::FILES, record::Registered, structured, BulkData, Format, Mapping, Pass,
-    Run, SampleRows, WriteError,
+    artifact, csv, files::FILES, record::Registered, structured, BulkData, ExportRun, Format,
+    Mapping, Pass, Run, SampleRows, WriteError,
 };
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
@@ -420,6 +420,33 @@ impl BulkData {
         }
     }
 
+    async fn company_names_for(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        entries: &[(i64, &str, i64)],
+    ) -> Result<BTreeMap<i64, String>> {
+        let mut names = BTreeMap::new();
+        let mut by_company: BTreeMap<i64, String> = BTreeMap::new();
+        for &(id, record_type, company) in entries {
+            if !self
+                .types
+                .get(record_type)
+                .is_some_and(|registered| registered.company_scoped)
+            {
+                continue;
+            }
+            let name = match by_company.entry(company) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(unknown) => {
+                    unknown.insert(crate::files::company_name(client, scope, company).await?)
+                }
+            };
+            names.insert(id, name.clone());
+        }
+        Ok(names)
+    }
+
     /// By run id, the name of the company each run writes records for. A run
     /// of a record type that belongs to no one company has none.
     pub(crate) async fn run_companies(
@@ -428,25 +455,26 @@ impl BulkData {
         scope: &Scope,
         runs: &[Run],
     ) -> Result<BTreeMap<i64, String>> {
-        let mut names = BTreeMap::new();
-        let mut by_company: BTreeMap<i64, String> = BTreeMap::new();
-        for run in runs {
-            if !self
-                .types
-                .get(run.record_type.as_str())
-                .is_some_and(|registered| registered.company_scoped)
-            {
-                continue;
-            }
-            let name = match by_company.entry(run.company) {
-                Entry::Occupied(known) => known.into_mut(),
-                Entry::Vacant(unknown) => {
-                    unknown.insert(crate::files::company_name(client, scope, run.company).await?)
-                }
-            };
-            names.insert(run.id, name.clone());
-        }
-        Ok(names)
+        let entries: Vec<_> = runs
+            .iter()
+            .map(|run| (run.id, run.record_type.as_str(), run.company))
+            .collect();
+        self.company_names_for(client, scope, &entries).await
+    }
+
+    /// By export id, the name of the company each export reads records from.
+    /// An export of a record type that belongs to no one company has none.
+    pub(crate) async fn export_run_companies(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        runs: &[ExportRun],
+    ) -> Result<BTreeMap<i64, String>> {
+        let entries: Vec<_> = runs
+            .iter()
+            .map(|run| (run.id, run.record_type.as_str(), run.company))
+            .collect();
+        self.company_names_for(client, scope, &entries).await
     }
 
     pub(crate) async fn file_access(

@@ -661,8 +661,9 @@ async fn main() -> Result<(), Failure> {
     )
     .await?;
     require(
-        export_detail_html.contains("id=\"export-download\""),
-        "deskless /exports/{id} page renders with Download CSV link",
+        export_detail_html.contains("id=\"export-download\"")
+            && !export_detail_html.contains("id=\"export-company\""),
+        "deskless /exports/{id} page renders with Download CSV link and omits Company fact for tenant-wide type",
     )?;
     let updates_html = render_page(&pages, db, &nodesk_scope, "updates", HashMap::new()).await?;
     require(
@@ -798,6 +799,59 @@ async fn main() -> Result<(), Failure> {
             && !export_y_csv.contains("ITEM-X")
             && !export_y_csv.contains("ITEM-Z"),
         "export from desk X with company_id=Y contains only company Y records and downloads from desk X",
+    )?;
+
+    // Seated caller on desk X (lacking EXPORT_CAP) omitting company_id is
+    // refused rather than silently exporting another company.
+    let desk_x_omitted = plan_commit(
+        &plans,
+        db,
+        &staff_at_x,
+        &format!("browser:{staff_token}"),
+        "base.bulk_data.export.start",
+        json!({
+            "record_type": TYPE,
+            "filter": "{}",
+            "columns": ["code"]
+        }),
+    )
+    .await;
+    require(
+        desk_x_omitted
+            .as_ref()
+            .is_err_and(|err| err["code"] == json!("missing_capability")),
+        &format!(
+            "seated caller on desk X (lacking export grant) omitting company_id is refused rather than silently exporting company Y ({desk_x_omitted:?})"
+        ),
+    )?;
+
+    // /exports renders the Company column naming company Y when a company-scoped
+    // export type is registered, and /exports/{id} shows the Company fact.
+    let company_y_name: String = db
+        .get()
+        .await?
+        .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=2", &[])
+        .await?
+        .get(0);
+    let staff_exports_html =
+        render_page(&pages, db, &staff_at_x, "exports", HashMap::new()).await?;
+    require(
+        staff_exports_html.contains("id=\"exports-head-company\"")
+            && staff_exports_html.contains(&company_y_name),
+        &format!("/exports shows Company column naming company Y ({company_y_name})"),
+    )?;
+    let staff_export_detail_html = render_page(
+        &pages,
+        db,
+        &staff_at_x,
+        "export",
+        HashMap::from([("id".into(), export_y_id.to_string())]),
+    )
+    .await?;
+    require(
+        staff_export_detail_html.contains("id=\"export-company\"")
+            && staff_export_detail_html.contains(&company_y_name),
+        &format!("/exports/{{id}} shows Company fact naming company Y ({company_y_name})"),
     )?;
 
     // Unauthorized company Z is refused cleanly (never invalid_token / 401).

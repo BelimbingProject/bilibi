@@ -13,8 +13,9 @@ use bilibi_grid::{DerivedColumn, Field, FieldType, GridContribution, Source, Tab
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::page::{PageRequest, PageService};
 use serde_json::{json, Value};
-use std::{os::unix::fs::DirBuilderExt, time::Duration};
+use std::{collections::HashMap, os::unix::fs::DirBuilderExt, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_postgres::Transaction;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -1209,6 +1210,32 @@ async fn main() -> Result<(), Failure> {
         .await?
         .get(0);
     println!("export notices for the manager: {notices}");
+
+    // No mounted exportable type is company-scoped here, so /exports hides the
+    // Company column (zero empty-column noise).
+    let pages = app
+        .services
+        .get::<PageService<Scope, Error>>("base/bulk_data.pages")?;
+    let empty = HashMap::new();
+    let exports_html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "exports",
+            scope: Some(&manager.scope),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    assert!(
+        exports_html.contains("id=\"exports-card\"")
+            && !exports_html.contains("id=\"exports-head-company\""),
+        "expected /exports to hide Company column when no exportable type is company-scoped"
+    );
+    println!("/exports hides Company column when no exportable type is company-scoped");
 
     let _ = stop.send(true);
     let _ = worker.await;
