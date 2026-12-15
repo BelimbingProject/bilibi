@@ -99,6 +99,8 @@ pub struct UploadSpec {
     /// Chunks are staged on Media's private disk and survive a dropped
     /// connection ([`UploadSpec::resumable`]).
     pub resumable: bool,
+    /// Optional page-specific refusal sentence when a file fails `accept`.
+    pub not_accepted_message: Option<String>,
 }
 
 impl UploadSpec {
@@ -144,6 +146,7 @@ impl UploadSpec {
             max_entries: 1,
             max_file_size,
             resumable,
+            not_accepted_message: None,
         }
     }
 
@@ -175,6 +178,12 @@ impl UploadSpec {
 
     pub fn max_entries(mut self, max_entries: usize) -> Self {
         self.max_entries = max_entries.clamp(1, MAX_ENTRIES);
+        self
+    }
+
+    pub fn not_accepted(mut self, message: impl Into<String>) -> Self {
+        let message = message.into();
+        self.not_accepted_message = (!message.trim().is_empty()).then_some(message);
         self
     }
 
@@ -237,7 +246,10 @@ impl UploadError {
     pub fn message(&self, spec: &UploadSpec) -> String {
         match self {
             Self::TooLarge => "The file is larger than this page accepts.".into(),
-            Self::NotAccepted => "That kind of file is not accepted.".into(),
+            Self::NotAccepted => spec
+                .not_accepted_message
+                .clone()
+                .unwrap_or_else(|| "That kind of file is not accepted.".into()),
             Self::TooManyFiles if spec.max_entries == 1 => "Choose one file at a time.".into(),
             Self::TooManyFiles => format!("Choose at most {} files.", spec.max_entries),
             Self::Interrupted => "The upload was interrupted; choose the file again.".into(),
@@ -765,6 +777,18 @@ impl FileInput<'_> {
 
     pub fn multiple(&self) -> bool {
         self.spec.max_entries > 1
+    }
+
+    pub fn choose_label(&self) -> &str {
+        if self.immediate {
+            &self.label
+        } else if self.multiple() {
+            "Choose files"
+        } else if self.entries.is_empty() {
+            "Choose file"
+        } else {
+            "Change file"
+        }
     }
 
     pub fn wrapper(&self) -> &str {

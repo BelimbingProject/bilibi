@@ -442,9 +442,13 @@ impl BulkData {
             }
         }
         fields.extend(definitions.iter().map(custom::field));
-        Ok(fields
-            .into_iter()
-            .partition(|field| !restricted.contains(&field.name)))
+        Ok(fields.into_iter().partition(|field| {
+            !restricted.contains(&field.name)
+                && !field
+                    .name
+                    .split('.')
+                    .any(|segment| restricted.contains(segment))
+        }))
     }
     async fn info(
         &self,

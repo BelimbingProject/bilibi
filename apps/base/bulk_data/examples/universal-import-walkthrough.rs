@@ -293,15 +293,21 @@ async fn main() -> Result<(), Failure> {
     if keys.contains(&"core.person.create") {
         return Err("explicit core/person.contacts should supersede core.person.create".into());
     }
-    // The picker names each record in the glossary's words, not its operation title.
+    // The picker names each record in the glossary's words, plural, not its operation title.
     for (key, label) in [
-        ("core.address.create", "Address"),
-        ("core.company.create", "Company"),
-        ("core.address.company.create_and_attach", "Company address"),
-        ("core.affiliation.contact.create", "Contact"),
-        ("core.address.person.create_and_attach", "Contact address"),
-        ("core.product.create", "Product"),
-        ("core.company.relationship_role.create", "Relationship role"),
+        ("core.address.create", "Addresses"),
+        ("core.company.create", "Companies"),
+        (
+            "core.address.company.create_and_attach",
+            "Company addresses",
+        ),
+        ("core.affiliation.contact.create", "Company contacts"),
+        ("core.address.person.create_and_attach", "Contact addresses"),
+        ("core.product.create", "Products"),
+        (
+            "core.company.relationship_role.create",
+            "Relationship roles",
+        ),
     ] {
         let shown = list
             .iter()
@@ -333,7 +339,7 @@ async fn main() -> Result<(), Failure> {
     db.release();
     let template_text = String::from_utf8(template_bytes)?;
     println!("  template {template_name} -> {}", template_text.trim());
-    if !template_text.contains("name") || !template_text.contains("base_unit") {
+    if !template_text.contains("Name") || !template_text.contains("Base unit") {
         return Err("product CSV template missing required headers".into());
     }
 

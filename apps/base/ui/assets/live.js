@@ -1107,6 +1107,7 @@
       const control = event.target;
       const form = control.form;
       if (!form || !form.dataset.event) return;
+      if (control.type === 'file') return;
       clearFieldErrors(control);
       if (kind === 'input' && control.dataset.editedMarker) {
         if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());

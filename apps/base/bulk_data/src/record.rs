@@ -444,9 +444,14 @@ pub(super) fn required(schema: &Value) -> Vec<&str> {
         .map(|names| names.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default()
 }
-/// "work_email" reads "Work email".
-fn label(name: &str) -> String {
-    let words = name.replace('_', " ");
+/// "work_email" reads "Work email"; "assignee_user_id" reads "Assignee".
+pub(super) fn label(name: &str) -> String {
+    let trimmed = name
+        .strip_suffix("_user_id")
+        .or_else(|| name.strip_suffix("_id"))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(name);
+    let words = trimmed.replace('_', " ");
     let mut chars = words.chars();
     chars
         .next()

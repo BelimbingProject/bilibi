@@ -37,7 +37,8 @@ impl Upload {
         Self {
             pages,
             uploads: Uploads::new([UploadSpec::new(UPLOAD, bilibi_ui::upload::MAX_FILE_SIZE)
-                .accept([".csv", "text/csv", ".jsonl", "application/x-ndjson"])]),
+                .accept([".csv", "text/csv", ".jsonl", "application/x-ndjson"])
+                .not_accepted("Only CSV or JSONL files can be imported.")]),
             record_type: query.get("record_type").cloned().unwrap_or_default(),
             company: String::new(),
             error: None,
@@ -68,7 +69,7 @@ impl Upload {
         } else {
             let options: Vec<Choice> = types
                 .iter()
-                .map(|info| Choice::new(info.label.clone(), info.key).detail(info.key))
+                .map(|info| Choice::new(info.label.clone(), info.key))
                 .collect();
             let chosen = types.iter().find(|info| info.key == self.record_type);
             if chosen.is_none() {
@@ -87,7 +88,6 @@ impl Upload {
                     .label("Records")
                     .placeholder("Find a record type")
                     .options(options)
-                    .detail_below()
                     .value(self.record_type.clone())
                     .errors(self.error.iter().cloned().collect()),
             )?;
@@ -208,7 +208,14 @@ impl Upload {
         self.error = None;
         self.flash = None;
         let Some(file) = self.uploads.consume(UPLOAD).into_iter().next() else {
-            self.flash = Some((StatusKind::Info, "Choose a CSV or JSONL file first.".into()));
+            let refused = self.uploads.entries(UPLOAD).find_map(|entry| {
+                let spec = self.uploads.spec(UPLOAD)?;
+                entry.error.map(|error| error.message(spec))
+            });
+            self.flash = Some(match refused {
+                Some(message) => (StatusKind::Error, message),
+                None => (StatusKind::Info, "Choose a CSV or JSONL file first.".into()),
+            });
             return Ok(None);
         };
         if self.record_type.is_empty() {

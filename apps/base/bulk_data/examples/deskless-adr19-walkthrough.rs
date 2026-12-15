@@ -717,7 +717,7 @@ async fn main() -> Result<(), Failure> {
         let client = db.get().await?;
         let (_, tpl) = bulk.csv_template(&**client, &staff_at_x, TYPE).await?;
         require(
-            String::from_utf8(tpl)?.contains("code"),
+            String::from_utf8(tpl)?.contains("Code"),
             "staff on desk X downloads CSV template for company-Y-only record type",
         )?;
         let info = bulk.record_type(&**client, &staff_at_x, TYPE).await?;

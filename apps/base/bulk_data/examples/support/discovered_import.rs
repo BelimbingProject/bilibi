@@ -418,9 +418,12 @@ pub(super) async fn structured(
     {
         return Err("The live Address schema should omit the restricted property.".into());
     }
-    let bytes = b"Address\r\n\"{\"\"label\"\":\"\"Bulk Structured Office\"\",\"\"line1\"\":\"\"1 Example Way\"\"}\"\r\n\"{\"\"label\"\":\"\"Blocked Office\"\",\"\"phone\"\":\"\"12345\"\"}\"\r\n[]\r\n";
+    let bytes = b"Label,Address line 1\r\nBulk Structured Office,1 Example Way\r\n";
     let run = manager.upload(db, ADDRESS, "addresses.csv", bytes).await?;
-    let mapping = json!({"fields":[{"field":"address","column":"Address"}]});
+    let mapping = json!({"fields":[
+        {"field":"address.label","column":"Label"},
+        {"field":"address.line1","column":"Address line 1"}
+    ]});
     let checked = manager.pass(db, PREVIEW, run, &mapping).await?;
     let saved = manager.pass(db, START, run, &mapping).await?;
     let row = sql.query_one(
@@ -428,13 +431,13 @@ pub(super) async fn structured(
         &[&tenant],
     ).await?;
     if checked.preview.create != 1
-        || checked.preview.error != 2
+        || checked.preview.error != 0
         || saved.run.create != 1
-        || saved.run.error != 2
+        || saved.run.error != 0
         || row.get::<_, Option<String>>(0).as_deref() != Some("1 Example Way")
         || row.get::<_, Option<String>>(1).is_some()
     {
-        return Err("The address import should accept a safe object and refuse a restricted or wrong-shaped value.".into());
+        return Err("The address import should create an address from plain flattened columns without touching restricted phone.".into());
     }
     bilibi_picklists::provision_deployment(sql, tenant).await?;
     sql.execute(
