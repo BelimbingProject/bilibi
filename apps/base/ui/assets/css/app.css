@@ -958,6 +958,9 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 /* Chrome 158 ignores ::-webkit-scrollbar, so the board also names the track
  * and thumb with the standard property; older WebKit takes the rules above. */
 [data-board-scroller] { scrollbar-color: var(--color-ink-subtle) var(--color-surface-sunken); }
+/* A tab strip that scrolls (a phone, a narrow tile) keeps its thin bar quiet
+ * in both themes: the browser's own bar is light even in the dark theme. */
+[data-tab-scroller] { scrollbar-color: var(--color-ink-subtle) transparent; }
 
 /* The notch of an unframed table sits its own height (`h-3.5`, 14 px) above
  * the table, out of flow. The frame reserves 16 px for it, inside the card,

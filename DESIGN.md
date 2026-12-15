@@ -152,7 +152,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | Variant | Use |
 | --- | --- |
 | `List` | Operational index pages |
-| `Form` | Create or edit forms. The header is as wide as a list; the form below it stops at about two fields side by side |
+| `Form` | Create or edit forms. The header and its tab strip are as wide as a list; the form below them stops at about two fields side by side |
 | `Detail` | Record pages and the dashboard. Same width as a list |
 
 - Never set a page's own max width.
