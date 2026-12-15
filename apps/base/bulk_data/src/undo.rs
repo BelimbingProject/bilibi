@@ -344,7 +344,7 @@ impl BulkData {
                 Err(error) => {
                     drop(tx);
                     let (outcome, message) = match &error {
-                        ContractError::Backend(Error::Conflict) => (
+                        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => (
                             UndoOutcome::Edited,
                             "Changed after it was imported, so it was left alone.".to_owned(),
                         ),

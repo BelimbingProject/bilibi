@@ -268,9 +268,35 @@ impl ActorVerifier for AccountVerifier {
         scope: &'a Scope,
     ) -> ProofFuture<'a, Option<OrganisationId>> {
         Box::pin(async move {
-            let row=client.query_opt("SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.id=$2 JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY c.status='archived',(d.company_id=u.last_desk_id) DESC NULLS LAST,d.id LIMIT 1", &[&scope.tenant(),&scope.user()]).await?;
-            row.map(|row| OrganisationId::new(row.get(0)).map_err(|_| Error::Internal))
-                .transpose()
+            let primary = bilibi_company::primary_company(client, scope.tenant())
+                .await
+                .ok()
+                .flatten()
+                .map(|company| company.id.get());
+            let row = client
+                .query_opt(
+                    "SELECT ARRAY(
+                         SELECT d.company_id
+                         FROM user_desks d
+                         JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.id=$2
+                         JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id
+                         WHERE d.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND c.deleted_at IS NULL
+                         ORDER BY c.status='archived',
+                                  (d.company_id=u.last_desk_id) DESC NULLS LAST,
+                                  (d.company_id=$3::bigint) DESC NULLS LAST,
+                                  d.id
+                     )",
+                    &[&scope.tenant(), &scope.user(), &primary],
+                )
+                .await?
+                .ok_or(Error::Internal)?;
+            for id in row.get::<_, Vec<i64>>(0) {
+                let company = OrganisationId::new(id).map_err(|_| Error::Internal)?;
+                if bilibi_tenancy::reaches_work_company(client, scope, company).await? {
+                    return Ok(Some(company));
+                }
+            }
+            Ok(None)
         })
     }
     fn confirm_password<'a>(
@@ -696,6 +722,9 @@ impl UserService {
         }
         let links =
             save_links(self, tx, account.id, account.links, AccountLinks { person }).await?;
+        if let Some(person) = person {
+            crate::desks::seat_sole_in(tx, scope.tenant(), person.get()).await?;
+        }
         Ok((links, account.version + 1))
     }
 }

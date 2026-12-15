@@ -164,6 +164,13 @@ impl RecordHolds {
         let (session, guard) = open(client, tenant).await?;
         Ok((Self { session }, guard))
     }
+    /// [`RecordHolds::acquire`] on the caller's unit of work: the guard holds
+    /// `db`'s connection until [`DbHoldGuard::release`], so the work it guards
+    /// keeps using that one connection instead of checking out a second.
+    pub async fn acquire_db(db: &mut Db, tenant: i64) -> Result<(Self, DbHoldGuard<'_>)> {
+        let (session, guard) = open_db(db, tenant).await?;
+        Ok((Self { session }, guard))
+    }
     /// Which of `ids` of `kind` a record hold names: record ID → hold ID.
     pub async fn records(
         &self,

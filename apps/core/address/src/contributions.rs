@@ -47,7 +47,7 @@ static GRID: GridContribution = GridContribution {
             Field::record(crate::web::fields::PHONE),
             Field::record(crate::web::fields::VERIFICATION_STATUS).protected(),
             Field::new("created_at", "Created", FieldType::DateTime).protected(),
-        ]).label_field("label").time_field("created_at").record_types(&["address"])],
+        ]).label_field("label").time_field("created_at").record_types(&["address"]).list_address("/addresses")],
     links: &[
         LinkDecl::on("country", "Country", LinkKind::One, "addresses", "country_iso", "countries", "iso"),
         LinkDecl::edge("addresses", "Addresses", LinkKind::Many, "companies", "addresses",

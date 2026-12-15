@@ -111,6 +111,81 @@ fn redact_cells(
 }
 
 impl BulkData {
+    /// Re-proves `scope` at `company`, treating both `Forbidden` and
+    /// `Unauthorized` (for example a provider-bound AI connection or a saved
+    /// permission above the role cap at that company) as no access rather than
+    /// a bad token.
+    pub(crate) async fn reprove_scope(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: OrganisationId,
+    ) -> Result<Option<Scope>> {
+        match self
+            .authentication
+            .reprove_work_company(client, scope, company)
+            .await
+        {
+            Ok(at) => Ok(Some(at)),
+            Err(Error::Forbidden | Error::Unauthorized) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Authorizes reading Bulk Data imports (`VIEW`), admitting a role that
+    /// reaches at least one operating company even when the session has no desk.
+    pub(crate) async fn authorize_view(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<()> {
+        let companies = crate::files::operating(client, scope, &[crate::VIEW]).await?;
+        if companies.is_empty() {
+            bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
+        }
+        Ok(())
+    }
+
+    /// One authorized scope for importing `registered`, checking the current
+    /// scope first and then any other company the person reaches (ADR 19).
+    /// Returns `Err(Error::NotFound)` if `registered` does not support import.
+    pub(crate) async fn require_any_import_scope(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+    ) -> Result<Scope> {
+        let import = registered.import()?;
+        if !registered.company_scoped {
+            registered.authorize_import(client, scope).await?;
+            return Ok(scope.clone());
+        }
+        let allows = |held: &std::collections::BTreeSet<&'static str>| {
+            held.contains(import.capability)
+                && registered
+                    .create_capability
+                    .is_none_or(|key| held.contains(key))
+        };
+        if allows(&bilibi_authz::effective_capabilities(client, scope).await?) {
+            registered.authorize_import(client, scope).await?;
+            return Ok(scope.clone());
+        }
+        for company in crate::files::operating_named(client, scope, &[import.capability]).await? {
+            if company.archived || scope.current_company() == Some(company.id) {
+                continue;
+            }
+            let Some(at) = self.reprove_scope(client, scope, company.id).await? else {
+                continue;
+            };
+            if allows(&bilibi_authz::effective_capabilities(client, &at).await?) {
+                registered.authorize_import(client, &at).await?;
+                return Ok(at);
+            }
+        }
+        registered.authorize_import(client, scope).await?;
+        Err(Error::Forbidden)
+    }
+
     /// The scope the person imports this record type as: their own, or, for
     /// the records of one company, one proved to work there, whatever desk
     /// they are on. `None` when they may not.
@@ -123,17 +198,9 @@ impl BulkData {
     ) -> Result<Option<Scope>> {
         let at = if outside_company(scope, registered.company_scoped, company) {
             let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-            match self
-                .authentication
-                .reprove_work_company(client, scope, company)
-                .await
-            {
-                Ok(at) => at,
-                // A company the person cannot work in answers Forbidden, or
-                // Unauthorized when their grant there is provider-bound or
-                // above the role cap: both mean no access, not a bad token.
-                Err(Error::Forbidden | Error::Unauthorized) => return Ok(None),
-                Err(error) => return Err(error),
+            match self.reprove_scope(client, scope, company).await? {
+                Some(at) => at,
+                None => return Ok(None),
             }
         } else {
             scope.clone()
@@ -143,6 +210,138 @@ impl BulkData {
             Err(Error::Forbidden | Error::NotFound) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// The scope the person exports this record type as: their own, or, for
+    /// the records of one company, one proved to work there, whatever desk
+    /// they are on. `None` when they may not.
+    pub(crate) async fn export_scope(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        export: &crate::Export,
+        company: i64,
+    ) -> Result<Option<Scope>> {
+        let at = if outside_company(scope, registered.company_scoped, company) {
+            let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+            match self.reprove_scope(client, scope, company).await? {
+                Some(at) => at,
+                None => return Ok(None),
+            }
+        } else {
+            scope.clone()
+        };
+        match bilibi_authz::authorize_key(client, &at, export.capability).await {
+            Ok(()) => Ok(Some(at)),
+            Err(Error::Forbidden | Error::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The tenant's operating companies (archived included, since export is
+    /// read-only) that the person may export `registered` from (ADR 19).
+    pub(crate) async fn export_companies(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        export: &crate::Export,
+    ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+        let mut reached = Vec::new();
+        for company in crate::files::operating_named(client, scope, &[export.capability]).await? {
+            let id = company.id.get();
+            let at = if outside_company(scope, registered.company_scoped, id) {
+                let Some(at) = self.reprove_scope(client, scope, company.id).await? else {
+                    continue;
+                };
+                at
+            } else {
+                scope.clone()
+            };
+            if bilibi_authz::effective_capabilities(client, &at)
+                .await?
+                .contains(export.capability)
+            {
+                reached.push(company);
+            }
+        }
+        Ok(reached)
+    }
+
+    /// The company an export targets and is filed under (ADR 19). For a
+    /// company-scoped record type: the company named in the request, else the
+    /// desk's, else the sole live company the person's role reaches for
+    /// exporting it; when it reaches several, the request asks, never guesses.
+    /// Any tenant-wide export uses the desk or the tenant's primary company
+    /// (storage only, needing no desk).
+    pub(crate) async fn export_company(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        export: &crate::Export,
+        named: Option<i64>,
+    ) -> std::result::Result<OrganisationId, WriteError> {
+        if !registered.company_scoped {
+            return crate::files::filing_company(client, scope, false, None).await;
+        }
+        if let Some(id) = named {
+            let company = OrganisationId::new(id)
+                .map_err(|_| crate::refused("company_id", "Choose a company of this tenant."))?;
+            if !crate::files::has_live_company(client, scope, company).await? {
+                return Err(crate::refused(
+                    "company_id",
+                    "Choose a company of this tenant.",
+                ));
+            }
+            return Ok(company);
+        }
+        if let Some(desk) = scope.current_company() {
+            return Ok(desk);
+        }
+        match self
+            .export_companies(client, scope, registered, export)
+            .await?
+            .as_slice()
+        {
+            [only] => Ok(only.id),
+            [] if crate::files::live_companies(client, scope)
+                .await?
+                .is_empty() =>
+            {
+                Err(crate::refused(
+                    "company",
+                    "This tenant has no company yet. Add the tenant's own company first.",
+                ))
+            }
+            [] => Err(crate::refused(
+                "company_id",
+                &format!(
+                    "You have no access to export {} for any company; ask a tenant owner for a desk and a role at one.",
+                    registered.label.to_lowercase()
+                ),
+            )),
+            _ => Err(crate::refused(
+                "company_id",
+                "Choose the company these records belong to.",
+            )),
+        }
+    }
+
+    /// [`Self::export_scope`], refusing with `WriteError::Access` (`Forbidden`,
+    /// never `Unauthorized` / `invalid_token`).
+    pub(crate) async fn require_export_scope(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        export: &crate::Export,
+        company: i64,
+    ) -> std::result::Result<Scope, WriteError> {
+        self.export_scope(client, scope, registered, export, company)
+            .await?
+            .ok_or(WriteError::Access)
     }
 
     /// The company a new run and its file are filed under (ADR 19). The
@@ -159,15 +358,15 @@ impl BulkData {
         named: Option<i64>,
     ) -> std::result::Result<OrganisationId, WriteError> {
         let chosen = named.is_some() || scope.current_company().is_some();
-        if !registered.company_scoped
-            || chosen
-            || crate::files::companies(client, scope).await?.is_empty()
-        {
+        if !registered.company_scoped || chosen {
             return crate::files::filing_company(client, scope, registered.company_scoped, named)
                 .await;
         }
         match self.import_companies(client, scope, registered.key).await?.as_slice() {
             [only] => Ok(only.id),
+            [] if crate::files::companies(client, scope).await?.is_empty() => {
+                crate::files::filing_company(client, scope, registered.company_scoped, named).await
+            }
             [] => Err(crate::refused(
                 "company_id",
                 &format!(

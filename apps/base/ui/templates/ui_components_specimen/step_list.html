@@ -1,0 +1,5 @@
+{%- import "components.html" as ui -%}
+{% call ui::card(id="specimen-step-list", title="Step list", inner_class="space-y-3 p-4") %}
+<p class="text-xs text-ink-muted">A process's steps in order. Each card is named "Step n of m", and is moved with its buttons.</p>
+{{ step_list }}
+{% endcall %}

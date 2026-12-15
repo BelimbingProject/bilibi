@@ -18,8 +18,8 @@ pub(super) fn cards(
                 .kind(InputKind::Hidden)
                 .value((index + 1).to_string()),
             Field::named("subject").label("Record ID").hint(format!(
-                "Bilibi reads these approved fields and the current version as you: {}.",
-                serde_json::to_string(&script.fields).unwrap_or_default()
+                "Runs as you and reads: {}.",
+                script.fields.join(", ")
             )),
         ] {
             fields.push(&render(field)?);
@@ -41,8 +41,6 @@ pub(super) fn cards(
         let mut run = render(SectionHeading {
             title: &format!("Run {}", script.name),
             id: &format!("{form_id}-heading"),
-            description:
-                "This page uses the same reviewed operation as the command line and a delegated agent.",
             ..SectionHeading::default()
         })?;
         run.push(&render(form)?);

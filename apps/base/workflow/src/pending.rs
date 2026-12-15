@@ -90,7 +90,9 @@ impl Engine {
             None => None,
         };
         if let Some(key) = &query.definition_key {
-            self.registry.process(key, None)?;
+            if !crate::definitions::key(key) {
+                return Err(Error::Invalid);
+            }
         }
         let executors = query.executor_keys.clone();
         if executors.as_ref().is_some_and(Vec::is_empty) {
@@ -130,9 +132,13 @@ impl Engine {
                         Some((run, items.into_iter().map(|i| i.fact).collect()))
                     }
                     Ok(_)
-                    | Err(Error::Forbidden | Error::NotFound | Error::Invalid | Error::Conflict) => {
-                        None
-                    }
+                    | Err(
+                        Error::Forbidden
+                        | Error::NotFound
+                        | Error::Invalid
+                        | Error::Conflict
+                        | Error::Stale { .. },
+                    ) => None,
                     Err(error) => return Err(error),
                 };
                 entry.insert(facts);

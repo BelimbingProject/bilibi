@@ -1,4 +1,6 @@
 //! The connection check every agent door answers.
+use bilibi_database::Db;
+use bilibi_party_ids::OrganisationId;
 use bilibi_system::Instance;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -6,26 +8,85 @@ use serde_json::{json, Value};
 /// The longest message `hello` echoes.
 pub const HELLO_MESSAGE_LIMIT: usize = 200;
 /// What `hello` answers at every agent door (`/mcp` tool, `GET
-/// /api/v1/hello`, the CLI): the caller's message, which Bilibi this is, and
-/// for an agent connection the live AI Connect permission and role cap.
+/// /api/v1/hello`, the CLI): the caller's message, which Bilibi this is,
+/// the active working context (`tenant_id`, and `work_company_id` when a
+/// working company is active on the scope or resolved for a deskless agent
+/// connection), and for an agent connection the live AI Connect permission
+/// and role cap.
 /// It reads no business data and needs no capability, so a working call
 /// proves the transport and the session; a later refusal of a business
 /// operation is then a permission answer. `None` when the message is longer
 /// than [`HELLO_MESSAGE_LIMIT`] characters.
 pub fn hello(instance: &Instance, scope: Option<&Scope>, message: Option<&str>) -> Option<Value> {
+    let work_company_id = scope
+        .and_then(Scope::current_company)
+        .map(OrganisationId::get);
+    with_work_company(instance, scope, work_company_id, message)
+}
+
+pub(crate) fn with_work_company(
+    instance: &Instance,
+    scope: Option<&Scope>,
+    work_company_id: Option<i64>,
+    message: Option<&str>,
+) -> Option<Value> {
     let message = message.unwrap_or("hello");
     (message.chars().count() <= HELLO_MESSAGE_LIMIT).then(|| {
         let mut body = json!({
             "message": message,
             "server_name": instance.server_name(),
         });
-        if let Some(agent) = scope.and_then(Scope::agent) {
-            body["permission"] = json!(agent.permission().code());
-            body["permission_label"] = json!(agent.permission().label());
-            body["permission_cap"] = json!(agent.permission_cap().code());
-            body["permission_cap_label"] = json!(agent.permission_cap().label());
-            body["settings_url"] = json!(crate::settings_url(instance));
+        if let Some(scope) = scope {
+            body["tenant_id"] = json!(scope.tenant());
+            if let Some(agent) = scope.agent() {
+                body["permission"] = json!(agent.permission().code());
+                body["permission_label"] = json!(agent.permission().label());
+                body["permission_cap"] = json!(agent.permission_cap().code());
+                body["permission_cap_label"] = json!(agent.permission_cap().label());
+                body["settings_url"] = json!(crate::settings_url(instance));
+            }
+        }
+        if let Some(company) = work_company_id {
+            body["work_company_id"] = json!(company);
         }
         body
     })
+}
+
+impl crate::plans::Plans {
+    /// Answer the connection check (`hello`) for an agent door, resolving a
+    /// deskless agent connection's sole active operating company when its role
+    /// reaches exactly one, without mutating `Scope::current_company` or
+    /// requiring any capability.
+    pub async fn hello(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        message: Option<&str>,
+    ) -> crate::Result<Option<Value>> {
+        if message.unwrap_or("hello").chars().count() > HELLO_MESSAGE_LIMIT {
+            return Ok(None);
+        }
+        let instance = self.instance(db).await?;
+        let work_company_id = if let Some(company) = scope.current_company() {
+            Some(company.get())
+        } else if scope.agent().is_some() && scope.setup_operator().is_none() {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            crate::plan_work_company::resolve_hello_work_company_id(
+                &self.registry,
+                &self.parties,
+                &**client,
+                scope,
+            )
+            .await?
+        } else {
+            None
+        };
+        Ok(with_work_company(
+            &instance,
+            Some(scope),
+            work_company_id,
+            message,
+        ))
+    }
 }

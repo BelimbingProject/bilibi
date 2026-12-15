@@ -8,7 +8,7 @@ use bilibi_module_registry::{
 };
 use std::{collections::BTreeSet, sync::OnceLock};
 
-const MAX_SUBTITLE: usize = 2;
+pub(crate) const MAX_SUBTITLE: usize = 2;
 const MAX_PREFIX: usize = 4;
 const MAX_DIGITS: usize = 4;
 const MAX_KINDS: usize = 64;
@@ -60,8 +60,9 @@ pub struct Searchable {
     /// The kind's vectors and title index are built with `bilibi_searchable`,
     /// so matching ignores accents and the dots and ampersands inside names.
     pub normalized: bool,
-    /// The fields holding a `base/records` reference (kind, id): its name, as
-    /// this reader may see it, leads the line under the title.
+    /// The fields holding a `base/records` reference (kind, id): its live name,
+    /// as this reader may view it, both matches searches and leads the line
+    /// under the title, with no stored name copy on the holder.
     pub related: Option<(&'static str, &'static str)>,
 }
 
@@ -181,6 +182,8 @@ pub struct Kind {
     pub(crate) decl: &'static Searchable,
     /// Who the record page admits; a hit is offered only to them.
     pub(crate) access: Access,
+    /// Extra subline contributors attached to this kind, in deterministic id order.
+    pub(crate) sublines: Vec<&'static crate::Subline>,
 }
 
 impl Kind {
@@ -303,6 +306,14 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
         .iter()
         .map(Entry::get::<Route>)
         .collect::<Result<Vec<_>>>()?;
+    let picklists: BTreeSet<&'static str> = catalog
+        .entries::<bilibi_picklists::PickList>(bilibi_picklists::LISTS)?
+        .iter()
+        .map(Entry::get::<bilibi_picklists::PickList>)
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .map(|list| list.key)
+        .collect();
     let mut kinds = Vec::new();
     for entry in catalog.entries::<Searchable>(crate::SOURCES)? {
         let decl = entry.get::<Searchable>()?;
@@ -319,7 +330,7 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
                 format!("{} does not own grid table {}", at.module, decl.table),
             ));
         }
-        check_fields(table, decl).map_err(|why| invalid(at, why))?;
+        check_fields(table, decl, &picklists).map_err(|why| invalid(at, why))?;
         let access = routes
             .iter()
             .find(|route| route.method == Method::Get && route.path == decl.link)
@@ -335,7 +346,23 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
             owner: at.module,
             decl,
             access,
+            sublines: Vec::new(),
         });
+    }
+    let mut sublines = catalog.entries::<crate::Subline>(crate::SUBLINES)?.to_vec();
+    sublines.sort_by_key(|entry| entry.id);
+    for entry in sublines {
+        let decl = entry.get::<crate::Subline>()?;
+        let Some(kind) = kinds.iter_mut().find(|kind| kind.id == decl.table) else {
+            return Err(RegistryError::Contribution(format!(
+                "search subline from {} ({}:{}): names table {}, which no module declared searchable",
+                entry.provenance.module,
+                entry.provenance.source,
+                entry.provenance.line,
+                decl.table
+            )));
+        };
+        kind.sublines.push(decl);
     }
     kinds.sort_by_key(|kind| kind.label);
     Ok(INSTALLED.get_or_init(|| kinds))
@@ -344,7 +371,11 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
 /// The fields a declaration names, as its Grid table declares them: a title
 /// and a state no operator can restrict, a hidden vector (never a column),
 /// text prefix fields and a dated updated field.
-fn check_fields(table: &Table, decl: &Searchable) -> std::result::Result<(), String> {
+fn check_fields(
+    table: &Table,
+    decl: &Searchable,
+    picklists: &BTreeSet<&'static str>,
+) -> std::result::Result<(), String> {
     let field = |id: &str| {
         table
             .field(id)
@@ -374,8 +405,14 @@ fn check_fields(table: &Table, decl: &Searchable) -> std::result::Result<(), Str
         }
     }
     for id in decl.subtitle {
-        if field(id)?.hidden {
+        let subtitle = field(id)?;
+        if subtitle.hidden {
             return Err(format!("subtitle {id} is a hidden field"));
+        }
+        if let Some(list) = subtitle.picklist {
+            if !picklists.contains(list) {
+                return Err(format!("subtitle {id} names unknown pick-list {list}"));
+            }
         }
     }
     for id in decl.prefix {

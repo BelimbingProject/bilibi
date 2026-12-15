@@ -111,6 +111,7 @@ pub(super) async fn read(
     } else {
         Vec::new()
     };
+    let not_parents = crate::tree::self_and_below(client, scope, id).await?;
     let history = held.contains(AUDIT_LIST)
         || permitted(bilibi_authz::authorize_key(client, scope, AUDIT_LIST).await)?;
     Ok(Record {
@@ -130,6 +131,7 @@ pub(super) async fn read(
         can_change,
         archived,
         companies,
+        not_parents,
         history,
     })
 }
@@ -186,7 +188,7 @@ fn facts(state: &State, record: &Record, words: &bilibi_grid::RecordWords) -> Re
         state
             .team_choices
             .iter()
-            .filter(|(id, _)| *id != team.id)
+            .filter(|(id, _)| !record.not_parents.contains(id))
             .map(|(id, name)| Choice::new(name, id.to_string())),
     );
     let mut kinds = state.kinds.clone();
@@ -381,7 +383,11 @@ fn members(state: &State, record: &Record) -> Result<Html> {
         }
         rows.push(row);
     }
-    let mut table = state.columns.flex_table("team-members", rows);
+    let counts = PageCounts::new(state.list.page, state.list.page_size, record.member_total);
+    let mut table = state
+        .columns
+        .flex_table("team-members", rows)
+        .counts(counts);
     table.caption = "Members";
     table.framed = false;
     table.actions = record.can_change;
@@ -401,7 +407,7 @@ fn members(state: &State, record: &Record) -> Result<Html> {
     let mut body = render(table)?;
     body.push(&render(Pagination::new(
         "team-member-pagination",
-        PageCounts::new(state.list.page, state.list.page_size, record.member_total),
+        counts,
         &super::SIZES,
     ))?);
     render(Card {

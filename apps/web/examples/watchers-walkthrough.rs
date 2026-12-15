@@ -33,7 +33,7 @@
 //! run with an error.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::Grants;
-use bilibi_base::events::{Events, DELIVER, PRINCIPAL as DELIVERY_PRINCIPAL};
+use bilibi_base::events::Events;
 use bilibi_base::queue::{Config, Executor};
 use bilibi_base::system::{InstallationMode, Instances};
 use bilibi_base::watchers::{Watchers, SERVICE};
@@ -1221,12 +1221,9 @@ async fn mounted_proof(
     proof: &mut Proof,
 ) -> Result<()> {
     let (one, two) = (proof.one.clone(), proof.two.clone());
-    // Consent: a tenant grants event delivery and the watchers principal its
-    // declared bounds by name. Declaring them granted nothing.
+    // Consent: event delivery runs under its standing grant by default; a
+    // tenant still grants the watchers principal its declared bounds by name.
     for scope in [&one, &two] {
-        proof
-            .grant(db, scope, DELIVERY_PRINCIPAL, DELIVER, Some(true))
-            .await?;
         for key in WATCHER_CAPABILITIES {
             proof.grant(db, scope, "watchers", key, Some(true)).await?;
         }

@@ -2,7 +2,7 @@
 //! record page (Mark done and create new) and the record panels. Changes keep the
 //! server's draft; Enter or Save submits it to the kind's create contract.
 use super::{refusal, reminder_choices, render, Clock, Pages, Refusal};
-use crate::{Draft, Guest, Priority, Reference, Shape, RECORD};
+use crate::{Draft, Guest, Priority, Reference, Shape};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -303,14 +303,9 @@ impl Dialog {
             format!("{noun} created.")
         }
     }
-    /// Whether the save made something already over (a held call, a
-    /// note), which a list shows under History and not under Planned.
-    pub fn saves_closed(&self) -> bool {
-        match self.kind {
-            Shape::Call => self.value("status") == "held",
-            Shape::Note => true,
-            Shape::Meeting | Shape::Task => false,
-        }
+    /// The shape of the event this dialog creates.
+    pub fn shape(&self) -> Shape {
+        self.kind
     }
     fn repeats(&self) -> bool {
         self.kind != Shape::Note
@@ -383,7 +378,20 @@ impl Dialog {
         dialog.shared = draft.shared;
         dialog.guests = draft.guests.clone();
         dialog.tags = draft.tags.clone();
+        dialog.tag_vocabulary(db, pages, scope).await?;
         Ok(dialog)
+    }
+    /// Reads the tenant's tag vocabulary once, so each chip shows the label
+    /// the Tag filter shows ("Note"), not its stored code ("note").
+    async fn tag_vocabulary(&mut self, db: &mut Db, pages: &Pages, scope: &Scope) -> Result<()> {
+        if self.tag_choices.is_empty() {
+            let connection = db.get().await?;
+            self.tag_choices = pages
+                .picklists
+                .choices(&**connection, scope, crate::TAGS, None)
+                .await?;
+        }
+        Ok(())
     }
     /// The one event every event form submits: the kind chosen in it decides
     /// which create contract the page calls.
@@ -434,6 +442,7 @@ impl Dialog {
         name: &str,
         value: &Value,
     ) -> Result<bool> {
+        self.tag_vocabulary(db, pages, scope).await?;
         match name {
             "activity_change" => self.read(db, pages, scope, value).await?,
             "tag_search" => {
@@ -713,14 +722,15 @@ impl Dialog {
             self.hits = if self.query.trim().is_empty() {
                 Vec::new()
             } else {
-                let kinds: Vec<&str> = pages
+                pages
                     .records
-                    .kinds()
-                    .map(|kind| kind.key)
-                    .filter(|key| *key != RECORD)
-                    .take(bilibi_records::MAX_SEARCH_KINDS)
-                    .collect();
-                pages.records.search(db, scope, &kinds, &self.query).await?
+                    .search(
+                        db,
+                        scope,
+                        &super::related_kinds(&pages.records),
+                        &self.query,
+                    )
+                    .await?
             };
         }
         if self.submitted {
@@ -1037,8 +1047,8 @@ impl Dialog {
             Field::in_form(FORM, "repeat_working")
                 .id(format!("{prefix}-repeat-working"))
                 .label("Working days only")
-                .kind(InputKind::Checkbox)
-                .checked(self.value("repeat_working") == "true")
+                .kind(InputKind::Switch)
+                .value(if self.value("repeat_working") == "true" { "true" } else { "false" })
                 .hint("Leaves out the days your company's work calendar marks as rest, off or holiday."),
         );
         fields
@@ -1055,13 +1065,15 @@ impl Dialog {
         cancel_event: &str,
         framed: bool,
     ) -> Result<Html> {
-        // The tag vocabulary for the chips already chosen; a caller that did
-        // not pass it still shows the codes.
+        // The tag vocabulary for the chips already chosen (read by the
+        // dialog's first event); a code it lacks shows as itself.
         let tag_choices = &self.tag_choices;
-        let mut fields = vec![self
+        let mut subject = self
             .field(words, prefix, "title", "Subject")
             .required()
-            .attr("maxlength", "160")];
+            .attr("maxlength", "160");
+        subject.attrs.autofocus = true;
+        let mut fields = vec![subject];
         let zone = self.clock.hint();
         // One field order for every event, whatever it is: what it is, when
         // it is, and the rest behind Details. The kind only decides which
@@ -1256,15 +1268,23 @@ impl Dialog {
         for field in fields {
             body.push(&render(field)?);
         }
-        {
+        if !details.is_empty() {
             let mut folded = Html::EMPTY;
             for field in details {
                 folded.push(&render(field)?);
             }
+            let summary = match self.kind {
+                Shape::Task => "Priority, repeats, reminders and assignee.",
+                Shape::Call => "Status, direction, outcome, repeats, reminders and assignee.",
+                Shape::Meeting => {
+                    "Location, join link, meeting type, repeats, reminders and assignee."
+                }
+                Shape::Note => "",
+            };
             body.push(&render(Fold {
                 id: &format!("{prefix}-details"),
                 title: "Details",
-                summary: "Place, guests, repeat, reminders and tags.",
+                summary,
                 open: !self.errors.is_empty(),
                 body: folded,
             })?);
@@ -1347,8 +1367,8 @@ impl Dialog {
         let mut sharing = Field::in_form(FORM, "shared")
             .id(format!("{prefix}-shared"))
             .label(words.field("shared", &audience))
-            .kind(InputKind::Checkbox)
-            .checked(self.shared)
+            .kind(InputKind::Switch)
+            .value(if self.shared { "true" } else { "false" })
             .errors(self.sentences(words, "shared"));
         if self.related.is_none() {
             sharing = sharing.disabled();

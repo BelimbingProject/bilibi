@@ -114,6 +114,7 @@
       this.tileDrag = null;
       this.bound = new WeakSet();
       this.reported = new WeakMap();
+      this.tileHistory = new WeakMap();
       this.container = this.el.querySelector('#workspace-tiles');
       this.announcement = this.el.querySelector('#workspace-announcement');
 
@@ -144,6 +145,7 @@
       this.onShow = (event) => {
         const path = samePath(event.detail?.path);
         if (!path) return;
+        event.preventDefault();
         const place = event.detail?.place === 'tile' ? 'tile' : 'main';
         const anchor = typeof event.detail?.anchor === 'string' ? event.detail.anchor : '';
         // No history flag: this is the one Back step for the move.
@@ -171,6 +173,7 @@
       this.bindFrames();
       this.nameFrames();
       this.publishFollows();
+      this.syncAllTileHistory();
       this.applyFocus();
     },
 
@@ -261,9 +264,19 @@
       const id = frame.dataset.tileFrame;
       doc.addEventListener('keydown', this.onKey, true);
       doc.addEventListener('click', (event) => {
-        const link = event.target instanceof Element && event.target.closest('[data-workspace-show]');
+        const target = event.target instanceof win.Element ? event.target : event.target?.parentElement;
+        const link = target?.closest('[data-workspace-show]');
         if (!link || !doc.contains(link)) return;
-        const path = samePath(link.getAttribute('data-workspace-show'));
+        const raw = link.getAttribute('data-workspace-show');
+        let path = samePath(raw);
+        if (!path && typeof raw === 'string' && (raw.startsWith('https://') || raw.startsWith('http://'))) {
+          try {
+            const url = new URL(raw);
+            if (url.origin === location.origin) path = samePath(url.pathname + url.search);
+          } catch {
+            /* ignore malformed URL */
+          }
+        }
         if (!path) return;
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -304,7 +317,54 @@
       const key = `${path}\n${title}`;
       if (this.reported.get(frame) === key) return;
       this.reported.set(frame, key);
+      this.recordTileHistory(frame, path);
       this.emit('tile_navigated', {id: frame.dataset.tileFrame, path, title, history: 'replace'});
+    },
+
+    recordTileHistory(frame, path) {
+      let state = this.tileHistory.get(frame);
+      if (!state) {
+        state = {entries: [path], index: 0, navigating: false};
+        this.tileHistory.set(frame, state);
+      } else if (state.navigating) {
+        state.navigating = false;
+      } else if (state.entries[state.index] !== path) {
+        state.entries.splice(state.index + 1);
+        state.entries.push(path);
+        state.index = state.entries.length - 1;
+      }
+      this.syncTileHistory(frame);
+    },
+
+    syncTileHistory(frame) {
+      const tile = this.tileElement(frame.dataset.tileFrame);
+      if (!tile) return;
+      const state = this.tileHistory.get(frame);
+      const canBack = Boolean(state && state.index > 0);
+      const canForward = Boolean(state && state.index < state.entries.length - 1);
+      tile.querySelector('[data-role="tile-back"]')?.classList.toggle('hidden', !canBack);
+      tile.querySelector('[data-role="tile-forward"]')?.classList.toggle('hidden', !canForward);
+    },
+
+    syncAllTileHistory() {
+      for (const frame of this.frames()) this.syncTileHistory(frame);
+    },
+
+    stepTileHistory(tileId, delta) {
+      const frame = this.el.querySelector(`iframe[data-tile-frame="${CSS.escape(String(tileId))}"]`);
+      if (!frame) return;
+      const state = this.tileHistory.get(frame);
+      if (!state) return;
+      const next = state.index + delta;
+      if (next < 0 || next >= state.entries.length) return;
+      state.index = next;
+      state.navigating = true;
+      this.syncTileHistory(frame);
+      try {
+        frame.contentWindow?.location.replace(state.entries[next]);
+      } catch {
+        frame.src = state.entries[next];
+      }
     },
 
     // ---------------------------------------------------------------
@@ -383,6 +443,21 @@
 
     focusTile(id) {
       if (!id || this.el.dataset.focused === id) return;
+      this.el.dataset.focused = id;
+      for (const tile of this.el.querySelectorAll('[data-tile]')) {
+        const active = tile.dataset.tile === id;
+        tile.dataset.focused = active ? 'true' : 'false';
+        const frameBox = tile.firstElementChild;
+        if (frameBox) {
+          frameBox.classList.toggle('border-brand-strong/45', active);
+          frameBox.classList.toggle('border-line', !active);
+        }
+        const pill = tile.querySelector('[data-tile-grip-pill]');
+        if (pill) {
+          pill.classList.toggle('bg-brand-strong/45', active);
+          pill.classList.toggle('bg-line/85', !active);
+        }
+      }
       this.emit('focus_tile', {id});
     },
 
@@ -492,6 +567,7 @@
         case 'q':
           if (focused) {
             this.expectFocus();
+            this.optimisticClose(focused);
             this.emit('close_tile', {id: focused});
           }
           return true;
@@ -568,13 +644,32 @@
 
       event.preventDefault();
       const [x, y, w, h] = (handle.dataset.rect || '0 0 1 1').split(' ').map(Number);
+      const direction = handle.dataset.direction;
+      const oldCut = parseFloat(direction === 'h' ? handle.style.left : handle.style.top) / 100;
+      const eps = 0.002;
+      const items = [];
+      for (const el of this.el.querySelectorAll('[data-place]')) {
+        if (el === handle) continue;
+        const p = parsePlace(el.dataset.place);
+        const ex = parseFloat(p.left || '0') / 100;
+        const ey = parseFloat(p.top || '0') / 100;
+        const ew = p.width ? parseFloat(p.width) / 100 : 0;
+        const eh = p.height ? parseFloat(p.height) / 100 : 0;
+        if (ex < x - eps || ey < y - eps || ex + ew > x + w + eps || ey + eh > y + h + eps) continue;
+        const side = direction === 'h'
+          ? (ex + ew <= oldCut + eps ? 'first' : ex >= oldCut - eps ? 'second' : null)
+          : (ey + eh <= oldCut + eps ? 'first' : ey >= oldCut - eps ? 'second' : null);
+        if (side) items.push({el, side, ex, ey, ew, eh, hasW: Boolean(p.width), hasH: Boolean(p.height)});
+      }
 
       this.drag = {
         handle,
         id: handle.dataset.split,
-        direction: handle.dataset.direction,
+        direction,
         area: this.container.getBoundingClientRect(),
         split: {x, y, w, h},
+        oldCut,
+        items,
         ratio: null,
       };
 
@@ -587,7 +682,7 @@
 
     moveDrag(event) {
       if (!this.drag) return;
-      const {handle, direction, area, split} = this.drag;
+      const {handle, direction, area, split, oldCut, items} = this.drag;
 
       let ratio;
       if (direction === 'h') {
@@ -602,9 +697,41 @@
       this.drag.ratio = ratio;
 
       if (direction === 'h') {
-        handle.style.left = `${(split.x + split.w * ratio) * 100}%`;
+        const newCut = split.x + split.w * ratio;
+        handle.style.left = `${newCut * 100}%`;
+        const oldFirst = oldCut - split.x;
+        const newFirst = newCut - split.x;
+        const oldSecond = split.x + split.w - oldCut;
+        const newSecond = split.x + split.w - newCut;
+        for (const item of items) {
+          if (item.side === 'first' && oldFirst > 0) {
+            const scale = newFirst / oldFirst;
+            item.el.style.left = `${(split.x + (item.ex - split.x) * scale) * 100}%`;
+            if (item.hasW) item.el.style.width = `${item.ew * scale * 100}%`;
+          } else if (item.side === 'second' && oldSecond > 0) {
+            const scale = newSecond / oldSecond;
+            item.el.style.left = `${(newCut + (item.ex - oldCut) * scale) * 100}%`;
+            if (item.hasW) item.el.style.width = `${item.ew * scale * 100}%`;
+          }
+        }
       } else {
-        handle.style.top = `${(split.y + split.h * ratio) * 100}%`;
+        const newCut = split.y + split.h * ratio;
+        handle.style.top = `${newCut * 100}%`;
+        const oldFirst = oldCut - split.y;
+        const newFirst = newCut - split.y;
+        const oldSecond = split.y + split.h - oldCut;
+        const newSecond = split.y + split.h - newCut;
+        for (const item of items) {
+          if (item.side === 'first' && oldFirst > 0) {
+            const scale = newFirst / oldFirst;
+            item.el.style.top = `${(split.y + (item.ey - split.y) * scale) * 100}%`;
+            if (item.hasH) item.el.style.height = `${item.eh * scale * 100}%`;
+          } else if (item.side === 'second' && oldSecond > 0) {
+            const scale = newSecond / oldSecond;
+            item.el.style.top = `${(newCut + (item.ey - oldCut) * scale) * 100}%`;
+            if (item.hasH) item.el.style.height = `${item.eh * scale * 100}%`;
+          }
+        }
       }
     },
 
@@ -690,6 +817,7 @@
       document.documentElement.style.userSelect = '';
 
       if (drag.over) {
+        this.optimisticSwap(drag.id, drag.over);
         this.emit('swap_tile', {id: drag.id, with: drag.over});
         this.announce(`Swapped ${this.tileTitle(drag.id)} and ${this.tileTitle(drag.over)}.`);
       }
@@ -710,11 +838,76 @@
         event.stopPropagation();
         return;
       }
+      const nav = event.target.closest?.('[data-role="tile-back"], [data-role="tile-forward"]');
+      if (nav) {
+        event.preventDefault();
+        event.stopPropagation();
+        const tileId = nav.closest('[data-tile]')?.dataset.tile;
+        if (tileId) {
+          this.focusTile(tileId);
+          this.stepTileHistory(tileId, nav.dataset.role === 'tile-back' ? -1 : 1);
+        }
+        return;
+      }
+      const closeBtn = event.target.closest?.('[data-event="close_tile"]');
+      if (closeBtn) {
+        const tileId = closeBtn.closest('[data-tile]')?.dataset.tile;
+        if (tileId) this.optimisticClose(tileId);
+        return;
+      }
+      const flipBtn = event.target.closest?.('[data-event="toggle_split"]');
+      if (flipBtn) {
+        this.optimisticFlip();
+        return;
+      }
       const grip = event.target.closest?.('[data-role="tile-grip"]');
       if (grip) {
         this.focusTile(grip.closest('[data-tile]')?.dataset.tile);
         this.setMode('tiling');
         this.announce('Tiling mode. Use H, J, K or L with Shift to move the tile.');
+      }
+    },
+
+    optimisticClose(id) {
+      const closing = this.tileElement(id);
+      if (!closing) return;
+      closing.style.display = 'none';
+      const remaining = [...this.el.querySelectorAll('[data-tile]')].filter((t) => t !== closing && t.style.display !== 'none');
+      if (remaining.length === 1) {
+        for (const handle of this.el.querySelectorAll('[data-split]')) {
+          handle.style.display = 'none';
+        }
+        const only = remaining[0];
+        only.style.left = '0%';
+        only.style.top = '0%';
+        only.style.width = '100%';
+        only.style.height = '100%';
+      }
+    },
+
+    optimisticSwap(aId, bId) {
+      const a = this.tileElement(aId);
+      const b = this.tileElement(bId);
+      if (!a || !b) return;
+      for (const prop of ['left', 'top', 'width', 'height']) {
+        const tmp = a.style[prop];
+        a.style[prop] = b.style[prop];
+        b.style[prop] = tmp;
+      }
+    },
+
+    optimisticFlip() {
+      const tiles = [...this.el.querySelectorAll('[data-tile]')].filter((t) => t.style.display !== 'none');
+      const handles = [...this.el.querySelectorAll('[data-split]')].filter((h) => h.style.display !== 'none');
+      if (tiles.length !== 2 || handles.length !== 1) return;
+      const horizontal = handles[0].dataset.direction === 'h';
+      handles[0].style.display = 'none';
+      if (horizontal) {
+        tiles[0].style.left = '0%'; tiles[0].style.top = '0%'; tiles[0].style.width = '100%'; tiles[0].style.height = '50%';
+        tiles[1].style.left = '0%'; tiles[1].style.top = '50%'; tiles[1].style.width = '100%'; tiles[1].style.height = '50%';
+      } else {
+        tiles[0].style.left = '0%'; tiles[0].style.top = '0%'; tiles[0].style.width = '50%'; tiles[0].style.height = '100%';
+        tiles[1].style.left = '50%'; tiles[1].style.top = '0%'; tiles[1].style.width = '50%'; tiles[1].style.height = '100%';
       }
     },
 

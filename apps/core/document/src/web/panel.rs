@@ -13,7 +13,7 @@
 //! (the `record.documents` slot).
 use super::{
     dialog::{self, NewDocument, QuickDocument},
-    event, path, render, Pages, Region, INDEX,
+    event, no_desk_alert, path, render, Pages, Region, INDEX,
 };
 use crate::{Filter, Reference, LIST_CATEGORY};
 use bilibi_database::Db;
@@ -113,6 +113,10 @@ impl Panel {
             ));
             return Ok(());
         }
+        if scope.current_company().is_none() {
+            self.notice = Some((NoticeKind::Error, crate::model::NO_DESK.into()));
+            return Ok(());
+        }
         let fixed = self
             .pages
             .records
@@ -184,8 +188,10 @@ impl Panel {
             );
         }
         let list = format!("{INDEX}?related={}:{}", self.record.kind, self.record.id);
+        let may_manage = self.pages.documents.may_manage(db, scope).await?;
+        let has_desk = scope.current_company().is_some();
         let mut actions = Html::EMPTY;
-        if self.pages.documents.may_manage(db, scope).await? {
+        if may_manage && has_desk {
             actions.push(&render(Button {
                 id: &format!("{anchor}-quick"),
                 button_type: "button",
@@ -202,6 +208,13 @@ impl Panel {
             actions,
             ..SectionHeading::default()
         })?;
+        if may_manage && !has_desk {
+            let can_open_tenant = self.pages.can_open_tenant(db, scope).await?;
+            body.push(&no_desk_alert(
+                &format!("{anchor}-no-desk"),
+                can_open_tenant,
+            )?);
+        }
         let table_id = format!("{anchor}-table");
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;

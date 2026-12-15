@@ -238,7 +238,10 @@ impl Countries {
                 )
                 .slot("country", name)
                 .slot("capital", muted(country.capital.as_deref(), true))
-                .slot("phone", muted(country.phone.as_deref(), true))
+                .slot(
+                    "phone",
+                    muted(country.phone.as_deref().map(format_phone).as_deref(), true),
+                )
                 .slot("currency_code", muted(country.currency_code.as_deref(), false))
                 .slot(
                     "population",
@@ -254,8 +257,14 @@ impl Countries {
                 );
             rows.push(row);
         }
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            shown.page.total_entries,
+        );
         let mut table = FlexTable::new("countries-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -267,11 +276,7 @@ impl Countries {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "countries-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                shown.page.total_entries,
-            ),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {

@@ -438,7 +438,7 @@ impl Detail {
                 );
                 Ok(false)
             }
-            Err(ContractError::Backend(Error::Conflict)) => {
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                 self.say(StatusKind::Error, "This import changed since you opened it. Its current state is shown; try again.");
                 Ok(false)
             }
@@ -1104,7 +1104,7 @@ impl Detail {
                     let options: Vec<(String, String)> = field
                         .choices
                         .iter()
-                        .map(|choice| (choice.clone(), choice.clone()))
+                        .map(|choice| (field.choice_label(choice), choice.clone()))
                         .collect();
                     input
                         .kind(InputKind::Select)
@@ -2052,7 +2052,9 @@ impl Detail {
             row.dom_id = Some(format!("import-row-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("import-rows", self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let mut table =
+            FlexTable::new("import-rows", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -2068,7 +2070,7 @@ impl Detail {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "import-rows-pagination",
-            PageCounts::new(self.state.page, self.state.page_size, total as u64),
+            counts,
             &PAGE_SIZES,
         ))?);
         html.push(&render(Card {

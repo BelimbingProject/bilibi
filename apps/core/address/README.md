@@ -36,14 +36,7 @@ An address holds label, phone, three street lines, locality, postcode, country
 `verification_status` (`unverified`, `suggested`, `verified`). Column names are
 snake_case here.
 
-- `AddressService::validate` is the only way to a `ValidAddress`, which every
-  store write takes. It trims, turns blanks into `None`, uppercases the
-  country, requires at least one location fact (a street line, a locality, a
-  postcode or a country), bounds lengths, checks the confidence is a 0–1
-  decimal with at most four places, then checks against Geonames that the
-  country is imported and the division belongs to it. Postcode and locality
-  stay free text. Failures are `WriteError::Invalid` with per-field messages
-  for a form.
+- `AddressService::validate` is the only way to a `ValidAddress`, which every store write takes. It trims, turns blanks into `None`, uppercases the country, requires at least one location fact (a street line, a locality, a postcode or a country), bounds lengths, checks the confidence is a 0–1 decimal with at most four places, then checks against Geonames that the country is imported and resolves `admin1_code` (canonical code, country-scoped suffix, or unambiguous state/province name, case- and diacritic-insensitive) to its canonical code, refusing ambiguous names with the matching codes. Postcode and locality stay free text. Failures are `WriteError::Invalid` with per-field messages for a form.
 - Country and division are foreign keys into Geonames; its migrations install countries and Admin1 divisions so both are available on a fresh install. See [Geonames](../geonames/README.md#initial-reference-data).
 - `suggest`/`options` (`src/location.rs`) serve the create form, the detail page's grouped Apply and a panel's
   create-and-attach form: a country change clears the dependents; a postcode
@@ -126,9 +119,10 @@ proof; the shell does so on the first operator page that finds these facts
 `src/web/` holds the address pages and owner panels; the Addresses menu entry sits under Core.
 
 - `/addresses`: search, sort (label, country, status) and 25/50/100-row pages
-  in the URL under `search`/`sortBy`/`sortDir`/`perPage`, built-in
-  `ListColumns` on the shared FlexTable, and delete confirmed on the listed
-  record and its version. An attached address is refused (`InUse`).
+  in the URL under `search`/`sortBy`/`sortDir`/`perPage`, Grid `PageColumns`
+  on the shared FlexTable (remembered per account and carried in `cols`/`z`),
+  and delete confirmed on the listed record and its version. An attached
+  address is refused (`InUse`).
 - `/addresses/create`: the shared location fields (`src/web/location.rs`,
   which only draws what `suggest`/`options` decide) and provenance. Country
   comes first and postcode second, so the state and locality it suggests land
@@ -177,7 +171,7 @@ operator's address, archived-company and retired-Person freezes, refused and
 soft delete, and audit counts. It marks tenant 1 as the platform operator when
 none exists, so use it only on a disposable database.
 
-The directory shares its detail-field vocabulary through `web::fields` and `ListColumns::with_record_fields`. Street lines, phone, location names and provenance scalars are optional columns; raw input remains long text on the record. The original five default columns stay in place. Phone restrictions refresh even when a search returns no rows.
+The directory shares its detail-field vocabulary through `web::fields` and `PageColumns::with_record_slots`. Street lines, phone, location names and provenance scalars are optional columns; raw input remains long text on the record. The original five default columns stay in place. Phone restrictions refresh even when a search returns no rows.
 
 ## Linked agent steps
 

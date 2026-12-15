@@ -630,7 +630,7 @@ impl View {
                     first_message(&fields)
                 });
             }
-            Err(ContractError::Backend(Error::Conflict)) => {
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                 review.step_up_error.clear();
                 review.error = Some(if kind == Kind::Go {
                     "The job changed; it may have been stopped or already approved. Close the dialog and review its status.".into()
@@ -1128,7 +1128,8 @@ impl View {
                 .join(" ");
             body.push(&render(UpdatePrompt {
                 id: "software-diagnosis-prompt",
-                label: "Copy AI diagnosis prompt",
+                label: "AI prompt to diagnose this job",
+                copy_label: "Copy AI diagnosis prompt",
                 prompt: &format!("Diagnose and help fix Bilibi software job {id} at {}. Step: {step}. Message: {message}", instance.origin),
             })?);
         }

@@ -9,7 +9,7 @@ use crate::{ColumnInfo, Kind, Report};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::{
-    choices, error_sentence, AddMore, Button, ButtonVariant, Choice, ErrorSummary, Field, Html,
+    choices, summary_sentence, AddMore, Button, ButtonVariant, Choice, ErrorSummary, Field, Html,
     IconButton, IconKind, InputKind, MultiSelect,
 };
 use serde_json::{json, Value};
@@ -464,7 +464,10 @@ impl Builder {
             let mut list = ErrorSummary::new("report-builder-errors");
             for (key, messages) in &self.errors {
                 for message in messages {
-                    list.push(target(key), error_sentence(&subject(key, offered), message));
+                    list.push(
+                        target(key),
+                        summary_sentence(&subject(key, offered), message),
+                    );
                 }
             }
             summary.push(render(list)?);

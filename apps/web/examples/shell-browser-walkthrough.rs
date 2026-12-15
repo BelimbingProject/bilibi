@@ -210,7 +210,7 @@ impl Browser {
                     .await?;
             }
         }
-        Ok(())
+        self.drawn().await
     }
 
     /// Draws the page as a touch screen does: a coarse pointer, 1280 px wide.
@@ -232,12 +232,37 @@ impl Browser {
             self.call("Emulation.clearDeviceMetricsOverride", json!({}))
                 .await?;
         }
-        Ok(())
+        self.drawn().await
     }
 
+    /// Returns once the page has drawn frames at its new size. The layout
+    /// follows a resize at once, but `matchMedia` listeners hear of it only
+    /// with the next frame, and the shell closes its Pinned pages menu then: a
+    /// menu opened before that shuts again.
+    async fn drawn(&mut self) -> Result<()> {
+        self.until(
+            "a frame at the new size",
+            "new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(() => drawn(true))))",
+        )
+        .await
+    }
+
+    /// Loads `url`. `Page.navigate` answers before the document is in, and a
+    /// form filled or a row measured then is only half there.
     async fn go(&mut self, url: &str) -> Result<()> {
+        self.read("window.leaving = true").await;
         self.call("Page.navigate", json!({ "url": url })).await?;
-        Ok(())
+        self.loaded(url).await
+    }
+
+    /// Waits until the document marked `window.leaving` has given way to one
+    /// whose styles are applied and scripts have run.
+    async fn loaded(&mut self, what: &str) -> Result<()> {
+        self.until(
+            what,
+            "!window.leaving && document.readyState === 'complete'",
+        )
+        .await
     }
 
     /// The value of `expression` in the page, or `Null` while it cannot be
@@ -483,14 +508,9 @@ async fn move_pin(browser: &mut Browser, run: &mut Run, step: Move<'_>) -> Resul
 
 async fn reload(browser: &mut Browser) -> Result<()> {
     browser
-        .read("window.beforeReload = true; location.reload()")
+        .read("window.leaving = true; location.reload()")
         .await;
-    browser
-        .until(
-            "the reloaded page",
-            "!window.beforeReload && document.readyState === 'complete'",
-        )
-        .await
+    browser.loaded("the reloaded page").await
 }
 
 async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {

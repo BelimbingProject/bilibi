@@ -1,0 +1,89 @@
+<div id="{{ id }}" data-hook="Worksheet" data-save-event="{{ event }}" data-columns="{{ columns_json() }}" data-summary="{{ summary_json() }}" data-currency="{{ currency }}" data-readonly="{% if readonly %}true{% else %}false{% endif %}" data-min-rows="{{ min_rows }}" data-max-rows="{{ max_rows }}" class="space-y-2.5">
+{% if !readonly %}
+<div data-grid-toolbar data-live-ignore class="flex flex-wrap items-center justify-between gap-2">
+<div class="inline-flex items-center gap-0.5">
+<button type="button" data-grid-action="undo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled class="inline-flex size-5 items-center justify-center rounded-sm text-ink-muted transition hover:bg-surface-muted hover:text-ink disabled:pointer-events-none disabled:opacity-35">
+<svg class="size-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 7.5H12a4 4 0 1 1 0 8H9"/><path d="M7.5 4.5 4.5 7.5l3 3"/></svg>
+</button>
+<button type="button" data-grid-action="redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled class="inline-flex size-5 items-center justify-center rounded-sm text-ink-muted transition hover:bg-surface-muted hover:text-ink disabled:pointer-events-none disabled:opacity-35">
+<svg class="size-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 7.5H8a4 4 0 1 0 0 8h3"/><path d="M12.5 4.5 15.5 7.5l-3 3"/></svg>
+</button>
+<button type="button" data-grid-action="duplicate-row" title="Duplicate row (Ctrl+D)" aria-label="Duplicate row" disabled class="inline-flex size-5 items-center justify-center rounded-sm text-ink-muted transition hover:bg-surface-muted hover:text-ink disabled:pointer-events-none disabled:opacity-35">
+<svg class="size-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="9" height="9"/><path d="M13 7V4H4v9h3"/></svg>
+</button>
+<button type="button" data-grid-action="delete-row" title="Delete row" aria-label="Delete row" disabled class="inline-flex size-5 items-center justify-center rounded-sm text-ink-muted transition hover:bg-danger-surface hover:text-danger-ink disabled:pointer-events-none disabled:opacity-35">
+<svg class="size-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6h11M8 6V4.5h4V6m-5.5 0 .6 9.5h5.8L13.5 6"/></svg>
+</button>
+<button type="button" data-grid-action="toggle-grouping" title="Toggle thousands separator" aria-label="Toggle thousands separator" disabled class="inline-flex h-5 min-w-5 items-center justify-center rounded-sm px-1 text-xs font-semibold tabular-nums text-ink-muted transition hover:bg-surface-muted hover:text-ink disabled:pointer-events-none disabled:opacity-35">,</button>
+<button type="button" data-grid-action="dec-decimals" title="Decrease decimal places" aria-label="Decrease decimal places" disabled class="inline-flex h-5 min-w-5 items-center justify-center rounded-sm px-1 text-xs font-medium tabular-nums text-ink-muted transition hover:bg-surface-muted hover:text-ink disabled:pointer-events-none disabled:opacity-35">.0&larr;</button>
+<button type="button" data-grid-action="inc-decimals" title="Increase decimal places" aria-label="Increase decimal places" disabled class="inline-flex h-5 min-w-5 items-center justify-center rounded-sm px-1 text-xs font-medium tabular-nums text-ink-muted transition hover:bg-surface-muted hover:text-ink disabled:pointer-events-none disabled:opacity-35">.0&rarr;</button>
+</div>
+<span data-grid-status data-live-ignore class="text-xs font-medium text-ink-subtle"></span>
+</div>
+{% endif %}
+<div class="w-0 min-w-full overflow-x-auto border border-line bg-surface">
+<table class="w-full min-w-[44rem] border-collapse text-sm">
+<thead>
+<tr class="bg-surface-sunken/70 text-xs font-medium text-ink-muted">
+{% if !readonly %}<th scope="col" data-grid-select-all title="Select all" class="w-8 cursor-pointer border border-line/70 px-1.5 py-2 text-center select-none hover:bg-surface-muted" aria-label="Select all">#</th>{% endif %}
+{% for col in columns %}
+<th scope="col" data-grid-col-header="{{ loop.index0 }}" data-grid-col-key="{{ col.key }}" class="cursor-pointer border border-line/70 px-2.5 py-2 font-medium select-none hover:bg-surface-muted {% if col.align_right %}text-right{% else %}text-left{% endif %} {{ col.width_class }}">{{ col.label }}</th>
+{% endfor %}
+</tr>
+</thead>
+<tbody data-grid-body data-live-ignore>
+{% for row in rows %}
+<tr data-grid-row{% if !row.meta.is_empty() %} data-row-meta="{{ row.meta_json() }}"{% endif %} class="group hover:bg-surface-muted/40">
+{% if !readonly %}
+<td class="align-top cursor-pointer border border-line/70 px-1.5 py-1.5 text-center text-xs tabular-nums text-ink-faint select-none hover:bg-surface-muted" data-grid-index>{{ loop.index }}</td>
+{% endif %}
+{% for col in columns %}
+<td data-grid-col-idx="{{ loop.index0 }}" class="align-top border border-line/70 p-0 {{ col.width_class }}">
+{% if readonly || col.kind.is_computed() %}
+<span data-grid-computed="{{ col.key }}" class="block px-2.5 py-1.5 text-sm {% if col.multiline %}whitespace-pre-wrap leading-snug{% endif %} {% if col.align_right %}text-right tabular-nums{% endif %} {% if col.kind.is_computed() %}text-ink-muted{% else %}text-ink{% endif %}">{{ row.value(&col.key) }}</span>
+{% else if col.multiline %}
+<textarea rows="1" data-grid-cell="{{ col.key }}" data-cell-kind="text" data-multiline="true" placeholder="{{ col.placeholder }}" aria-label="{{ col.label }}, row {{ loop.index }}" autocomplete="off" class="block w-full resize-none overflow-hidden border-0 bg-transparent px-2.5 py-1.5 text-sm leading-snug text-ink placeholder:text-ink-faint/60 focus:bg-surface-muted/70 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-brand-strong/60">{{ row.value(&col.key) }}</textarea>
+{% else %}
+<input type="text" data-grid-cell="{{ col.key }}" data-cell-kind="{% if col.kind.is_number() %}number{% else %}text{% endif %}" value="{{ row.value(&col.key) }}" placeholder="{{ col.placeholder }}" aria-label="{{ col.label }}, row {{ loop.index }}" autocomplete="off" class="block w-full border-0 bg-transparent px-2.5 py-1.5 text-sm text-ink placeholder:text-ink-faint/60 focus:bg-surface-muted/70 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-brand-strong/60 {% if col.align_right %}text-right tabular-nums{% endif %}" />
+{% endif %}
+</td>
+{% endfor %}
+</tr>
+{% endfor %}
+{% if !readonly %}
+<tr data-grid-row data-grid-ghost class="bg-surface-sunken/20 hover:bg-surface-muted/30">
+<td class="align-top border border-line/70 px-1.5 py-1.5 text-center text-xs text-ink-faint select-none" data-grid-index>+</td>
+{% for col in columns %}
+<td data-grid-col-idx="{{ loop.index0 }}" class="align-top border border-line/70 p-0 {{ col.width_class }}">
+{% if col.kind.is_computed() %}
+<span data-grid-computed="{{ col.key }}" class="block px-2.5 py-1.5 text-sm text-ink-faint/70 {% if col.align_right %}text-right tabular-nums{% endif %}"></span>
+{% else if col.multiline %}
+<textarea rows="1" data-grid-cell="{{ col.key }}" data-cell-kind="text" data-multiline="true" placeholder="{{ col.placeholder }}" aria-label="New row {{ col.label }}" autocomplete="off" class="block w-full resize-none overflow-hidden border-0 bg-transparent px-2.5 py-1.5 text-sm leading-snug text-ink placeholder:text-ink-faint/60 focus:bg-surface-muted/70 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-brand-strong/60"></textarea>
+{% else %}
+<input type="text" data-grid-cell="{{ col.key }}" data-cell-kind="{% if col.kind.is_number() %}number{% else %}text{% endif %}" value="" placeholder="{{ col.placeholder }}" aria-label="New row {{ col.label }}" autocomplete="off" class="block w-full border-0 bg-transparent px-2.5 py-1.5 text-sm text-ink placeholder:text-ink-faint/60 focus:bg-surface-muted/70 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-brand-strong/60 {% if col.align_right %}text-right tabular-nums{% endif %}" />
+{% endif %}
+</td>
+{% endfor %}
+</tr>
+{% endif %}
+</tbody>
+</table>
+</div>
+<div class="flex flex-wrap items-start justify-between gap-4">
+<div class="flex items-center gap-3 text-xs text-ink-muted">
+{% if !readonly %}
+<span class="text-ink-faint">Tab / Enter to move &middot; Shift+Enter for new line &middot; Drag or click #/header to select &middot; Ctrl+C/V Excel &middot; Ctrl+Z undo &middot; =12*45</span>
+{% endif %}
+</div>
+{% if !summary.is_empty() %}
+<dl data-grid-summary data-live-ignore class="ml-auto min-w-56 space-y-1 text-sm">
+{% for item in summary %}
+<div class="flex items-baseline justify-between gap-6 {% if item.emphasize %}border-t border-line pt-1.5 text-base font-semibold text-ink{% else %}text-ink-muted{% endif %}">
+<dt>{{ item.label }}</dt>
+<dd data-grid-total="{{ item.id }}" class="tabular-nums {% if item.emphasize %}text-ink{% endif %}">{% if item.emphasize && !currency.is_empty() %}{{ currency }} {% endif %}{{ item.value }}</dd>
+</div>
+{% endfor %}
+</dl>
+{% endif %}
+</div>
+</div>

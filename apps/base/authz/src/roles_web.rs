@@ -24,6 +24,7 @@ use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{NamedOrganisation, OrganisationSearch, Scope};
 use bilibi_ui::{
+    error_sentence,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
@@ -307,8 +308,10 @@ impl Pages {
                 .and_then(Option::as_ref);
             rows.push(role_row(role, columns.mode(), owner)?);
         }
+        let counts = PageCounts::new(state.page, state.page_size, page.total_entries);
         let mut table = FlexTable::new("roles", columns.flex_columns(), rows)
-            .sorted(state.sort_by.as_deref(), state.sort_dir);
+            .sorted(state.sort_by.as_deref(), state.sort_dir)
+            .counts(counts);
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.add_query = &columns.add_query;
@@ -324,11 +327,7 @@ impl Pages {
             )));
         }
         let mut card = render(table)?;
-        let mut pagination = Pagination::new(
-            "roles-pagination",
-            PageCounts::new(state.page, state.page_size, page.total_entries),
-            &PAGE_SIZES,
-        );
+        let mut pagination = Pagination::new("roles-pagination", counts, &PAGE_SIZES);
         pagination.filters_event = "search";
         card.push(&render(pagination)?);
         html.push(&render(Card {
@@ -592,7 +591,7 @@ fn render_create(
         Field::in_form("role", key)
             .label(label)
             .value(value)
-            .errors(errors.to_vec())
+            .errors(errors.iter().map(|m| error_sentence(label, m)).collect())
     };
     let company_value = picker
         .chosen
@@ -611,7 +610,11 @@ fn render_create(
             .as_ref()
             .map(|(id, name)| (*id, name.as_str())),
         ("", ""),
-        errors.company_id.clone(),
+        errors
+            .company_id
+            .iter()
+            .map(|m| error_sentence("Company", m))
+            .collect(),
     )
     .form_choice(Field::in_form("role", "company_id").value(&company_value))
     .hint("Select the company that this role is for.");

@@ -163,11 +163,13 @@ impl SetupPage {
                 let messages: Vec<&str> = fields.values().flatten().map(String::as_str).collect();
                 CommitStatus::refusal(label, submitted, &messages)
             }
-            Err(ContractError::Backend(Error::Conflict)) => CommitStatus::refusal(
-                label,
-                submitted,
-                &["has changed since this edit began; cancel and try again"],
-            ),
+            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
+                CommitStatus::refusal(
+                    label,
+                    submitted,
+                    &["has changed since this edit began; cancel and try again"],
+                )
+            }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 CommitStatus::Error(COMPANIES_DENIED.into())
             }

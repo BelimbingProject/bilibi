@@ -744,7 +744,7 @@ async fn main() -> Result<()> {
             let (key, version, fingerprint) = {
                 let definition = engine.registry().process(process_key, options.version)?;
                 (
-                    definition.key,
+                    definition.key.clone(),
                     definition.version,
                     definition.fingerprint.clone(),
                 )

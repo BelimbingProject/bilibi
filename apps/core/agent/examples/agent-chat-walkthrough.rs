@@ -1572,16 +1572,17 @@ async fn main() {
         }
     }
 
-    // End browser session -> waiting chat_next ends immediately AND q1 becomes Not delivered.
+    // ADR 43: ending the browser session does NOT interrupt an enabled AI
+    // connection or fail queued chat messages; chat_next stays live and
+    // delivers the queued message (or times out cleanly).
     let origin_sess = origin.clone();
     let token2_sess = token2.clone();
-    let t_sess = Instant::now();
     let waiter_sess = tokio::spawn(async move {
         mcp_call(
             &origin_sess,
             &token2_sess,
             "chat_next",
-            json!({"wait_seconds": 20}),
+            json!({"wait_seconds": 2}),
         )
         .await
     });
@@ -1600,14 +1601,9 @@ async fn main() {
     }
     let (_, sess_res) = waiter_sess.await.expect("waiter_sess");
     ensure(
-        t_sess.elapsed() < Duration::from_secs(5)
-            && sess_res.pointer("/result/structuredContent/error")
-                == Some(&json!("ai_session_ended"))
-            && sess_res.pointer("/result/structuredContent/message")
-                == Some(&json!("The browser session ended.")),
+        sess_res.pointer("/result/isError") == Some(&json!(false)),
         &format!(
-            "ending browser session must end waiting chat_next immediately (elapsed={}ms res={sess_res})",
-            t_sess.elapsed().as_millis()
+            "ADR 43: ending browser session must not error waiting chat_next (res={sess_res})"
         ),
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1617,8 +1613,11 @@ async fn main() {
         .expect("thread after session end");
     let q1_after = thread_sess.iter().find(|m| m.id == q1.id).expect("q1");
     ensure(
-        q1_after.status == "not_delivered",
-        "ending browser session must mark queued message Not delivered",
+        q1_after.status != "not_delivered",
+        &format!(
+            "ADR 43: ending browser session must keep queued message deliverable (status={})",
+            q1_after.status
+        ),
     );
     let heard: bool = {
         let c = db.get().await.expect("db");

@@ -307,6 +307,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     db.release();
 
+    let refused_preview = agent
+        .call(
+            db,
+            "plan",
+            json!({"operations": [{"key": OPERATION, "input": {
+                "company_id": 1,
+                "configuration": "not-json",
+                "client_secret": entered_secret,
+            }}]}),
+        )
+        .await?;
+    prove(
+        "refused dry run preserves non-secret fields and omits writeOnly client_secret",
+        refused_preview["valid"] == false
+            && refused_preview["operations"][0]["input"]
+                == json!({"company_id": 1, "configuration": "not-json"})
+            && !contains(&refused_preview, &entered_secret),
+    )?;
+
     let entered = json!({
         "company_id": 1,
         "configuration": configuration,

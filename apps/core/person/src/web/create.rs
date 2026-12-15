@@ -561,7 +561,7 @@ fn posted<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     Ok(text)
 }
 
-fn label_for(field: &str) -> &'static str {
+pub(super) fn label_for(field: &str) -> &'static str {
     match field {
         "email" => "Personal email",
         "phone" => "Personal phone",
@@ -574,9 +574,6 @@ fn label_for(field: &str) -> &'static str {
 /// The owner's rule, as one sentence a person can act on.
 fn sentence(label: &str, message: &str) -> String {
     let message = match message {
-        "must be a valid email address of at most 254 bytes" => {
-            "must be an email address, like ada@example.com"
-        }
         "must contain at most 64 characters" => "must be 64 characters or fewer",
         "contains an invalid character" => "contains a character that cannot be stored",
         other => other,

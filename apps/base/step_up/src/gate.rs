@@ -816,25 +816,6 @@ impl StepUp {
         self.require(scope, key, target).await
     }
 
-    /// Like [`Self::require_code`], for a browser confirmation acting on a
-    /// specific AI connection: spends the fresh 2FA code and also opens that
-    /// connection's sliding step-up window so subsequent protected writes in
-    /// the window do not ask again.
-    pub async fn require_code_for_connection(
-        &self,
-        scope: &Scope,
-        connection: i64,
-        key: &str,
-        target: &str,
-    ) -> Result<()> {
-        if connection <= 0 {
-            return Err(Error::Invalid);
-        }
-        self.require_code(scope, key, target).await?;
-        self.open_agent_window(scope, connection).await?;
-        Ok(())
-    }
-
     /// Confirms a step-up operation for an AI connection from a browser
     /// confirmation page (`/ai/confirm/{id}`): requires and spends a fresh 2FA
     /// code, records a single-use 5-minute fresh check for `key` (and `target`

@@ -128,7 +128,7 @@ pub struct StepDefinition {
 #[derive(Clone)]
 pub struct ProcessDefinition {
     pub owner: &'static str,
-    pub key: &'static str,
+    pub key: String,
     pub version: i32,
     pub subject: &'static str,
     pub adapter: &'static dyn ProcessAdapter,
@@ -260,7 +260,7 @@ pub(crate) fn compile(
     let fingerprint = fingerprint(process.key, process.version, &steps);
     Ok(ProcessDefinition {
         owner,
-        key: process.key,
+        key: process.key.into(),
         version: process.version,
         subject: process.subject,
         adapter: process.adapter,

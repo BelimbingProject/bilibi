@@ -113,7 +113,6 @@ On the web `required` replaces `code_required`. `refusal(operation, reason)` bui
 | Method | Use |
 |---|---|
 | `confirm_for_connection(tx, scope, connection, key, target)` | Implements the [agent confirmation flow](#agent-flow) in the caller's confirmation transaction |
-| `require_code_for_connection(scope, connection, key, target)` | `require_code` for an `.always()` operation, then opens that connection's window |
 | `operation_label(key)` | The declared label, for a confirmation screen |
 
 ## Audit

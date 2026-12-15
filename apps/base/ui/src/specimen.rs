@@ -85,6 +85,7 @@ pub struct ComponentsSpecimen {
     mail_frame: Html,
     /// A file preview in its frame (the sample is a served stylesheet).
     file_preview: Html,
+    step_list: Html,
     /// The wordmark's brands: Bilibi's own, an installation's name, and an
     /// installation's logo with its name.
     brand: crate::Brand,
@@ -125,6 +126,7 @@ sections! {
         flex_tables: "ui_components_specimen/flex_tables.html",
         charts: "ui_components_specimen/charts.html",
         mail_frame: "ui_components_specimen/mail_frame.html",
+        step_list: "ui_components_specimen/step_list.html",
     }
 }
 
@@ -174,6 +176,7 @@ pub struct FormControls {
     pub combobox_inline: Combobox,
     pub combobox_account: Combobox,
     pub combobox_account_inline: Combobox,
+    pub combobox_grouped: Combobox,
     pub restricted: Restricted,
     pub restricted_reason: Restricted,
     pub restricted_field: RestrictedField,
@@ -465,6 +468,22 @@ impl FormControls {
                 .value("1100")
                 .cancel_event("preview-combobox-cancel")
                 .options(accounts()),
+            combobox_grouped: Combobox::new("specimen-combobox-grouped", "example_grouped_country")
+                .label("Grouped country")
+                .placeholder("Search countries…")
+                .options(
+                    choices(&COUNTRIES)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, choice)| {
+                            choice.group(if index < 2 {
+                                "Already used"
+                            } else {
+                                "Other countries"
+                            })
+                        })
+                        .collect(),
+                ),
             restricted: Restricted::new("specimen-restricted"),
             restricted_reason: Restricted::new("specimen-restricted-reason")
                 .reason("Bonuses are shown to payroll only."),
@@ -814,6 +833,7 @@ impl ComponentsSpecimen {
                 "Received mail: Broken part, photo attached",
                 MAIL_SAMPLE,
             ))?,
+            step_list: crate::step_list::specimen()?,
             file_preview: Html::render(&FilePreview {
                 id: "specimen-file-preview",
                 src: "/assets/mail-frame.css",
@@ -903,6 +923,7 @@ fn specimen_day_tiles() -> askama::Result<Html> {
             date,
             description,
             outside: false,
+            today: false,
             lines: lines.into_iter().map(str::to_owned).collect(),
         })?);
     }
@@ -910,8 +931,8 @@ fn specimen_day_tiles() -> askama::Result<Html> {
 }
 
 /// A sample September starting on a Tuesday: Monday to Friday working with a
-/// lunch break, Saturday off, Sunday rest, one holiday, and the neighbouring
-/// months' dates filling the first and last weeks.
+/// lunch break, Saturday off, Sunday rest, one holiday, the 10th as today,
+/// and the neighbouring months' dates filling the first and last weeks.
 fn specimen_day_month() -> askama::Result<Html> {
     let mut tiles = Vec::with_capacity(35);
     // One leading date of August, 30 of September, four of October.
@@ -936,6 +957,7 @@ fn specimen_day_month() -> askama::Result<Html> {
             date: &date,
             description: &description,
             outside,
+            today: day == 10 && !outside,
             lines,
         })?);
     }

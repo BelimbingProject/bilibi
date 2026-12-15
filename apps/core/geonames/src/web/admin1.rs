@@ -39,7 +39,7 @@ fn builtins() -> Vec<BuiltinColumn> {
         sortable("country_name", "Country", "admin1-sort-country"),
         sortable("code", "Code", "admin1-sort-code"),
         sortable("name", "Name", "admin1-sort-name"),
-        sortable("alt_name", "Alt Name", "admin1-sort-alt-name"),
+        sortable("alt_name", "Alternate name", "admin1-sort-alt-name"),
         sortable("updated_at", "Updated", "admin1-sort-updated"),
     ]
 }
@@ -123,7 +123,7 @@ impl Admin1 {
                 .page_admin1(db, &self.index_query())
                 .await?;
         }
-        let mut filter_countries = vec![Choice::new("All Countries", "")];
+        let mut filter_countries = vec![Choice::new("All countries", "")];
         filter_countries.extend(
             self.pages
                 .geonames
@@ -290,8 +290,14 @@ impl Admin1 {
                 );
             rows.push(row);
         }
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            shown.page.total_entries,
+        );
         let mut table = FlexTable::new("admin1-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -305,11 +311,7 @@ impl Admin1 {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "admin1-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                shown.page.total_entries,
-            ),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {

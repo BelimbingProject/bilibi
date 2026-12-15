@@ -14,29 +14,33 @@
 mod contributions;
 mod model;
 mod query;
+mod related;
+mod subline;
 mod web;
 
 pub use model::{Kind, Searchable, State};
 pub use query::{normalized_terms, terms, Terms, MAX_KIND_HITS, MAX_TEXT, MAX_WORDS};
+pub use subline::{Subline, SublineFuture, SublinePart, SublineProvider, SUBLINES};
 
 use bilibi_authz::authorize_key;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_datetime::DisplayPolicy;
+use bilibi_grid::FieldType;
 use bilibi_module_registry::{
     contributions::{Access, Viewer},
     Catalog, RegistryError,
 };
+use bilibi_picklists::PickLists;
 use bilibi_records::{Records, Reference};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{ReadClient, Scope};
 use query::Planned;
 use serde_json::{json, Map, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, OnceLock},
     time::SystemTime,
 };
-use tokio_postgres::error::SqlState;
 
 /// The registry consumer every module's [`Searchable`] is submitted to.
 pub const SOURCES: &str = "base/search.sources";
@@ -72,6 +76,23 @@ macro_rules! contribute {
         $crate::inventory::submit! {
             $crate::Contribution::new(
                 $crate::SOURCES,
+                $id,
+                $crate::Provenance { module: $module, source: file!(), line: line!() },
+                $payload,
+            )
+        }
+    };
+}
+
+/// Contribute extra subline facts for a searchable Grid table another module
+/// owns: `bilibi_search::contribute_subline!("core/x", "x.search.subline", &SUBLINE)`
+/// with `static SUBLINE: Subline`.
+#[macro_export]
+macro_rules! contribute_subline {
+    ($module:literal, $id:literal, $payload:expr) => {
+        $crate::inventory::submit! {
+            $crate::Contribution::new(
+                $crate::SUBLINES,
                 $id,
                 $crate::Provenance { module: $module, source: file!(), line: line!() },
                 $payload,
@@ -209,16 +230,12 @@ fn proven<T>(result: Result<T>) -> Result<bool> {
     }
 }
 
-/// A statement the server cancelled at its timeout: too many matches.
-fn cancelled(error: &tokio_postgres::Error) -> bool {
-    error.code() == Some(&SqlState::QUERY_CANCELED)
-}
-
 /// The facade: the installed kinds and the one search behind every caller.
 pub struct Search {
     settings: Arc<Settings>,
     boundary: Arc<MutationBoundary>,
     display: Arc<DisplayPolicy>,
+    picklists: Arc<PickLists>,
     records: Arc<Records>,
     kinds: &'static [Kind],
 }
@@ -502,9 +519,33 @@ impl Search {
         if planned.is_empty() {
             return Ok(found);
         }
+        let has_related_holder = planned.iter().any(|plan| plan.kind.decl.related.is_some());
+        let related_targets: Vec<query::RelatedTarget<'_>> = if has_related_holder {
+            self.kinds
+                .iter()
+                .filter_map(|kind| {
+                    let record_kind = kind.record_kind?;
+                    if !standing.admits(kind.access) {
+                        return None;
+                    }
+                    let table = catalog.table(kind.id)?;
+                    table.field(kind.decl.title)?;
+                    Some(query::RelatedTarget {
+                        record_kind,
+                        kind,
+                        table,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let title_words = query::title_words(&terms);
-        let trigrams =
-            !title_words.is_empty() && planned.iter().any(|plan| plan.kind.decl.title_trigrams);
+        let trigrams = !title_words.is_empty()
+            && (planned.iter().any(|plan| plan.kind.decl.title_trigrams)
+                || related_targets
+                    .iter()
+                    .any(|target| target.kind.decl.title_trigrams));
         if trigrams {
             // Transaction-local so other trigram reads retain their own threshold.
             tx.batch_execute("SET LOCAL pg_trgm.word_similarity_threshold = 0.5")
@@ -517,24 +558,22 @@ impl Search {
             prefix: prefix.is_some(),
             digits: !terms.digits.is_empty(),
             trigrams,
+            negated: words.contains('!'),
+            multi_word: terms.candidates.contains('|'),
+            title_words: &title_words,
         };
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = scope.current_company().map(|company| company.get());
         let pattern = prefix.unwrap_or_default();
         let plain = terms.plain.as_deref().unwrap_or_default();
-        let (sql, filter, limit, offset) = match mode {
-            Mode::Suggest => (
-                query::suggestions(&planned, tuning.suggestions, lookup),
-                String::new(),
-                0i64,
-                0i64,
-            ),
+        let survivors_sql = self.records.survivors_sql();
+        let (filter, limit, offset) = match mode {
+            Mode::Suggest => (String::new(), 0i64, 0i64),
             Mode::Page {
                 kind,
                 page,
                 page_size,
             } => (
-                query::page(&planned, lookup),
                 kind.unwrap_or_default().to_owned(),
                 i64::try_from(page_size).map_err(|_| Error::Invalid)?,
                 i64::try_from((page - 1).saturating_mul(page_size)).map_err(|_| Error::Invalid)?,
@@ -560,30 +599,41 @@ impl Search {
                 &offset,
             ]);
         }
-        let explain: Value = tx
-            .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), &params)
-            .await?
-            .try_get(0)?;
-        let cost = explain[0]["Plan"]["Total Cost"]
-            .as_f64()
-            .ok_or(Error::Internal)?;
-        // Above Grid's planner estimate a search is not run: too many records
-        // match to rank within the bounds, and the person is asked for another word.
-        if !cost.is_finite() || cost > bilibi_grid::MAX_ESTIMATED_COST {
-            found.broad = true;
-            return Ok(found);
-        }
-        let rows = match tx.query(&sql, &params).await {
-            Ok(rows) => rows,
-            Err(error) if cancelled(&error) => {
+        let build = |targets: &[query::RelatedTarget<'_>]| match mode {
+            Mode::Suggest => {
+                query::suggestions(&planned, tuning.suggestions, lookup, targets, survivors_sql)
+            }
+            Mode::Page { .. } => query::page(&planned, lookup, targets, survivors_sql),
+        };
+        let rows = match query::execute(
+            tx,
+            &build(&related_targets),
+            &params,
+            !related_targets.is_empty(),
+        )
+        .await?
+        {
+            Some(rows) => rows,
+            None if !related_targets.is_empty() => {
+                // Fall back to direct matches so a broad related-target plan
+                // never hides direct hits.
+                match query::execute(tx, &build(&[]), &params, false).await? {
+                    Some(rows) => rows,
+                    None => {
+                        found.broad = true;
+                        return Ok(found);
+                    }
+                }
+            }
+            None => {
                 found.broad = true;
                 return Ok(found);
             }
-            Err(error) => return Err(error.into()),
         };
-        let dated = planned
-            .iter()
-            .any(|plan| (0..plan.kind.decl.subtitle.len()).any(|i| plan.subtitle_dated(i)));
+        let dated = planned.iter().any(|plan| {
+            (0..plan.kind.decl.subtitle.len())
+                .any(|i| plan.subtitle_type(i).is_some_and(FieldType::dated))
+        });
         let display = match dated {
             true => Some(
                 self.display
@@ -592,9 +642,11 @@ impl Search {
             ),
             false => None,
         };
+        let mut labels: HashMap<(&'static str, String), String> = HashMap::new();
         // Columns: counts, kind, id, title, sub0, sub1, state, inactive,
-        // updated, related_kind, related_id.
+        // updated, related_kind, related_id, own_matched.
         let mut related = Vec::new();
+        let mut own_matched = Vec::new();
         for row in &rows {
             if let (true, Some(Value::Object(counts))) =
                 (found.counts.is_empty(), row.try_get::<_, Option<Value>>(0)?)
@@ -621,12 +673,33 @@ impl Search {
             let mut detail = Vec::new();
             for (index, at) in [4, 5].into_iter().enumerate() {
                 if let Some(value) = row.try_get::<_, Option<String>>(at)? {
-                    let value = match &display {
-                        Some(display) if plan.is_some_and(|p| p.subtitle_dated(index)) => {
+                    let value = match (&display, plan.and_then(|p| p.subtitle_type(index))) {
+                        (Some(display), Some(FieldType::DateTime)) => {
                             let at = value.parse().map_err(|_| Error::Internal)?;
                             display.render_date(display.clock(None, at).today)
                         }
+                        (Some(display), Some(FieldType::Date)) => {
+                            let date = value.parse().map_err(|_| Error::Internal)?;
+                            display.render_date(date)
+                        }
                         _ => value,
+                    };
+                    let value = match plan.and_then(|p| p.subtitle_picklist(index)) {
+                        Some(list) => {
+                            let key = (list, value.clone());
+                            if let Some(label) = labels.get(&key) {
+                                label.clone()
+                            } else {
+                                let resolved = self
+                                    .picklists
+                                    .label(tx, scope, list, &value)
+                                    .await?
+                                    .map_or(value, |label| label.text);
+                                labels.insert(key, resolved.clone());
+                                resolved
+                            }
+                        }
+                        None => value,
                     };
                     // A masked subtitle leaves only as its partial form.
                     let value = match plan.and_then(|p| p.subtitle_mask(index)) {
@@ -646,6 +719,7 @@ impl Search {
             ) {
                 related.push((found.hits.len(), Reference::new(kind, record)));
             }
+            own_matched.push(row.try_get::<_, bool>(11)?);
             found.hits.push(Hit {
                 kind,
                 href: kind.href(&id),
@@ -656,15 +730,19 @@ impl Search {
                 updated: row.try_get(8)?,
             });
         }
-        // Named as this reader may see them now; one they may not view
-        // stays unnamed.
-        let references: Vec<Reference> = related.iter().map(|(_, record)| record.clone()).collect();
-        let resolved = self.records.resolve_on(tx, scope, &references).await?;
-        for ((hit, _), record) in related.into_iter().zip(resolved) {
-            if let Some(label) = record.label {
-                found.hits[hit].detail.insert(0, label);
-            }
-        }
+        // Enrich hits with contributed sublines and related record names in the
+        // same snapshot; anything the reader may not view stays unnamed, and a
+        // related-only hit whose target is refused by its owner is dropped.
+        subline::apply(
+            tx,
+            scope,
+            &self.records,
+            &mut found.hits,
+            &mut found.counts,
+            &own_matched,
+            related,
+        )
+        .await?;
         Ok(found)
     }
 }
@@ -676,10 +754,11 @@ fn bound() -> Result<&'static Arc<Search>> {
 }
 
 inventory::submit! { bilibi_module_registry::Consumer::new::<Searchable>(SOURCES, "base/search", model::validate) }
+inventory::submit! { bilibi_module_registry::Consumer::new::<Subline>(SUBLINES, "base/search", subline::validate) }
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/search", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/settings", "base/datetime", "base/locale", "base/records", "base/ui", "base/agent_api"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/settings", "base/datetime", "base/locale", "base/picklists", "base/records", "base/ui", "base/agent_api"],
         migrations: &[("base-search-001-unaccent", include_str!("../migrations/001-unaccent.sql"))],
         services: &[
             bilibi_module_registry::Service { id: SERVICE, factory: |services| {
@@ -688,6 +767,7 @@ inventory::submit! {
                     settings: services.get("base/settings.store")?,
                     boundary: services.get("base/database.mutations")?,
                     display: services.get("base/datetime.display")?,
+                    picklists: services.get(bilibi_picklists::SERVICE)?,
                     records: services.get(bilibi_records::SERVICE)?,
                     kinds: model::installed(&catalog)?,
                 });

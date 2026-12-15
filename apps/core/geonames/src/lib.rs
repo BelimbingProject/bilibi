@@ -15,7 +15,10 @@ mod refresh;
 mod web;
 
 pub use contributions::{LIST, UPDATE, VIEW};
-pub use lookup::{country_known, country_summary, normalize_iso, Geonames};
+pub use lookup::{
+    country_known, country_summary, format_ambiguous_admin1, normalize_iso, Admin1Resolution,
+    Geonames,
+};
 pub use model::*;
 pub use query::*;
 
@@ -33,6 +36,22 @@ use bilibi_database::MutationBoundary;
 use bilibi_integration::Integration;
 use bilibi_module_registry::{Layer, Module, Service};
 use std::sync::Arc;
+
+/// Whether `value` has the shape of a postal code: non-empty, starting and
+/// ending with an ASCII letter or digit, and containing only ASCII letters,
+/// digits, spaces or hyphens.
+pub fn is_valid_postcode(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    let last = rest.last().copied().unwrap_or(first);
+    first.is_ascii_alphanumeric()
+        && last.is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'-'))
+}
 
 /// The registry service id of the lookup API.
 pub const SERVICE: &str = "core/geonames.lookup";

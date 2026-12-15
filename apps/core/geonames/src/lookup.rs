@@ -13,6 +13,43 @@ const POSTCODE_SEARCH_LIMIT: i64 = 10;
 const CITY_SEARCH_LIMIT: i64 = 15;
 const POSTCODE_LOOKUP_LIMIT: i64 = 100;
 const MAX_POSTCODE: usize = 20;
+const MAX_ADMIN1_INPUT: usize = 255;
+const MAX_GLOBAL_ADMIN1: i64 = 10_000;
+const MAX_AMBIGUOUS_SUGGESTIONS: usize = 5;
+
+/// Outcome of resolving a user- or agent-supplied first-level division
+/// (canonical code, country-scoped suffix, or human-readable name) against
+/// `geonames_admin1`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Admin1Resolution {
+    /// Unambiguously resolved to one division (`division.code` is canonical).
+    Resolved(Admin1Summary),
+    /// The input named a canonical code belonging to a different country.
+    WrongCountry(Admin1Summary),
+    /// Multiple divisions matched; callers must refuse rather than guess.
+    Ambiguous(Vec<Admin1Summary>),
+    /// No division matched.
+    NotFound,
+}
+
+/// Formats ambiguous division matches for a field error message, listing
+/// canonical codes and names (capped at 5 suggestions).
+pub fn format_ambiguous_admin1(matches: &[Admin1Summary]) -> String {
+    let listed: Vec<String> = matches
+        .iter()
+        .take(MAX_AMBIGUOUS_SUGGESTIONS)
+        .map(|d| format!("{} ({})", d.code, d.name))
+        .collect();
+    let rest = matches.len().saturating_sub(listed.len());
+    if rest > 0 {
+        format!(
+            "matches multiple divisions: {}, and {rest} more",
+            listed.join(", ")
+        )
+    } else {
+        format!("matches multiple divisions: {}", listed.join(", "))
+    }
+}
 
 pub struct Geonames {
     /// Operator corrections (`corrections`) are business writes and go
@@ -170,7 +207,7 @@ impl Geonames {
             .get(0);
         let sql = format!(
             "SELECT a.id,a.country_iso,c.country AS country_name,a.code,a.name,a.alt_name,a.updated_at {from} \
-             ORDER BY {} {}, a.id DESC LIMIT $3 OFFSET $4",
+             ORDER BY {} {}, a.name ASC, a.code ASC, a.id ASC LIMIT $3 OFFSET $4",
             n.sort.sql(),
             n.dir.sql()
         );
@@ -228,6 +265,31 @@ impl Geonames {
             return Ok(None);
         };
         Self::admin1_by_code(client, code).await
+    }
+
+    /// Resolves a canonical code (`MY.12`, case-insensitive), country-scoped
+    /// code suffix (`12`, `CA`), or human-readable division name (`Selangor`,
+    /// `Ile-de-France`, case- and diacritic-insensitive) to a canonical
+    /// `Admin1Summary`. When `country_iso` is provided, lookup is scoped to
+    /// that country; when omitted, only globally unambiguous codes or names
+    /// resolve (never bare suffixes).
+    pub async fn resolve_admin1(
+        &self,
+        db: &Db,
+        country_iso: Option<&str>,
+        input: &str,
+    ) -> Result<Admin1Resolution> {
+        resolve_admin1_using(&UnitRead(db), country_iso, input).await
+    }
+
+    /// `resolve_admin1` on the caller's held connection or transaction.
+    pub async fn resolve_admin1_on(
+        &self,
+        client: &dyn ReadClient,
+        country_iso: Option<&str>,
+        input: &str,
+    ) -> Result<Admin1Resolution> {
+        resolve_admin1_using(client, country_iso, input).await
     }
 
     async fn admin1_by_code(
@@ -301,7 +363,7 @@ impl Geonames {
             .await?
             .get(0);
         let sql = format!(
-            "SELECT {} {from} ORDER BY {} {}, p.id DESC LIMIT $2 OFFSET $3",
+            "SELECT {} {from} ORDER BY {} {}, p.postcode ASC, p.place_name ASC, p.id ASC LIMIT $2 OFFSET $3",
             PostcodeIndex::COLUMNS,
             n.sort.sql(),
             n.dir.sql()
@@ -391,8 +453,9 @@ impl Geonames {
     /// City names for an address form. Canonical and ASCII names match a
     /// literal prefix, alternate names a literal substring. The candidate set
     /// is the 15 most populous rows before exact duplicate names are removed.
-    /// `admin1_code` is GeoNames' raw value or the full `CC.value` identity of
-    /// the same country; another country's identity matches nothing.
+    /// `admin1_code` is GeoNames' raw value, the full `CC.value` identity, or
+    /// a division name of the same country; another country's identity matches
+    /// nothing.
     pub async fn search_city_names(
         &self,
         db: &Db,
@@ -420,9 +483,22 @@ impl Geonames {
         }
         let admin1 = match admin1_code.map(str::trim).filter(|code| !code.is_empty()) {
             None => None,
-            Some(code) => match city_admin1(code, &iso) {
-                Some(raw) => Some(raw),
-                None => return Ok(Vec::new()),
+            Some(code) if code.contains('\0') || code.chars().count() > MAX_ADMIN1_INPUT => {
+                return Ok(Vec::new());
+            }
+            Some(code) => match canonical_admin1_parts(code) {
+                Some((code_iso, raw)) if code_iso == iso => Some(raw.to_ascii_uppercase()),
+                Some(_) => return Ok(Vec::new()),
+                None => match self.resolve_admin1_on(client, Some(&iso), code).await? {
+                    Admin1Resolution::Resolved(division) => city_admin1(&division.code, &iso),
+                    Admin1Resolution::WrongCountry(_) | Admin1Resolution::Ambiguous(_) => {
+                        return Ok(Vec::new());
+                    }
+                    Admin1Resolution::NotFound => match city_admin1(code, &iso) {
+                        Some(raw) if raw.len() <= 20 => Some(raw),
+                        _ => return Ok(Vec::new()),
+                    },
+                },
             },
         };
         let escaped = escape_like(query);
@@ -538,6 +614,13 @@ fn admin1_choices(divisions: Vec<Admin1Summary>, name_and_code: bool) -> Vec<(St
         .collect()
 }
 
+fn canonical_admin1_parts(code: &str) -> Option<(String, &str)> {
+    let (prefix, suffix) = (code.len() <= 20).then(|| code.split_once('.')).flatten()?;
+    let iso = normalize_iso(prefix)?;
+    (!suffix.is_empty() && !suffix.chars().any(|c| c.is_whitespace() || c == '.'))
+        .then_some((iso, suffix))
+}
+
 fn city_admin1(code: &str, iso: &str) -> Option<String> {
     match code.split_once('.') {
         None => Some(code.to_ascii_uppercase()),
@@ -546,4 +629,170 @@ fn city_admin1(code: &str, iso: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+pub(crate) async fn resolve_admin1_using(
+    client: &dyn ReadClient,
+    country_iso: Option<&str>,
+    input: &str,
+) -> Result<Admin1Resolution> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().count() > MAX_ADMIN1_INPUT {
+        return Ok(Admin1Resolution::NotFound);
+    }
+    let country = match country_iso.map(str::trim).filter(|c| !c.is_empty()) {
+        None => None,
+        Some(value) => match normalize_iso(value) {
+            Some(iso) => Some(iso),
+            None => return Ok(Admin1Resolution::NotFound),
+        },
+    };
+    // Tier 1: exact canonical code match (case-insensitive), e.g. `MY.12` or `my.12`.
+    if canonical_admin1_parts(trimmed).is_some() {
+        let upper = trimmed.to_ascii_uppercase();
+        if let Some(division) = Geonames::admin1_by_code(client, &upper).await? {
+            return Ok(match country.as_deref() {
+                Some(iso) if division.country_iso != iso => {
+                    Admin1Resolution::WrongCountry(division)
+                }
+                _ => Admin1Resolution::Resolved(division),
+            });
+        }
+    }
+    let needle = fold_name(trimmed);
+    if let Some(iso) = country {
+        let sql = format!(
+            "SELECT {} FROM geonames_admin1 WHERE country_iso=$1 ORDER BY name, code LIMIT {MAX_LIST}",
+            Admin1Summary::COLUMNS
+        );
+        let divisions: Vec<Admin1Summary> = client
+            .query(&sql, &[&iso])
+            .await?
+            .iter()
+            .map(Admin1Summary::from_row)
+            .collect();
+        if divisions.is_empty() {
+            return Ok(Admin1Resolution::NotFound);
+        }
+        // Tier 2a: exact folded name or alt_name match within this country.
+        let by_name: Vec<Admin1Summary> = divisions
+            .iter()
+            .filter(|d| matches_folded_name(d, &needle))
+            .cloned()
+            .collect();
+        if !by_name.is_empty() {
+            return Ok(single_or_ambiguous(by_name));
+        }
+        // Tier 2b: exact case-insensitive code suffix within this country (e.g. `12` -> `MY.12`).
+        if !trimmed.contains('.') && trimmed.len() <= 20 {
+            let by_suffix: Vec<Admin1Summary> = divisions
+                .into_iter()
+                .filter(|d| {
+                    d.code
+                        .split_once('.')
+                        .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(trimmed))
+                })
+                .collect();
+            if !by_suffix.is_empty() {
+                return Ok(single_or_ambiguous(by_suffix));
+            }
+        }
+        return Ok(Admin1Resolution::NotFound);
+    }
+    // Tier 3: unscoped global name/alt_name match (never guesses bare suffixes).
+    if needle.is_empty() {
+        return Ok(Admin1Resolution::NotFound);
+    }
+    let sql = format!(
+        "SELECT {} FROM geonames_admin1 ORDER BY code LIMIT {MAX_GLOBAL_ADMIN1}",
+        Admin1Summary::COLUMNS
+    );
+    let matches: Vec<Admin1Summary> = client
+        .query(&sql, &[])
+        .await?
+        .iter()
+        .map(Admin1Summary::from_row)
+        .filter(|d| matches_folded_name(d, &needle))
+        .collect();
+    Ok(single_or_ambiguous(matches))
+}
+
+fn single_or_ambiguous(mut matches: Vec<Admin1Summary>) -> Admin1Resolution {
+    match matches.len() {
+        0 => Admin1Resolution::NotFound,
+        1 => Admin1Resolution::Resolved(matches.remove(0)),
+        _ => Admin1Resolution::Ambiguous(matches),
+    }
+}
+
+fn matches_folded_name(division: &Admin1Summary, needle: &str) -> bool {
+    !needle.is_empty()
+        && (fold_name(&division.name) == needle
+            || division
+                .alt_name
+                .as_deref()
+                .is_some_and(|alt| fold_name(alt) == needle))
+}
+
+/// Case-, diacritic-, typography- and whitespace-normalised key for matching
+/// human-readable division names without adding external dependencies.
+fn fold_name(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut pending_space = false;
+    for ch in value.chars().flat_map(char::to_lowercase) {
+        if matches!(ch, '\u{0300}'..='\u{036F}') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        if let Some(folded) = fold_latin(ch) {
+            out.push_str(folded);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn fold_latin(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'ạ' | 'ả' | 'ấ' | 'ầ' | 'ẩ'
+        | 'ẫ' | 'ậ' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' => "a",
+        'æ' => "ae",
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'ð' | 'ď' | 'đ' | 'ḑ' => "d",
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ǝ' | 'ə' | 'ẹ' | 'ẻ' | 'ẽ' | 'ế'
+        | 'ề' | 'ể' | 'ễ' | 'ệ' => "e",
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' | 'ǧ' => "g",
+        'ĥ' | 'ħ' | 'ḩ' => "h",
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ǐ' | 'ỉ' | 'ị' => "i",
+        'ĵ' => "j",
+        'ķ' | 'ĸ' | 'ǩ' => "k",
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
+        'ñ' | 'ń' | 'ņ' | 'ň' | 'ŉ' => "n",
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' | 'ǒ' | 'ǫ' | 'ǭ' | 'ọ' | 'ỏ'
+        | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ớ' | 'ờ' | 'ở' | 'ỡ' | 'ợ' => "o",
+        'œ' => "oe",
+        'ŕ' | 'ŗ' | 'ř' => "r",
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
+        'ß' => "ss",
+        'ţ' | 'ť' | 'ŧ' | 'ț' => "t",
+        'þ' => "th",
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' | 'ǔ' | 'ǖ' | 'ǘ' | 'ǚ'
+        | 'ǜ' | 'ụ' | 'ủ' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' => "u",
+        'ŵ' => "w",
+        'ý' | 'ÿ' | 'ŷ' | 'ỳ' | 'ỵ' | 'ỷ' | 'ỹ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
+        '‘' | '’' | 'ʼ' | 'ʻ' | '`' | '´' => "'",
+        '–' | '—' | '−' => "-",
+        _ => return None,
+    })
 }

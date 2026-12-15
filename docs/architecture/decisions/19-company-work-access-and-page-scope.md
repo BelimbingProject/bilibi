@@ -7,6 +7,7 @@
 **Last Updated:** 2026-12-08
 
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05: let the user do things; company is just a data point about the user. On 2026-12-08 the owner decided the one-company default, shared data across a tenant's companies, and a separate tenant for true separation. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
+Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
 
 ## Company is a field, not a session gate
 
@@ -35,7 +36,7 @@ Rejected:
 - Exempting operations from the gate one by one: each report produced one more exemption, and the next operation along still failed.
 - A segregated mode that keeps one tenant's companies apart: a separate tenant already does that, with its own users and data.
 - Hiding company-scoped menu items until a desk exists hides pages that can name a company themselves.
-- Creating a Person and a desk on invitation, so a gate can pass, invents a workplace the invitation did not assign.
+- Creating a Person and a desk on invitation, so a gate can pass, invents a workplace the invitation did not assign. Superseded 2026-12-11: the owner asked that staff always get a desk, and the invitation now names (or defaults to) the company it seats.
 
 ### What is built
 
@@ -78,7 +79,7 @@ Work assignment does not create company-specific roles or decide whether a membe
 
 The switcher offers the person's explicit desks. `admin.company.tenant-wide.manage` no longer expands that list.
 
-Tenancy accepts a chosen company only while the person has a desk there and the company remains live. The proof runs on every authenticated request. Removing a desk assignment revokes that company's provider-sourced roles and ends the person's sessions in the same transaction. The next sign-in selects another valid desk, or no desk. Existing protection against live events acting under a different company remains in force.
+Tenancy accepts a chosen company only while the person has a desk there and the company remains live. The proof runs on every authenticated request. Removing a desk assignment revokes that company's provider-sourced roles and ends the person's sessions in the same transaction. The next sign-in selects another valid desk. A staff member's last desk cannot be removed, so a removal never leaves them without one; a deskless staff member from before that rule lands on `/tenant` when they may open it and gets a desk there. Existing protection against live events acting under a different company remains in force.
 
 Cross-tenant companies and customer portal accounts remain outside the staff switcher. Impersonation continues to use the viewed person's access and keeps the operator's parked choice separate.
 

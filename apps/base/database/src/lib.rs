@@ -50,6 +50,11 @@ pub enum Error {
     Busy,
     #[error("The record changed. Reload before saving")]
     Conflict,
+    /// Optimistic-concurrency conflict carrying the authorized record's live
+    /// revision so callers can reload or retry without guessing. Construct via
+    /// [`Error::stale`] only after tenant scoping and authorization succeed.
+    #[error("The record changed. Reload before saving")]
+    Stale { current_revision: serde_json::Value },
     #[error("Database unavailable")]
     Database(#[source] Traced<tokio_postgres::Error>),
     #[error("Database unavailable")]
@@ -136,6 +141,26 @@ impl Error {
     pub fn refused(reason: impl std::fmt::Display) -> Self {
         Self::Refused(reason.to_string())
     }
+    /// Optimistic-concurrency conflict carrying the authorized record's live
+    /// revision. Call only after tenant scoping and authorization have
+    /// succeeded, so callers never learn revisions of records they cannot see.
+    pub fn stale(current_revision: impl Into<serde_json::Value>) -> Self {
+        Self::Stale {
+            current_revision: current_revision.into(),
+        }
+    }
+    /// Whether this error is a conflict, with or without a live revision.
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Conflict | Self::Stale { .. })
+    }
+    /// The authorized record's live revision when this is a stale-revision
+    /// conflict.
+    pub fn current_revision(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Stale { current_revision } => Some(current_revision),
+            _ => None,
+        }
+    }
     /// Where a database failure first surfaced; `None` in release builds and
     /// for errors that did not come from the database.
     pub fn origin(&self) -> Option<&std::backtrace::Backtrace> {
@@ -193,7 +218,7 @@ impl Error {
             },
             Self::Database(traced) => classify_pg_error(&traced.error, false),
             Self::Busy => "busy",
-            Self::Conflict => "conflict",
+            Self::Conflict | Self::Stale { .. } => "conflict",
             Self::Unauthorized | Self::Forbidden => "auth_error",
             _ => "internal_error",
         }

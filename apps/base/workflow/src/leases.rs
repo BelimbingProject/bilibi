@@ -193,7 +193,7 @@ impl Engine {
         }
         let (mut keys, mut versions, mut fingerprints) = (Vec::new(), Vec::new(), Vec::new());
         for definition in self.registry.processes.values() {
-            keys.push(definition.key);
+            keys.push(definition.key.as_str());
             versions.push(definition.version);
             fingerprints.push(definition.fingerprint.as_str());
         }
@@ -201,7 +201,7 @@ impl Engine {
         let client = db.get_mut().await?;
         for _ in 0..CLAIM_CANDIDATES {
             // Unlocked selection: the database never chooses a lock order.
-            let candidate = client.query_opt("SELECT w.id,r.id FROM base_workflow_process_work_items w JOIN base_workflow_process_runs r ON r.id=w.run_id WHERE r.tenant_id=$1 AND w.tenant_id=$1 AND w.executor_key<>'approval.wait' AND r.status='running' AND r.last_error IS NULL AND r.available_at<=now() AND NOT w.id=ANY($2) AND NOT r.id=ANY($3) AND ((w.status IN ('available','pending') AND w.available_at<=now()) OR (w.status='leased' AND w.lease_expires_at<=now())) AND (r.definition_key,r.definition_version,r.definition_fingerprint) IN (SELECT * FROM unnest($4::text[],$5::integer[],$6::text[])) AND ($7::text IS NULL OR r.definition_key=$7) AND ($8::text[] IS NULL OR w.executor_key=ANY($8)) AND ($9::bigint[] IS NULL OR r.id=ANY($9)) ORDER BY r.priority DESC,w.priority DESC,w.available_at,w.id LIMIT 1", &[&scope.tenant(),&skipped_items,&skipped_runs,&keys,&versions,&fingerprints,&options.definition_key,&options.executor_keys,&options.run_ids]).await?;
+            let candidate = client.query_opt("SELECT w.id,r.id FROM base_workflow_process_work_items w JOIN base_workflow_process_runs r ON r.id=w.run_id WHERE r.tenant_id=$1 AND w.tenant_id=$1 AND w.executor_key<>'approval.wait' AND r.status='running' AND r.last_error IS NULL AND r.available_at<=now() AND NOT w.id=ANY($2) AND NOT r.id=ANY($3) AND ((w.status IN ('available','pending') AND w.available_at<=now()) OR (w.status='leased' AND w.lease_expires_at<=now())) AND (r.definition_source='tenant' OR (r.definition_key,r.definition_version,r.definition_fingerprint) IN (SELECT * FROM unnest($4::text[],$5::integer[],$6::text[]))) AND ($7::text IS NULL OR r.definition_key=$7) AND ($8::text[] IS NULL OR w.executor_key=ANY($8)) AND ($9::bigint[] IS NULL OR r.id=ANY($9)) ORDER BY r.priority DESC,w.priority DESC,w.available_at,w.id LIMIT 1", &[&scope.tenant(),&skipped_items,&skipped_runs,&keys,&versions,&fingerprints,&options.definition_key,&options.executor_keys,&options.run_ids]).await?;
             let Some(candidate) = candidate else {
                 return Ok(None);
             };
@@ -278,7 +278,13 @@ impl Engine {
                 }
                 // Owner policy, contention or an unsupported run: roll back
                 // and skip the run. Identity and infrastructure errors stop.
-                Err(Error::Forbidden | Error::Conflict | Error::Invalid | Error::NotFound) => {
+                Err(
+                    Error::Forbidden
+                    | Error::Conflict
+                    | Error::Stale { .. }
+                    | Error::Invalid
+                    | Error::NotFound,
+                ) => {
                     drop(tx);
                     skipped_runs.push(run_id);
                 }

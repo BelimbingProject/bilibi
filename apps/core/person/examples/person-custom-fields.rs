@@ -307,7 +307,7 @@ async fn main() -> Result<(), Failure> {
         "a stale version is refused",
         matches!(
             stale,
-            Err(bilibi_person::WriteError::Backend(Error::Conflict))
+            Err(bilibi_person::WriteError::Backend(ref error)) if error.is_conflict()
         ),
     );
     let viewer_plan = plans

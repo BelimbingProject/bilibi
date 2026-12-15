@@ -40,7 +40,8 @@ pub const MAX_REPLIES_PER_MESSAGE: i64 = 5;
 pub(crate) const REASON_TENANT_OFF: &str = "An administrator turned AI Connect off in this tenant.";
 pub(crate) const REASON_SWITCHED_OFF: &str = "The AI bot was switched off.";
 pub(crate) const REASON_REVOKED: &str = "The AI connection was revoked.";
-pub const REASON_SESSION_ENDED: &str = "The browser session ended.";
+pub(crate) const REASON_TENANT_UNAVAILABLE: &str =
+    "Your access to this tenant is no longer available.";
 /// How recently `chat_next` must have run for the app to count as listening.
 /// `chat_next` waits at most 25 seconds, so this covers an open poll and the gap before the next one.
 pub const CHAT_LISTENING: Duration = Duration::from_secs(90);

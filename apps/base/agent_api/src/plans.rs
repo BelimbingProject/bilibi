@@ -1,6 +1,6 @@
 //! Dry-run reviews and writes, with same-request record references.
 //! Owners validate/lock reference facts and write through the outer audit transaction.
-use crate::{Error, Handler, Registry, Result, CONTENT_NOTICE};
+use crate::{DoorError, Error, Handler, MissingCapability, Registry, Result, CONTENT_NOTICE};
 use bilibi_database::{Context, Db, MutationBoundary};
 use bilibi_party_ids::OrganisationId;
 pub use bilibi_session::CredentialHold;
@@ -8,7 +8,7 @@ use bilibi_session::Sessions;
 use bilibi_settings::Settings;
 use bilibi_system::Instance;
 use bilibi_tenancy::{
-    reaches_work_company, Authentication, Channel, ProofFuture, ReadClient, Scope,
+    reaches_work_company, Authentication, Channel, PartyProofs, ProofFuture, ReadClient, Scope,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -123,31 +123,37 @@ impl PlanAuthority for TenantSetup<'_> {
     }
 }
 
+pub(crate) use crate::plan_preview::PreviewTransaction;
+
 pub struct Plans {
-    boundary: Arc<MutationBoundary>,
+    pub(crate) boundary: Arc<MutationBoundary>,
     pub(crate) registry: Arc<Registry>,
     pub(crate) settings: Arc<Settings>,
     authentication: Arc<Authentication>,
+    pub(crate) parties: Arc<PartyProofs>,
     sessions: Arc<Sessions>,
-}
-
-pub(crate) enum PreviewTransaction<'a, 'connection> {
-    Plain(&'a mut Transaction<'connection>),
-    Mutation(&'a mut bilibi_database::MutationTransaction<'connection>),
-}
-
-impl<'connection> PreviewTransaction<'_, 'connection> {
-    fn sql(&self) -> &Transaction<'connection> {
-        match self {
-            Self::Plain(tx) => tx,
-            Self::Mutation(tx) => tx.sql(),
-        }
-    }
 }
 
 pub(crate) struct ReviewSettings {
     pub max_operations: u64,
     pub requests_per_minute: u64,
+}
+
+struct CommitRequest<'a> {
+    scope: &'a Scope,
+    authority: &'a dyn PlanAuthority,
+    operations: &'a [PlannedOperation],
+    review: CommitReview,
+    review_commit: Option<&'a crate::review_batches::ReviewCommit<'a>>,
+}
+
+struct CommitSession<'a> {
+    tx: bilibi_database::MutationTransaction<'a>,
+    identity: PlanIdentity,
+    binding: String,
+    work_scope: Scope,
+    claimed: Option<crate::review_batches::ClaimedBatch>,
+    save_without_review: bool,
 }
 impl Plans {
     pub fn new(
@@ -155,6 +161,7 @@ impl Plans {
         registry: Arc<Registry>,
         settings: Arc<Settings>,
         authentication: Arc<Authentication>,
+        parties: Arc<PartyProofs>,
         sessions: Arc<Sessions>,
     ) -> Self {
         Self {
@@ -162,6 +169,7 @@ impl Plans {
             registry,
             settings,
             authentication,
+            parties,
             sessions,
         }
     }
@@ -377,11 +385,29 @@ impl Plans {
     /// Refused unless the scope holds live platform-operator standing and
     /// `tenant` is another live, active tenant.
     pub async fn seal_tenant_setup(&self, db: &Db, scope: &Scope, tenant: i64) -> Result<Scope> {
+        self.seal_tenant_setup_for_door(db, scope, tenant)
+            .await
+            .map_err(DoorError::into_error)
+    }
+    /// Like [`Plans::seal_tenant_setup`], carrying structured
+    /// [`MissingCapability`] context for agent doors (`/mcp` and `/api/v1`).
+    pub async fn seal_tenant_setup_for_door(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        tenant: i64,
+    ) -> std::result::Result<Scope, DoorError> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.authentication
             .for_tenant_setup(&**client, scope, tenant)
             .await
-            .map_err(Error::from)
+            .map_err(|error| match error {
+                bilibi_database::Error::Forbidden => DoorError::missing(
+                    MissingCapability::for_tenant_setup(),
+                    Error::Backend(bilibi_database::Error::Forbidden),
+                ),
+                other => DoorError::Other(Error::from(other)),
+            })
     }
     /// The installation whose stored role and address the agent doors read.
     pub async fn instance(&self, db: &Db) -> bilibi_database::Result<Instance> {
@@ -521,176 +547,6 @@ impl Plans {
         }
         Ok(encoded)
     }
-    pub(crate) async fn previews(
-        &self,
-        mut tx: PreviewTransaction<'_, '_>,
-        scope: &Scope,
-        operations: &[PlannedOperation],
-        prepared: &[Option<Value>],
-    ) -> Result<(Value, bool, crate::PreviewReservations<'static>)> {
-        let mut results = Vec::new();
-        let mut valid = true;
-        let reservations = crate::PreviewReservations::default();
-        for (index, op) in operations.iter().enumerate() {
-            let result = async {
-                let references =
-                    crate::plan_references::collect(&self.registry, operations, index)?;
-                self.preview_one(
-                    &mut tx,
-                    scope,
-                    op,
-                    &references,
-                    &reservations,
-                    prepared.get(index).and_then(Option::as_ref),
-                )
-                .await
-            }
-            .await;
-            match result {
-                Ok(preview) => {
-                    results.push(json!({"index":index,"key":op.key,"valid":true,"preview":preview}))
-                }
-                // Infrastructure errors must abort, including failed decision recording.
-                Err(Error::Backend(error))
-                    if !matches!(
-                        error,
-                        bilibi_database::Error::Forbidden
-                            | bilibi_database::Error::Conflict
-                            | bilibi_database::Error::Invalid
-                            | bilibi_database::Error::NotFound
-                            | bilibi_database::Error::Refused(_)
-                    ) =>
-                {
-                    return Err(Error::Backend(error))
-                }
-                Err(Error::TenantOff) => return Err(Error::TenantOff),
-                Err(Error::Backend(bilibi_database::Error::Refused(why)))
-                    if why == "ai_tenant_off" =>
-                {
-                    return Err(Error::TenantOff)
-                }
-                Err(error) => {
-                    valid = false;
-                    let reason = match &error {
-                        Error::InvalidInput(fields) => {
-                            json!({"code":"invalid_input","fields":fields})
-                        }
-                        Error::Backend(bilibi_database::Error::Conflict) => {
-                            json!({"code":"rejected","reason":"record_changed"})
-                        }
-                        Error::Backend(bilibi_database::Error::Forbidden) => {
-                            json!({"code":"missing_capability"})
-                        }
-                        Error::Backend(bilibi_database::Error::Refused(why)) => {
-                            json!({"code":"rejected","reason":why})
-                        }
-                        Error::Backend(_) => json!({"code":"rejected"}),
-                        _ => json!({"code":error.to_string()}),
-                    };
-                    results.push(json!({"index":index,"key":op.key,"valid":false,"error":reason}));
-                }
-            }
-        }
-        let results = json!(results);
-        Ok((results, valid, reservations))
-    }
-    pub(crate) async fn preview_one(
-        &self,
-        tx: &mut PreviewTransaction<'_, '_>,
-        scope: &Scope,
-        op: &PlannedOperation,
-        references: &crate::PlanReferences,
-        reservations: &crate::PreviewReservations<'_>,
-        prepared: Option<&Value>,
-    ) -> Result<Value> {
-        let registered = self
-            .registry
-            .operations
-            .get(op.key.as_str())
-            .ok_or(Error::UnknownOperation)?;
-        if !registered.definition.channels.allows(scope.channel()) {
-            return Err(Error::ChannelNotAllowed);
-        }
-        if references.is_empty() {
-            crate::schema::validate(&registered.input, &op.input).map_err(Error::InvalidInput)?;
-        } else {
-            if let Handler::SafeWrite(owner) = registered.definition.handler {
-                crate::plan_references::supported(owner, &op.key, references, "")?;
-            }
-            crate::schema::validate_plan(
-                &registered.input,
-                &op.input,
-                &references.paths().cloned().collect(),
-            )
-            .map_err(Error::InvalidInput)?;
-        }
-        crate::authorize_target(tx.sql(), scope, registered.definition.capability, &op.input)
-            .await?;
-        match registered.definition.handler {
-            Handler::SafeWrite(owner) if references.is_empty() && owner.simulates_preview() => {
-                owner
-                    .preflight_preview(
-                        &crate::TransactionRead(tx.sql(), reservations),
-                        scope,
-                        &op.input,
-                    )
-                    .await?;
-                let preview = match tx {
-                    PreviewTransaction::Plain(tx) => {
-                        self.boundary
-                            .simulate(tx, scope.mutation_context(op.key.clone()), async |child| {
-                                owner.simulate_preview(child, scope, &op.input).await
-                            })
-                            .await?
-                    }
-                    PreviewTransaction::Mutation(tx) => {
-                        tx.simulate(async |child| {
-                            owner.simulate_preview(child, scope, &op.input).await
-                        })
-                        .await?
-                    }
-                }?;
-                Ok(preview.envelope(&op.key))
-            }
-            Handler::SafeWrite(owner)
-                if references.is_empty() && matches!(tx, PreviewTransaction::Mutation(_)) =>
-            {
-                Ok(owner
-                    .preview_for_commit(
-                        &crate::TransactionRead(tx.sql(), reservations),
-                        scope,
-                        &op.input,
-                        prepared,
-                    )
-                    .await?
-                    .envelope(&op.key))
-            }
-            Handler::SafeWrite(owner) if references.is_empty() => Ok(owner
-                .preview_prepared(
-                    &crate::TransactionRead(tx.sql(), reservations),
-                    scope,
-                    &op.input,
-                    prepared,
-                )
-                .await?
-                .envelope(&op.key)),
-            Handler::SafeWrite(owner) => {
-                let preview = owner
-                    .preview_dependent(
-                        &crate::TransactionRead(tx.sql(), reservations),
-                        scope,
-                        &op.input,
-                        references,
-                    )
-                    .await?
-                    .envelope(&op.key);
-                Ok(
-                    json!({"result":{"owner_preview":preview["result"],"references":references,"notice":"New record IDs and owner eligibility are checked when these steps save together."},"meta":preview["meta"]}),
-                )
-            }
-            _ => Err(Error::WritesNotEnabled),
-        }
-    }
     /// Check writes without changing business records. The caller shows this
     /// review and obtains consent before invoking commit; this service cannot
     /// attest that consent.
@@ -723,6 +579,23 @@ impl Plans {
                 owner.bind_defaults(&mut op.input);
             }
         }
+    }
+    async fn on_connection_door<T>(
+        &self,
+        db: &mut Db,
+        work: impl AsyncFnOnce(&mut tokio_postgres::Client) -> std::result::Result<T, DoorError>,
+    ) -> std::result::Result<T, DoorError> {
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let result = work(client).await;
+        if matches!(
+            result,
+            Err(DoorError::Other(Error::Backend(
+                bilibi_database::Error::UnrecoveredTransaction(_)
+            )))
+        ) {
+            db.discard();
+        }
+        result
     }
     async fn on_connection<T>(
         &self,
@@ -775,20 +648,33 @@ impl Plans {
         let instance = Instance::resolve(&self.settings, &tx).await?;
         let mut shown_operations = json!(operations);
         if let Some(items) = shown_operations.as_array_mut() {
-            for (index, operation) in items.iter_mut().enumerate() {
-                if results[index]["valid"] != true {
-                    operation["input"] = json!({});
-                    continue;
-                }
-                if let Some(registered) = operation["key"]
+            for operation in items.iter_mut() {
+                match operation["key"]
                     .as_str()
                     .and_then(|key| self.registry.operations.get(key))
                 {
-                    crate::schema::scrub_write_only(&registered.input, &mut operation["input"]);
+                    Some(registered) => {
+                        crate::schema::scrub_input(&registered.input, &mut operation["input"]);
+                        if let Handler::SafeWrite(owner) = registered.definition.handler {
+                            owner.scrub_input(&mut operation["input"]);
+                        }
+                    }
+                    None => {
+                        operation["input"] = json!({});
+                    }
                 }
             }
         }
-        let mut response = json!({"valid":valid,"work_company_id":plan_scope.current_company().map(OrganisationId::get),"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
+        let work_company_id = crate::plan_work_company::resolve_work_company_id(
+            &self.registry,
+            &self.parties,
+            &tx,
+            &plan_scope,
+            operations,
+            valid,
+        )
+        .await?;
+        let mut response = json!({"valid":valid,"work_company_id":work_company_id,"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
         if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
             response["permission_label"] = json!(agent.permission().label());
@@ -822,17 +708,31 @@ impl Plans {
         operations: &[PlannedOperation],
         review: CommitReview,
     ) -> Result<Value> {
+        self.commit_with_review_for_door(db, scope, authority, operations, review)
+            .await
+            .map_err(DoorError::into_error)
+    }
+    /// Like [`Plans::commit_with_review`], carrying structured
+    /// [`MissingCapability`] context for agent doors (`/mcp` and `/api/v1`).
+    pub async fn commit_with_review_for_door(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        review: CommitReview,
+    ) -> std::result::Result<Value, DoorError> {
         self.commit_inner(db, scope, authority, operations, review, None)
             .await
     }
-    pub(crate) async fn commit_reviewed(
+    pub(crate) async fn commit_reviewed_for_door(
         &self,
         db: &mut Db,
         scope: &Scope,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         review_commit: crate::review_batches::ReviewCommit<'_>,
-    ) -> Result<Value> {
+    ) -> std::result::Result<Value, DoorError> {
         self.commit_inner(
             db,
             scope,
@@ -851,12 +751,13 @@ impl Plans {
         operations: &[PlannedOperation],
         review: CommitReview,
         review_commit: Option<crate::review_batches::ReviewCommit<'_>>,
-    ) -> Result<Value> {
+    ) -> std::result::Result<Value, DoorError> {
         if review == CommitReview::WithoutReview && scope.agent().is_none() {
             let instance = self.instance(db).await?;
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),
-            });
+            }
+            .into());
         }
         let preview_prepared = self
             .prepare_previews(db, Some(scope), authority, operations, Some(review))
@@ -872,7 +773,7 @@ impl Plans {
                 &preview_prepared,
             )
             .await?;
-        self.on_connection(db, async |client| {
+        self.on_connection_door(db, async |client| {
             self.commit_on(
                 client,
                 scope,
@@ -886,46 +787,41 @@ impl Plans {
         })
         .await
     }
-    async fn commit_on(
+    async fn open_commit_session<'a>(
         &self,
-        client: &mut tokio_postgres::Client,
-        scope: &Scope,
-        authority: &dyn PlanAuthority,
-        operations: &[PlannedOperation],
-        prepared: (&[Option<Value>], &[Option<Value>]),
-        review: CommitReview,
-        review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
-    ) -> Result<Value> {
-        let (preview_prepared, prepared) = prepared;
+        client: &'a mut tokio_postgres::Client,
+        request: &CommitRequest<'_>,
+        lock_review: bool,
+    ) -> std::result::Result<CommitSession<'a>, DoorError> {
         let tx = client
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
         let (identity, binding) = self
-            .verify_plan_identity(&tx, scope, authority, false)
+            .verify_plan_identity(&tx, request.scope, request.authority, false)
             .await?;
-        self.shape(&tx, operations).await?;
+        self.shape(&tx, request.operations).await?;
         let work_scope = self
             .workplace_proof(
                 &tx,
-                self.plan_scope(&tx, scope, &identity.scope, operations),
+                self.plan_scope(&tx, request.scope, &identity.scope, request.operations),
             )
             .await?;
-        let claimed = match review_commit {
+        let claimed = match request.review_commit {
             Some(claim) => Some(
                 crate::review_batches::verify_and_claim(
                     &tx,
                     &self.registry,
                     &work_scope,
-                    operations,
+                    request.operations,
                     claim,
-                    true,
+                    lock_review,
                 )
                 .await?,
             ),
             None => None,
         };
-        let review = claimed.as_ref().map_or(review, |c| c.review);
+        let review = claimed.as_ref().map_or(request.review, |c| c.review);
         let live_auto_save = work_scope
             .agent()
             .is_some_and(|agent| agent.permission().skips_review());
@@ -937,28 +833,124 @@ impl Plans {
             let instance = Instance::resolve(&self.settings, &tx).await?;
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),
-            });
+            }
+            .into());
         }
         let work_scope = if save_without_review {
             work_scope.saving_without_review()
         } else {
             work_scope
         };
-        let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
-        let mut tx = self.boundary.adopt(tx, context)?;
-        let (results, valid, reservations) = self
-            .previews(
-                PreviewTransaction::Mutation(&mut tx),
-                &work_scope,
-                operations,
-                preview_prepared,
-            )
-            .await?;
-        if !valid {
-            return Err(Error::PlanRejected(results));
+        let context =
+            self.transaction_context(&work_scope, request.operations, "base.agent_api.write")?;
+        let tx = self.boundary.adopt(tx, context)?;
+        Ok(CommitSession {
+            tx,
+            identity,
+            binding,
+            work_scope,
+            claimed,
+            save_without_review,
+        })
+    }
+    async fn commit_on(
+        &self,
+        client: &mut tokio_postgres::Client,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        prepared: (&[Option<Value>], &[Option<Value>]),
+        review: CommitReview,
+        review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
+    ) -> std::result::Result<Value, DoorError> {
+        let (preview_prepared, _) = prepared;
+        let request = CommitRequest {
+            scope,
+            authority,
+            operations,
+            review,
+            review_commit,
+        };
+        {
+            let mut session = self.open_commit_session(client, &request, true).await?;
+            let (results, valid, reservations, can_retry_simulated) = self
+                .previews_plain(
+                    PreviewTransaction::Mutation(&mut session.tx),
+                    &session.work_scope,
+                    operations,
+                    preview_prepared,
+                )
+                .await?;
+            if valid {
+                return self
+                    .finish_commit_session(session, &request, reservations, prepared)
+                    .await;
+            }
+            if !can_retry_simulated {
+                return Err(Error::PlanRejected(results).into());
+            }
+            // Plain preview failed on a later step that may depend on earlier
+            // steps' writes (such as chained status transitions). Roll back,
+            // simulate in an isolated rolled-back transaction so PostgreSQL
+            // immediately drops its top-level XID and every simulation lock,
+            // then reopen the write transaction cleanly.
+            let CommitSession { tx, .. } = session;
+            tx.rollback().await?;
         }
+        let sim_reservations = {
+            let mut sim_session = self.open_commit_session(client, &request, false).await?;
+            let (sim_results, sim_valid, sim_reservations) = self
+                .previews(
+                    PreviewTransaction::Mutation(&mut sim_session.tx),
+                    &sim_session.work_scope,
+                    operations,
+                    preview_prepared,
+                )
+                .await?;
+            let CommitSession { tx, .. } = sim_session;
+            tx.rollback().await?;
+            if !sim_valid {
+                return Err(Error::PlanRejected(sim_results).into());
+            }
+            sim_reservations
+        };
+        let session = self.open_commit_session(client, &request, true).await?;
+        self.admit_all(session.tx.sql(), &session.work_scope, operations)
+            .await?;
+        self.finish_commit_session(session, &request, sim_reservations, prepared)
+            .await
+    }
+    async fn finish_commit_session(
+        &self,
+        session: CommitSession<'_>,
+        request: &CommitRequest<'_>,
+        reservations: crate::PreviewReservations<'_>,
+        prepared: (&[Option<Value>], &[Option<Value>]),
+    ) -> std::result::Result<Value, DoorError> {
+        let (preview_prepared, prepared) = prepared;
+        let CommitRequest {
+            scope,
+            authority,
+            operations,
+            review_commit,
+            ..
+        } = *request;
+        let CommitSession {
+            mut tx,
+            identity,
+            binding,
+            work_scope,
+            claimed,
+            save_without_review,
+        } = session;
         let mut owners = std::collections::BTreeSet::new();
-        for op in operations {
+        let mut ordered_locks: Vec<(
+            &str,
+            usize,
+            &'static dyn crate::WriteHandler,
+            &PlannedOperation,
+        )> = Vec::new();
+        for (index, op) in operations.iter().enumerate() {
             if let Some(Handler::SafeWrite(owner)) = self
                 .registry
                 .operations
@@ -966,10 +958,14 @@ impl Plans {
                 .map(|registered| &registered.definition.handler)
             {
                 owners.insert(owner.owner());
-                owner
-                    .lock_before_plan(tx.sql(), &work_scope, &op.input)
-                    .await?;
+                ordered_locks.push((owner.owner(), index, *owner, op));
             }
+        }
+        ordered_locks.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
+        for (_, _, owner, op) in ordered_locks {
+            owner
+                .lock_before_plan(tx.sql(), &work_scope, &op.input)
+                .await?;
         }
         self.lock_plan_credentials(
             tx.sql(),
@@ -995,7 +991,7 @@ impl Plans {
                 .get(op.key.as_str())
                 .ok_or(Error::UnknownOperation)?;
             let Handler::SafeWrite(owner) = registered.definition.handler else {
-                return Err(Error::WritesNotEnabled);
+                return Err(Error::WritesNotEnabled.into());
             };
             let input = crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
             crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
@@ -1004,7 +1000,20 @@ impl Plans {
                 .or(preview_prepared[index].as_ref());
             let result = owner
                 .commit_prepared(&mut tx, &work_scope, &input, staged)
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    source @ (Error::Forbidden
+                    | Error::Backend(bilibi_database::Error::Forbidden)) => DoorError::missing(
+                        MissingCapability::for_owner_refusal(
+                            registered.definition.key,
+                            registered.definition.capability,
+                            Some(&input),
+                            &work_scope,
+                        ),
+                        source,
+                    ),
+                    other => DoorError::Other(other),
+                })?;
             if let Some(event) = owner.audit_event(&op.key) {
                 audit_events.push(event);
             }
@@ -1047,7 +1056,8 @@ impl Plans {
         {
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),
-            });
+            }
+            .into());
         }
         if !reducing_permission
             && (scope.agent().map(|agent| agent.permission())

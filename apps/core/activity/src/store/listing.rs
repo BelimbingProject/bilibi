@@ -13,7 +13,7 @@ use tokio_postgres::types::ToSql;
 /// The most days one count read answers for: a leap year.
 pub(crate) const MAX_COUNT_DAYS: usize = 366;
 
-/// What a list read binds as `$1` to `$16`: the reader and the filter.
+/// What a list read binds as `$1` to `$17`: the reader and the filter.
 struct Listing {
     reader: Reader,
     shared: bool,
@@ -29,6 +29,7 @@ struct Listing {
     to: Option<SystemTime>,
     series: Option<i64>,
     tag: Option<String>,
+    exclude_tag: Option<String>,
 }
 impl Listing {
     /// `related_readable`: the reader may view `filter.related` (the caller
@@ -78,6 +79,7 @@ impl Listing {
             to: filter.between.map(|(_, to)| SystemTime::from(to)),
             series: filter.series,
             tag: filter.tag.clone().filter(|tag| !tag.is_empty()),
+            exclude_tag: filter.exclude_tag.clone().filter(|tag| !tag.is_empty()),
         })
     }
 
@@ -102,13 +104,14 @@ impl Listing {
               OR (a.starts_at IS NOT NULL AND a.ends_at IS NOT NULL AND a.starts_at < $14 AND a.ends_at > $13)
               OR (a.due_at IS NOT NULL AND a.due_at >= $13 AND a.due_at < $14))
          AND ($15::bigint IS NULL OR a.series_id = $15)
-         AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code=$16))",
+         AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code=$16))
+         AND ($17::text IS NULL OR NOT EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code=$17))",
             oversees = self.reader.oversees(),
             next_open = crate::reminders::NEXT_OPEN
         )
     }
 
-    fn params(&self) -> [&(dyn ToSql + Sync); 16] {
+    fn params(&self) -> [&(dyn ToSql + Sync); 17] {
         [
             &self.reader.tenant,
             &self.reader.user,
@@ -126,6 +129,7 @@ impl Listing {
             &self.to,
             &self.series,
             &self.tag,
+            &self.exclude_tag,
         ]
     }
 }
@@ -167,7 +171,7 @@ pub(crate) async fn list(
     let order = match filter.sort {
         Sort::When if filter.series.is_some() => "a.series_index".to_owned(),
         Sort::When => WHEN.to_owned(),
-        Sort::Nearest(_) => format!("abs(extract(epoch FROM ({WHEN} - $17::timestamptz)))"),
+        Sort::Nearest(_) => format!("abs(extract(epoch FROM ({WHEN} - $18::timestamptz)))"),
         Sort::Title => "lower(a.subject)".to_owned(),
         Sort::Status => "a.status".to_owned(),
         Sort::Created => "a.created_at".to_owned(),
@@ -231,8 +235,8 @@ pub(crate) async fn day_counts(
                 count(*) FILTER (WHERE a.closed_at IS NULL AND COALESCE(a.starts_at, a.due_at) < now())
            FROM core_activities a
           CROSS JOIN LATERAL generate_series(
-                GREATEST(width_bucket(COALESCE(a.starts_at, a.due_at), $17::timestamptz[]), 1),
-                width_bucket(COALESCE(a.ends_at, a.due_at + interval '{TASK_MINUTES} minutes') - interval '1 microsecond', $17::timestamptz[])
+                GREATEST(width_bucket(COALESCE(a.starts_at, a.due_at), $18::timestamptz[]), 1),
+                width_bucket(COALESCE(a.ends_at, a.due_at + interval '{TASK_MINUTES} minutes') - interval '1 microsecond', $18::timestamptz[])
           ) AS d(day)
           WHERE {conditions}
           GROUP BY d.day"

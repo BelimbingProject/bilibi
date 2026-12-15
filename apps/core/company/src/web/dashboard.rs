@@ -202,10 +202,9 @@ impl LiveState<Scope, Error> for CurrentCompany {
                         .id("dashboard-current-company-none"),
                 )?,
                 None => render(
-                    // TODO(copy): the company card when there is no current company.
                     &EmptyState::missing(
-                        "No current workplace.",
-                        "You have no desk. Ask a tenant owner for one to see a company here.",
+                        "No desk",
+                        "Ask a tenant owner for a desk to see a company here.",
                     )
                     .id("dashboard-current-company-none"),
                 )?,

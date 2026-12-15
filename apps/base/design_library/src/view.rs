@@ -26,6 +26,11 @@ macro_rules! sections {
 }
 sections! {
 theme: "design_library/theme.html",
+theme_surfaces_lines: "design_library/theme/surfaces_lines.html",
+theme_identity: "design_library/theme/identity_action.html",
+theme_feedback: "design_library/theme/feedback_roles.html",
+theme_typography: "design_library/theme/typography.html",
+theme_shape: "design_library/theme/shape_density.html",
 component_page_structure: "design_library/component_page_structure.html",
 card_component_tile_controls: "design_library/card_component_tile_controls.html",
 card_component_record_link: "design_library/card_component_record_link.html",
@@ -396,6 +401,7 @@ impl View<'_> {
         }
         let rows = state::companies(list);
         let counts = PageCounts::new(list.page, list.page_size, rows.len() as u64);
+        table = table.counts(counts);
         table.rows = rows
             .into_iter()
             .skip(((counts.page - 1) * counts.page_size) as usize)

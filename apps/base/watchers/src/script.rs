@@ -346,11 +346,17 @@ impl crate::Watchers {
     ) -> Result<(Script, ScriptPermit, &OfferedTrigger)> {
         let row = sql
             .query_opt(
-                "SELECT v.id,v.definition,w.trigger FROM base_watcher_versions v JOIN base_watchers w ON w.tenant_id=v.tenant_id AND w.id=v.watcher_id WHERE v.tenant_id=$1 AND v.watcher_id=$2 AND v.number=$3 AND v.approved_at IS NOT NULL",
+                "SELECT v.id,v.definition,w.trigger,w.disabled_at IS NULL,w.active_version_id=v.id FROM base_watcher_versions v JOIN base_watchers w ON w.tenant_id=v.tenant_id AND w.id=v.watcher_id WHERE v.tenant_id=$1 AND v.watcher_id=$2 AND v.number=$3 AND v.approved_at IS NOT NULL FOR SHARE OF w",
                 &[&scope.tenant(), &watcher, &version],
             )
             .await?
             .ok_or(bilibi_database::Error::NotFound)?;
+        if !row.get::<_, bool>(3) {
+            return Err(bilibi_database::Error::Refused("watcher_off".into()));
+        }
+        if !row.get::<_, bool>(4) {
+            return Err(bilibi_database::Error::Refused("stale_version".into()));
+        }
         let version_id: i64 = row.get(0);
         let definition = Definition::parse(&row.get::<_, Value>(1), &mut Vec::new())
             .ok_or(bilibi_database::Error::Invalid)?;

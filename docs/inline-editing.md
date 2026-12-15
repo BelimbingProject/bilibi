@@ -18,6 +18,10 @@ The fact is read-first: a trigger button shows the stored value (an em dash, or
 the owner's `placeholder`, when empty) with a pencil on hover/focus.
 `InlineField::hint` adds one short plain sentence under the fact, like a
 field's hint; the trigger and the editor are described by it.
+The trigger's name is the owner's label. In a list of like editors, where the
+label alone repeats on every row, call `InlineField::name_with_text()` with a
+label that names the row's item: the trigger is then named "label: shown text"
+from the page itself, so it holds its visible text and follows it after a save.
 
 | Fact | Opens on | Commits on | Cancels on |
 | --- | --- | --- | --- |
@@ -55,7 +59,7 @@ never treated as stored.
    discards the browser draft) and say why in the `LiveBody` notice. Do not
    return `Error::Forbidden` or `Error::Internal` for a refused write: the live
    transport treats those as fatal and clears the whole page.
-3. Record each outcome with `CommitStates::put`. A success (`CommitStatus::Saved`) draws nothing beside the fact: the browser answers it once with the standard success flash ("Saved.", cleared by itself after the flash timeout), which every page with in-place editing gets without raising a flash of its own; do not add a badge, a "Saved" line or a page flash for the same save. The flash comes from the status being drawn: the inline editors and `InlineForm` draw it themselves, and a fact with no inline editor draws `CommitOutcome` beside it (`CommitOutcome::saved` beside a picker or select that shows its own refusal). A refusal stays on its fact until that fact is committed again. Word refusals with `CommitStatus::refusal(label, submitted, reasons)`, which repeats at most 60 characters of the rejected value. Never pass a secret as `submitted`. A write that failed for a reason with no noun of its own reports `CommitStatus::failure()` on its fact.
+3. Record each outcome with `CommitStates::put`. A success (`CommitStatus::Saved`) draws nothing beside the fact: the browser answers it once with the standard success flash ("Saved.", cleared by itself after the flash timeout), which every page with in-place editing gets without raising a flash of its own; do not add a badge, a "Saved" line or a page flash for the same save. The flash comes from the status being drawn: the inline editors and `InlineForm` draw it themselves, and a fact with no inline editor draws `CommitOutcome` beside it (`CommitOutcome::saved` beside a picker or select that shows its own refusal). A refusal stays on its fact until that fact is committed again. Word refusals with `CommitStatus::refusal(label, submitted, reasons)`, which repeats at most 60 characters of the rejected value, or names the field when the value was cleared. A reason in lower case continues the field (`"+60 3" was not saved: Phone should be at most 3 character(s).`); a reason that starts in upper case is its own sentence (`Address line 1 was not saved: Enter at least one address fact: a street line, a locality, a postcode or a country.`), and the refusal ends with one full stop either way. Never pass a secret as `submitted`. A write that failed for a reason with no noun of its own reports `CommitStatus::failure()` on its fact.
 4. For a choice, render the editor with the shared `Field` select or
    `Combobox` (no `data-event` of its own) and pass its committed label as
    `display`. For several choices, render a `MultiSelect` named exactly as the

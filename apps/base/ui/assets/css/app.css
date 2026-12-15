@@ -293,9 +293,8 @@
    * clears 3:1 on the sidebar and on sunken rows. Dark theme and adopter
    * accents follow, because both colours are those roles. */
   --color-focus: color-mix(in srgb, var(--color-brand-strong) 75%, var(--color-brand-ink));
-  /* The edge that identifies a text field or a secondary button. A 20%
-   * ink line is about 1.5:1; this clears 3:1 against the surface. */
-  --color-control-line: color-mix(in srgb, var(--color-ink) 55%, transparent);
+  /* Canonical subdued border for all input elements and controls. */
+  --color-control-line: var(--color-line);
 
   /* Selection — current place or choice. */
   --color-selection-line: var(--color-lime-300);
@@ -959,6 +958,9 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 /* Chrome 158 ignores ::-webkit-scrollbar, so the board also names the track
  * and thumb with the standard property; older WebKit takes the rules above. */
 [data-board-scroller] { scrollbar-color: var(--color-ink-subtle) var(--color-surface-sunken); }
+/* A tab strip that scrolls (a phone, a narrow tile) keeps its thin bar quiet
+ * in both themes: the browser's own bar is light even in the dark theme. */
+[data-tab-scroller] { scrollbar-color: var(--color-ink-subtle) transparent; }
 
 /* The notch of an unframed table sits its own height (`h-3.5`, 14 px) above
  * the table, out of flow. The frame reserves 16 px for it, inside the card,
@@ -968,6 +970,13 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
  * marks its frame `data-unframed`; no page carries the notch's height. */
 [data-table-frame][data-unframed] {
   margin-top: --spacing(4);
+}
+
+/* A titleless card wrapping an unframed table puts the table flush with the
+ * card's top border so the notch sits above the card instead of inside an
+ * empty bordered strip above the table header. */
+[data-card] > [data-card-body]:first-child > [data-table-frame][data-unframed]:first-child {
+  margin-top: 0;
 }
 
 [data-live-panel-slot]:has(> :empty) {
@@ -1006,7 +1015,8 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(3) !important;
 }
 
-[data-page] > [data-table-frame][data-unframed] {
+[data-page] > [data-table-frame][data-unframed],
+[data-page] > [data-page-header] + [data-card]:has(> [data-card-body]:first-child > [data-table-frame][data-unframed]:first-child) {
   margin-top: --spacing(4) !important;
 }
 
@@ -1237,6 +1247,12 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
     color: var(--color-ink);
+  }
+
+  /* An in-place editor takes the field's width: left to shrink, its text
+   * wrapped word by word and its pencil squeezed to a sliver. */
+  .flex-table [data-viewport] td[data-phone-role="field"] > [data-hook="InlineEdit"] {
+    flex: 1 1 0%;
   }
 
   .flex-table [data-viewport] td[data-phone-role="field"]::before {
@@ -2013,4 +2029,61 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
   --tw-ring-shadow: 0 0 #0000;
+}
+
+/* Worksheet cell/row/column selection highlight (calm tint, zero visual noise) */
+[data-hook="Worksheet"] td[data-selected="true"] {
+  background-color: color-mix(in srgb, var(--color-brand-strong) 12%, transparent);
+}
+[data-hook="Worksheet"] th[data-selected="true"],
+[data-hook="Worksheet"] td[data-grid-index][data-selected="true"] {
+  background-color: color-mix(in srgb, var(--color-brand-strong) 22%, transparent);
+  color: var(--color-ink);
+}
+[data-grid-action][data-active="true"] {
+  background-color: color-mix(in srgb, var(--color-brand-strong) 18%, transparent);
+  color: var(--color-ink);
+}
+
+/* Paper-white print preview sheet (always crisp dark ink on white paper, even in dark mode) */
+[data-print-sheet] {
+  background-color: #ffffff;
+  color: #171717;
+  border-color: #d4d4d4;
+}
+[data-print-sheet] :is(h2, p, td, dd) {
+  color: #171717;
+}
+[data-print-sheet] :is(th, dt, .italic) {
+  color: #525252;
+}
+[data-print-sheet] :is(div, tr, thead, tbody, dl) {
+  border-color: #e5e5e5;
+}
+
+/* Clean document printing when a [data-print-sheet] preview is open */
+@media print {
+  #app-topbar,
+  #app-sidebar,
+  #app-sidebar-drag,
+  #app-statusbar,
+  [data-page-header],
+  [data-print-hide] {
+    display: none !important;
+  }
+  #app-shell,
+  #app-content {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+  [data-print-sheet] {
+    border: 0 !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+  }
 }

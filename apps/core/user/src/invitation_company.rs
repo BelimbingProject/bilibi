@@ -1,10 +1,5 @@
-//! The company a membership invitation seats its member at.
-//!
-//! The company is a fact on the invitation, not a gate. A missing company, or
-//! a company that can no longer take a desk, still accepts and leaves them
-//! with no desk. When a company is named and can take a desk, acceptance
-//! always creates the Person and the desk: the invitation authorised that
-//! step, so the invitee's capabilities are not consulted.
+//! Desk selection for staff membership invitations. The invitation authorizes
+//! the first desk and acceptance creates it in the membership transaction.
 use crate::{accounts::field_error, InvitationError, UserService};
 use bilibi_company::{require_writable_in, WriteError};
 use bilibi_database::{Context, Error, MutationTransaction, Result};
@@ -15,14 +10,13 @@ use bilibi_tenancy::Scope;
 /// authorised the Person and the desk; the invitee is not that authority.
 pub(crate) const ACCEPT_PRINCIPAL: &str = "invitation-accept";
 
-/// A named company on a member invitation makes acceptance a system step.
-/// An owner invitation keeps the accepting owner: that seating runs on their
-/// transaction, and the invitation does not name a company.
-pub(crate) fn accept_context(tenant: i64, user: i64, company: Option<i64>, owner: bool) -> Context {
-    if company.is_some() && !owner {
-        Context::system(tenant, ACCEPT_PRINCIPAL, "user.invitation.accept")
-    } else {
+/// First-owner bootstrap keeps the owner as the actor. Ordinary acceptance
+/// runs as the system because it can provision the Person and first desk.
+pub(crate) fn accept_context(tenant: i64, user: i64, owner: bool) -> Context {
+    if owner {
         Context::user(tenant, user, "user.invitation.accept")
+    } else {
+        Context::system(tenant, ACCEPT_PRINCIPAL, "user.invitation.accept")
     }
 }
 
@@ -72,53 +66,55 @@ pub(crate) async fn companies(
         .collect())
 }
 
-/// The inviter's current desk company, when that company can take a new desk.
-/// No desk, or an archived one, is no company: the invitation still sends.
+/// The sole eligible operating company, using at most two rows to detect
+/// ambiguity. Trading partners (customers, vendors and prospects outside the
+/// primary hierarchy) do not count as competing workplaces.
+pub(crate) async fn sole_company(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+) -> Result<Option<i64>> {
+    bilibi_company::sole_writable_operating_company(client, tenant).await
+}
+
+/// A single eligible company takes the desk automatically. When there are
+/// several, suggest the inviter's current company if it still takes desks.
 pub(crate) async fn default_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
 ) -> Result<Option<i64>> {
-    let Some(company) = scope.current_company() else {
-        return Ok(None);
-    };
-    match require_writable_in(client, scope.tenant(), company.get(), false).await {
-        Ok(id) => Ok(Some(id)),
-        Err(WriteError::NotFound | WriteError::Archived) => Ok(None),
-        Err(WriteError::Access(error)) => Err(error),
-        Err(_) => Ok(None),
+    if let Some(company) = scope.current_company() {
+        match require_writable_in(client, scope.tenant(), company.get(), false).await {
+            Ok(id) => return Ok(Some(id)),
+            Err(WriteError::Access(error)) => return Err(error),
+            Err(_) => {}
+        }
     }
+    sole_company(client, scope.tenant()).await
 }
 
-/// Why `company` cannot be stored, or `None` when it can. No company is allowed.
-pub(crate) async fn refusal(
+pub(crate) async fn resolve_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company: Option<i64>,
-) -> Result<Option<&'static str>> {
-    let Some(company) = company else {
-        return Ok(None);
+) -> std::result::Result<i64, InvitationError> {
+    let company = match company {
+        Some(company) => Some(company),
+        None => default_company(client, scope).await?,
     };
-    match require_writable_in(client, tenant, company, false).await {
-        Ok(_) => Ok(None),
-        Err(WriteError::Archived) => Ok(Some(ARCHIVED)),
-        Err(WriteError::NotFound) => Ok(Some(GONE)),
-        Err(WriteError::Access(error)) => Err(error),
-        Err(_) => Ok(Some(GONE)),
-    }
-}
-
-pub(crate) async fn require_company(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    tenant: i64,
-    company: Option<i64>,
-) -> std::result::Result<(), InvitationError> {
-    match refusal(client, tenant, company).await? {
-        Some(message) => Err(InvitationError::Validation(vec![field_error(
-            "company_id",
-            message,
-        )])),
-        None => Ok(()),
-    }
+    let message = if let Some(company) = company {
+        match require_writable_in(client, scope.tenant(), company, false).await {
+            Ok(id) => return Ok(id),
+            Err(WriteError::Archived) => ARCHIVED,
+            Err(WriteError::Access(error)) => return Err(error.into()),
+            Err(_) => GONE,
+        }
+    } else {
+        "Choose the company for this staff member's desk."
+    };
+    Err(InvitationError::Validation(vec![field_error(
+        "company_id",
+        message,
+    )]))
 }
 
 /// The company's name, for an invitation review. `None` when it is gone.
@@ -160,16 +156,23 @@ pub(crate) async fn seat(
         )
         .await?
         .and_then(|row| row.get(0));
-    let Some(company) = company else {
-        return Ok(());
-    };
-    // The company row is locked. Gone or archived: no desk can be written,
-    // and no contact is created for a desk that will not exist.
+    // An invitation sent before the company was stored names none: the sole
+    // company seats it, else the tenant's primary company, so acceptance never
+    // leaves a staff member without a desk.
+    let company = match company {
+        Some(company) => Some(company),
+        None => match sole_company(tx.sql(), tenant).await? {
+            Some(company) => Some(company),
+            None => bilibi_company::primary_company(tx.sql(), tenant)
+                .await?
+                .map(|company| company.id.get()),
+        },
+    }
+    .ok_or_else(reissue)?;
     match require_writable_in(tx.sql(), tenant, company, true).await {
         Ok(_) => {}
-        Err(WriteError::NotFound | WriteError::Archived) => return Ok(()),
         Err(WriteError::Access(error)) => return Err(error),
-        Err(_) => return Ok(()),
+        Err(_) => return Err(reissue()),
     }
     let scope = service
         .authentication
@@ -202,4 +205,8 @@ pub(crate) async fn seat(
         .initialize_desk_in(tx, &scope, user, person, organisation)
         .await?;
     Ok(())
+}
+
+fn reissue() -> Error {
+    Error::Refused("Ask the inviter to send a new invitation with a company for your desk.".into())
 }

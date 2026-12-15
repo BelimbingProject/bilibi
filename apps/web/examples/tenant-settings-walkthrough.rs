@@ -222,8 +222,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let secret_preview = plans
         .preview(db, &admin_browser, &secret_operations)
         .await?;
-    if secret_preview["valid"] != false {
-        return Err("dry run accepted an encrypted Set".into());
+    if secret_preview["valid"] != false
+        || secret_preview["operations"][0]["input"] != json!({"key": SECRET})
+    {
+        return Err(
+            "dry run must refuse an encrypted Set while preserving key and omitting secret value"
+                .into(),
+        );
     }
     prove_secret_refusal(
         &secret_preview,

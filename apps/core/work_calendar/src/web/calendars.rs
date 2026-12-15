@@ -3,12 +3,12 @@
 //! person who may manage them creates one in a dialog (its first week, zone
 //! and holiday substitution) and lands on it.
 use super::*;
-use crate::{contributions::CALENDARS_PATH, CalendarEntry, Listing, MANAGE, VIEW};
+use crate::{contributions::CALENDARS_PATH, CalendarEntry, Listing, Order, MANAGE, VIEW};
 use bilibi_ui::{
     list_state::FILTERS_FORM, params, Badge, BadgeKind, BuiltinColumn, Card, ColumnsOutcome,
     CreateButton, Field, FilterToolbar, FlexRow, FlexTable, Header, InputKind, ListColumns,
-    ListSpec, ListState, Modal, ModalWidth, PageCounts, Pagination, RecordLink, TableEmpty,
-    ToolbarControl,
+    ListSpec, ListState, Modal, ModalWidth, PageCounts, Pagination, RecordLink, SortDir,
+    TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::sync::LazyLock;
@@ -18,6 +18,14 @@ pub(super) const DESCRIPTION: &str =
     "When the business is open: working days and hours, holidays and exceptions.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
+        sortable: [
+            ("code".into(), SortDir::Asc),
+            ("name".into(), SortDir::Asc),
+            ("status".into(), SortDir::Asc),
+            ("timezone".into(), SortDir::Asc),
+        ]
+        .into(),
+        default_sort: Some("code".into()),
         page_sizes: PAGE_SIZES.to_vec(),
         default_page_size: 25,
         page_size_param: "per_page".into(),
@@ -28,12 +36,18 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .shared()
     .expect("work calendar list spec")
 });
+/// A column the list sorts by its header.
+fn sortable(id: &str, label: &str) -> BuiltinColumn {
+    let mut column = BuiltinColumn::new(id, label).sortable(id);
+    column.sort_id = Some(format!("work-calendars-sort-{id}"));
+    column
+}
 fn columns() -> Vec<BuiltinColumn> {
     vec![
-        BuiltinColumn::new("code", "Code").grid_field("work_calendars.code"),
-        BuiltinColumn::new("name", "Label").grid_field("work_calendars.name"),
-        BuiltinColumn::new("status", "Status").grid_field("work_calendars.status"),
-        BuiltinColumn::new("timezone", "Zone").grid_field("work_calendars.timezone"),
+        sortable("code", "Code").grid_field("work_calendars.code"),
+        sortable("name", "Label").grid_field("work_calendars.name"),
+        sortable("status", "Status").grid_field("work_calendars.status"),
+        sortable("timezone", "Zone").grid_field("work_calendars.timezone"),
         BuiltinColumn::new("holiday_sets", "Holiday sets")
             .grid_field("work_calendars.holiday_sets"),
     ]
@@ -87,6 +101,13 @@ impl Calendars {
             search: self.list.search.trim().chars().take(200).collect(),
             page: self.list.page as i64,
             page_size: self.list.page_size as i64,
+            order: match self.list.sort_by.as_deref() {
+                Some("name") => Order::Name,
+                Some("status") => Order::Status,
+                Some("timezone") => Order::Zone,
+                _ => Order::Code,
+            },
+            descending: self.list.sort_dir == Some(SortDir::Desc),
         }
     }
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
@@ -131,9 +152,18 @@ impl Calendars {
                 &params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?,
             ) {
-                ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
+                ColumnsOutcome::Sort(key) => {
+                    if !self.list.next_sort(&key) {
+                        return Err(Error::Invalid);
+                    }
+                }
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
+            "sort" => {
+                if !self.list.next_sort(text(value, "sort")) {
+                    return Err(Error::Invalid);
+                }
+            }
             "clear-flash" => self.flash.dismiss(text(value, "key")),
             "new" => {
                 if !self.pages.allowed(db, scope, MANAGE).await? {
@@ -237,14 +267,14 @@ impl Calendars {
                 .value(value(key))
                 .errors(errors(key))
         };
+        let mut code = field("code", "Code")
+            .hint("Lowercase letters, digits, _ and -; it cannot change later.")
+            .attr("maxlength", "64")
+            .required();
+        code.attrs.autofocus = true;
         let rows = vec![
             vec![
-                render(
-                    field("code", "Code")
-                        .hint("Lowercase letters, digits, _ and -; it cannot change later.")
-                        .attr("maxlength", "64")
-                        .required(),
-                )?,
+                render(code)?,
                 render(
                     field("name", "Label")
                         .hint("Example: Office hours")
@@ -253,10 +283,12 @@ impl Calendars {
                 )?,
             ],
             vec![
-                render(
-                    field("timezone", "Zone")
-                        .hint("Opening hours are read in this time zone.")
-                        .required(),
+                zone_field(
+                    "work-calendar-new-timezone",
+                    "calendar[timezone]",
+                    words.field("timezone", "Zone"),
+                    value("timezone"),
+                    errors("timezone"),
                 )?,
                 render(
                     field("effective_from", "Applies from")
@@ -278,6 +310,7 @@ impl Calendars {
             event: "create_calendar",
             rows,
             week_heading: "work-calendar-new-week",
+            week_description: week::description(),
             week: week::editor("calendar", &draft.values, &draft.errors)?,
             actions,
             ..DialogForm::default()
@@ -316,7 +349,7 @@ impl Calendars {
             Html::EMPTY
         };
         let header = render(Header {
-            title: Html::text("Calendars"),
+            title: Html::text("Work calendars"),
             subtitle: DESCRIPTION,
             actions,
             ..Header::default()
@@ -348,7 +381,7 @@ impl Calendars {
             } else {
                 code
             };
-            let mut sets = calendar.holiday_sets.rows.join(", ");
+            let mut sets = calendar.holiday_set_names.join(", ");
             let more = calendar.holiday_sets.total - calendar.holiday_sets.rows.len() as i64;
             if more > 0 {
                 sets.push_str(&format!(" and {more} more"));
@@ -357,7 +390,7 @@ impl Calendars {
                 .slot("code", code)
                 .slot("name", Html::text(&calendar.name))
                 .slot("status", status_badge(&calendar.status)?)
-                .slot("timezone", Html::text(&calendar.timezone))
+                .slot("timezone", Html::text(&zone_label(&calendar.timezone)))
                 .slot(
                     "holiday_sets",
                     Html::text(if sets.is_empty() { "—" } else { &sets }),
@@ -365,7 +398,10 @@ impl Calendars {
             row.dom_id = Some(format!("work-calendars-row-{}", calendar.code));
             rows.push(row);
         }
-        let mut table = FlexTable::new("work-calendars", self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
+        let mut table = FlexTable::new("work-calendars", self.columns.flex_columns(), rows)
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -385,7 +421,7 @@ impl Calendars {
         let mut list = render(table)?;
         list.push(&render(Pagination::new(
             "work-calendar-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, self.total),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {

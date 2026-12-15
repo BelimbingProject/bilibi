@@ -395,6 +395,26 @@ impl<O: Owner> Owned<'_, O> {
                 db,
                 false,
                 id,
+                None,
+                &(),
+                |_, _| Box::pin(async { Ok(()) }),
+                storage::read_and_verify,
+            )
+            .await?;
+        Ok(Document { metadata, bytes })
+    }
+
+    /// [`read`](Self::read) bounded to `max_bytes`. Authorization, state and
+    /// expiry run before the size check, so unauthorized callers never learn a
+    /// file's size and oversized files are refused before reading bytes from
+    /// disk.
+    pub async fn read_within(&self, db: &mut Db, id: &str, max_bytes: usize) -> Result<Document> {
+        let (metadata, bytes) = self
+            .read_in(
+                db,
+                false,
+                id,
+                Some(max_bytes),
                 &(),
                 |_, _| Box::pin(async { Ok(()) }),
                 storage::read_and_verify,
@@ -413,10 +433,51 @@ impl<O: Owner> Owned<'_, O> {
             &'a tokio_postgres::Transaction<'_>,
         ) -> bilibi_tenancy::ProofFuture<'a, ()>,
     ) -> Result<Document> {
+        self.read_checked_bounded(db, id, None, context, check)
+            .await
+    }
+
+    /// [`read_checked`](Self::read_checked) bounded to `max_bytes`, checking
+    /// the limit after authorization and `check` succeed, before reading bytes
+    /// from disk.
+    pub async fn read_checked_within<C: Sync>(
+        &self,
+        db: &mut Db,
+        id: &str,
+        max_bytes: usize,
+        context: &C,
+        check: for<'a> fn(
+            &'a C,
+            &'a tokio_postgres::Transaction<'_>,
+        ) -> bilibi_tenancy::ProofFuture<'a, ()>,
+    ) -> Result<Document> {
+        self.read_checked_bounded(db, id, Some(max_bytes), context, check)
+            .await
+    }
+
+    async fn read_checked_bounded<C: Sync>(
+        &self,
+        db: &mut Db,
+        id: &str,
+        max_bytes: Option<usize>,
+        context: &C,
+        check: for<'a> fn(
+            &'a C,
+            &'a tokio_postgres::Transaction<'_>,
+        ) -> bilibi_tenancy::ProofFuture<'a, ()>,
+    ) -> Result<Document> {
         let mut retries_left = 2;
         loop {
             let result = self
-                .read_in(db, true, id, context, check, storage::read_and_verify)
+                .read_in(
+                    db,
+                    true,
+                    id,
+                    max_bytes,
+                    context,
+                    check,
+                    storage::read_and_verify,
+                )
                 .await;
             let serialization_failure = match &result {
                 Err(Error::Database(error)) => error.is_serialization_failure(),
@@ -440,6 +501,7 @@ impl<O: Owner> Owned<'_, O> {
         db: &mut Db,
         repeatable: bool,
         id: &str,
+        max_bytes: Option<usize>,
         context: &C,
         check: for<'a> fn(
             &'a C,
@@ -496,6 +558,15 @@ impl<O: Owner> Owned<'_, O> {
             if self.fetch(&tx, id).await?.expired {
                 tx.rollback().await?;
                 return Err(Error::NotFound);
+            }
+            if let Some(limit) = max_bytes {
+                if row.metadata.byte_size < 0 || row.metadata.byte_size as u64 > limit as u64 {
+                    tx.rollback().await?;
+                    return Err(Error::TooLarge {
+                        max_bytes: limit,
+                        byte_size: row.metadata.byte_size,
+                    });
+                }
             }
             tx.rollback().await?;
             (row.root, row.metadata)

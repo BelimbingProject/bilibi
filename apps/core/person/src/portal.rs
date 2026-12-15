@@ -447,7 +447,7 @@ impl PersonService {
         let id = portal.person();
         let old = identity::raw(tx.sql(), &scope, id, true).await?;
         if old.version != update.version {
-            return Err(Error::Conflict.into());
+            return Err(Error::stale(old.version).into());
         }
         if old.retired_at.is_some() {
             return Err(WriteError::Retired);

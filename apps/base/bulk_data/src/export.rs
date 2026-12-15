@@ -196,7 +196,10 @@ pub(crate) async fn load(
     lock: bool,
 ) -> Result<ExportRun> {
     let companies = if scope.channel() == bilibi_tenancy::Channel::Job {
-        vec![scope.current_company().ok_or(Error::Forbidden)?.get()]
+        match scope.current_company() {
+            Some(company) => vec![company.get()],
+            None => crate::files::operating(client, scope, &[EXPORT_VIEW]).await?,
+        }
     } else {
         crate::files::operating(client, scope, &[EXPORT_VIEW]).await?
     };
@@ -247,6 +250,9 @@ pub(crate) struct Failed(pub String);
 #[derive(Clone, Copy)]
 pub(crate) struct Request<'a> {
     pub record_type: &'a str,
+    /// For a company-scoped record type, the company its records belong to;
+    /// defaults to the desk, else the sole company the caller reaches for it.
+    pub company: Option<i64>,
     /// The list contract's filters, without `page` or `page_size`.
     pub filter: &'a Value,
     /// Ticked records' ids; empty for every record the filters match.
@@ -260,6 +266,17 @@ pub(crate) struct Request<'a> {
 /// The records a list contract answers for a filter, each id with its
 /// version, in the list's order.
 pub(crate) type Listed = Vec<(Value, Option<i64>)>;
+
+/// Outcome when reading a finished export file within an inline size cap.
+pub(crate) enum ExportFileError {
+    TooLarge { max_bytes: usize, byte_size: i64 },
+    Backend(Error),
+}
+impl From<Error> for ExportFileError {
+    fn from(error: Error) -> Self {
+        Self::Backend(error)
+    }
+}
 
 impl BulkData {
     /// The record type's export, or why it cannot be exported.
@@ -276,40 +293,59 @@ impl BulkData {
     }
 
     /// Whether the person may export this record type: its export
-    /// capability and the Imports pages. Pages ask before showing Export.
+    /// capability and the Exports pages. Pages ask before showing Export.
     pub async fn may_export(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         key: &str,
     ) -> Result<bool> {
-        let Ok((_, export)) = self.exportable(key) else {
+        let Ok((registered, export)) = self.exportable(key) else {
             return Ok(false);
         };
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
-        Ok(held.contains(EXPORT_VIEW) && held.contains(export.capability))
+        if !held.contains(EXPORT_VIEW) {
+            return Ok(false);
+        }
+        if registered.company_scoped && scope.current_company().is_none() {
+            return Ok(!self
+                .export_companies(client, scope, registered, export)
+                .await?
+                .is_empty());
+        }
+        Ok(held.contains(export.capability))
     }
 
-    /// Checks an export request before it starts: the capabilities, a
-    /// company, the filters against the list contract's schema (or the
-    /// ticked ids) and the columns against what Grid lets this person see.
+    /// Checks an export request before it starts: the capabilities, the
+    /// target company (ADR 19), the filters against the list contract's schema
+    /// (or the ticked ids) and the columns against what Grid lets this person
+    /// see in that scope.
     pub(crate) async fn ready_export(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         request: &Request<'_>,
-    ) -> std::result::Result<(), WriteError> {
+    ) -> std::result::Result<(OrganisationId, Scope), WriteError> {
         let Request {
             record_type,
+            company,
             filter,
             ids,
             except,
             columns,
         } = *request;
         let (registered, export) = self.exportable(record_type)?;
-        bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
-        bilibi_authz::authorize_key(client, scope, export.capability).await?;
-        crate::work_company(scope, "export")?;
+        let operating = crate::files::operating(client, scope, &[EXPORT_VIEW]).await?;
+        if operating.is_empty() {
+            bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
+        }
+        let company = self
+            .export_company(client, scope, registered, export, company)
+            .await?;
+        let at = self
+            .require_export_scope(client, scope, registered, export, company.get())
+            .await?;
+        bilibi_authz::authorize_key(client, &at, EXPORT_VIEW).await?;
         if !except.is_empty() {
             if !ids.is_empty() {
                 return Err(refused(
@@ -351,7 +387,7 @@ impl BulkData {
         {
             return Err(refused("columns", "name each column once"));
         }
-        let catalog = bilibi_grid::Catalog::for_scope(client, scope)
+        let catalog = bilibi_grid::Catalog::for_scope(client, &at)
             .await
             .map_err(|_| refused("columns", "cannot be read by you"))?;
         let table = registered
@@ -366,7 +402,7 @@ impl BulkData {
                 &format!("names {spec}, which is not a column of this list"),
             ));
         }
-        Ok(())
+        Ok((company, at))
     }
 
     /// Opens an export and queues its job, on the caller's transaction.
@@ -376,17 +412,18 @@ impl BulkData {
         scope: &Scope,
         request: &Request<'_>,
     ) -> std::result::Result<ExportRun, WriteError> {
-        self.ready_export(tx.sql(), scope, request).await?;
+        let (company, at) = self.ready_export(tx.sql(), scope, request).await?;
         let Request {
             record_type,
+            company: _,
             filter,
             ids,
             except,
             columns,
         } = *request;
         let (registered, _) = self.exportable(record_type)?;
-        let company = crate::work_company(scope, "export")?.get();
-        self.finish_stranded(tx, scope, company).await?;
+        let company = company.get();
+        self.finish_stranded(tx, scope).await?;
         let (tenant, user, kind) = (scope.tenant(), scope.user(), registered.key);
         let (filter, columns) = (filter.clone(), json!(columns));
         let ids = (!ids.is_empty()).then(|| json!(ids));
@@ -403,7 +440,7 @@ impl BulkData {
             .await?;
         let job = self
             .queue
-            .enqueue_for(tx, scope, WORKER, json!({"export": opened.id}))
+            .enqueue_for(tx, &at, WORKER, json!({"export": opened.id}))
             .await?;
         let id = opened.id;
         let old = opened.evidence();
@@ -453,24 +490,23 @@ impl BulkData {
         })
     }
 
-    /// Ends as failed the company's exports whose job Queue ended before it
+    /// Ends as failed the tenant's exports whose job Queue ended before it
     /// could finish them (its person lost access before it ran, its lease
     /// ran out on the last attempt): their filters are dropped, as a search
     /// may quote a person, and each starter is told. Queue calls no owner
-    /// code for such a job, so this runs when the company's next export
+    /// code for such a job, so this runs when the tenant's next export
     /// starts, in its audited transaction; a bounded batch.
     pub(crate) async fn finish_stranded(
         &self,
         tx: &mut bilibi_database::MutationTransaction<'_>,
         scope: &Scope,
-        company: i64,
     ) -> Result<()> {
         let tenant = scope.tenant();
         let running = tx
             .sql()
             .query(
-                "SELECT id, job_id FROM base_bulk_data_exports WHERE tenant_id=$1 AND company_id=$2 AND state='running' AND job_id IS NOT NULL ORDER BY id LIMIT 100",
-                &[&tenant, &company],
+                "SELECT id, job_id FROM base_bulk_data_exports WHERE tenant_id=$1 AND state='running' AND job_id IS NOT NULL ORDER BY id LIMIT 100",
+                &[&tenant],
             )
             .await?;
         if running.is_empty() {
@@ -613,11 +649,39 @@ impl BulkData {
             run.state == ExportState::Completed && !run.expired && run.access.is_some()
         };
         if runs.iter().any(ready) {
-            let seeing = self.seeing(client, scope).await?;
+            let mut default_seeing: Option<Seeing> = None;
+            let mut by_company: BTreeMap<i64, Option<Seeing>> = BTreeMap::new();
             for run in runs.iter_mut() {
-                if ready(run) {
-                    run.downloadable = self.access(&seeing, run) == run.access;
+                if !ready(run) {
+                    continue;
                 }
+                let company_scoped = self
+                    .types
+                    .get(run.record_type.as_str())
+                    .is_some_and(|registered| registered.company_scoped);
+                let seeing = if crate::access::outside_company(scope, company_scoped, run.company) {
+                    match by_company.entry(run.company) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            let loaded = match OrganisationId::new(run.company).ok() {
+                                Some(id) => match self.reprove_scope(client, scope, id).await? {
+                                    Some(at) => Some(self.seeing(client, &at).await?),
+                                    None => None,
+                                },
+                                None => None,
+                            };
+                            entry.insert(loaded)
+                        }
+                    }
+                    .as_ref()
+                } else {
+                    if default_seeing.is_none() {
+                        default_seeing = Some(self.seeing(client, scope).await?);
+                    }
+                    default_seeing.as_ref()
+                };
+                run.downloadable =
+                    seeing.is_some_and(|seeing| self.access(seeing, run) == run.access);
             }
         }
         Ok(())
@@ -744,34 +808,94 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<(String, Vec<u8>)> {
-        let run = load(&**db.get().await?, scope, id, false).await?;
+        self.export_file_bounded(db, scope, id, None)
+            .await
+            .map(|(name, bytes, _)| (name, bytes))
+            .map_err(|error| match error {
+                ExportFileError::TooLarge { .. } => Error::Invalid,
+                ExportFileError::Backend(error) => error,
+            })
+    }
+
+    /// [`export_file`](Self::export_file) bounded to `max_bytes` for inline
+    /// reads (such as AI Connect), returning `(file_name, bytes, sha256)`.
+    pub(crate) async fn export_file_within(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        max_bytes: usize,
+    ) -> std::result::Result<(String, Vec<u8>, String), ExportFileError> {
+        self.export_file_bounded(db, scope, id, Some(max_bytes))
+            .await
+    }
+
+    async fn export_file_bounded(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        max_bytes: Option<usize>,
+    ) -> std::result::Result<(String, Vec<u8>, String), ExportFileError> {
+        let run = load(&**db.get().await.map_err(Error::from)?, scope, id, false).await?;
         let artifact = run.artifact.as_deref().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
-        let document = self
-            .artifacts
-            .for_owner(scope, company, &FILES)
-            .read_checked(db, artifact, &(self, scope, id, artifact), |context, tx| {
-                Box::pin(async move {
-                    let &(bulk, scope, id, artifact) = context;
-                    let run = bulk.export_in(tx, scope, id).await?;
-                    if run.expired || run.artifact.as_deref() != Some(artifact) {
-                        return Err(Error::NotFound);
-                    }
-                    if !run.downloadable {
-                        return Err(Error::Forbidden);
-                    }
-                    Ok(())
-                })
+        let owned = self.artifacts.for_owner(scope, company, &FILES);
+        fn check_export<'a>(
+            context: &'a (&BulkData, &Scope, i64, &str),
+            tx: &'a tokio_postgres::Transaction<'_>,
+        ) -> bilibi_tenancy::ProofFuture<'a, ()> {
+            Box::pin(async move {
+                let &(bulk, scope, id, artifact) = context;
+                let run = bulk.export_in(tx, scope, id).await?;
+                if run.expired || run.artifact.as_deref() != Some(artifact) {
+                    return Err(Error::NotFound);
+                }
+                if !run.downloadable {
+                    return Err(Error::Forbidden);
+                }
+                Ok(())
             })
-            .await
-            .map_err(crate::artifact)?;
+        }
+        let document = match max_bytes {
+            Some(limit) => {
+                owned
+                    .read_checked_within(
+                        db,
+                        artifact,
+                        limit,
+                        &(self, scope, id, artifact),
+                        check_export,
+                    )
+                    .await
+            }
+            None => {
+                owned
+                    .read_checked(db, artifact, &(self, scope, id, artifact), check_export)
+                    .await
+            }
+        }
+        .map_err(|error| match error {
+            bilibi_artifacts::Error::TooLarge {
+                max_bytes,
+                byte_size,
+            } => ExportFileError::TooLarge {
+                max_bytes,
+                byte_size,
+            },
+            other => ExportFileError::Backend(crate::artifact(other)),
+        })?;
         let stem: String = self
             .label(&run.record_type)
             .to_lowercase()
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
-        Ok((format!("{stem}-export-{id}.csv"), document.bytes))
+        Ok((
+            format!("{stem}-export-{id}.csv"),
+            document.bytes,
+            document.metadata.sha256,
+        ))
     }
 
     /// The job's work: read every page, project it, file the CSV.
@@ -912,6 +1036,11 @@ impl BulkData {
                 "This kind of record can no longer be exported.".into(),
             )));
         };
+        if crate::access::outside_company(scope, registered.company_scoped, run.company) {
+            return Ok(Err(Failed(
+                "You no longer have permission to export these records.".into(),
+            )));
+        }
         let tx = client
             .build_transaction()
             .read_only(true)

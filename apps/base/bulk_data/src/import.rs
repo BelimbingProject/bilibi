@@ -227,7 +227,7 @@ pub(crate) fn refusal(error: &ContractError, offered: &[Field]) -> Option<String
         ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
             "A record it names was not found.".into()
         }
-        ContractError::Backend(Error::Conflict) => {
+        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
             "The record changed after it was matched, so it was not overwritten.".into()
         }
         ContractError::Backend(Error::Refused(message)) => message.clone(),

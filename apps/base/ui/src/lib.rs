@@ -22,6 +22,12 @@ pub use colour::{ColourChoice, ColourInput, ColourRole};
 mod components;
 mod drops;
 pub use drops::{drag_attributes, AddToItem, AddToMenu, DropZone};
+mod worksheet;
+pub use worksheet::{
+    Worksheet, WorksheetCellKind, WorksheetColumn, WorksheetRow, WorksheetSummaryRow,
+};
+mod document_preview;
+pub use document_preview::{DocumentPreview, PreviewLine};
 mod error_page;
 mod feedback;
 mod feedback_specimen;
@@ -69,6 +75,7 @@ mod shell;
 mod softphone;
 mod specimen;
 mod statusbar;
+mod step_list;
 mod step_up_code;
 mod step_up_gate;
 mod wordmark;
@@ -84,7 +91,7 @@ pub use portal::{
 pub use shell::{
     company_bar, navigation, navigation_unpinned, tenant_bar, AppShell, BuildTime, CompanyChoice,
     DisplayPreferences, Framed, NavNode, ShellContext, StandaloneReview, TenantChoice,
-    TenantSwitchButton, VersionBadge,
+    TenantSwitchButton, VersionBadge, VersionComponent,
 };
 
 pub use auth::{
@@ -122,9 +129,9 @@ pub use flex_table::{
 };
 pub use forms::{
     choices, described_by, error_sentence, field_base_class, field_class, field_inset_class,
-    field_state_class, translate_error, AddMore, Attrs, Choice, CodeInput, Combobox, Field, Form,
-    InputKind, LabelPlacement, LocationAction, LocationReport, MultiSelect, ProofInput,
-    ProofMethod, RadioGroup, Restricted, RestrictedField, Reveal, SecretInput, StepUp,
+    field_state_class, summary_sentence, translate_error, AddMore, Attrs, Choice, CodeInput,
+    Combobox, Field, Form, InputKind, LabelPlacement, LocationAction, LocationReport, MultiSelect,
+    ProofInput, ProofMethod, RadioGroup, Restricted, RestrictedField, Reveal, SecretInput, StepUp,
     StoredReveal, RESTRICTED_REASON, SECRET_MASK,
 };
 pub use html::Html;
@@ -143,6 +150,7 @@ pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRec
 pub use settings::{SettingsTab, SETTINGS_LOCATION};
 pub use specimen::ComponentsSpecimen;
 pub use statusbar::{StatusbarPanel, StatusbarTag};
+pub use step_list::{StepCard, StepList};
 pub use step_up_code::{
     proof_methods, StepUpCode, StepUpKind, StepUpPost, StepUpSlot, STEP_UP_CODE_FIELD,
     STEP_UP_METHOD_FIELD,

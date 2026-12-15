@@ -1239,11 +1239,11 @@ impl Store<'_> {
     ) -> WriteResult<CreatePlan> {
         let client = on.client();
         authorize_proof(client, scope, MANAGE).await?;
-        let company = scope.current_company().ok_or(WriteError::field(
-            "company",
-            "Documents are filed under your company: sign in to a company to create one",
-        ))?;
         let mut errors = Vec::new();
+        let company = scope.current_company();
+        if company.is_none() {
+            errors.push(FieldError::new("company", model::NO_DESK));
+        }
         let name = model::text(&mut errors, "name", draft.name.as_deref(), model::NAME_MAX);
         let external_url = match draft.source {
             Source::External => {
@@ -1371,6 +1371,9 @@ impl Store<'_> {
             stored?;
         }
         self.check_values(on, scope, errors, &values, None).await?;
+        let Some(company) = company else {
+            return Err(WriteError::field("company", model::NO_DESK));
+        };
         let mut related = Vec::with_capacity(draft.related.len());
         for record in &draft.related {
             let record = self.check_record(client, scope, record).await?;

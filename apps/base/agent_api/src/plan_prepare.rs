@@ -158,6 +158,7 @@ impl Plans {
                     | Error::Backend(
                         bilibi_database::Error::Forbidden
                         | bilibi_database::Error::Conflict
+                        | bilibi_database::Error::Stale { .. }
                         | bilibi_database::Error::Invalid
                         | bilibi_database::Error::NotFound,
                     ),
@@ -220,6 +221,7 @@ impl Plans {
                 | Error::Backend(
                     bilibi_database::Error::Forbidden
                     | bilibi_database::Error::Conflict
+                    | bilibi_database::Error::Stale { .. }
                     | bilibi_database::Error::Invalid
                     | bilibi_database::Error::NotFound,
                 ),

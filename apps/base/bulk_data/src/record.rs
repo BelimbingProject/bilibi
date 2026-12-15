@@ -187,6 +187,8 @@ pub struct Field {
     pub kind: Kind,
     pub required: bool,
     pub choices: Vec<String>,
+    /// Human-readable labels for known choices (e.g. from a pick list), keyed by code.
+    pub choice_labels: BTreeMap<String, String>,
     pub reference: Option<&'static Reference>,
     pub structure: Option<Structure>,
     /// Property names withheld from this caller in a structured CSV value.
@@ -204,6 +206,15 @@ impl Field {
             Some(Structure::Array) => "array",
             None => self.kind.as_str(),
         }
+    }
+
+    /// Human-readable label for a choice value: its pick-list label when known,
+    /// otherwise the code in sentence case (`"human"` -> `"Human"`).
+    pub fn choice_label(&self, code: &str) -> String {
+        self.choice_labels
+            .get(code)
+            .cloned()
+            .unwrap_or_else(|| label(code))
     }
 }
 
@@ -442,6 +453,7 @@ pub(super) fn field_with_kind(name: &str, schema: &Value, required: bool, kind: 
                     .collect()
             })
             .unwrap_or_default(),
+        choice_labels: BTreeMap::new(),
         reference: None,
         structure: None,
         blocked_properties: Default::default(),

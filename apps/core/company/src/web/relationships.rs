@@ -55,7 +55,7 @@ use bilibi_ui::{
     Card, Choice, ConfirmDialog, CreateButton, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow,
     FlexTable, Header, Html, IconButton, IconKind, InputKind, ListColumns, ListSpec, ListState,
     Modal, Page, PageCounts, PageVariant, Pagination, RadioGroup, RecordLink, RecordPicker,
-    RowMode, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
+    RowMode, SectionHeading, StatusKind, TableEmpty, Toggle, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -296,6 +296,7 @@ impl RelationshipPages {
             "company" => Box::new(LinksPage {
                 shared: self.shared(),
                 company: OrganisationId::new(id("id")?).map_err(|_| Error::Invalid)?,
+                framed: request.framed,
                 columns: link_columns("company-relationships", true)?,
                 list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
                 history: false,
@@ -331,6 +332,7 @@ impl RelationshipPages {
                 }
                 Box::new(Panel {
                     shared: self.shared(),
+                    framed: request.framed,
                     columns: link_columns(&format!("{panel}-table"), false)?,
                     list: ListState::parse(&HashMap::new(), SPEC.clone())
                         .map_err(|_| Error::Internal)?,
@@ -380,9 +382,9 @@ impl page::Page<Scope, Error> for RelationshipPages {
                         .and_then(|v| v.parse().ok())
                         .ok_or(Error::Invalid)?;
                     let client = request.db.get().await?;
-                    organisation::identity(&**client, scope, id)
+                    organisation::heading(&**client, scope, id)
                         .await?
-                        .map(|company| format!("{} — Relationships", company.display_name))
+                        .map(|company| format!("{} — Relationships", company.name))
                 }
                 _ => None,
             };
@@ -601,6 +603,33 @@ fn form_buttons(save_disabled: bool) -> Result<(Html, Html)> {
         })?,
     ))
 }
+#[derive(Template)]
+#[template(
+    source = r#"<div class="inline-flex items-center gap-2"><label for="{{ id }}" class="text-xs font-medium text-ink-muted">{{ label }}</label>{{ toggle }}</div>"#,
+    ext = "html"
+)]
+struct LabeledToggle<'a> {
+    id: &'a str,
+    label: &'a str,
+    toggle: Html,
+}
+fn labeled_toggle(id: &str, label: &str, on: bool, event: &str) -> Result<Html> {
+    render(&LabeledToggle {
+        id,
+        label,
+        toggle: render(&Toggle {
+            on,
+            label,
+            id,
+            event,
+            ..Toggle::default()
+        })?,
+    })
+}
+fn format_date(date: &CalendarDate) -> Result<String> {
+    let parsed = date.as_str().parse().map_err(|_| Error::Internal)?;
+    Ok(bilibi_datetime::DisplayContext::anonymous().render_date(parsed))
+}
 fn status(kind: BadgeKind, text: &str) -> Result<Html> {
     render(&Badge::status(kind, text))
 }
@@ -646,6 +675,12 @@ fn role_row(role: &RelationshipRole, mode: RowMode, can_update: bool) -> Result<
     let id = role.id.get();
     let mut row = FlexRow::new(id.to_string());
     row.dom_id = Some(format!("relationship-role-{id}"));
+    let since = role
+        .retired_on
+        .as_ref()
+        .filter(|_| mode == RowMode::Normal)
+        .map(format_date)
+        .transpose()?;
     row = row
         .slot("code", render(&CodeCell { text: &role.code })?)
         .slot(
@@ -670,11 +705,7 @@ fn role_row(role: &RelationshipRole, mode: RowMode, can_update: bool) -> Result<
                 } else {
                     status(BadgeKind::Success, "active")?
                 },
-                since: role
-                    .retired_on
-                    .as_ref()
-                    .filter(|_| mode == RowMode::Normal)
-                    .map(CalendarDate::as_str),
+                since: since.as_deref(),
             })?,
         );
     if can_update {
@@ -737,18 +768,12 @@ impl RolesPage {
         })?);
         html.push(&render(&Wrap {
             class: "ui-after flex flex-wrap items-center gap-2",
-            body: render(&Button {
-                id: "relationship-types-retired",
-                event: "toggle_retired",
-                button_type: "button",
-                variant: if self.include_retired {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                body: Html::text("Show retired"),
-                ..Button::default()
-            })?,
+            body: labeled_toggle(
+                "relationship-types-retired",
+                "Show retired",
+                self.include_retired,
+                "toggle_retired",
+            )?,
         })?);
         let rows = roles
             .iter()
@@ -762,9 +787,11 @@ impl RolesPage {
         table.framed = false;
         table.actions = can_update;
         if roles.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No relationship roles defined yet.",
-            )));
+            table.empty = Some(TableEmpty::Content(Html::text(if self.include_retired {
+                "No relationship roles defined yet."
+            } else {
+                "No active relationship roles. Turn on Show retired to see retired ones."
+            })));
         }
         html.push(&render(&Card {
             id: "relationship-types-card",
@@ -775,14 +802,26 @@ impl RolesPage {
         if let Some(modal) = &self.modal {
             html.push(&self.role_modal(modal)?);
         } else if let Some(role) = &self.pending_retire {
-            html.push(&render(&(ConfirmDialog{ id: "retire-relationship-role-confirm",
-                consequence: &format!("Relationship role “{}” will be retired.", role.name),
-                detail: "New relationships cannot use this role. Existing relationships keep it in their history.",
-                confirm: "Retire",
-                working: "Retiring…",
-                confirm_event: "retire",
-                cancel_event: "cancel_retire",
-            }.destructive()))?);
+            let consequence = format!(
+                "Relationship role “{}” will be permanently retired.",
+                role.name
+            );
+            let detail = format!(
+                "This cannot be undone, and the code “{}” cannot be reused. New relationships cannot use this role; existing relationships keep it in their history.",
+                role.code
+            );
+            html.push(&render(
+                &(ConfirmDialog {
+                    id: "retire-relationship-role-confirm",
+                    consequence: &consequence,
+                    detail: &detail,
+                    confirm: "Retire",
+                    working: "Retiring…",
+                    confirm_event: "retire",
+                    cancel_event: "cancel_retire",
+                }
+                .destructive()),
+            )?);
         }
         Ok(LiveBody {
             html: page("relationship-types-index", PageVariant::List, html)?,
@@ -1123,29 +1162,24 @@ struct PeriodCell<'a> {
     to: &'a str,
 }
 fn period(entry: &Entry) -> Result<Html> {
+    let from = match entry.relationship.dates.from() {
+        Some(date) => format_date(date)?,
+        None => "Always".to_owned(),
+    };
+    let to = match entry.relationship.dates.to() {
+        Some(date) => format_date(date)?,
+        None => "Present".to_owned(),
+    };
     render(&PeriodCell {
-        from: entry
-            .relationship
-            .dates
-            .from()
-            .map_or("Always", CalendarDate::as_str),
-        to: entry
-            .relationship
-            .dates
-            .to()
-            .map_or("Present", CalendarDate::as_str),
+        from: &from,
+        to: &to,
     })
 }
 fn date_cell(date: Option<&CalendarDate>) -> Result<bilibi_ui::Cell> {
     let Some(date) = date else {
         return Ok(bilibi_ui::Cell::text("—"));
     };
-    let iso = date.as_str();
-    let date = iso.parse().map_err(|_| Error::Internal)?;
-    Ok(bilibi_ui::Cell::date(
-        iso,
-        &bilibi_datetime::DisplayContext::anonymous().render_date(date),
-    ))
+    Ok(bilibi_ui::Cell::date(date.as_str(), &format_date(date)?))
 }
 
 /// The active/inactive judgment, with the history states the party
@@ -1160,20 +1194,20 @@ fn link_status(entry: &Entry) -> Result<Html> {
         status(BadgeKind::Neutral, "inactive")
     }
 }
-/// One link as a row; `link` names the other company (a record page's card),
-/// `actions` adds the edit and unlink controls (the administration page).
+/// One link as a row; `actions` adds the edit, end and unlink controls
+/// (the administration page).
 fn link_row(
     entry: &Entry,
     mode: RowMode,
-    link: bool,
+    can_view_person: bool,
     workspace: bool,
     actions: bool,
 ) -> Result<FlexRow> {
     let id = entry.relationship.id.get();
     let mut row = FlexRow::new(id.to_string());
     row.dom_id = Some(format!("company-relationship-{id}"));
-    let name = match (link, entry.other) {
-        (true, PartyId::Organisation(other)) => {
+    let name = match entry.other {
+        PartyId::Organisation(other) => {
             let href = format!("/companies/{}", other.get());
             let record_id = other.get().to_string();
             render(&RecordLink {
@@ -1185,7 +1219,19 @@ fn link_row(
                 body: Html::text(&entry.other_name),
             })?
         }
-        _ => render(&TextCell {
+        PartyId::Person(other) if can_view_person => {
+            let href = format!("/contacts/{}", other.get());
+            let record_id = other.get().to_string();
+            render(&RecordLink {
+                workspace,
+                kind: "core/person",
+                record_id: &record_id,
+                href: &href,
+                class: "font-medium text-action hover:underline",
+                body: Html::text(&entry.other_name),
+            })?
+        }
+        PartyId::Person(_) => render(&TextCell {
             class: "font-medium text-ink-strong",
             text: &entry.other_name,
         })?,
@@ -1300,6 +1346,7 @@ impl LinkModal {
 struct LinksPage {
     shared: Arc<Shared>,
     company: OrganisationId,
+    framed: bool,
     columns: ListColumns,
     list: ListState,
     history: bool,
@@ -1331,12 +1378,13 @@ impl LinksPage {
             )
             .await
     }
-    async fn draw(&mut self, db: &Db, scope: &Scope, workspace: bool) -> Result<LiveBody> {
+    async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
-        let company = organisation::identity(&**client, scope, self.company.get())
+        let company = organisation::heading(&**client, scope, self.company.get())
             .await?
             .ok_or(Error::NotFound)?;
         let writable = writable(&**client, scope, self.company.get()).await?;
+        let can_view_person = allowed(&**client, scope, bilibi_person::VIEW).await?;
         let can_update = writable == Writable::Yes;
         // A search the owner refuses (too long, or too many linked people to
         // search by name) shows why in place of the rows.
@@ -1358,8 +1406,8 @@ impl LinksPage {
             links = self.links(db, scope).await?;
         }
         let entries = &links.entries;
-        let title = format!("{} — Relationships", company.display_name);
-        let back_title = format!("Back to {}", company.display_name);
+        let title = format!("{} — Relationships", company.name);
+        let back_title = format!("Back to {}", company.name);
         let mut html = self.flash.render()?;
         html.push(&render(&CodeHeader {
             title: Html::text(&title),
@@ -1381,18 +1429,12 @@ impl LinksPage {
                 body: Html::text("This company is archived and read-only."),
             })?);
         }
-        let mut actions = render(&Button {
-            id: "relationships-history",
-            event: "toggle_history",
-            button_type: "button",
-            variant: if self.history {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            },
-            body: Html::text("Show history"),
-            ..Button::default()
-        })?;
+        let mut actions = labeled_toggle(
+            "relationships-history",
+            "Show history",
+            self.history,
+            "toggle_history",
+        )?;
         if can_update {
             actions.push(&render(&Button {
                 id: "add-rel-btn",
@@ -1436,24 +1478,36 @@ impl LinksPage {
         }
         let rows = entries
             .iter()
-            .map(|entry| link_row(entry, self.columns.mode(), false, workspace, can_update))
+            .map(|entry| {
+                link_row(
+                    entry,
+                    self.columns.mode(),
+                    can_view_person,
+                    self.framed,
+                    can_update,
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
-        body.push(&render(&link_table(
-            &self.columns,
-            rows,
-            "Company Relationships",
-            can_update,
-            if !self.list.search.trim().is_empty() {
-                "No relationships match this search."
-            } else if self.history {
-                "No relationships recorded for this company, current or past."
-            } else {
-                "No company relationships configured yet."
-            },
-        ))?);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, links.total as u64);
+        body.push(&render(
+            &link_table(
+                &self.columns,
+                rows,
+                "Company Relationships",
+                can_update,
+                if !self.list.search.trim().is_empty() {
+                    "No relationships match this search."
+                } else if self.history {
+                    "No relationships recorded for this company, current or past."
+                } else {
+                    "No current relationships. Turn on Show history to see ended or unlinked ones."
+                },
+            )
+            .counts(counts),
+        )?);
         body.push(&render(&Pagination::new(
             "company-relationships-pages",
-            PageCounts::new(self.list.page, self.list.page_size, links.total as u64),
+            counts,
             &PAGE_SIZES,
         ))?);
         html.push(&render(&Card {
@@ -1466,7 +1520,7 @@ impl LinksPage {
             ..Card::default()
         })?);
         if let Some(modal) = &self.modal {
-            html.push(&self.link_modal(&company.display_name, modal)?);
+            html.push(&self.link_modal(&company.name, modal)?);
         } else if let Some(entry) = &self.pending_unlink {
             html.push(&render(&(ConfirmDialog{ id: "unlink-rel-confirm",
                 consequence: &format!(
@@ -2035,7 +2089,7 @@ impl LiveState<Scope, Error> for LinksPage {
                 }
                 LiveInput::Refresh => {}
             }
-            self.draw(request.db, request.scope, false).await
+            self.draw(request.db, request.scope).await
         })
     }
 }
@@ -2045,6 +2099,7 @@ impl LiveState<Scope, Error> for LinksPage {
 /// readers to its administration page.
 struct Panel {
     shared: Arc<Shared>,
+    framed: bool,
     id: String,
     party: PartyId,
     columns: ListColumns,
@@ -2068,6 +2123,7 @@ impl Panel {
         }
     }
     async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+        let can_view_person = allowed(&**db.get().await?, scope, bilibi_person::VIEW).await?;
         let mut links = self.links(db, scope).await?;
         if self
             .list
@@ -2103,23 +2159,29 @@ impl Panel {
         })?;
         let rows = entries
             .iter()
-            .map(|entry| link_row(entry, self.columns.mode(), true, false, false))
+            .map(|entry| {
+                link_row(
+                    entry,
+                    self.columns.mode(),
+                    can_view_person,
+                    self.framed,
+                    false,
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
+        let counts = PageCounts::new(self.list.page, self.list.page_size, links.total as u64);
         let mut table = link_table(
             &self.columns,
             rows,
             "Relationships",
             false,
             "No relationships defined.",
-        );
+        )
+        .counts(counts);
         table.target = &self.id;
         body.push(&render(&table)?);
         let pages = format!("{}-pages", self.id);
-        let mut pagination = Pagination::new(
-            &pages,
-            PageCounts::new(self.list.page, self.list.page_size, links.total as u64),
-            &PAGE_SIZES,
-        );
+        let mut pagination = Pagination::new(&pages, counts, &PAGE_SIZES);
         pagination.target = &self.id;
         body.push(&render(&pagination)?);
         let card = render(&Card {

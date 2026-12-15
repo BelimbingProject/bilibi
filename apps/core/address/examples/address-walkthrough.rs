@@ -96,6 +96,83 @@ async fn main() -> Result<(), Failure> {
             .await
             .map(|v| v.input().clone()),
     );
+    // Human-readable division names resolve to their canonical codes; canonical
+    // codes still pass through unchanged, and unknown/ambiguous names fail clearly.
+    let by_name = addresses
+        .validate(
+            db,
+            &AddressInput {
+                country_iso: Some("my".into()),
+                admin1_code: Some("  selangor  ".into()),
+                ..AddressInput::default()
+            },
+        )
+        .await?;
+    assert_eq!(by_name.input().admin1_code.as_deref(), Some("MY.12"));
+    let by_code = addresses
+        .validate(
+            db,
+            &AddressInput {
+                country_iso: Some("MY".into()),
+                admin1_code: Some("MY.12".into()),
+                ..AddressInput::default()
+            },
+        )
+        .await?;
+    assert_eq!(by_code.input().admin1_code.as_deref(), Some("MY.12"));
+    match addresses
+        .validate(
+            db,
+            &AddressInput {
+                country_iso: Some("MY".into()),
+                admin1_code: Some("Atlantis".into()),
+                ..AddressInput::default()
+            },
+        )
+        .await
+    {
+        Err(WriteError::Invalid(errors)) => assert!(errors
+            .iter()
+            .any(|e| e.field == "admin1_code" && e.message == "is not a known division")),
+        other => panic!("expected unknown division error, got {other:?}"),
+    }
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO geonames_admin1 (code, name) VALUES ('MY.98', 'Selangor')",
+                &[],
+            )
+            .await?;
+    }
+    let ambiguous = addresses
+        .validate(
+            db,
+            &AddressInput {
+                country_iso: Some("MY".into()),
+                admin1_code: Some("Selangor".into()),
+                ..AddressInput::default()
+            },
+        )
+        .await;
+    db.get()
+        .await?
+        .execute("DELETE FROM geonames_admin1 WHERE code = 'MY.98'", &[])
+        .await?;
+    match ambiguous {
+        Err(WriteError::Invalid(errors)) => {
+            assert!(errors.iter().any(|e| {
+                e.field == "admin1_code"
+                    && e.message.contains("MY.12")
+                    && e.message.contains("MY.98")
+            }));
+        }
+        other => panic!("expected ambiguous division error, got {other:?}"),
+    }
+    show(
+        "division name Selangor -> MY.12",
+        &by_name.input().admin1_code,
+    );
     for (label, input) in [
         ("no address fact", AddressInput::default()),
         (

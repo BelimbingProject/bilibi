@@ -542,6 +542,7 @@ async fn main() -> Result<(), Error> {
         key: "core.user.desk.set".into(),
         input: json!({"company_id":2,"person_id":2,"assigned":false}),
     };
+    app.user.set_desk(db, &manager, 1, 2, true).await?;
     let detached = [detach, archive, edit, remove_desk];
     let review = plans.preview(db, &agent, &detached).await?;
     if review["valid"] != true {

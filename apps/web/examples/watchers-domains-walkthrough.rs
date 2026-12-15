@@ -315,16 +315,8 @@ async fn walkthrough() -> Result<()> {
         .authenticate(&**client, 1, 4, "watchers-domains".into())
         .await?;
     db.release();
-    // The proof uses real permission grants, event consent and the watchers principal.
-    grants
-        .set_system(
-            db,
-            &admin,
-            "domain-events",
-            "events.delivery.deliver",
-            Some(true),
-        )
-        .await?;
+    // The proof uses real permission grants for the watchers principal; event
+    // delivery runs under domain-events' standing grant by default.
     for key in [
         "watchers.run.execute",
         "watchers.script.execute",

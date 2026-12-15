@@ -881,6 +881,16 @@ struct View {
     dialog: Option<Html>,
 }
 
+crate::section::sections! {
+    View {
+        mini_month: "calendar/mini_month.html",
+        year_view: "calendar/year_view.html",
+        month_view: "calendar/month_view.html",
+        time_grid: "calendar/time_grid.html",
+        agenda_view: "calendar/agenda_view.html",
+    }
+}
+
 fn tz(zone: &str) -> (TimeZone, String) {
     match TimeZone::get(zone) {
         Ok(tz) => (tz, zone.to_owned()),

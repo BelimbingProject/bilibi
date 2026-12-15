@@ -678,9 +678,13 @@ async fn refusals(db: &mut Db, target: &Person<'_>, mut request: Value) -> Resul
         apply(&request, &ready),
         set_label(OTHER_LABEL, "A competing label"),
     ];
+    let late_preview = plans.preview(db, target, &late_collision).await?;
     check(
-        "A later owner conflict rolls back both pack writes and their audit rows",
-        plans.preview(db, target, &late_collision).await?["valid"] == true
+        "A later owner conflict is caught at preview and rolls back both pack writes and their audit rows",
+        late_preview["valid"] == false
+            && late_preview["results"][0]["valid"] == true
+            && late_preview["results"][1]["valid"] == false
+            && late_preview["results"][1]["error"]["reason"] == "record_changed"
             && matches!(
                 plans
                     .commit(db, &target.scope, target, &late_collision)

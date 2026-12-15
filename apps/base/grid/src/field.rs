@@ -153,6 +153,12 @@ impl Field {
             ..self
         }
     }
+    pub const fn picklist(self, list: &'static str) -> Self {
+        Self {
+            picklist: Some(list),
+            ..self
+        }
+    }
     pub const fn personal(self, kind: PersonalKind) -> Self {
         Self {
             personal: Some(kind),

@@ -75,6 +75,10 @@ impl bilibi_company::WorkAccess for crate::UserService {
         })
     }
 }
+/// The desks that are counted and listed: at a live company, of a live Person
+/// with a staff account that is not removed.
+pub(crate) const LIVE_DESKS: &str = "(SELECT d.id,d.tenant_id,d.person_id,d.company_id,p.name AS person_name,c.name AS company_name FROM user_desks d JOIN persons p ON p.tenant_id=d.tenant_id AND p.id=d.person_id AND p.retired_at IS NULL JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL))";
+
 /// Owner checks shared by preview and commit; the latter locks the company
 /// and person so retirement or archival cannot race the assignment. A desk is
 /// workplace access, so the actor needs `admin.user.desk.manage` and reach
@@ -107,6 +111,22 @@ pub(crate) async fn check(
     }
     let suffix = if lock { " FOR UPDATE OF p" } else { "" };
     client.query_opt(&format!("SELECT p.id FROM persons p WHERE p.tenant_id=$1 AND p.id=$2 AND p.retired_at IS NULL AND EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=p.tenant_id AND u.person_id=p.id AND u.kind='staff' AND u.deleted_at IS NULL){suffix}"), &[&scope.tenant(), &person]).await?.ok_or(Error::NotFound)?;
+    if !assigned {
+        if scope.actor().person().map(|own| own.get()) == Some(person) {
+            return Err(Error::Refused(
+                "You cannot remove your own desk; ask another desk manager.".into(),
+            ));
+        }
+        let last: bool = client.query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3) AND NOT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND d.person_id=$2 AND d.company_id<>$3 AND c.deleted_at IS NULL)",
+            &[&scope.tenant(), &person, &company],
+        ).await?.get(0);
+        if last {
+            return Err(Error::Refused(
+                "Assign another desk before removing this one.".into(),
+            ));
+        }
+    }
     Ok(())
 }
 pub(crate) async fn write_in(
@@ -128,6 +148,43 @@ pub(crate) async fn provision_in(
         return Err(Error::Forbidden);
     }
     write_record(tx, tx.context().tenant, company, person).await
+}
+/// A Person just linked to a staff account takes a desk in the tenant's sole
+/// company that can take one, unless they already have a desk. With several
+/// companies, someone has to choose.
+pub(crate) async fn seat_sole_in(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+    person: i64,
+) -> Result<()> {
+    let Some(company) = crate::invitation_company::sole_company(tx.sql(), tenant).await? else {
+        return Ok(());
+    };
+    if !seated(tx.sql(), tenant, person).await? {
+        write_record(tx, tenant, company, person).await?;
+    }
+    Ok(())
+}
+/// Whether the Person has a desk at a company that still exists.
+async fn seated(client: &(impl GenericClient + Sync), tenant: i64, person: i64) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE d.tenant_id=$1 AND d.person_id=$2)",
+            &[&tenant, &person],
+        )
+        .await?
+        .get(0))
+}
+/// Whether giving `person` a desk is the signed-in person taking their own
+/// first reachable one, which only [`crate::UserService::set_own_desk`] can
+/// write.
+pub(crate) async fn is_own_first(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    person: i64,
+) -> Result<bool> {
+    Ok(scope.actor().person().map(|own| own.get()) == Some(person)
+        && (scope.current_company().is_none() || !seated(client, scope.tenant(), person).await?))
 }
 /// The one archived guard every new desk passes, whichever path creates it
 /// (assignment, a new account, provider provisioning): a desk is read access
@@ -213,6 +270,28 @@ async fn remove_desk_in(
 }
 
 impl crate::UserService {
+    /// Desk counts per tenant for the platform operator's tenant directory.
+    /// Counts only: no name or record leaves a tenant. Operator standing and
+    /// the tenant-list capability are proved here, so the cross-tenant read is
+    /// explicit.
+    pub async fn tenant_desk_counts(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        tenants: &[i64],
+    ) -> Result<std::collections::HashMap<i64, i64>> {
+        bilibi_authz::authorize_operator(client, scope, bilibi_tenancy::LIST).await?;
+        let rows = client
+            .query(
+                &format!("SELECT d.tenant_id, count(*) FROM {LIVE_DESKS} d WHERE d.tenant_id = ANY($1) GROUP BY d.tenant_id"),
+                &[&tenants],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect())
+    }
     /// Shared desk write used by the reviewed operation on its audited transaction.
     pub async fn set_desk_in(
         &self,
@@ -227,6 +306,13 @@ impl crate::UserService {
         let live = self.authentication.reprove(tx.sql(), scope).await?;
         check(tx.sql(), &live, company, person, true, assigned).await?;
         let result = if assigned {
+            if live.actor().person().map(|own| own.get()) == Some(person) {
+                if let Some(current) = live.current_company() {
+                    self.sessions
+                        .pin_default_company(tx.sql(), &live, current.get())
+                        .await?;
+                }
+            }
             write_in(tx, &live, company, person).await?
         } else {
             let removed = remove_desk_in(tx, self, &live, target, person).await?;
@@ -240,6 +326,43 @@ impl crate::UserService {
 }
 
 impl crate::UserService {
+    /// The signed-in person's first desk, written from a page. The reviewed
+    /// write refuses to change the identity that authorized it, and a first
+    /// desk gives that identity its workplace. So this is a separate path, as
+    /// linking one's own Person is: it names no account or Person, only works
+    /// while the caller has no desk, and takes the same company and
+    /// `admin.user.desk.manage` checks as any other desk.
+    pub(crate) async fn set_own_desk(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<()> {
+        let target = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        let client = db.get_mut().await?;
+        let mut tx = self
+            .mutations
+            .begin(&mut *client, scope.mutation_context("user.desk.set"))
+            .await?;
+        bilibi_company::lock_work_context_and_target(tx.sql(), scope, target).await?;
+        let live = self.authentication.reprove(tx.sql(), scope).await?;
+        crate::accounts::reject_impersonation(&live).map_err(|_| Error::Forbidden)?;
+        let person = live.actor().person().ok_or(Error::Forbidden)?.get();
+        // Locks the Person, so two requests cannot both find no desk.
+        check(tx.sql(), &live, company, person, true, true).await?;
+        if self
+            .authentication
+            .reprove(tx.sql(), &live)
+            .await?
+            .current_company()
+            .is_some()
+        {
+            return Err(Error::Refused("You already have a desk.".into()));
+        }
+        write_in(&mut tx, &live, company, person).await?;
+        tx.commit().await?;
+        Ok(())
+    }
     pub async fn set_desk(
         &self,
         db: &mut Db,

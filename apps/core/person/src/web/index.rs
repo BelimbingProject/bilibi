@@ -385,10 +385,13 @@ impl Index {
             }
         }
         self.page_keys = rows.iter().map(|row| row.key.clone()).collect();
+        let counts =
+            bilibi_ui::PageCounts::new(self.list.page, self.list.page_size, page.total as u64);
         let mut table = self
             .columns
             .flex_table("persons", rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         // Ticks and the bar only for people who may act on what they tick.
         if may_export || !bulk_fields.is_empty() || !add_to.is_empty() {
             let mut bar = Html::EMPTY;
@@ -494,7 +497,7 @@ impl Index {
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
             "persons-pagination",
-            bilibi_ui::PageCounts::new(self.list.page, self.list.page_size, page.total as u64),
+            counts,
             &SIZES,
         ))?);
         body.push(&render(Card {
@@ -707,7 +710,9 @@ impl Index {
                 field
                     .choices
                     .iter()
-                    .map(|choice| bilibi_ui::Choice::new(choice.clone(), choice.clone()))
+                    .map(|choice| {
+                        bilibi_ui::Choice::new(field.choice_label(choice), choice.clone())
+                    })
                     .collect(),
             ),
             bilibi_bulk_data::Kind::Boolean => control

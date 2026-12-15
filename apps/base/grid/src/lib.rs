@@ -11,6 +11,7 @@ pub mod lens;
 mod model;
 pub use field::{Field, FieldType, PersonalKind};
 mod oversight;
+mod page_column_operations;
 pub mod page_columns;
 mod page_metadata;
 pub mod page_views;

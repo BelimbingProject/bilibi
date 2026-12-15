@@ -96,6 +96,8 @@ pub enum Error {
     NotOnHold,
     #[error("Private bytes are still present")]
     BytesPresent,
+    #[error("Artifact exceeds the {max_bytes}-byte read limit ({byte_size} bytes)")]
+    TooLarge { max_bytes: usize, byte_size: i64 },
 }
 impl Error {
     /// Stable, content-free label kept as a purge attempt's last error.
@@ -120,6 +122,7 @@ impl Error {
             Self::AlreadyOnHold => "already_on_hold",
             Self::NotOnHold => "not_on_hold",
             Self::BytesPresent => "bytes_present",
+            Self::TooLarge { .. } => "too_large",
             Self::PdfEngineUnavailable => "pdf_engine_unavailable",
             Self::PdfFailed => "pdf_failed",
             Self::PdfProtectionUnavailable => "pdf_protection_unavailable",

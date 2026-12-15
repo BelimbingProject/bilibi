@@ -253,6 +253,8 @@ impl State {
     fn status(group: &Value) -> Result<Html> {
         if group["granted"].as_bool().unwrap_or(false) {
             render(Badge::status(BadgeKind::Success, "Granted"))
+        } else if group["standing"] == true {
+            render(Badge::status(BadgeKind::Warning, "Paused"))
         } else {
             render(Badge::status(BadgeKind::Neutral, "Not granted"))
         }
@@ -364,12 +366,17 @@ impl State {
                 "No event subscriptions match this search."
             })));
         }
+        let description = if group["standing"] == true {
+            "Cross-domain event delivery is on by default for your organisation. Withdrawing it pauses delivery and leaves new events waiting."
+        } else {
+            "One choice covers every subscription below; withdrawing it leaves new events waiting."
+        };
         let heading = render(SectionHeading {
             id: "automation-events-heading",
             title: "Event subscriptions",
             count: Some(entries.len()),
             title_actions: Self::status(group)?,
-            description: "One choice covers every subscription below; withdrawing it leaves new events waiting.",
+            description,
             actions: Self::action(group, Kind::Events)?,
             ..SectionHeading::default()
         })?;
@@ -409,7 +416,7 @@ impl State {
             Some(Pending { kind:Kind::Schedule, granted:true }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Allow scheduled work for your organisation?", detail:"Every schedule listed here may run for your organisation. You can withdraw access later.", confirm:"Grant", working:"Granting…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
             Some(Pending { kind:Kind::Schedule, granted:false }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Withdraw scheduled work access?", detail:"Waiting and future scheduled work will be refused at its next authorization check.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" }.destructive())?,
             Some(Pending { kind:Kind::Events, granted:true }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Allow event subscriptions for your organisation?", detail:"Every subscription listed here may act on your organisation's events. You can withdraw access later.", confirm:"Grant", working:"Granting…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
-            Some(Pending { kind:Kind::Events, granted:false }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Withdraw event subscription access?", detail:"Pending and future deliveries will remain waiting until access is granted again.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" }.destructive())?,
+            Some(Pending { kind:Kind::Events, granted:false }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Withdraw event subscription access?", detail:"Pending and future deliveries will be refused and stay waiting until access is granted again.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" }.destructive())?,
             None => Html::EMPTY,
         };
         let mut flash = NO_FLASH;

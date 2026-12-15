@@ -6,6 +6,7 @@
     mounted() {
       this.active = false;
       this.draft = null;
+      this.dismissedError = false;
       this.pending = new Set();
       this.long = this.el.dataset.hook === 'InlineLongText';
       this.choice = this.el.dataset.hook === 'InlineChoice';
@@ -22,6 +23,10 @@
           if (['Enter', ' ', 'F2'].includes(event.key)) {
             event.preventDefault();
             this.start(undefined, event.key === 'F2');
+          } else if (event.key === 'Escape' && (this.draft || ['error', 'conflict'].includes(this.el.dataset.status))) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.cancel(true);
           } else if (!this.choice && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
             event.preventDefault();
             this.start(event.key);
@@ -118,10 +123,12 @@
         this.editorSource = source;
         editor.replaceChildren(template.content);
       }
+      const hasError = !this.dismissedError && ['error', 'conflict'].includes(this.el.dataset.status);
+      this.el.querySelector('[data-role="outcome"]')?.classList.toggle('hidden', this.dismissedError);
       // The owner's hint, then the outcome, as the template renders them.
       const describedBy = [
         this.el.querySelector('[data-role="hint"]') && `${this.el.id}-hint`,
-        ['error', 'conflict'].includes(this.el.dataset.status) && `${this.el.id}-status`,
+        hasError && `${this.el.id}-status`,
       ].filter(Boolean).join(' ');
       const trigger = this.trigger();
       if (trigger) {
@@ -144,7 +151,7 @@
       }
       const input = this.control();
       if (input) {
-        input.setAttribute('aria-invalid', String(['error', 'conflict'].includes(this.el.dataset.status)));
+        input.setAttribute('aria-invalid', String(hasError));
         if (describedBy) input.setAttribute('aria-describedby', describedBy);
         else input.removeAttribute('aria-describedby');
       }
@@ -201,6 +208,7 @@
     cancel(returnFocus) {
       this.active = false;
       this.draft = null;
+      this.dismissedError = true;
       this.message('');
       this.updated();
       if (returnFocus) this.trigger()?.focus();
@@ -219,6 +227,7 @@
         value, original: this.original, comparison: this.comparison, timezone: this.timezone,
       };
       this.draft = draft;
+      this.dismissedError = false;
       this.active = false;
       this.pending.add(draft);
       this.message('');

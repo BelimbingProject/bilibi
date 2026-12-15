@@ -19,11 +19,14 @@ pub(crate) async fn aside(
     db: &mut Db,
     scope: &Scope,
     presence: Html,
+    show_prompt: bool,
 ) -> Result<Html> {
     let mut html = presence;
     html.push(&reviews(pages, db, scope).await?);
     html.push(&offers(scope));
-    html.push(&prompt(pages, db, scope).await?);
+    if show_prompt {
+        html.push(&prompt(pages, db, scope, true).await?);
+    }
     Ok(html)
 }
 
@@ -89,7 +92,7 @@ fn offers(scope: &Scope) -> Html {
     html
 }
 
-async fn prompt(pages: &Pages, db: &Db, scope: &Scope) -> Result<Html> {
+async fn prompt(pages: &Pages, db: &Db, scope: &Scope, open: bool) -> Result<Html> {
     if scope.impersonator().is_some() || scope.agent().is_some() {
         return Ok(Html::EMPTY);
     }
@@ -97,21 +100,31 @@ async fn prompt(pages: &Pages, db: &Db, scope: &Scope) -> Result<Html> {
     let instance = Instance::resolve(&pages.settings, &**client).await?;
     let text = setup_prompt::prompt(&instance);
     let address = setup_prompt::address(&instance);
-    let block = connect_block(
+    let mut block = connect_block(
         "ai-chat",
         &text,
         &address,
         crate::offers_plugin(scope, &instance.origin),
     )?;
+    if open {
+        block.push(&Html::render(&ManageBotsNote).map_err(|_| Error::Internal)?);
+    }
     Html::render(&Fold {
         id: "ai-chat-prompt",
-        title: "Prompt for your AI bot",
+        title: "Connect your AI",
         summary: "",
-        open: false,
+        open,
         body: block,
     })
     .map_err(|_| Error::Internal)
 }
+
+#[derive(Template)]
+#[template(
+    source = r#"<p class="text-xs text-ink-muted">Already connected? <a id="chat-list-no-apps-link" href="/settings/ai-connections" data-workspace-show="/settings/ai-connections" class="{{ bilibi_ui::DEMOTED_ACTION_CLASS }}">Open AI Connect</a> to activate it.</p>"#,
+    ext = "html"
+)]
+struct ManageBotsNote;
 
 #[derive(Template)]
 #[template(

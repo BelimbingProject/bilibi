@@ -6,9 +6,7 @@
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_document::{Documents, Draft, MergeSource, Reference, Source, Upload, LINKED, SERVICE};
-use bilibi_events::{
-    Event, On, Subscribe, Subscriber, SubscriberFuture, DELIVER, PRINCIPAL, SUBSCRIBERS,
-};
+use bilibi_events::{Event, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{Config, Executor};
@@ -169,9 +167,6 @@ async fn main() -> Result<()> {
         )
         .await?;
     let scope: Scope = app.security.guard(db, &login.token).await?;
-    grants
-        .set_system(db, &scope, PRINCIPAL, DELIVER, Some(true))
-        .await?;
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(

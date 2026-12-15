@@ -42,6 +42,8 @@ pub(super) struct AddDialog<'a> {
     pub picker_query: &'a str,
     pub selected: &'a [PickedItem],
     pub modal_error: Option<&'a str>,
+    /// The add form's submit event.
+    pub event: &'a str,
 }
 
 pub(super) async fn add_dialog(
@@ -56,12 +58,13 @@ pub(super) async fn add_dialog(
         picker_query,
         selected,
         modal_error,
+        event,
     } = dialog;
     let hits = search_candidates(client, scope, company, host_id, picker_query).await?;
     let noun = if company { "Staff" } else { "Companies" };
     // The search is the shared combobox, in a form of its own so its debounced
     // query posts as the picker's search event without submitting the add form.
-    let search_combo = Combobox::new(format!("{anchor}-picker"), "query")
+    let mut search_combo = Combobox::new(format!("{anchor}-picker"), "query")
         .label(noun)
         .placeholder(if company {
             "Search staff by name or email…"
@@ -78,6 +81,9 @@ pub(super) async fn add_dialog(
             autofocus: true,
             ..Attrs::default()
         });
+    if company {
+        search_combo = search_combo.hint("Only contacts linked to a staff account appear here.");
+    }
     let search_id = format!("{anchor}-picker-search");
     let search = Form {
         id: &search_id,
@@ -141,7 +147,7 @@ pub(super) async fn add_dialog(
 
     body.push(&render(&Form {
         id: &format!("{anchor}-add-form"),
-        event: "desk_assign_many",
+        event,
         actions,
         ..Form::default()
     })?);

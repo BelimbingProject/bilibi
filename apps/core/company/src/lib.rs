@@ -35,6 +35,7 @@ mod relationships;
 mod setup;
 mod web;
 mod work_access;
+pub use operating::sole_writable_operating_company;
 pub use work_access::{
     authorize_work_target, bind_work_access, reaches_work, work_companies, work_keys, WorkAccess,
 };
@@ -251,9 +252,13 @@ impl Company {
     pub fn organisation_id(&self) -> Result<bilibi_party_ids::OrganisationId> {
         bilibi_party_ids::OrganisationId::new(self.id).map_err(|_| Error::Invalid)
     }
-    /// The name a header shows: the legal name when there is one.
+    /// The registered name for legal documents: the legal name when there is one.
     pub fn display_name(&self) -> String {
         organisation::display_name(self.legal_name.as_deref(), &self.name)
+    }
+    /// The trading name shown in UI headings and tab titles, falling back to the legal name if blank.
+    pub fn trading_name(&self) -> String {
+        organisation::trading_name(&self.name, self.legal_name.as_deref())
     }
     pub fn archived(&self) -> bool {
         self.status == "archived"
@@ -1187,6 +1192,6 @@ impl CompanyService {
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/company.pages", bilibi_module_registry::Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/company.pages",
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create_company", "core.company.create"), ("confirm_create_anyway", "core.company.create"), ("save_field", "core.company.update"), ("save_legal_entity_type", "core.company.update"), ("save_structured_field", "core.company.update"), ("add_activity", "core.company.update"), ("remove_activity", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update"), ("apply_lifecycle", "core.company.company.change_status"), ("pick_parent", "core.company.company.change_parent"), ("remove_parent", "core.company.company.change_parent"), ("create_department", "core.company.department.create"), ("activate", "core.company.department.change_status"), ("suspend", "core.company.department.change_status"), ("deactivate", "core.company.department.change_status"), ("save_head", "core.company.department.set_head"), ("delete", "core.company.department.delete"), ("create_reference_type", "core.company.reference_type.create"), ("update_reference_type", "core.company.reference_type.update"), ("toggle_active", "core.company.reference_type.toggle"), ("delete", "core.company.reference_type.delete"), ("designate", "core.company.primary.designate"), ("create", "core.company.primary.create")],
+    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create_company", "core.company.create"), ("confirm_create_anyway", "core.company.create"), ("save_field", "core.company.update"), ("save_legal_entity_type", "core.company.update"), ("save_structured_field", "core.company.update"), ("add_activity", "core.company.update"), ("remove_activity", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update"), ("apply_lifecycle", "core.company.company.change_status"), ("pick_parent", "core.company.company.change_parent"), ("remove_parent", "core.company.company.change_parent"), ("create_department", "core.company.department.create"), ("activate", "core.company.department.change_status"), ("suspend", "core.company.department.change_status"), ("deactivate", "core.company.department.change_status"), ("save_head", "core.company.department.set_head"), ("delete", "core.company.department.delete"), ("create_reference_type", "core.company.reference_type.create"), ("update_reference_type", "core.company.reference_type.update"), ("toggle_active", "core.company.reference_type.toggle"), ("request_delete", "core.company.reference_type.delete"), ("delete", "core.company.reference_type.delete"), ("designate", "core.company.primary.designate"), ("create", "core.company.primary.create")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

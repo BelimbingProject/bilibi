@@ -18,7 +18,7 @@ const OWN_SQL: &str = "WITH RECURSIVE primary_company AS (\
  SELECT ARRAY(SELECT id FROM up UNION SELECT id FROM down \
  UNION SELECT c.id FROM companies c WHERE c.tenant_id=$1 AND c.deleted_at IS NULL AND c.id=ANY($2::bigint[]) ORDER BY 1)";
 
-const HIERARCHY_SQL: &str = "WITH RECURSIVE primary_company AS (\
+pub(crate) const HIERARCHY_SQL: &str = "WITH RECURSIVE primary_company AS (\
  SELECT company_id AS id FROM tenant_primary_companies WHERE tenant_id=$1), \
  up(id,parent_id) AS (SELECT c.id,c.parent_id FROM companies c JOIN primary_company p ON p.id=c.id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL \
  UNION SELECT c.id,c.parent_id FROM companies c JOIN up ON c.id=up.parent_id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL), \

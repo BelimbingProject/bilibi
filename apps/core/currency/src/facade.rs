@@ -87,15 +87,22 @@ impl Currency {
     }
     /// The option of a currency control. The other common names ride along
     /// as the detail, which a combobox shows muted and searches like the
-    /// label, so `Renminbi` finds CNY as well.
+    /// label, so `Renminbi` finds CNY as well. The used ones come first
+    /// under their own heading, so the order reads as chosen.
     pub fn choice(&self) -> Choice {
-        Choice::new(self.label(), self.code.clone()).detail(
-            self.extra_names()
-                .skip(1)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", "),
-        )
+        Choice::new(self.label(), self.code.clone())
+            .detail(
+                self.extra_names()
+                    .skip(1)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+            .group(if self.used {
+                "Already used"
+            } else {
+                "Other currencies"
+            })
     }
     pub fn to_json(&self) -> Value {
         json!({

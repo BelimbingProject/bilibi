@@ -80,16 +80,17 @@ impl BulkData {
         scope: &Scope,
         key: &str,
     ) -> Result<Value> {
-        bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
+        self.authorize_view(client, scope).await?;
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
         let import = registered.import()?;
-        registered.authorize_import(client, scope).await?;
-        let (mut offered_fields, restricted_fields) =
-            self.offered(client, scope, registered).await?;
+        let at = self
+            .require_any_import_scope(client, scope, registered)
+            .await?;
+        let (mut offered_fields, restricted_fields) = self.offered(client, &at, registered).await?;
         if restricted_fields.iter().any(|field| field.required) {
             return Err(Error::Forbidden);
         }
-        let mut restricted = registered.restrictions_for(client, scope).await?;
+        let mut restricted = registered.restrictions_for(client, &at).await?;
         restricted.extend(registered.withheld_fields.iter().cloned());
         let mut input_schema = registered.input_schema.clone();
         redact_schema(&mut input_schema, &restricted);
@@ -97,7 +98,7 @@ impl BulkData {
         if let Some(binding) = registered.custom {
             for def in self
                 .custom_fields
-                .active(client, scope, binding.record_type)
+                .active(client, &at, binding.record_type)
                 .await?
             {
                 let field = format!("cf_{}", def.key);
@@ -127,14 +128,14 @@ impl BulkData {
         let mut picklist_keys = HashSet::new();
         collect_picklists(&input_schema, &mut picklist_keys);
         let mut resolved_picklists = BTreeMap::new();
-        let mut choice_codes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut choice_codes: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for list_key in picklist_keys {
             let Ok(list) = self.picklists.list(&list_key) else {
                 continue;
             };
             let values = self
                 .picklists
-                .active_choices(client, scope, &list_key)
+                .active_choices(client, &at, &list_key)
                 .await?;
             let choices: Vec<Value> = values
                 .iter()
@@ -153,7 +154,10 @@ impl BulkData {
             resolved_picklists.insert(list_key.clone(), resolved);
             choice_codes.insert(
                 list_key,
-                values.into_iter().map(|choice| choice.code).collect(),
+                values
+                    .into_iter()
+                    .map(|choice| (choice.code, choice.label))
+                    .collect(),
             );
         }
         assign_listed_choices(&mut offered_fields, &input_schema, &choice_codes);
@@ -202,13 +206,15 @@ impl BulkData {
         scope: &Scope,
         key: &str,
     ) -> Result<(String, Vec<u8>)> {
-        bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
+        self.authorize_view(client, scope).await?;
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
-        registered.authorize_import(client, scope).await?;
+        let at = self
+            .require_any_import_scope(client, scope, registered)
+            .await?;
         if !registered.supports_csv {
             return Err(Error::NotFound);
         }
-        let (offered, _) = self.offered(client, scope, registered).await?;
+        let (offered, _) = self.offered(client, &at, registered).await?;
         let bytes = crate::csv::write(
             offered.iter().map(|field| field.name.as_str()),
             std::iter::empty::<Vec<String>>(),
@@ -229,7 +235,22 @@ impl BulkData {
 }
 
 impl BulkData {
-    /// Current active codes for each annotated field, read on this call.
+    /// Human-readable display label for a stored choice value on a bulk-update
+    /// field, or the raw value when the field is not a closed choice.
+    pub fn choice_label(&self, key: &str, field: &str, value: &str) -> String {
+        self.types
+            .get(key)
+            .and_then(|registered| {
+                registered
+                    .bulk_fields
+                    .iter()
+                    .find(|offered| offered.name == field)
+            })
+            .filter(|offered| offered.choices.iter().any(|choice| choice == value))
+            .map_or_else(|| value.to_owned(), |offered| offered.choice_label(value))
+    }
+
+    /// Current active codes and labels for each annotated field, read on this call.
     /// `codes` holds the lists already read by the same call, by key.
     pub(crate) async fn fill_live_choices(
         &self,
@@ -237,7 +258,7 @@ impl BulkData {
         scope: &Scope,
         registered: &Registered,
         definitions: &[bilibi_custom_fields::Definition],
-        codes: &mut BTreeMap<String, Vec<String>>,
+        codes: &mut BTreeMap<String, Vec<(String, String)>>,
         fields: &mut [Field],
     ) -> Result<()> {
         let mut keys = HashSet::new();
@@ -256,7 +277,13 @@ impl BulkData {
             if codes.contains_key(&key) || self.picklists.list(&key).is_err() {
                 continue;
             }
-            let active = self.picklists.active_codes(client, scope, &key).await?;
+            let active = self
+                .picklists
+                .active_choices(client, scope, &key)
+                .await?
+                .into_iter()
+                .map(|choice| (choice.code, choice.label))
+                .collect();
             codes.insert(key, active);
         }
         assign_listed_choices(fields, &registered.input_schema, codes);
@@ -265,17 +292,22 @@ impl BulkData {
                 .get(&field.name)
                 .and_then(|list| codes.get(*list))
             {
-                field.choices = choices.clone();
+                apply_choice_pairs(field, choices);
             }
         }
         Ok(())
     }
 }
 
+fn apply_choice_pairs(field: &mut Field, pairs: &[(String, String)]) {
+    field.choices = pairs.iter().map(|(code, _)| code.clone()).collect();
+    field.choice_labels = pairs.iter().cloned().collect();
+}
+
 fn assign_listed_choices(
     fields: &mut [Field],
     schema: &Value,
-    codes: &BTreeMap<String, Vec<String>>,
+    codes: &BTreeMap<String, Vec<(String, String)>>,
 ) {
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
         return;
@@ -289,7 +321,7 @@ fn assign_listed_choices(
             continue;
         };
         if let Some(choices) = codes.get(key) {
-            field.choices = choices.clone();
+            apply_choice_pairs(field, choices);
         }
     }
 }

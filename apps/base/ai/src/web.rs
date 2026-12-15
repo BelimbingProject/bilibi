@@ -349,7 +349,13 @@ impl Index {
         for interaction in &page.entries {
             rows.push(self.row(&display, interaction)?);
         }
-        let mut table = self.columns.flex_table("interactions", rows);
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            page.total_entries.max(0) as u64,
+        )
+        .or_more(page.more);
+        let mut table = self.columns.flex_table("interactions", rows).counts(counts);
         table.framed = false;
         table.caption = "AI interactions";
         table.empty = Some(TableEmpty::State(EmptyState::missing(
@@ -362,12 +368,7 @@ impl Index {
             table: render(table)?,
             pagination: render(Pagination::new(
                 "interactions-pagination",
-                PageCounts::new(
-                    self.list.page,
-                    self.list.page_size,
-                    page.total_entries.max(0) as u64,
-                )
-                .or_more(page.more),
+                counts,
                 &PAGE_SIZES,
             ))?,
         }

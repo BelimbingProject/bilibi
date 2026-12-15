@@ -275,7 +275,7 @@ async fn main() -> Result<(), Error> {
                     name: name.into(),
                     email: email.into(),
                     roles: vec![role],
-                    company: None,
+                    company: Some(100),
                 },
             )
             .await;
@@ -295,7 +295,7 @@ async fn main() -> Result<(), Error> {
                 name: "Alex Admin".into(),
                 email: "admin@example.test".into(),
                 roles: Vec::new(),
-                company: None,
+                company: Some(100),
             },
         )
         .await;
@@ -335,7 +335,7 @@ async fn main() -> Result<(), Error> {
             &authority,
             &[PlannedOperation {
                 key: "core.user.invitation.create".into(),
-                input: json!({"name":"Siti Rahman","email":"siti.rahman@customer.example.test","role_ids":[role]}),
+                input: json!({"name":"Siti Rahman","email":"siti.rahman@customer.example.test","role_ids":[role],"company_id":100}),
             }],
         )
         .await;

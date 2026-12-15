@@ -1,0 +1,281 @@
+//! Shared spreadsheet-style worksheet for document lines (quotations,
+//! orders, invoices, bills, journals, claims). The Askama template is
+//! `templates/worksheet.html` and the browser half is
+//! `assets/worksheet.js`.
+//!
+//! Number cells follow `bilibi_locale::money`: comma thousands groups and a
+//! period decimal point, never the browser locale. A comma is grouping only
+//! in groups of three (`1,234.50`); `12,50` is left as typed.
+//! `examples/worksheet-locale-walkthrough.py` loads that script in Chromium
+//! with a comma-decimal locale and checks a price is unchanged after another
+//! cell is edited and saved.
+//!
+//! Per-row metadata (`WorksheetRow::meta`) renders onto each data `<tr data-grid-row>`
+//! as `data-row-meta` JSON and round-trips in the saved `rows` payload under the
+//! reserved `"_meta"` object key (omitted when empty). Metadata stays with the
+//! row through cell edits, row duplication, and undo/redo; newly created rows
+//! (from the ghost row, add-row, or paste overflow) have none. Servers must
+//! validate every metadata value like any other untrusted browser input.
+use askama::Template;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+
+/// Input behaviour of one column in a [`Worksheet`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorksheetCellKind {
+    Text,
+    Number,
+    Computed,
+}
+
+impl WorksheetCellKind {
+    pub fn is_computed(self) -> bool {
+        matches!(self, Self::Computed)
+    }
+
+    pub fn is_number(self) -> bool {
+        matches!(self, Self::Number)
+    }
+}
+
+/// Column definition for a [`Worksheet`].
+#[derive(Clone, Debug, Serialize)]
+pub struct WorksheetColumn {
+    pub key: String,
+    pub label: String,
+    pub kind: WorksheetCellKind,
+    pub align_right: bool,
+    pub width_class: String,
+    pub placeholder: String,
+    pub default_value: String,
+    /// Optional safe arithmetic formula using column keys (e.g.
+    /// `"quantity * unit_price * tax_rate / 100"`). Evaluated in the browser
+    /// on every keystroke for `Computed` columns.
+    pub formula: String,
+    /// Decimal places for formatted computed/numeric cells (default 2).
+    pub decimals: u8,
+    /// When true, renders an auto-growing `<textarea>` instead of `<input>`
+    /// so long descriptions wrap cleanly and support `Shift+Enter` / `Alt+Enter`
+    /// line breaks.
+    pub multiline: bool,
+}
+
+impl WorksheetColumn {
+    pub fn text(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            kind: WorksheetCellKind::Text,
+            align_right: false,
+            width_class: String::new(),
+            placeholder: String::new(),
+            default_value: String::new(),
+            formula: String::new(),
+            decimals: 2,
+            multiline: false,
+        }
+    }
+
+    pub fn number(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            kind: WorksheetCellKind::Number,
+            align_right: true,
+            width_class: "w-28".into(),
+            placeholder: "0".into(),
+            default_value: "0".into(),
+            formula: String::new(),
+            decimals: 2,
+            multiline: false,
+        }
+    }
+
+    pub fn computed(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        formula: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            kind: WorksheetCellKind::Computed,
+            align_right: true,
+            width_class: "w-28".into(),
+            placeholder: String::new(),
+            default_value: "0.00".into(),
+            formula: formula.into(),
+            decimals: 2,
+            multiline: false,
+        }
+    }
+
+    pub fn width(mut self, class: impl Into<String>) -> Self {
+        self.width_class = class.into();
+        self
+    }
+
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        self.placeholder = text.into();
+        self
+    }
+
+    pub fn default_value(mut self, value: impl Into<String>) -> Self {
+        self.default_value = value.into();
+        self
+    }
+
+    pub fn decimals(mut self, decimals: u8) -> Self {
+        self.decimals = decimals;
+        self
+    }
+
+    pub fn multiline(mut self) -> Self {
+        self.multiline = true;
+        self
+    }
+}
+
+/// One row of values in a [`Worksheet`].
+///
+/// Optional `meta` entries carry opaque per-row string fields (such as a
+/// catalog `product_id`) through edits, row duplication, and undo/redo without
+/// rendering a visible column. Rows with non-empty metadata serialize those
+/// entries under `"_meta"` on the saved row JSON object; newly created or
+/// pasted rows have no `"_meta"`. Callers must validate metadata values on the
+/// server like any other untrusted browser input.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct WorksheetRow {
+    pub cells: HashMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta: BTreeMap<String, String>,
+}
+
+impl WorksheetRow {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cell(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.cells.insert(key.into(), value.into());
+        self
+    }
+
+    pub fn meta(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.meta.insert(key.into(), value.into());
+        self
+    }
+
+    pub fn value(&self, key: &str) -> &str {
+        self.cells.get(key).map(String::as_str).unwrap_or("")
+    }
+
+    pub fn meta_json(&self) -> String {
+        if self.meta.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&self.meta).unwrap_or_default()
+        }
+    }
+}
+
+/// One total row rendered right-aligned underneath the worksheet (e.g.
+/// Subtotal, Tax, Total).
+#[derive(Clone, Debug, Serialize)]
+pub struct WorksheetSummaryRow {
+    pub id: String,
+    pub label: String,
+    pub value: String,
+    /// Formula summed across all non-empty rows, e.g. `"quantity * unit_price"`.
+    pub row_formula: String,
+    pub emphasize: bool,
+}
+
+impl WorksheetSummaryRow {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        row_formula: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            value: value.into(),
+            row_formula: row_formula.into(),
+            emphasize: false,
+        }
+    }
+
+    pub fn emphasize(mut self) -> Self {
+        self.emphasize = true;
+        self
+    }
+}
+
+/// Spreadsheet-style editable line worksheet with in-cell typing, keyboard
+/// navigation, Excel TSV paste, inline math, an always-ready blank bottom row,
+/// and live bottom-right totals.
+#[derive(Template, Clone, Debug)]
+#[template(path = "worksheet.html")]
+pub struct Worksheet {
+    pub id: String,
+    pub event: String,
+    pub columns: Vec<WorksheetColumn>,
+    pub rows: Vec<WorksheetRow>,
+    pub summary: Vec<WorksheetSummaryRow>,
+    pub currency: String,
+    pub readonly: bool,
+    pub min_rows: usize,
+    pub max_rows: usize,
+}
+
+impl Worksheet {
+    pub fn new(
+        id: impl Into<String>,
+        event: impl Into<String>,
+        columns: Vec<WorksheetColumn>,
+        rows: Vec<WorksheetRow>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            event: event.into(),
+            columns,
+            rows,
+            summary: Vec::new(),
+            currency: String::new(),
+            readonly: false,
+            min_rows: 0,
+            max_rows: 100,
+        }
+    }
+
+    pub fn summary(mut self, summary: Vec<WorksheetSummaryRow>) -> Self {
+        self.summary = summary;
+        self
+    }
+
+    pub fn currency(mut self, currency: impl Into<String>) -> Self {
+        self.currency = currency.into();
+        self
+    }
+
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
+    }
+
+    pub fn min_rows(mut self, min_rows: usize) -> Self {
+        self.min_rows = min_rows;
+        self
+    }
+
+    pub fn columns_json(&self) -> String {
+        serde_json::to_string(&self.columns).unwrap_or_else(|_| "[]".into())
+    }
+
+    pub fn summary_json(&self) -> String {
+        serde_json::to_string(&self.summary).unwrap_or_else(|_| "[]".into())
+    }
+}

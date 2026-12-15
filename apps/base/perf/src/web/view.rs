@@ -365,17 +365,25 @@ pub(super) fn page(
                     .collect()
             })
             .unwrap_or_else(|_| Ok(vec![]))?;
-        let mut history = render(table(
+        let counts = samples_page
+            .as_ref()
+            .ok()
+            .map(|page| PageCounts::new(list.page, list.page_size, page.total as u64));
+        let mut samples_table = table(
             samples,
             sample_rows,
             "samples_grid",
             "All samples",
             samples_empty(list, samples_page.is_ok()),
-        ))?;
-        if let Ok(page) = samples_page {
+        );
+        if let Some(counts) = counts {
+            samples_table = samples_table.counts(counts);
+        }
+        let mut history = render(samples_table)?;
+        if let Some(counts) = counts {
             history.push(&render(Pagination::new(
                 "performance-pagination",
-                PageCounts::new(list.page, list.page_size, page.total as u64),
+                counts,
                 &super::SIZES,
             ))?);
         }

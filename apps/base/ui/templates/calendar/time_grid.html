@@ -1,0 +1,40 @@
+{%- import "calendar/item.html" as cal -%}
+<div class="overflow-x-auto rounded-md border border-line bg-surface max-md:hidden{% if focus_hour.is_some() %} max-h-[60dvh] overflow-y-auto{% endif %}"{% if let Some(hour) = focus_hour %} data-hook="CalendarHours" data-hour="{{ hour }}" data-range="{{ range_key }}" tabindex="0" role="region" aria-label="Calendar hours"{% endif %}>
+<div class="min-w-min">
+<div{% if focus_hour.is_some() %} class="sticky top-0 z-10 bg-surface"{% endif %}>
+<div class="flex border-b border-line">
+<div class="w-12 shrink-0"></div>
+{%- for col in columns -%}
+<div class="min-w-28 flex-1 border-l border-low-contrast-line px-1 py-1 text-center text-xs {{ col.mark_class }}"><span class="font-medium {% if col.today %}rounded-full bg-action px-1.5 text-action-ink{% else %}text-ink-strong{% endif %}">{{ col.heading }}</span> <span class="text-ink-muted">{{ col.sub }}</span>{% if !col.mark.is_empty() %}<span class="block truncate text-[11px] font-medium">{{ col.mark }}</span>{% endif %}</div>
+{%- endfor -%}
+</div>
+<div class="flex border-b border-line">
+<div class="w-12 shrink-0 px-1 py-1 text-right text-[11px] text-ink-muted">All day</div>
+{%- for col in columns -%}
+<div id="{{ col.dom_id }}-allday" data-cal-cell data-date="{{ col.date }}" data-lane="{{ col.lane }}" class="min-h-7 min-w-28 flex-1 space-y-0.5 border-l border-low-contrast-line p-0.5">
+{%- for it in col.all_day -%}
+{% call cal::item(it=it) %}{% endcall %}
+{%- endfor -%}
+</div>
+{%- endfor -%}
+</div>
+</div>
+<div class="flex">
+<div data-cal-hours class="w-12 shrink-0" aria-hidden="true">
+{%- for hour in 0..24 -%}
+<div class="h-12 pr-1 text-right text-[11px] text-ink-muted"><span class="relative -top-1.5 bg-surface px-0.5">{% if hour > 0 %}{{ "{:02}:00"|format(hour) }}{% endif %}</span></div>
+{%- endfor -%}
+</div>
+{%- for col in columns -%}
+<div id="{{ col.dom_id }}" data-cal-column data-date="{{ col.date }}" data-lane="{{ col.lane }}" class="relative grid h-[72rem] min-w-28 flex-1 grid-rows-288 gap-x-0.5 border-l border-low-contrast-line grid-cols-{{ col.columns }}">
+{%- for hour in 0..24 -%}
+<div aria-hidden="true" class="pointer-events-none col-span-full row-span-12 row-start-{{ hour * 12 + 1 }} border-t border-low-contrast-line"></div>
+{%- endfor -%}
+{%- for it in col.segments -%}
+{% call cal::item(it=it, class=it.place, resize=!it.runs_on) %}{% endcall %}
+{%- endfor -%}
+</div>
+{%- endfor -%}
+</div>
+</div>
+</div>

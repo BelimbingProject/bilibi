@@ -481,7 +481,13 @@ impl Index {
         for exchange in &page.entries {
             rows.push(self.row(&display, exchange)?);
         }
-        let mut table = self.columns.flex_table("exchanges", rows);
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            page.total_entries.max(0) as u64,
+        )
+        .or_more(page.more);
+        let mut table = self.columns.flex_table("exchanges", rows).counts(counts);
         table.framed = false;
         table.caption = "API exchanges";
         table.empty = Some(TableEmpty::State(EmptyState::missing(
@@ -495,16 +501,7 @@ impl Index {
             range_error,
             operator,
             table: render(table)?,
-            pagination: render(Pagination::new(
-                "exchanges-pagination",
-                PageCounts::new(
-                    self.list.page,
-                    self.list.page_size,
-                    page.total_entries.max(0) as u64,
-                )
-                .or_more(page.more),
-                &PAGE_SIZES,
-            ))?,
+            pagination: render(Pagination::new("exchanges-pagination", counts, &PAGE_SIZES))?,
         };
         view.render().map_err(|_| Error::Internal)
     }

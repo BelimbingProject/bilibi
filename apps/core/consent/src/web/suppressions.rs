@@ -403,7 +403,9 @@ impl Index {
                 ),
             ],
         ))?);
-        let mut table = FlexTable::new("consent-suppressions", self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let mut table = FlexTable::new("consent-suppressions", self.columns.flex_columns(), rows)
+            .counts(counts);
         table.event = "grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -413,35 +415,43 @@ impl Index {
         table.framed = false;
         if row_count == 0 {
             if named.is_empty() {
-                // TODO(copy): an empty suppressions list when no company is reachable.
                 table.empty = Some(TableEmpty::State(
                     EmptyState::missing(
-                        "No current workplace.",
-                        "Suppressions are kept per desk, and you have none. Ask a tenant owner for one.",
+                        "No company access",
+                        "Suppressions are kept per company. Ask a tenant owner for access to a company.",
                     )
                     .id("consent-suppressions-no-desk"),
                 ));
             } else {
-                let clear = render(Button {
-                    id: "consent-suppressions-clear",
-                    button_type: "button",
-                    event: "clear",
-                    body: Html::text("Clear filters"),
-                    ..Button::default()
-                })?;
-                table.empty = Some(TableEmpty::State(
+                let filtered = !self.list.search.trim().is_empty()
+                    || self.list.filters["channel"] != "all"
+                    || self.list.filters["reason"] != "all"
+                    || !self.list.filters["company"].is_empty()
+                    || self.list.filters["state"] == "lifted";
+                table.empty = Some(TableEmpty::State(if filtered {
+                    let clear = render(Button {
+                        id: "consent-suppressions-clear",
+                        button_type: "button",
+                        event: "clear",
+                        body: Html::text("Clear filters"),
+                        ..Button::default()
+                    })?;
                     EmptyState::missing(
                         "No suppressions match",
                         "Clear the filters to see every suppression, lifted ones included.",
                     )
-                    .action(clear),
-                ));
+                    .action(clear)
+                } else if self.list.filters["state"] == "active" {
+                    EmptyState::missing("No active suppressions", "")
+                } else {
+                    EmptyState::missing("No suppressions yet", "")
+                }));
             }
         }
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
             "consent-suppressions-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
+            counts,
             &SIZES,
         ))?);
         body.push(&render(Card {

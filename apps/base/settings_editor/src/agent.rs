@@ -109,6 +109,34 @@ pub(super) fn shown(definition: &Definition, value: &Value) -> Value {
     }
 }
 
+/// Removes `value` from a settings-write input whenever `key` names an
+/// encrypted (or runtime-claim) setting, or if settings definitions are
+/// unavailable (fail closed), so refused plans never echo secret values.
+pub(crate) fn scrub_secret_value(settings: Option<&Settings>, input: &mut Value) {
+    let Some(object) = input.as_object_mut() else {
+        return;
+    };
+    if !object.contains_key("value") {
+        return;
+    }
+    let is_encrypted = match settings {
+        None => true,
+        Some(settings) => object
+            .get("key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|key| {
+                settings
+                    .definitions()
+                    .lookup(key)
+                    .is_ok_and(|owned| owned.setting.definition().is_none_or(|d| d.encrypted))
+            }),
+    };
+    if is_encrypted {
+        object.remove("value");
+    }
+}
+
 pub(super) fn present(value: &Value) -> bool {
     !(value.is_null() || value.as_str() == Some(""))
 }
@@ -404,6 +432,12 @@ impl WriteHandler for Change {
 
     fn owner(&self) -> &'static str {
         "base/settings_editor"
+    }
+
+    fn scrub_input(&self, input: &mut Value) {
+        if matches!(self, Self::Set) {
+            scrub_secret_value(core().ok().map(|c| c.settings.as_ref()), input);
+        }
     }
 
     fn preview<'a>(

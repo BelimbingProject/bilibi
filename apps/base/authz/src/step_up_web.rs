@@ -310,7 +310,7 @@ impl StepUpPolicy {
             Ok(()) => {
                 self.flash = Some((StatusKind::Success, "2FA requirement saved.".into()));
             }
-            Err(Error::Conflict) => {
+            Err(error) if error.is_conflict() => {
                 let current = {
                     let client = db.get().await?;
                     self.pages
@@ -412,7 +412,7 @@ impl StepUpPolicy {
         match written {
             Ok(()) => Ok(CommitStatus::Saved),
             Err(Error::Forbidden) => Ok(CommitStatus::Error("You do not have permission to change 2FA settings.".into())),
-            Err(Error::Conflict) => Ok(CommitStatus::Error("Someone else changed this setting meanwhile. Check the value shown and enter yours again.".into())),
+            Err(error) if error.is_conflict() => Ok(CommitStatus::Error("Someone else changed this setting meanwhile. Check the value shown and enter yours again.".into())),
             // A pair stored before the server's longest was lowered.
             Err(Error::Invalid) => Ok(refusal(
                 "does not fit the other setting and the longest this server allows",
@@ -635,7 +635,8 @@ impl StepUpPolicy {
             .map(|rule| self.row(rule, owner))
             .collect::<Result<Vec<_>>>()?;
         let mut table = FlexTable::new("step-up-operations", self.columns.flex_columns(), rows)
-            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir);
+            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
+            .counts(page.counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

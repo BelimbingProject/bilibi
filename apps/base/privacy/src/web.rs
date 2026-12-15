@@ -191,7 +191,7 @@ fn refusal(error: ContractError, denied: &str, failed: &str) -> Result<(StatusKi
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
             Ok((StatusKind::Error, denied.into()))
         }
-        ContractError::Backend(Error::Conflict) => Ok((
+        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => Ok((
             StatusKind::Error,
             "The record changed while you were looking at it. It now shows its latest state."
                 .into(),
@@ -531,7 +531,8 @@ impl Requests {
             row.dom_id = Some(format!("privacy-request-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("privacy-requests", self.columns.flex_columns(), rows);
+        let mut table =
+            FlexTable::new("privacy-requests", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -2052,7 +2053,8 @@ impl Holds {
             }
             rows.push(row);
         }
-        let mut table = FlexTable::new("privacy-holds", self.columns.flex_columns(), rows);
+        let mut table =
+            FlexTable::new("privacy-holds", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -2385,7 +2387,8 @@ impl Retention {
             ));
             rows.push(row);
         }
-        let mut table = FlexTable::new("privacy-retention", self.columns.flex_columns(), rows);
+        let mut table =
+            FlexTable::new("privacy-retention", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

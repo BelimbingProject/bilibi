@@ -75,7 +75,7 @@ impl Failure {
     fn on_execute(error: &Error) -> Self {
         match error {
             Error::Forbidden => Self::MissingCapability,
-            Error::Conflict => Self::Changed,
+            error if error.is_conflict() => Self::Changed,
             Error::NotFound => Self::SubjectNotFound,
             _ => Self::Other,
         }

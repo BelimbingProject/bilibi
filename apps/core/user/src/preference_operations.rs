@@ -1,6 +1,9 @@
 //! Reviewed self-service operations for navigation preferences.
 use crate::{
-    preferences::{apply_pins, list_pins, lock_pins, pin_route_is_served, Pin, PinDraft, MAX_PINS},
+    preferences::{
+        apply_pins, list_pins, lock_pins, pin_route_is_served, presentation, AppearanceDraft, Pin,
+        PinDraft, PreferenceError, MAX_PINS, THEMES,
+    },
     UserService,
 };
 use bilibi_agent_api::{
@@ -8,6 +11,7 @@ use bilibi_agent_api::{
     ReadHandler, WriteHandler, DEFINITIONS, SIGNED_IN,
 };
 use bilibi_database::{Error, MutationTransaction};
+use bilibi_datetime::Mode;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_security::Scope;
 use serde_json::{json, Value};
@@ -60,8 +64,9 @@ fn check(input: &Value, scope: &Scope, value: &Value) -> bilibi_agent_api::Resul
     if scope.impersonator().is_some() {
         return Err(Error::Forbidden.into());
     }
-    if input["version"] != version(scope, value) {
-        return Err(Error::Conflict.into());
+    let current_version = version(scope, value);
+    if input["version"] != current_version {
+        return Err(bilibi_agent_api::record_changed(current_version));
     }
     Ok(())
 }
@@ -69,6 +74,7 @@ fn check(input: &Value, scope: &Scope, value: &Value) -> bilibi_agent_api::Resul
 enum Read {
     Pins,
     Landing,
+    Appearance,
 }
 
 impl ReadHandler for Read {
@@ -103,6 +109,7 @@ impl ReadHandler for Read {
                         "pages": pages.iter().map(|page| json!({"id":page.id,"label":page.label,"url":page.route})).collect::<Vec<_>>(),
                     })
                 }
+                Self::Appearance => appearance_json(&presentation(users()?, client, scope).await?),
             };
             Ok(reply.into())
         })
@@ -114,6 +121,7 @@ enum Write {
     RestorePins,
     SetLanding,
     RestoreLanding,
+    SetAppearance,
 }
 
 impl Write {
@@ -209,6 +217,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn requires_work_company(&self) -> bool {
+        !matches!(self, Self::SetAppearance)
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -221,6 +232,10 @@ impl WriteHandler for Write {
                 let before = list_pins(sql, scope).await?;
                 let after = self.plan_pins(scope, input, &before)?;
                 Ok(json!({"before": before, "after": after}).into())
+            } else if matches!(self, Self::SetAppearance) {
+                let draft = appearance_draft(scope, input)?;
+                let before = presentation(users()?, sql, scope).await?;
+                Ok(json!({"before": appearance_json(&before), "after": appearance_after(&before, &draft)}).into())
             } else {
                 let (before, after) = self.plan_landing(sql, scope, input).await?;
                 Ok(json!({"before": before, "after": after, "default_url": "/workspace"}).into())
@@ -240,6 +255,14 @@ impl WriteHandler for Write {
                 let after = self.plan_pins(scope, input, &before)?;
                 let pins = json!(apply_pins(tx, scope, before, after).await?);
                 Ok(json!({"version": version(scope, &pins), "pins": pins}).into())
+            } else if matches!(self, Self::SetAppearance) {
+                let draft = appearance_draft(scope, input)?;
+                users()?
+                    .apply_appearance(tx, scope, &draft)
+                    .await
+                    .map_err(preference_failure)?;
+                let shown = presentation(users()?, tx.sql(), scope).await?;
+                Ok(appearance_json(&shown).into())
             } else {
                 UserService::lock_landing(tx, scope).await?;
                 let (before, after) = self.plan_landing(tx.sql(), scope, input).await?;
@@ -287,6 +310,86 @@ fn landing_schema() -> Value {
 fn output() -> Value {
     json!({"type":"object"})
 }
+fn text<'a>(input: &'a Value, field: &str) -> bilibi_agent_api::Result<Option<&'a str>> {
+    match input.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.as_str())),
+        Some(_) => Err(invalid(field, "send text")),
+    }
+}
+fn appearance_draft<'a>(
+    scope: &Scope,
+    input: &'a Value,
+) -> bilibi_agent_api::Result<AppearanceDraft<'a>> {
+    if scope.impersonator().is_some() {
+        return Err(Error::Forbidden.into());
+    }
+    let theme = text(input, "theme")?;
+    let timezone = text(input, "timezone")?;
+    let locale = text(input, "locale")?;
+    if theme.is_none() && timezone.is_none() && locale.is_none() {
+        return Err(invalid("theme", "choose a theme, time display or locale"));
+    }
+    if theme.is_some_and(|value| !THEMES.contains(&value)) {
+        return Err(invalid("theme", "choose light, dark or system"));
+    }
+    if timezone.is_some_and(|value| Mode::parse(value).is_none()) {
+        return Err(invalid("timezone", "choose company, local or utc"));
+    }
+    if locale.is_some_and(|value| !value.is_empty() && !bilibi_locale::supports(value)) {
+        return Err(invalid(
+            "locale",
+            "choose a supported locale, or leave it empty to follow the installation",
+        ));
+    }
+    Ok(AppearanceDraft {
+        theme,
+        timezone,
+        locale,
+    })
+}
+fn preference_failure(error: PreferenceError) -> bilibi_agent_api::Error {
+    match error {
+        PreferenceError::Impersonating => Error::Forbidden.into(),
+        PreferenceError::Invalid => invalid("theme", "choose a supported value"),
+        PreferenceError::Other(error) => error.into(),
+    }
+}
+fn appearance_json(shown: &crate::preferences::Presentation) -> Value {
+    json!({
+        "theme": shown.theme,
+        "timezone": shown.mode.as_str(),
+        "locale": shown.own_locale,
+        "resolved_locale": shown.locale,
+        "language": shown.language,
+    })
+}
+fn appearance_after(
+    before: &crate::preferences::Presentation,
+    draft: &AppearanceDraft<'_>,
+) -> Value {
+    json!({
+        "theme": draft.theme.unwrap_or(before.theme),
+        "timezone": draft.timezone.unwrap_or(before.mode.as_str()),
+        "locale": draft.locale.unwrap_or(before.own_locale),
+    })
+}
+fn appearance_schema() -> Value {
+    json!({"type":"object","description":"Send at least one choice. An omitted choice stays as it is.","properties":{
+        "theme":{"type":"string","enum":["light","dark","system"],"description":"system follows the device and removes a saved theme."},
+        "timezone":{"type":"string","enum":["company","local","utc"],"description":"How times are shown: the company's zone, this browser's zone, or UTC."},
+        "locale":{"type":"string","maxLength":35,"description":"A supported locale, or an empty string to follow the installation."}
+    }})
+}
+fn appearance_output() -> Value {
+    json!({"type":"object","properties":{
+        "theme":{"type":"string"},
+        "timezone":{"type":"string"},
+        "locale":{"type":"string","description":"The account's own choice. Empty follows the installation."},
+        "resolved_locale":{"type":"string"},
+        "language":{"type":"string"}
+    }})
+}
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/user.navigation_preferences", provenance!(), &Definitions {
     operations: &[
@@ -296,6 +399,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/user.navigation_prefer
         Operation { key:LANDING_READ, title:"Read my landing page", summary:"Read your chosen page after sign-in and the menu pages you can choose.", keywords:&["landing","sign-in","start page","workspace"], capability:SIGNED_IN, input:empty_schema, output, handler:Handler::Read(&Read::Landing), channels:Channels::Every, step_up:&[] },
         Operation { key:LANDING_SET, title:"Set my landing page", summary:"Choose which permitted menu page opens after sign-in.", keywords:&["landing","sign-in","start page"], capability:SIGNED_IN, input:landing_schema, output, handler:Handler::SafeWrite(&Write::SetLanding), channels:Channels::Every, step_up:&[] },
         Operation { key:LANDING_RESTORE, title:"Restore my default landing page", summary:"Clear your landing-page choice so sign-in opens the workspace again.", keywords:&["landing","sign-in","restore"], capability:SIGNED_IN, input:restore_schema, output, handler:Handler::SafeWrite(&Write::RestoreLanding), channels:Channels::Every, step_up:&[] },
+        Operation { key:"core.user.appearance.read", title:"Read my appearance", summary:"Read your theme, time display and locale.", keywords:&["theme","locale","timezone","appearance"], capability:SIGNED_IN, input:empty_schema, output:appearance_output, handler:Handler::Read(&Read::Appearance), channels:Channels::Every, step_up:&[] },
+        Operation { key:"core.user.appearance.set", title:"Set my appearance", summary:"Set your theme, time display or locale. An omitted choice stays as it is. An impersonated session cannot change these.", keywords:&["theme","locale","timezone","appearance"], capability:SIGNED_IN, input:appearance_schema, output:appearance_output, handler:Handler::SafeWrite(&Write::SetAppearance), channels:Channels::Every, step_up:&[] },
     ],
     guides: &[],
 }) }

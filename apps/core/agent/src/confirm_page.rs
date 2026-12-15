@@ -1,15 +1,16 @@
 //! `/ai/confirm/{confirm}`: focused standalone browser page where the signed-in
-//! account holder enters one 2FA code to confirm an AI request (raising a
-//! connection permission, or satisfying a Base Step-up check the AI hit).
+//! account holder confirms an AI request: raising a connection permission, or
+//! satisfying a Base Step-up check the AI hit. A Step-up check takes one 2FA
+//! code; a permission raise takes one only where the tenant turned Step-up on
+//! for it (ADR 43).
 //!
-//! No credential enters the URL. Only the owning signed-in human session while
-//! the connection's browser-session switch stays live may confirm; the AI is
-//! woken via `core.agent.confirm.status` as soon as the person confirms or
-//! cancels.
+//! No credential enters the URL. Only the owning signed-in person, while the
+//! connection stays switched on, may confirm; the AI is woken via
+//! `core.agent.confirm.status` as soon as they confirm or cancel.
 use crate::{
     confirmations::{valid_confirm_id, Confirmation},
     web::{html, Pages},
-    OAuthError,
+    OAuthError, STEP_UP_PERMISSION,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -21,7 +22,7 @@ use bilibi_ui::{
 use serde::Deserialize;
 use std::collections::HashMap;
 
-pub(crate) const CONFIRM_TITLE: &str = "Confirm AI action with 2FA";
+pub(crate) const CONFIRM_TITLE: &str = "Confirm AI action";
 
 pub(crate) struct ConfirmPage {
     pages: Pages,
@@ -160,7 +161,7 @@ impl ConfirmPage {
         } else if is_permission {
             (
                 "Raise AI Connect permission?",
-                format!("{} asked to use {permission_label}.", conf.app_name),
+                format!("Let {} use {permission_label}.", conf.app_name),
             )
         } else {
             (
@@ -182,16 +183,21 @@ impl ConfirmPage {
             None => Html::EMPTY,
         };
         let (step_up, ended) = if conf.pending() {
-            let methods: Vec<ProofMethod> = self
+            let holder = self
                 .pages
                 .access
-                .confirmation_enrolled_methods(db, scope, conf)
-                .await?
-                .into_iter()
-                .map(|m| ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
-                .collect();
-            let code = Html::render(&ProofInput::new("ai-confirm-code", "code", methods.clone()))
-                .map_err(|_| Error::Internal)?;
+                .confirmation_scope(db, scope, conf)
+                .await?;
+            // A raise needs no code unless the tenant turned Step-up on for it.
+            let code_step = match &holder {
+                Some(holder) if is_permission => {
+                    self.pages
+                        .step_up
+                        .required(holder, STEP_UP_PERMISSION)
+                        .await?
+                }
+                _ => true,
+            };
             let cancel = Html::render(&Button {
                 id: "ai-confirm-cancel",
                 button_type: "button",
@@ -204,25 +210,45 @@ impl ConfirmPage {
                 id: "ai-confirm-submit",
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
-                working: "Checking…",
-                body: Html::text(if is_permission {
-                    "Raise permission with 2FA"
+                working: if code_step {
+                    "Checking…"
                 } else {
-                    "Confirm with 2FA"
+                    "Saving…"
+                },
+                body: Html::text(match (is_permission, code_step) {
+                    (true, true) => "Raise permission with 2FA",
+                    (true, false) => "Raise permission",
+                    (false, _) => "Confirm with 2FA",
                 }),
                 ..Button::default()
             })
             .map_err(|_| Error::Internal)?;
-            let return_to = format!("/ai/confirm/{}", conf.id);
-            let enrolled = !methods.is_empty();
-            let impersonating = scope.impersonator().is_some();
-            let setup_href = if enrolled || impersonating {
-                String::new()
+            let mut step = if code_step {
+                let methods: Vec<ProofMethod> = match &holder {
+                    Some(holder) => self.pages.step_up.enrolled_methods(holder).await?,
+                    None => Vec::new(),
+                }
+                .into_iter()
+                .map(|m| ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
+                .collect();
+                let code =
+                    Html::render(&ProofInput::new("ai-confirm-code", "code", methods.clone()))
+                        .map_err(|_| Error::Internal)?;
+                let return_to = format!("/ai/confirm/{}", conf.id);
+                let enrolled = !methods.is_empty();
+                let impersonating = scope.impersonator().is_some();
+                let setup_href = if enrolled || impersonating {
+                    String::new()
+                } else {
+                    self.pages.access.step_up_prompt(scope, &return_to).await
+                };
+                let mut step = StepUp::new(enrolled, setup_href).impersonating(impersonating);
+                step.code = code;
+                step
             } else {
-                self.pages.access.step_up_prompt(scope, &return_to).await
+                // No code to take: the shared footer with the two actions only.
+                StepUp::new(true, String::new())
             };
-            let mut step = StepUp::new(enrolled, setup_href).impersonating(impersonating);
-            step.code = code;
             step.actions = confirm;
             step.secondary_actions = cancel;
             (Some(step), Html::EMPTY)
@@ -345,30 +371,28 @@ impl LiveState<Scope, Error> for ConfirmPage {
 }
 
 impl crate::AgentAccess {
-    /// Enrolled 2FA methods for the scope a confirmation will verify against.
-    pub(crate) async fn confirmation_enrolled_methods(
+    /// The scope a confirmation is checked against: the account and tenant its
+    /// policy and code belong to. `None` when this person cannot act there.
+    async fn confirmation_scope(
         &self,
         db: &Db,
         scope: &Scope,
         conf: &Confirmation,
-    ) -> bilibi_database::Result<Vec<bilibi_step_up::Method>> {
+    ) -> bilibi_database::Result<Option<Scope>> {
         if (conf.step_up_tenant, conf.step_up_user) == (scope.tenant(), scope.user()) {
-            return self.step_up.enrolled_methods(scope).await;
+            return Ok(Some(scope.clone()));
         }
-        let target_scope = {
-            let client = db.get().await?;
-            match self
-                .users
-                .acting_scope(&**client, scope, conf.step_up_tenant, conf.step_up_user)
-                .await
-            {
-                Ok(target) => target,
-                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
-                    return Ok(Vec::new());
-                }
-                Err(error) => return Err(error),
+        let client = db.get().await?;
+        match self
+            .users
+            .acting_scope(&**client, scope, conf.step_up_tenant, conf.step_up_user)
+            .await
+        {
+            Ok(target) => Ok(Some(target)),
+            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
+                Ok(None)
             }
-        };
-        self.step_up.enrolled_methods(&target_scope).await
+            Err(error) => Err(error),
+        }
     }
 }

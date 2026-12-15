@@ -1,7 +1,10 @@
 //! One reviewed door over Authz's existing system-principal grants for the
 //! two engines that ask every tenant before acting there.
 use crate::Bound;
-use bilibi_authz::{authorize_key, effective_capabilities, effective_system, in_operator_tenant};
+use bilibi_authz::{
+    authorize_key, effective_capabilities_in_company, effective_system, in_operator_tenant,
+    Reach as AuthzReach,
+};
 use bilibi_database::{Error, Result};
 use bilibi_events::{Subscriber, DELIVER, PRINCIPAL as EVENTS_PRINCIPAL, SUBSCRIBERS};
 use bilibi_module_registry::Catalog;
@@ -110,18 +113,41 @@ pub(crate) async fn target(
     })
 }
 
-async fn facts(client: &(impl GenericClient + Sync), scope: &Scope, kind: Kind) -> Result<Value> {
+/// The stored rule `Grants::set_system_in` writes for `granted`: a standing
+/// principal cannot be withdrawn by clearing its row (which restores default
+/// access), so withdrawing writes an explicit deny (`Some(false)`).
+pub(crate) fn desired(standing: bool, granted: bool) -> Option<bool> {
+    match (standing, granted) {
+        (_, true) => Some(true),
+        (true, false) => Some(false),
+        (false, false) => None,
+    }
+}
+
+async fn facts(
+    bound: &Bound,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    kind: Kind,
+) -> Result<Value> {
     let (principal, capability) = target(client, scope, kind).await?;
+    let standing = bound.grants.vocabulary().standing(principal, capability);
     let current = effective_system(client, scope.tenant(), principal).await?;
-    let actor = effective_capabilities(client, scope).await?;
+    let actor = effective_capabilities_in_company(client, scope, scope.user(), None).await?;
+    let can_withdraw = if standing {
+        actor.allowed.contains(GRANT)
+    } else {
+        actor.allowed.contains(REVOKE)
+    };
     Ok(json!({
         "kind": kind.id(),
         "label": kind.label(),
         "principal": principal,
         "capability": capability,
+        "standing": standing,
         "granted": current.allowed.contains(capability),
-        "can_grant": actor.contains(GRANT) && actor.contains(capability),
-        "can_withdraw": actor.contains(REVOKE),
+        "can_grant": actor.allowed.contains(GRANT) && actor.reaches(capability, AuthzReach::All),
+        "can_withdraw": can_withdraw,
     }))
 }
 
@@ -130,7 +156,7 @@ pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
 ) -> Result<Value> {
-    let mut schedule = facts(client, scope, Kind::Schedule).await?;
+    let mut schedule = facts(bound, client, scope, Kind::Schedule).await?;
     schedule["items"] = Value::Array(
         bound
             .schedules
@@ -140,7 +166,7 @@ pub(crate) async fn list(
             )
             .collect(),
     );
-    let mut events = facts(client, scope, Kind::Events).await?;
+    let mut events = facts(bound, client, scope, Kind::Events).await?;
     events["items"] = Value::Array(
         bound
             .subscribers
@@ -152,6 +178,7 @@ pub(crate) async fn list(
 }
 
 pub(crate) async fn review(
+    bound: &Bound,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     input: &Value,
@@ -160,13 +187,15 @@ pub(crate) async fn review(
     let granted = input["granted"]
         .as_bool()
         .ok_or_else(|| bilibi_agent_api::invalid("granted", "must be true or false"))?;
-    let gate = if granted { GRANT } else { REVOKE };
-    authorize_key(client, scope, gate).await?;
     let (principal, capability) = target(client, scope, kind).await?;
-    if granted
-        && !effective_capabilities(client, scope)
+    let standing = bound.grants.vocabulary().standing(principal, capability);
+    let rule = desired(standing, granted);
+    let gate = if rule.is_some() { GRANT } else { REVOKE };
+    authorize_key(client, scope, gate).await?;
+    if rule == Some(true)
+        && !effective_capabilities_in_company(client, scope, scope.user(), None)
             .await?
-            .contains(capability)
+            .reaches(capability, AuthzReach::All)
     {
         return Err(Error::Forbidden.into());
     }
@@ -179,6 +208,7 @@ pub(crate) async fn review(
         "kind": kind.id(),
         "principal": principal,
         "capability": capability,
+        "standing": standing,
         "granted": granted,
         "currently_granted": current,
         "step_up": [crate::STEP_UP_SYSTEM],

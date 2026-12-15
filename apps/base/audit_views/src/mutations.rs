@@ -363,8 +363,14 @@ impl Mutations {
                 href,
             )?);
         }
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            shown.page.total_entries,
+        );
         let mut table = FlexTable::new("mutations-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -380,15 +386,7 @@ impl Mutations {
                 "No data changes in this period. Choose a longer period to see earlier ones."
             })));
         }
-        let pagination = render(Pagination::new(
-            "mutations-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                shown.page.total_entries,
-            ),
-            &PAGE_SIZES,
-        ))?;
+        let pagination = render(Pagination::new("mutations-pagination", counts, &PAGE_SIZES))?;
         MutationsView {
             toolbar,
             period: render(self.period.filter.clone())?,

@@ -14,6 +14,9 @@ use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
+use bilibi_datetime::{DisplayContext, DisplayPolicy};
+use bilibi_grid::PageViews;
+use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, FlashMap, Html, StatusKind, NO_FLASH};
 use serde_json::Value;
@@ -28,6 +31,9 @@ const AUDIT_LIST: &str = "admin.audit.log.list";
 pub struct Pages {
     pub addresses: Arc<AddressService>,
     pub contracts: Arc<PageContracts>,
+    pub views: Arc<PageViews>,
+    pub display: Arc<DisplayPolicy>,
+    pub locales: Arc<Locales>,
 }
 impl Pages {
     fn call<'a>(
@@ -125,6 +131,11 @@ impl Pages {
             .await?
             .contains(capability))
     }
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
+        let locale = self.locales.resolve(&**client, scope, None).await?.locale;
+        self.display.display(&**client, scope, None, locale).await
+    }
     /// Country choices for the location fields (`"Name (ISO)"`, iso).
     async fn countries(&self, db: &Db) -> Result<Vec<bilibi_ui::Choice>> {
         Ok(self
@@ -144,11 +155,10 @@ impl Pages {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
         let (state, watch): (Box<dyn LiveState<Scope, Error>>, Watch) = match request.operation {
             "list" => (
-                Box::new(index::Index::new(
-                    self.clone(),
-                    request.query,
-                    request.framed,
-                )?),
+                Box::new(
+                    index::Index::new(db, self.clone(), scope, request.query, request.framed)
+                        .await?,
+                ),
                 Watch::Tenant,
             ),
             "create" => (
@@ -272,6 +282,15 @@ fn address_name(label: Option<&str>) -> String {
     match label.filter(|l| !l.is_empty()) {
         Some(label) => format!("“{label}”"),
         None => "This address".into(),
+    }
+}
+/// Human label for known stored address source codes; free-text values pass through unchanged.
+fn source_label(source: &str) -> &str {
+    match source.trim() {
+        "manual" => "Manual",
+        "import" => "Import",
+        "api" => "API",
+        other => other,
     }
 }
 /// A refusal that ends the live page: an expired session. Everything else is
@@ -425,7 +444,9 @@ fn outcome<T>(result: bilibi_agent_api::Result<T>) -> Result<crate::WriteResult<
         Err(E::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => {
             return Err(error)
         }
-        Err(E::Backend(Error::Conflict) | E::PlanRejected(_)) => Err(WriteError::Stale),
+        Err(E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_)) => {
+            Err(WriteError::Stale)
+        }
         Err(E::Backend(error)) => Err(WriteError::Access(error)),
         Err(E::Forbidden) => Err(WriteError::Access(Error::Forbidden)),
         Err(E::NotFound) => Err(WriteError::NotFound),

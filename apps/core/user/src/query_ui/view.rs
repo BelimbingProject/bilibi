@@ -174,8 +174,10 @@ pub(super) async fn index(
         }
         rows.push(result);
     }
+    let counts = PageCounts::new(list.page, list.page_size, found.total as u64);
     let mut table = FlexTable::new("database-queries-table", columns.flex_columns(), rows)
-        .sorted(list.sort_by.as_deref(), list.sort_dir);
+        .sorted(list.sort_by.as_deref(), list.sort_dir)
+        .counts(counts);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.add_query = &columns.add_query;
@@ -214,7 +216,7 @@ pub(super) async fn index(
         table: fragment(&table)?,
         pagination: fragment(&Pagination::new(
             "database-queries-pagination",
-            PageCounts::new(list.page, list.page_size, found.total as u64),
+            counts,
             &SIZES,
         ))?,
         confirm: confirm(pending)?,
@@ -489,8 +491,14 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
         }
         rows.push(row);
     }
+    let counts = PageCounts::new(
+        result.page as u64,
+        result.per_page as u64,
+        result.total as u64,
+    );
     let mut table = FlexTable::new("query-results-table", columns, rows)
-        .sorted(state.sort.as_deref(), state.sort_dir());
+        .sorted(state.sort.as_deref(), state.sort_dir())
+        .counts(counts);
     table.event = "results_grid";
     table.caption = "Query results";
     table.framed = false;
@@ -503,15 +511,7 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
         table.suggestions = columns.flex_suggestions();
         table.add_query = &columns.add_query;
     }
-    let mut pagination = Pagination::new(
-        "query-results-pagination",
-        PageCounts::new(
-            result.page as u64,
-            result.per_page as u64,
-            result.total as u64,
-        ),
-        &SIZES,
-    );
+    let mut pagination = Pagination::new("query-results-pagination", counts, &SIZES);
     pagination.filters_event = "result_page_size";
     pagination.page_event = "page_results";
     fragment(&ResultsView {

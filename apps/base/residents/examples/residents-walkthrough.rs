@@ -217,6 +217,38 @@ async fn show(db: &Db) -> Result<()> {
 async fn truth(db: &Db, sql: &str) -> Result<bool> {
     Ok(db.get().await?.query_one(sql, &[]).await?.get(0))
 }
+/// The walkthrough names every key. Refuse anything else before it is interpolated.
+fn specimen_key(key: &str) -> Result<&str> {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        Ok(key)
+    } else {
+        println!("FAILED: unexpected key {key}");
+        Err(Error::Internal)
+    }
+}
+/// Keys `owner` is reading under a lease with time left for the next step, and
+/// that it has already written for since this lease started.
+async fn live_keys(db: &Db, owner: &str) -> Result<Vec<(String, i64)>> {
+    let rows = db
+        .get()
+        .await?
+        .query(
+            "SELECT r.key, r.starts FROM base_resident_readings r WHERE r.state='running' AND r.owner=$1 AND r.lease_expires_at>clock_timestamp()+interval '3 seconds' AND EXISTS (SELECT 1 FROM resident_walkthrough_beats b WHERE b.tenant_id=r.tenant_id AND b.key=r.key AND b.owner=r.owner AND b.at>=r.started_at) ORDER BY r.key",
+            &[&owner],
+        )
+        .await?;
+    let mut found = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let key: String = row.get(0);
+        specimen_key(&key)?;
+        found.push((key, row.get(1)));
+    }
+    Ok(found)
+}
 /// Starts a private server process of this example. Closing its input stops
 /// it cleanly; `kill` ends it the hard way. Only processes started here are
 /// ever stopped, by the handle that started them.
@@ -490,23 +522,30 @@ async fn main() -> Result<()> {
     let b = worker("B", 8)?;
     keep(db, &manager, "steady-3").await?;
     keep(db, &manager, "steady-4").await?;
-    until(db, 20, "worker A is full, so worker B owns steady-3 and steady-4", "SELECT count(*)=2 FROM base_resident_readings WHERE state='running' AND owner='B' AND key IN ('steady-3','steady-4')").await?;
+    // A is capped at two readings. On a quiet runner it keeps steady-1 and
+    // steady-2, so B takes steady-3 and steady-4. A loaded runner expires a
+    // 6 s lease while those keys are claimed, and either worker takes the
+    // free one. Waiting for that pair never succeeds once the other split
+    // is live. The capacity proof is the split: A holds two, B the rest.
     until(
         db,
         20,
-        "every current reader has handled an event before sampling",
-        "SELECT count(*)=4 AND bool_and(EXISTS (SELECT 1 FROM resident_walkthrough_beats b WHERE b.tenant_id=r.tenant_id AND b.key=r.key AND b.owner=r.owner AND b.at>=r.started_at)) FROM base_resident_readings r",
+        "worker A is full at two live readings and worker B holds the other two",
+        "SELECT count(*)=4 AND count(*) FILTER (WHERE state='running' AND owner='A' AND lease_expires_at>clock_timestamp())=2 AND count(*) FILTER (WHERE state='running' AND owner='B' AND lease_expires_at>clock_timestamp())=2 FROM base_resident_readings WHERE key IN ('steady-1','steady-2','steady-3','steady-4')",
     )
     .await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    check(
-        truth(db, "SELECT count(*)=4 AND bool_and(owners=1 AND beats>=3) FROM (SELECT key, count(DISTINCT owner) AS owners, count(*) AS beats FROM resident_walkthrough_beats WHERE at>clock_timestamp()-interval '1500 milliseconds' GROUP BY key) recent").await?,
-        "in the last 1.5 s every key was written by exactly one process",
-    )?;
-    check(
-        truth(db, "SELECT bool_and(r.owner=w.owner) FROM base_resident_readings r JOIN (SELECT DISTINCT key, owner FROM resident_walkthrough_beats WHERE at>clock_timestamp()-interval '1500 milliseconds') w USING (key)").await?,
-        "and that process is the lease's owner",
-    )?;
+    // The lease is 6 s so a killed owner is taken over quickly. A fixed 1.5 s
+    // look-back fails when a heartbeat slips and the lease expires inside that
+    // window: the beats belong to the old owner, or to two, and the next query
+    // sees the new lease. Wait until the lease that is live now is itself the
+    // only writer, with at least three beats.
+    until(
+        db,
+        20,
+        "every key's live lease is the only process that has written it, at least three times",
+        "SELECT COALESCE(count(*)=4 AND bool_and(state='running' AND lease_expires_at>clock_timestamp() AND (SELECT count(*)>=3 AND count(DISTINCT b.owner)=1 AND bool_and(b.owner=r.owner) FROM resident_walkthrough_beats b WHERE b.tenant_id=r.tenant_id AND b.key=r.key AND b.at>=r.started_at)), false) FROM base_resident_readings r WHERE r.key IN ('steady-1','steady-2','steady-3','steady-4')",
+    )
+    .await?;
     check(
         truth(db, "SELECT count(*)>0 AND bool_and(actor_type='system' AND system_principal='residents-specimen') FROM base_audit_mutations WHERE auditable_type='residents.specimen.beat'").await?,
         "the reader's writes are audited as System · residents-specimen",
@@ -537,34 +576,58 @@ async fn main() -> Result<()> {
     until(db, 20, "the unowned lease ran out and steady-3 was started again", &format!("SELECT count(*)=1 FROM base_resident_readings WHERE key='steady-3' AND state='running' AND starts>{starts_before} AND last_error='owner_lost' AND lease_expires_at>clock_timestamp()")).await?;
 
     println!("== Takeover: the owner is killed");
-    // Both readings must really be A's when it dies, or the wait below would
-    // be measuring a retry instead of a takeover: a reading that lost its
-    // lease or failed earlier keeps its old last_error through the next claim.
-    until(db, 20, "worker A owns steady-1 and steady-2 with live leases", "SELECT count(*)=2 FROM base_resident_readings WHERE state='running' AND owner='A' AND key IN ('steady-1','steady-2') AND lease_expires_at>clock_timestamp()").await?;
-    let starts: Vec<(String, i64)> = db
-        .get()
-        .await?
-        .query(
-            "SELECT key,starts FROM base_resident_readings WHERE key IN ('steady-1','steady-2') ORDER BY key",
-            &[],
-        )
-        .await?
+    // A loaded runner expires a 6 s lease during the fenced write, and the
+    // other worker claims the key. A then holds two live leases, but not
+    // necessarily steady-1 and steady-2. Waiting for that pair never succeeds:
+    // both leases are already live under whoever claimed them. Kill A once it
+    // holds any two leases that still have time on them, and take those over.
+    // A reading that lost its lease earlier keeps its old last_error, so the
+    // proof below is a new start, not that text.
+    let started = Instant::now();
+    let starts = loop {
+        let found = live_keys(db, "A").await?;
+        if found.len() == 2 {
+            println!(
+                "ok: worker A holds {} and {} with live leases ({} ms)",
+                found[0].0,
+                found[1].0,
+                started.elapsed().as_millis()
+            );
+            break found;
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            println!("FAILED: worker A holds two live leases (waited 20 s)");
+            show(db).await?;
+            return Err(Error::Internal);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let values = starts
         .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
+        .map(|(key, n)| format!("('{key}',{n}::bigint)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let list = starts
+        .iter()
+        .map(|(key, _)| format!("'{key}'"))
+        .collect::<Vec<_>>()
+        .join(",");
     let mut a = a;
     a.kill().await.map_err(|_| Error::Internal)?;
     println!("killed worker A");
     // The next claim is what proves the takeover (a new start under B), not
     // the error text it leaves behind.
-    let took = until(db, 30, "worker B took over steady-1 and steady-2", &format!("SELECT count(*)=2 FROM base_resident_readings r JOIN (VALUES ('{}',{}::bigint),('{}',{}::bigint)) v(key,starts) ON r.key=v.key WHERE r.state='running' AND r.owner='B' AND r.starts>v.starts AND r.lease_expires_at>clock_timestamp()", starts[0].0, starts[0].1, starts[1].0, starts[1].1)).await?;
+    let took = until(db, 30, "worker B took over the keys worker A held", &format!("SELECT count(*)=2 FROM base_resident_readings r JOIN (VALUES {values}) v(key,starts) ON r.key=v.key WHERE r.state='running' AND r.owner='B' AND r.starts>v.starts AND r.lease_expires_at>clock_timestamp()")).await?;
     check(
         took <= Duration::from_secs(LEASE + 3),
         "within the lease and a few polls",
     )?;
-    until(db, 20, "worker B writes for the keys it took over", "SELECT count(DISTINCT key)=2 FROM resident_walkthrough_beats WHERE owner='B' AND key IN ('steady-1','steady-2')").await?;
+    until(db, 20, "worker B writes for the keys it took over", &format!("SELECT count(*)=2 FROM base_resident_readings r WHERE r.owner='B' AND r.key IN ({list}) AND EXISTS (SELECT 1 FROM resident_walkthrough_beats b WHERE b.tenant_id=r.tenant_id AND b.key=r.key AND b.owner='B' AND b.at>=r.started_at)")).await?;
+    // An earlier expiry can hand a key from B to A and back, so B's first beat
+    // is older than A's last. The kill's proof is this handoff: A's last beat
+    // is before B's new lease.
     check(
-        truth(db, "SELECT bool_and(a.last<b.first) FROM (SELECT key, max(at) AS last FROM resident_walkthrough_beats WHERE owner='A' GROUP BY key) a JOIN (SELECT key, min(at) AS first FROM resident_walkthrough_beats WHERE owner='B' GROUP BY key) b USING (key)").await?,
+        truth(db, &format!("SELECT COALESCE(count(*)=2 AND bool_and(a.last<r.started_at), false) FROM base_resident_readings r JOIN (SELECT key, max(at) AS last FROM resident_walkthrough_beats WHERE owner='A' AND key IN ({list}) GROUP BY key) a USING (key) WHERE r.owner='B' AND r.key IN ({list})")).await?,
         "no key was written by both processes at once",
     )?;
 

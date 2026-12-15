@@ -344,10 +344,10 @@ static GRID: GridContribution = GridContribution {
                 Field::new("publish_date", "Publication date", FieldType::Date).protected(),
                 Field::choice("source", "Source", &["internal", "external"]).protected(),
                 Field::new("external_url", "Link", FieldType::String).protected(),
-                Field::new("category", "Category", FieldType::String).protected(),
-                Field::new("sub_category", "Sub-category", FieldType::String).protected(),
-                Field::new("document_type", "Type", FieldType::String).protected(),
-                Field::new("status", "Status", FieldType::String).protected(),
+                Field::new("category", "Category", FieldType::String).picklist(LIST_CATEGORY).protected(),
+                Field::new("sub_category", "Sub-category", FieldType::String).picklist(LIST_SUB_CATEGORY).protected(),
+                Field::new("document_type", "Type", FieldType::String).picklist(LIST_TYPE).protected(),
+                Field::new("status", "Status", FieldType::String).picklist(LIST_STATUS).protected(),
                 Field::new("expires_on", "Expiry date", FieldType::Date).protected(),
                 Field::new("sync_id", "Integration sync ID", FieldType::String).protected(),
                 Field::new("related_document_id", "Related document ID", FieldType::Integer).protected(),
@@ -507,7 +507,7 @@ inventory::submit! { Contribution::new(bilibi_records::DELETION_GUARDS, "core/do
 static SEARCH: bilibi_search::Searchable =
     bilibi_search::Searchable::new("documents", "name", "search_vector", "/documents/{id}")
         .title_trigrams()
-        .subtitle(&["sync_id", "category"])
+        .subtitle(&["category", "publish_date"])
         .updated("updated_at")
         .custom("custom_search_vector")
         .normalized();
@@ -604,5 +604,5 @@ inventory::submit! { Contribution::new(PAGE_WRITES, "core/document.pages", prove
         ("copy", "core.document.copy"),
         ("merge", "core.document.merge"),
     ],
-    pending: Pending::Temporary { events: &["upload", "copy_file", "quick_create", "close_modal", "close_quick"], reason: "Storing a file (upload, copy, Add document) and discarding the one a closed dialog stored take bytes outside a contract; Artifacts bounds contract input at 1 MiB. Agent-supplied files: issue 133.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    pending: Pending::Temporary { events: &["upload", "quick_create", "close_modal", "close_quick"], reason: "Storing a file (upload, Add document) and discarding the one a closed dialog stored take bytes outside a contract; Artifacts bounds contract input at 1 MiB. Agent-supplied files: issue 133.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

@@ -124,6 +124,10 @@ pub enum ReportError {
         "This report is too heavy to show here ({0}). Prepare it as an export instead; it runs in the background and the bell says when it is ready."
     )]
     TooHeavy(&'static str),
+    #[error(
+        "This export is too large to read inline ({byte_size} bytes; limit is {max_bytes} bytes)."
+    )]
+    TooLarge { max_bytes: usize, byte_size: i64 },
     #[error(transparent)]
     Database(#[from] Error),
 }
@@ -1583,7 +1587,7 @@ fn denied(error: Error) -> ReportError {
 }
 fn conflict(error: Error) -> ReportError {
     match error {
-        Error::Conflict => ReportError::Conflict,
+        error if error.is_conflict() => ReportError::Conflict,
         other => ReportError::Database(other),
     }
 }

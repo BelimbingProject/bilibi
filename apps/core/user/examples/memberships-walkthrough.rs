@@ -770,13 +770,6 @@ async fn main() -> Result<()> {
     if scope.tenant() != 2 || new_user != new_invitation.user || scope.user() != new_user {
         return Err(Error::Internal);
     }
-    let unseated: bool = client
-        .query_one(
-            "SELECT u.person_id IS NOT NULL OR EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
-            &[&scope.tenant(), &new_user],
-        )
-        .await?
-        .get(0);
     let stored_company: Option<i64> = client
         .query_one(
             "SELECT company_id FROM user_invitations WHERE tenant_id=$1 AND user_id=$2",
@@ -784,10 +777,17 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
+    let seated: bool = client
+        .query_one(
+            "SELECT u.person_id IS NOT NULL AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&scope.tenant(), &new_user, &stored_company],
+        )
+        .await?
+        .get(0);
     println!(
-        "Invitation without a company leaves no desk: seated={unseated} company={stored_company:?}"
+        "Invitation without a company seats in the sole company: seated={seated} company={stored_company:?}"
     );
-    if unseated || stored_company.is_some() {
+    if stored_company.is_none() || !seated {
         return Err(Error::Internal);
     }
     if !matches!(
@@ -883,6 +883,28 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| Error::Unauthorized)?;
     let admin = app.security.guard(db, &admin_login.token).await?;
+    // Tenant 1 has several companies and this admin has no desk yet, so an
+    // invitation that names no company has nothing to default to.
+    let named = matches!(
+        users
+            .invite_member(
+                db,
+                &admin,
+                &InvitationInput {
+                    name: "Needs Company".into(),
+                    email: "needs-company@example.test".into(),
+                    roles: Vec::new(),
+                    company: None,
+                },
+            )
+            .await,
+        Err(InvitationError::Validation(errors))
+            if errors.iter().any(|error| error.field == "company_id")
+    );
+    println!("A multi-company invitation without a company is refused: {named}");
+    if !named {
+        return Err(Error::Internal);
+    }
     let staff: i64 = client
         .query_one(
             "SELECT id FROM roles WHERE tenant_id=$1 AND code='staff'",
@@ -1082,5 +1104,34 @@ async fn main() -> Result<()> {
     if account_len != 200 || contact_len != 160 || !prefix || !long_desk {
         return Err(Error::Internal);
     }
+
+    // A staff member's last desk cannot be removed; with another desk it can.
+    let seated_person = person.ok_or(Error::Internal)?;
+    let other: i64 = client
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status='active' AND id<>$2 ORDER BY id LIMIT 1",
+            &[&admin.tenant(), &workplace],
+        )
+        .await?
+        .get(0);
+    let last_refused = matches!(
+        users
+            .set_desk(db, &admin, workplace, seated_person, false)
+            .await,
+        Err(Error::Refused(_))
+    );
+    println!("The last desk cannot be removed: refused={last_refused}");
+    if !last_refused {
+        return Err(Error::Internal);
+    }
+    users
+        .set_desk(db, &admin, other, seated_person, true)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    users
+        .set_desk(db, &admin, workplace, seated_person, false)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    println!("A desk can be removed when another remains");
     Ok(())
 }

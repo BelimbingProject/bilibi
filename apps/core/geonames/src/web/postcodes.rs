@@ -96,19 +96,23 @@ static SUMMARY: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 bilibi_ui::record_fields! { "core/geonames", mod fields {
     COUNTRY: bilibi_ui::RecordField::new("country_iso", "Country", bilibi_ui::RecordFieldType::String).slot("country_name"),
     POSTCODE: bilibi_ui::RecordField::new("postcode", "Postcode", bilibi_ui::RecordFieldType::String),
-    PLACE_NAME: bilibi_ui::RecordField::new("place_name", "Place Name", bilibi_ui::RecordFieldType::String),
-    ADMIN1: bilibi_ui::RecordField::new("admin1_division", "First-level division", bilibi_ui::RecordFieldType::String),
+    PLACE_NAME: bilibi_ui::RecordField::new("place_name", "Place name", bilibi_ui::RecordFieldType::String),
+    ADMIN1: bilibi_ui::RecordField::new("admin1_division", "First-level division", bilibi_ui::RecordFieldType::String).slot("admin1_code"),
     LATITUDE: bilibi_ui::RecordField::new("latitude", "Latitude", bilibi_ui::RecordFieldType::Float),
     LONGITUDE: bilibi_ui::RecordField::new("longitude", "Longitude", bilibi_ui::RecordFieldType::Float),
-    ACCURACY: bilibi_ui::RecordField::new("accuracy", "Accuracy", bilibi_ui::RecordFieldType::Integer),
+    ACCURACY: bilibi_ui::RecordField::new("accuracy", "Accuracy", bilibi_ui::RecordFieldType::String),
 } }
 
 fn builtins() -> Vec<BuiltinColumn> {
     vec![
         sortable("country_name", "Country", "postcodes-sort-country"),
         sortable("postcode", "Postcode", "postcodes-sort-postcode"),
-        sortable("place_name", "Place Name", "postcodes-sort-place"),
-        sortable("admin1_code", "Admin1 Code", "postcodes-sort-admin1"),
+        sortable("place_name", "Place name", "postcodes-sort-place"),
+        sortable(
+            "admin1_code",
+            "First-level division",
+            "postcodes-sort-admin1",
+        ),
         sortable("updated_at", "Updated", "postcodes-sort-updated"),
     ]
 }
@@ -287,7 +291,7 @@ fn postcode_refusal(error: ContractError) -> PostcodeWriteError {
         ),
         ContractError::NotFound => PostcodeWriteError::NotFound,
         ContractError::Forbidden => Error::Forbidden.into(),
-        ContractError::Backend(Error::Conflict) => PostcodeWriteError::Stale,
+        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => PostcodeWriteError::Stale,
         ContractError::Backend(error) => error.into(),
         _ => Error::Internal.into(),
     }
@@ -396,29 +400,18 @@ impl Postcodes {
         Ok(options)
     }
 
-    async fn open_new(&mut self, db: &Db) -> Result<()> {
-        let country = self
-            .shown
-            .as_ref()
-            .and_then(|shown| shown.countries.first())
-            .map(|choice| choice.value.clone())
-            .unwrap_or_default();
-        let admin1_options = self.admin1_options(db, &country, None).await?;
+    fn open_new(&mut self) {
         self.flash.clear();
         self.draft = Some(Draft {
             action: ModalAction::New,
-            values: HashMap::from([
-                ("country_iso".into(), country),
-                (
-                    "accuracy".into(),
-                    crate::corrections::DEFAULT_ACCURACY.to_string(),
-                ),
-            ]),
+            values: HashMap::from([(
+                "accuracy".into(),
+                crate::corrections::DEFAULT_ACCURACY.to_string(),
+            )]),
             errors: Vec::new(),
-            admin1_options,
+            admin1_options: Vec::new(),
             original_division: None,
         });
-        Ok(())
     }
 
     async fn open_edit(&mut self, db: &Db, id: Option<&str>) -> Result<()> {
@@ -1226,7 +1219,7 @@ impl Postcodes {
                 .prompt("Unknown")
                 .options(
                     (1..=6)
-                        .map(|n| Choice::new(n.to_string(), n.to_string()))
+                        .map(|n| Choice::new(accuracy_label(n), n.to_string()))
                         .collect(),
                 ),
         })
@@ -1239,7 +1232,7 @@ impl Postcodes {
         let shown = self.shown.as_ref().ok_or(Error::Internal)?;
         let can_update = shown.reader.can_update;
         let header = render(Header {
-            title: Html::text("Geonames Postcodes"),
+            title: Html::text("Postcodes"),
             actions: if can_update {
                 let mut actions = self.import_buttons()?;
                 actions.push(&render(CreateButton {
@@ -1381,11 +1374,10 @@ impl Postcodes {
                     )),
                 )
                 .slot("place_name", place)
-                .slot("admin1_code", muted(postcode.admin1_code.as_deref(), true))
-                .slot("admin1_division", muted(postcode.admin1_name.as_deref().or(postcode.admin1_code.as_deref()), false))
+                .slot("admin1_code", muted(postcode.admin1_name.as_deref().or(postcode.admin1_code.as_deref()), false))
                 .slot("latitude", Html::text(&postcode.latitude.map(|value| value.to_string()).unwrap_or_else(|| "—".into())))
                 .slot("longitude", Html::text(&postcode.longitude.map(|value| value.to_string()).unwrap_or_else(|| "—".into())))
-                .slot("accuracy", Html::text(&postcode.accuracy.map(|value| value.to_string()).unwrap_or_else(|| "—".into())))
+                .slot("accuracy", muted(postcode.accuracy.map(accuracy_label), false))
                 .slot(
                     "updated_at",
                     date_cell(
@@ -1396,25 +1388,27 @@ impl Postcodes {
                 );
             rows.push(row);
         }
+        let counts = PageCounts::new(
+            self.list.page,
+            self.list.page_size,
+            shown.page.total_entries,
+        );
         let mut table = FlexTable::new("postcodes-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
         table.framed = false;
         table.actions = can_update;
-        table.caption = "Geonames postcodes";
+        table.caption = "Postcodes";
         if shown.page.entries.is_empty() {
             table.empty = Some(TableEmpty::Content(Html::text("No postcodes found.")));
         }
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "postcodes-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                shown.page.total_entries,
-            ),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {
@@ -1428,8 +1422,8 @@ impl Postcodes {
             Some(draft) => render(Modal {
                 id: "postcode-modal",
                 title: match draft.action {
-                    ModalAction::New => "New Postcode",
-                    ModalAction::Edit { .. } => "Edit Postcode",
+                    ModalAction::New => "New postcode",
+                    ModalAction::Edit { .. } => "Edit postcode",
                 },
                 cancel_event: "close-postcode-modal",
                 width: ModalWidth::Wide,
@@ -1531,7 +1525,7 @@ impl LiveState<Scope, Error> for Postcodes {
                             requery = false;
                         }
                         Some("new-postcode") => {
-                            self.open_new(request.db).await?;
+                            self.open_new();
                             requery = false;
                         }
                         Some("edit-postcode") => {

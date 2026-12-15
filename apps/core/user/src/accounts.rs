@@ -684,11 +684,26 @@ impl UserService {
             .await
     }
 
-    /// Where a fresh sign-in goes (Web's seam): the chosen landing page when
-    /// the account still may open it, else `None` for the host's default.
+    /// Where a fresh sign-in goes (Web's seam): a staff member with no desk
+    /// lands on `/tenant` when they may open it (even with a saved landing
+    /// choice), else `None` for the host's default; everyone else lands on
+    /// their chosen landing page when they still may open it, else `None`.
     pub async fn landing_route(&self, db: &Db, token: &str) -> Result<Option<String>> {
         let client = db.get().await?;
         let scope = self.sessions.activity(&**client, token).await?;
+        if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+            && scope.current_company().is_none()
+        {
+            if let Some(page) = self
+                .landing_pages(&**client, &scope)
+                .await?
+                .into_iter()
+                .find(|page| page.id == crate::tenant_desks::MENU_ID)
+            {
+                return Ok(Some(page.route.to_owned()));
+            }
+            return Ok(None);
+        }
         let choice = self.landing_choice(&**client, &scope).await?;
         if choice.is_empty() {
             return Ok(None);

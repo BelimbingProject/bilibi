@@ -1,19 +1,20 @@
 //! `/addresses`: bounded search, sort and paging kept
-//! in the URL under `sortBy`/`sortDir`/`perPage`, built-in columns
-//! through `ListColumns`, and deletion confirmed on the listed record.
+//! in the URL under `sortBy`/`sortDir`/`perPage`, columns and saved views
+//! through `PageColumns`, and deletion confirmed on the listed record.
 use super::*;
 use crate::{
     contributions::{CREATE, DELETE, VIEW},
     Address, Direction, Search, Sort,
 };
+use bilibi_grid::{Outcome, PageColumns, PageViews};
 use bilibi_ui::{
     list_state::{InvalidPageSize, ParamNames, FILTERS_FORM},
     lists::RecordLink,
-    Badge, BadgeKind, BuiltinColumn, Button, Card, ColumnsOutcome, ConfirmDialog, CreateButton,
-    EmptyState, FilterToolbar, FlexRow, FlexTable, Header, IconButton, IconKind, ListColumns,
-    ListSpec, ListState, PageCounts, Pagination, SortDir, TableEmpty, ToolbarControl,
+    Badge, BadgeKind, BuiltinColumn, Button, Card, ConfirmDialog, CreateButton, EmptyState,
+    FilterToolbar, Header, IconButton, IconKind, ListSpec, ListState, NoticeKind, PageCounts,
+    Pagination, PanelNotice, SortDir, TableEmpty, ToolbarControl,
 };
-use std::sync::LazyLock;
+use std::{collections::HashSet, sync::LazyLock};
 
 /// The page API refuses a page above 100 rows, so sizes stop at 100.
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
@@ -69,6 +70,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     header: Html,
     toolbar: Html,
+    notice: Html,
     card: Html,
     dialog: Html,
 }
@@ -80,31 +82,79 @@ struct Pending {
     label: Option<String>,
 }
 
+/// The address fields withheld from this reader: restricted and not masked. A
+/// masked field keeps its column and shows its partial value.
+async fn withheld(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> Result<HashSet<String>> {
+    let masks = bilibi_authz::fields::masks_for(client, scope, "addresses").await?;
+    Ok(bilibi_authz::restrictions_for(client, scope, "addresses")
+        .await?
+        .into_iter()
+        .filter(|field| !masks.contains_key(field))
+        .collect())
+}
+
+fn columns(views: Arc<PageViews>, masked: &HashSet<String>) -> Result<PageColumns> {
+    let record_fields: Vec<bilibi_ui::RecordField> = super::fields::ALL
+        .iter()
+        .copied()
+        .filter(|field| !masked.contains(field.id))
+        .collect();
+    PageColumns::mount(views, "addresses", builtins())
+        .and_then(|columns| columns.with_record_slots(&record_fields))
+        .map_err(|_| Error::Internal)
+}
+
 pub(super) struct Index {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    columns: PageColumns,
+    masked: HashSet<String>,
     framed: bool,
     flash: Flash,
     entries: Vec<Address>,
     names: HashMap<String, String>,
     total: u64,
     pending: Option<Pending>,
+    /// Why the last delete was refused, with the owners that hold the address.
+    blocked: Option<Blocked>,
+}
+
+/// An address a delete was refused for, and where it is used.
+struct Blocked {
+    name: String,
+    owners: Vec<(PartyId, String)>,
+    /// Owners the viewer may not read: counted, never named.
+    hidden: usize,
 }
 impl Index {
-    pub fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+    pub async fn new(
+        db: &Db,
+        pages: Pages,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+        framed: bool,
+    ) -> Result<Self> {
+        let masked = {
+            let client = db.get().await?;
+            withheld(&**client, scope).await?
+        };
+        let mut columns = columns(pages.views.clone(), &masked)?;
+        columns.from_params(db, scope, query).await?;
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount("addresses-table", builtins())
-                .map(|columns| columns.with_record_fields(super::fields::ALL.iter().copied()))
-                .map_err(|_| Error::Internal)?,
+            columns,
+            masked,
             framed,
             flash: Flash::default(),
             entries: Vec::new(),
             names: HashMap::new(),
             total: 0,
             pending: None,
+            blocked: None,
         })
     }
     fn search(&self) -> Search {
@@ -132,37 +182,44 @@ impl Index {
             page_size: self.list.page_size as i64,
         }
     }
-    async fn load(
-        &mut self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let mut page = self
             .pages
             .addresses
-            .search_on(client, scope, &self.search())
+            .search(db, scope, &self.search())
             .await?;
         let last = (page.total as u64).div_ceil(self.list.page_size);
         if self.list.clamp_to_last_page(last, true) {
             page = self
                 .pages
                 .addresses
-                .search_on(client, scope, &self.search())
+                .search(db, scope, &self.search())
                 .await?;
         }
-        // The rows changed: ListColumns forgets an unfinished add box.
-        self.columns.load(&page.entries, |a| a.id.to_string());
+        let keys: Vec<Value> = page
+            .entries
+            .iter()
+            .map(|a| serde_json::json!(a.id.get()))
+            .collect();
+        let display = self.pages.display(db, scope).await?;
+        self.columns.load(db, scope, &keys, &display).await?;
         self.total = page.total as u64;
         self.names.clear();
         self.entries = page.entries;
-        self.admin1_names(client).await
+        let client = db.get().await?;
+        self.admin1_names(&**client).await
     }
 
     async fn admin1_names(
         &mut self,
         client: &(impl tokio_postgres::GenericClient + Sync),
     ) -> Result<()> {
-        if !self.columns.visible_ids().contains(&"admin1_code") {
+        if !self
+            .columns
+            .columns
+            .iter()
+            .any(|column| column.id == "admin1_code")
+        {
             return Ok(());
         }
         for entry in &self.entries {
@@ -181,6 +238,105 @@ impl Index {
             }
         }
         Ok(())
+    }
+    /// Names, with a link each, the owners that keep an address from being
+    /// deleted, read the way the address page reads them.
+    async fn refuse_in_use(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        id: AddressId,
+        name: String,
+    ) -> Result<()> {
+        let record = match self.pages.addresses.detail(db, scope, id).await {
+            Ok(record) => record,
+            Err(Error::NotFound) => {
+                self.flash
+                    .put(StatusKind::Error, "That address no longer exists.");
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut owners = Vec::new();
+        let mut hidden = 0;
+        for owner in &record.owners {
+            let unreadable = matches!(
+                owner.attachment.owner,
+                PartyId::Person(person) if owner.name == format!("Person #{person}")
+            );
+            if unreadable {
+                hidden += 1;
+            } else {
+                owners.push((owner.attachment.owner, owner.name.clone()));
+            }
+        }
+        self.flash.clear();
+        self.blocked = Some(Blocked {
+            name,
+            owners,
+            hidden,
+        });
+        Ok(())
+    }
+    fn notice(&self) -> Result<Html> {
+        let Some(blocked) = &self.blocked else {
+            return Ok(Html::EMPTY);
+        };
+        let mut body = Html::text(&format!(
+            "{} was not deleted: it is {}attached to ",
+            blocked.name,
+            if blocked.owners.is_empty() && blocked.hidden == 0 {
+                "still "
+            } else {
+                ""
+            }
+        ));
+        let mut parts = Vec::new();
+        for (owner, name) in &blocked.owners {
+            let (kind, href) = match owner {
+                PartyId::Organisation(id) => ("company", format!("/companies/{id}")),
+                PartyId::Person(id) => ("contact", format!("/contacts/{id}")),
+            };
+            parts.push(render(RecordLink {
+                workspace: false,
+                kind: "",
+                record_id: "",
+                href: &href,
+                class: "font-medium underline underline-offset-2",
+                body: Html::text(&format!("{name} ({kind})")),
+            })?);
+        }
+        if blocked.hidden > 0 {
+            parts.push(Html::text(&format!(
+                "{} you cannot view",
+                if blocked.hidden == 1 {
+                    "1 more".to_owned()
+                } else {
+                    format!("{} more", blocked.hidden)
+                }
+            )));
+        }
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                body.push(&Html::text(if index + 1 == parts.len() {
+                    " and "
+                } else {
+                    ", "
+                }));
+            }
+            body.push(part);
+        }
+        if parts.is_empty() {
+            body.push(&Html::text("a company or person"));
+        }
+        body.push(&Html::text(". Unlink it there first."));
+        render(PanelNotice {
+            id: "address-delete-blocked",
+            kind: NoticeKind::Error,
+            dismiss_event: "clear_notice",
+            class: "mb-2",
+            body,
+        })
     }
     async fn request_delete(
         &mut self,
@@ -210,9 +366,14 @@ impl Index {
                     Err(error) => {
                         let name = address_name(address.address.label.as_deref());
                         let message = match error {
-                            WriteError::InUse => format!("{name} was not deleted: it is still attached to a company or person. Unlink it there first."),
+                            WriteError::InUse => {
+                                self.refuse_in_use(db, scope, address.id, name).await?;
+                                return Ok(());
+                            }
                             WriteError::NotFound => "That address no longer exists.".into(),
-                            WriteError::Access(Error::Forbidden) => "You do not have permission to delete addresses.".into(),
+                            WriteError::Access(Error::Forbidden) => {
+                                "You do not have permission to delete addresses.".into()
+                            }
                             _ => format!("{name} was not deleted. Reload the page and try again."),
                         };
                         self.flash.put(StatusKind::Error, message);
@@ -239,15 +400,19 @@ impl Index {
         let name = address_name(pending.label.as_deref());
         match self
             .pages
-            .commit(db, scope,credential,"delete","core.address.delete",serde_json::json!({"address_id":pending.id,"version":pending.version}))
+            .commit(
+                db,
+                scope,
+                credential,
+                "delete",
+                "core.address.delete",
+                serde_json::json!({"address_id":pending.id,"version":pending.version}),
+            )
             .await?
         {
             Ok(()) => self.flash.put(StatusKind::Success, "Address deleted."),
             Err(error) if fatal(&error) => return Err(Error::Unauthorized),
-            Err(WriteError::InUse) => self.flash.put(
-                StatusKind::Error,
-                format!("{name} was not deleted: it is still attached to a company or person. Unlink it there first."),
-            ),
+            Err(WriteError::InUse) => self.refuse_in_use(db, scope, pending.id, name).await?,
             Err(WriteError::NotFound) => self
                 .flash
                 .put(StatusKind::Error, "That address no longer exists."),
@@ -262,14 +427,16 @@ impl Index {
         }
         Ok(())
     }
-    async fn view(
-        &mut self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<String> {
-        let can_view = self.pages.allowed_on(client, scope, VIEW).await?;
-        let can_delete = self.pages.allowed_on(client, scope, DELETE).await?;
-        let can_create = self.pages.allowed_on(client, scope, CREATE).await?;
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.columns.refresh_views(db, scope).await?;
+        let (can_view, can_delete, can_create) = {
+            let client = db.get().await?;
+            (
+                self.pages.allowed_on(&**client, scope, VIEW).await?,
+                self.pages.allowed_on(&**client, scope, DELETE).await?,
+                self.pages.allowed_on(&**client, scope, CREATE).await?,
+            )
+        };
         let mut actions = Html::EMPTY;
         if can_create {
             actions = render(CreateButton {
@@ -296,8 +463,15 @@ impl Index {
             )],
         ))?;
         let normal = self.columns.mode() == bilibi_ui::RowMode::Normal;
-        let mut rows = Vec::with_capacity(self.entries.len());
-        for address in &self.entries {
+        let mut rows = self.columns.rows.clone();
+        for row in &mut rows {
+            let Some(address) = self
+                .entries
+                .iter()
+                .find(|a| a.id.get().to_string() == row.key)
+            else {
+                continue;
+            };
             let id = address.id.get();
             let a = &address.address;
             let label = Html::text(a.label.as_deref().unwrap_or("Unlabeled"));
@@ -322,31 +496,30 @@ impl Index {
                 ),
                 _ => String::new(),
             };
-            let mut row = FlexRow::new(id.to_string())
-                .slot("label", label)
-                .slot(
-                    "address",
-                    Html::raw(format!(
-                        "<div class=\"min-w-56 text-ink-muted\"><span>{}</span>{}</div>",
-                        Html::text(a.line1.as_deref().unwrap_or("—")),
-                        second(&a.line2, "")
-                    )),
-                )
-                .slot(
-                    "locality",
-                    Html::raw(format!(
-                        "<div class=\"whitespace-nowrap text-ink-muted\"><span>{}</span>{}</div>",
-                        Html::text(a.locality.as_deref().unwrap_or("—")),
-                        second(&a.postcode, "tabular-nums ")
-                    )),
-                )
-                .slot(
-                    "country_iso",
-                    Html::raw(format!(
-                        "<span class=\"whitespace-nowrap font-mono text-xs text-ink-muted\">{}</span>",
-                        Html::text(a.country_iso.as_deref().unwrap_or("—"))
-                    )),
-                );
+            row.slots.insert("label".into(), label);
+            row.slots.insert(
+                "address".into(),
+                Html::raw(format!(
+                    "<div class=\"min-w-56 text-ink-muted\"><span>{}</span>{}</div>",
+                    Html::text(a.line1.as_deref().unwrap_or("—")),
+                    second(&a.line2, "")
+                )),
+            );
+            row.slots.insert(
+                "locality".into(),
+                Html::raw(format!(
+                    "<div class=\"whitespace-nowrap text-ink-muted\"><span>{}</span>{}</div>",
+                    Html::text(a.locality.as_deref().unwrap_or("—")),
+                    second(&a.postcode, "tabular-nums ")
+                )),
+            );
+            row.slots.insert(
+                "country_iso".into(),
+                Html::raw(format!(
+                    "<span class=\"whitespace-nowrap font-mono text-xs text-ink-muted\">{}</span>",
+                    Html::text(a.country_iso.as_deref().unwrap_or("—"))
+                )),
+            );
             for field in super::fields::ALL {
                 let Some(column) = field.column else { continue };
                 if ["label", "country_iso", "locality", "verification_status"].contains(&column) {
@@ -370,16 +543,18 @@ impl Index {
                     .map(|value| {
                         if field.id == "admin1_code" {
                             self.names.get(value).map_or(value, String::as_str)
+                        } else if field.id == "source" {
+                            super::source_label(value)
                         } else {
                             value
                         }
                     })
                     .unwrap_or("—");
-                row = row.slot(column, Html::text(shown));
+                row.slots.insert(column.into(), Html::text(shown));
             }
             let status = a.verification_status.as_deref().unwrap_or("unverified");
-            row = row.slot(
-                "verification_status",
+            row.slots.insert(
+                "verification_status".into(),
                 render(Badge::status(status_kind(status), status))?,
             );
             row.dom_id = Some(format!("address-{id}"));
@@ -395,13 +570,13 @@ impl Index {
                     ..IconButton::new("delete", &label)
                 })?;
             }
-            rows.push(row);
         }
-        let mut table = FlexTable::new("addresses-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
+        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
+        let mut table = self
+            .columns
+            .flex_table("addresses-table", rows)
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .counts(counts);
         table.framed = false;
         table.caption = "Addresses";
         table.actions = can_delete;
@@ -438,7 +613,7 @@ impl Index {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "addresses-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, self.total),
+            counts,
             &PAGE_SIZES,
         ))?);
         let card = render(Card {
@@ -466,6 +641,7 @@ impl Index {
             flash: self.flash.map(),
             header,
             toolbar,
+            notice: self.notice()?,
             card,
             dialog,
         }
@@ -477,13 +653,17 @@ impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope;
-            let client = request.db.get().await?;
-            // A masked field keeps its column and shows its partial value.
-            let masks = bilibi_authz::fields::masks_for(&**client, scope, "addresses").await?;
-            let masked = bilibi_authz::restrictions_for(&**client, scope, "addresses").await?;
-            self.columns.set_available(super::fields::ALL, |field| {
-                !masked.contains(field.id) || masks.contains_key(field.id)
-            });
+            let masked = {
+                let client = request.db.get().await?;
+                withheld(&**client, scope).await?
+            };
+            let restricted_changed = masked != self.masked;
+            if restricted_changed {
+                let query = self.columns.params();
+                self.columns = columns(self.pages.views.clone(), &masked)?;
+                self.columns.from_params(request.db, scope, &query).await?;
+                self.masked = masked;
+            }
 
             let mut requery = true;
             match request.input {
@@ -491,6 +671,7 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.columns.from_params(request.db, scope, values).await?;
                 }
                 LiveInput::Event(value) => match event(value)? {
                     "filters" => self.list.apply_filters(
@@ -509,23 +690,35 @@ impl LiveState<Scope, Error> for Index {
                             return Err(Error::Invalid);
                         }
                     }
-                    "grid" => match self.columns.handle(
-                        &bilibi_ui::params::string_values_checked(
-                            value,
-                            bilibi_ui::params::FIELD_LIMIT,
-                        )
-                        .map_err(bilibi_database::Error::refused)?,
-                    ) {
-                        ColumnsOutcome::Sort(key) => {
-                            if !self.list.next_sort(&key) {
-                                return Err(Error::Invalid);
+                    "grid" => {
+                        let query = self.list.to_params();
+                        match self
+                            .columns
+                            .handle(
+                                request.db,
+                                scope,
+                                &PageColumns::event_values(value)?,
+                                bilibi_grid::ViewCaller {
+                                    contracts: &self.pages.contracts,
+                                    credential: request.credential,
+                                    service: super::SERVICE,
+                                    event: "grid",
+                                    query,
+                                },
+                            )
+                            .await?
+                        {
+                            Outcome::Sort(key) => {
+                                if !self.list.next_sort(&key) {
+                                    return Err(Error::Invalid);
+                                }
+                            }
+                            Outcome::Patch => {}
+                            Outcome::Update | Outcome::Noop => {
+                                requery = false;
                             }
                         }
-                        ColumnsOutcome::Update | ColumnsOutcome::Noop => {
-                            requery = false;
-                            self.admin1_names(&**client).await?;
-                        }
-                    },
+                    }
                     "page" => self
                         .list
                         .put_page(value.get("page").and_then(Value::as_str)),
@@ -534,7 +727,8 @@ impl LiveState<Scope, Error> for Index {
                     // was confirmed is what runs.
                     "request_delete" => {
                         requery = false;
-                        if self.pages.allowed_on(&**client, scope, DELETE).await? {
+                        self.blocked = None;
+                        if self.pages.allowed(request.db, scope, DELETE).await? {
                             self.request_delete(
                                 request.db,
                                 scope,
@@ -553,6 +747,10 @@ impl LiveState<Scope, Error> for Index {
                         requery = false;
                         self.pending = None;
                     }
+                    "clear_notice" => {
+                        requery = false;
+                        self.blocked = None;
+                    }
                     "delete" => self.delete(request.db, scope, request.credential).await?,
                     "clear-flash" => {
                         requery = false;
@@ -561,15 +759,41 @@ impl LiveState<Scope, Error> for Index {
                     _ => return Err(Error::Invalid),
                 },
             }
-            if requery {
-                self.load(&**request.db.get().await?, scope).await?;
+            if requery || restricted_changed {
+                self.load(request.db, scope).await?;
             }
+            let html = self.view(request.db, scope).await?;
+            let mut query = self.list.to_params();
+            query.extend(self.columns.params());
             Ok(LiveBody {
-                html: self.view(&**request.db.get().await?, scope).await?,
-                query: self.list.to_params(),
+                html,
+                query,
                 rows: self.entries.len(),
                 ..LiveBody::default()
             })
         })
     }
 }
+
+fn agent_columns<'a>(
+    client: &'a tokio_postgres::Client,
+    scope: &'a Scope,
+    views: Arc<PageViews>,
+) -> bilibi_grid::PageColumnsFuture<'a> {
+    Box::pin(async move {
+        let masked = withheld(client, scope).await?;
+        columns(views, &masked)
+    })
+}
+
+bilibi_grid::contribute_page_metadata!(
+    "core/address",
+    "core/address.grid-page",
+    "addresses",
+    None,
+    crate::contributions::LIST,
+    Some(|| SPEC.clone()),
+    &[],
+    None,
+    agent_columns
+);

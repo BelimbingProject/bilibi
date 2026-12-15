@@ -156,8 +156,11 @@ impl Panel {
                     .ok()
                     .filter(|id| self.companies.iter().any(|(company, _)| company == id));
                 if company_id.is_none() {
-                    // TODO(copy): a sentence when the consent company was not chosen.
-                    draft.errors.entry("company".into()).or_default();
+                    draft
+                        .errors
+                        .entry("company".into())
+                        .or_default()
+                        .push("Choose a company.".into());
                 }
                 if granted.is_none() {
                     draft
@@ -271,6 +274,9 @@ impl Panel {
                     .as_str()
                     .and_then(|id| id.parse().ok())
                     .filter(|id| self.companies.iter().any(|(company, _)| company == id));
+                self.draft = None;
+                self.lift = None;
+                self.statuses.clear();
             }
             _ => return Err(Error::Invalid),
         }
@@ -376,6 +382,12 @@ impl Panel {
         purposes: &[Choice],
         editable: bool,
     ) -> Result<Vec<Html>> {
+        if purposes.is_empty() {
+            return Ok(vec![render(
+                EmptyState::missing("No consent purposes", "No consent purposes are active.")
+                    .id(format!("{}-no-purposes", self.anchor)),
+            )?]);
+        }
         let mut parts = Vec::new();
         for (index, purpose) in purposes.iter().enumerate() {
             let heading_id = format!("{}-purpose-{index}", self.anchor);
@@ -602,35 +614,13 @@ impl Panel {
                 ..PanelNotice::default()
             })?);
         }
-        let empty = if self.companies.is_empty() {
-            // TODO(copy): consent when no operating company is reachable.
-            render(
-                EmptyState::missing(
-                    "No current workplace.",
-                    "Consent is kept per desk, and you have none. Ask a tenant owner for one.",
-                )
-                .id(format!("{}-no-desk", self.anchor)),
-            )?
-        } else {
-            let field = Field::named("company")
-                .id(format!("{}-company", self.anchor))
-                .label("Company")
-                .kind(InputKind::Select)
-                .options(
-                    self.companies
-                        .iter()
-                        .map(|(id, name)| Choice::new(name, id.to_string()))
-                        .collect(),
-                )
-                .required();
-            render(Form {
-                id: &format!("{}-company-form", self.anchor),
-                event: "choose_company",
-                change: true,
-                body: render(field)?,
-                ..Form::default()
-            })?
-        };
+        let empty = render(
+            EmptyState::missing(
+                "No company access",
+                "Consent is kept per company. Ask a tenant owner for access to a company.",
+            )
+            .id(format!("{}-no-desk", self.anchor)),
+        )?;
         let content = render(Stack {
             parts: vec![top, empty],
         })?;
@@ -661,12 +651,15 @@ impl Panel {
             .iter()
             .map(|company| (company.id.get(), company.name.clone()))
             .collect();
-        if self.company.is_none() {
+        if self
+            .company
+            .is_none_or(|id| !self.companies.iter().any(|(company, _)| *company == id))
+        {
             self.company = scope
                 .current_company()
                 .map(|id| id.get())
                 .filter(|id| self.companies.iter().any(|(company, _)| company == id))
-                .or_else(|| (self.companies.len() == 1).then(|| self.companies[0].0));
+                .or_else(|| self.companies.first().map(|(id, _)| *id));
         }
         let Some(company) = self.company else {
             self.draft = None;
@@ -714,6 +707,27 @@ impl Panel {
             })?);
         }
         let mut parts = vec![top];
+        if self.companies.len() > 1 {
+            let field = Field::named("company")
+                .id(format!("{}-company", self.anchor))
+                .label("Company")
+                .kind(InputKind::Select)
+                .value(company.to_string())
+                .options(
+                    self.companies
+                        .iter()
+                        .map(|(id, name)| Choice::new(name, id.to_string()))
+                        .collect(),
+                )
+                .required();
+            parts.push(render(Form {
+                id: &format!("{}-company-form", self.anchor),
+                event: "choose_company",
+                change: true,
+                body: render(field)?,
+                ..Form::default()
+            })?);
+        }
         parts.extend(self.matrix(&display, &standing, &purposes, editable)?);
         parts.push(self.suppressions(&display, &standing, manage)?);
         parts.push(self.history(&display, &versions, &labels)?);

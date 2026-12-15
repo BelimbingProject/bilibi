@@ -63,19 +63,24 @@ pub(super) fn status(run: &UpdateRun) -> Result<Html> {
 }
 
 /// What the update sets, as people read it.
-pub(super) fn sets(id: &str, field: &str, run: &UpdateRun) -> Result<Html> {
+pub(super) fn sets(bulk: &crate::BulkData, id: &str, field: &str, run: &UpdateRun) -> Result<Html> {
     let mut sets = Html::text(&format!("{field} to "));
     if run.restricted {
         sets.push(&render(Restricted::new(id))?);
     } else {
-        sets.push(&Html::text(&shown_value(&run.value)));
+        sets.push(&Html::text(&shown_value(
+            bulk,
+            &run.record_type,
+            &run.field,
+            &run.value,
+        )));
     }
     Ok(sets)
 }
 
-fn shown_value(value: &Value) -> String {
+fn shown_value(bulk: &crate::BulkData, record_type: &str, field: &str, value: &Value) -> String {
     match value {
-        Value::String(text) => text.clone(),
+        Value::String(text) => bulk.choice_label(record_type, field, text),
         Value::Bool(true) => "Yes".into(),
         Value::Bool(false) => "No".into(),
         other => other.to_string(),
@@ -167,7 +172,7 @@ impl UpdatePage {
             Fact {
                 title: "Sets",
                 id: "bulk-update-sets",
-                value: sets("bulk-update-sets-value", field, &run)?,
+                value: sets(&pages.bulk, "bulk-update-sets-value", field, &run)?,
             },
             Fact {
                 title: "Started",
@@ -358,7 +363,9 @@ impl UpdatePage {
             row.dom_id = Some(format!("bulk-update-row-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("bulk-update-rows", self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let mut table =
+            FlexTable::new("bulk-update-rows", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -374,7 +381,7 @@ impl UpdatePage {
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "bulk-update-rows-pagination",
-            PageCounts::new(self.state.page, self.state.page_size, total as u64),
+            counts,
             &PAGE_SIZES,
         ))?);
         html.push(&render(Card {
