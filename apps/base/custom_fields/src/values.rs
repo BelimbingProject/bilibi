@@ -204,16 +204,15 @@ impl CustomFields {
                 Err(message) => errors.push(FieldError::new(key, message)),
             }
         }
-        if errors.is_empty() {
-            let pairs = Pairs {
-                definitions: &definitions,
-                active: &active,
-                current,
-                lock,
-            };
-            self.check_choices(client, scope, &pairs, &mut stored, &mut errors)
-                .await?;
-        }
+        // Always, so one answer names every refused field, a choice among them.
+        let pairs = Pairs {
+            definitions: &definitions,
+            active: &active,
+            current,
+            lock,
+        };
+        self.check_choices(client, scope, &pairs, &mut stored, &mut errors)
+            .await?;
         Ok(if errors.is_empty() {
             Ok(stored)
         } else {
