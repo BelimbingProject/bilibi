@@ -1,10 +1,11 @@
 //! Terminal entry point for installation owner setup and recovery. See
 //! `docs/server-install.md` for usage and `apps/core/user/README.md` for the
 //! bootstrap and ownership contracts.
+use bilibi_agent_api::FieldError;
 use bilibi_company::{self as primary, NewCompany, ProvisionOutcome};
 use bilibi_database::{Db, Error, Result};
 use bilibi_user::{
-    validate_first_administrator, BootstrapAffiliation, FieldError, FirstAdministrator,
+    validate_first_administrator, BootstrapAffiliation, FirstAdministrator,
     FirstAdministratorError, OperatorCompany, OwnerClaim, OwnerClaimError,
 };
 

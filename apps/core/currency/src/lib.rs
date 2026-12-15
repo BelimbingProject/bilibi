@@ -9,8 +9,8 @@ mod operations;
 mod web;
 
 pub use facade::{
-    normalize, Checked, Conversion, Currencies, Currency, FieldError, Path, Quote, Rate, RateInput,
-    RateQuery, Refusal, Request, Unusable, NOTE_MAX, RATE_PLACES,
+    normalize, Checked, Conversion, Currencies, Currency, Path, Quote, Rate, RateInput, RateQuery,
+    Refusal, Request, Unusable, NOTE_MAX, RATE_PLACES,
 };
 /// Civil dates in this API are `jiff::civil::Date`; this saves a caller the
 /// extra dependency edge.

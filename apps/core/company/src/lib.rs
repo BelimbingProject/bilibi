@@ -138,27 +138,7 @@ pub const MASK: &str = "••••";
 pub const SERVICE: &str = "core/company.companies";
 
 /// One refusal of a submitted value, in the words a form shows beside the field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct FieldError {
-    pub field: std::borrow::Cow<'static, str>,
-    pub message: String,
-}
-impl FieldError {
-    pub fn new(field: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            field: field.into(),
-            message: message.into(),
-        }
-    }
-    /// A refusal on a field named at run time, such as a tenant's custom
-    /// field (`cf_<key>`).
-    pub fn new_owned(field: String, message: impl Into<String>) -> Self {
-        Self {
-            field: field.into(),
-            message: message.into(),
-        }
-    }
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError<std::borrow::Cow<'static, str>>;
 /// Why a write did not happen. `NotFound`, `Archived`, `InUse` and `Stale`
 /// are outcomes a page names; `Access` is denial or a database fault.
 #[derive(Debug, thiserror::Error)]

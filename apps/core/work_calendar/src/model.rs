@@ -241,7 +241,7 @@ impl Week {
             let early = next.periods.iter().map(|p| p.start).min().unwrap_or(1440);
             if late > 1440 + early {
                 errors.push(FieldError::new(
-                    &format!("week.{name}"),
+                    format!("week.{name}"),
                     "runs into the next day's opening hours",
                 ));
             }
@@ -257,7 +257,7 @@ pub(crate) fn day_entry(
 ) -> Option<WeekDay> {
     let Some(day_type) = value["type"].as_str().and_then(DayType::parse) else {
         errors.push(FieldError::new(
-            &format!("{field}.type"),
+            format!("{field}.type"),
             "must be working, rest, off or holiday",
         ));
         return None;
@@ -267,7 +267,7 @@ pub(crate) fn day_entry(
         Value::Array(items) => items.clone(),
         _ => {
             errors.push(FieldError::new(
-                &format!("{field}.periods"),
+                format!("{field}.periods"),
                 "must be a list",
             ));
             return None;
@@ -279,7 +279,7 @@ pub(crate) fn day_entry(
             Some(period) => periods.push(period),
             None => {
                 errors.push(FieldError::new(
-                    &format!("{field}.periods"),
+                    format!("{field}.periods"),
                     "each period is HH:MM-HH:MM",
                 ));
                 return None;
@@ -535,19 +535,7 @@ impl HolidaySet {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FieldError {
-    pub field: String,
-    pub message: String,
-}
-impl FieldError {
-    pub fn new(field: &str, message: impl Into<String>) -> Self {
-        Self {
-            field: field.into(),
-            message: message.into(),
-        }
-    }
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError<String>;
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
     #[error("Not found")]

@@ -21,9 +21,9 @@ mod timetable;
 mod web;
 
 pub use model::{
-    Calendar, CalendarEntry, Choice, Day, DayType, Exception, FieldError, Holiday, HolidaySet,
-    HolidaySetEntry, Listing, Order, Period, Reason, Rows, Rule, Substitute, Week, WeekDay,
-    WriteError, WriteResult, MAX_CHOICES, MAX_PAGE_SIZE, MAX_ROWS,
+    Calendar, CalendarEntry, Choice, Day, DayType, Exception, Holiday, HolidaySet, HolidaySetEntry,
+    Listing, Order, Period, Reason, Rows, Rule, Substitute, Week, WeekDay, WriteError, WriteResult,
+    MAX_CHOICES, MAX_PAGE_SIZE, MAX_ROWS,
 };
 pub use publish::{PUBLISH, PUBLISHER};
 pub use timetable::{TimeError, Timetable, MAX_WINDOW_DAYS, SEARCH_DAYS};

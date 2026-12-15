@@ -42,7 +42,7 @@ pub enum FirstTenantOwnerError {
     #[error("Invalid owner fields")]
     Validation(Vec<FieldError>),
     #[error("Invalid company fields")]
-    CompanyValidation(Vec<bilibi_company::FieldError>),
+    CompanyValidation(Vec<bilibi_agent_api::FieldError<std::borrow::Cow<'static, str>>>),
     #[error("APP_ORIGIN must be the installation's HTTP or HTTPS origin")]
     Origin,
     #[error("Cannot prepare the owner invitation: {0}")]

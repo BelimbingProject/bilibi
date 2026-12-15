@@ -28,10 +28,11 @@ pub use identity::{
     preview_update as preview_update_person, preview_with_code as preview_person_with_code,
     read as read_person, search as search_persons, update as update_person, BindingIdentity,
 };
+pub(crate) use model::FieldError;
 pub use model::{
     phone_shaped, validate as validate_person, validate_keeping as validate_person_keeping,
-    CreatePreview, Custom, CustomFieldError, CustomFilter, DuplicateQuery, FieldError, Page,
-    Person, PersonId, PersonInput, PersonKind, Search, Update, CUSTOM_FILTERS_MAX,
+    CreatePreview, Custom, CustomFieldError, CustomFilter, DuplicateQuery, Page, Person, PersonId,
+    PersonInput, PersonKind, Search, Update, CUSTOM_FILTERS_MAX,
 };
 pub use portal::{
     PortalChoice, PortalField, PortalPerson, PortalUpdate, PORTAL, PORTAL_EDITABLE_KEY,

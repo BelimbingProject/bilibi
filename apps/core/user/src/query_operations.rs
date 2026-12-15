@@ -129,6 +129,16 @@ impl Write {
     }
 }
 
+impl bilibi_agent_api::PreviewOn for Write {
+    fn preview_on<'a, C: tokio_postgres::GenericClient + Sync>(
+        &'a self,
+        client: &'a C,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(Write::preview_on(self, client, scope, input))
+    }
+}
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/user"
@@ -140,17 +150,8 @@ impl WriteHandler for Write {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            match client.transaction() {
-                Some(tx) => self.preview_on(tx, scope, input).await,
-                None => {
-                    self.preview_on(client.sql_client().await?, scope, input)
-                        .await
-                }
-            }
-        })
+        bilibi_agent_api::preview_on(self, client, scope, input)
     }
-
     fn commit<'a>(
         &'a self,
         tx: &'a mut MutationTransaction<'_>,

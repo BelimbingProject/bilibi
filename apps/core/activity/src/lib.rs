@@ -42,9 +42,10 @@ pub use follow_up::{FollowUp, FollowUpCheck};
 pub use imminent::IMMINENT_HOURS;
 pub use invitations::{GateFuture, InvitationGate, Invitee, INVITATION_GATES};
 pub use lists::{DayCount, MyWork};
+pub(crate) use model::FieldError;
 pub use model::{
-    Common, Direction, Draft, EventInput, FieldError, Guest, Patch, Priority, Response, Shape,
-    Status, MAX_GUESTS, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS,
+    Common, Direction, Draft, EventInput, Guest, Patch, Priority, Response, Shape, Status,
+    MAX_GUESTS, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS,
 };
 pub use reminder_defaults::{ReminderDefaults, DEFAULT_EMAIL, DEFAULT_MINUTES};
 pub use series::{

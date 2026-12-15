@@ -79,7 +79,8 @@ mod verification;
 mod web;
 mod wording;
 
-pub use accounts::{AccountError, AccountField, FieldError, LandingPage, ProfileOutcome};
+pub(crate) use accounts::FieldError;
+pub use accounts::{AccountError, AccountField, LandingPage, ProfileOutcome};
 pub use administration::{
     list_users, Entry, Membership, Options, Page, Role, Sort, MAX_PAGE, MAX_ROLE_IDS,
     MAX_SEARCH_BYTES, PAGE_SIZES, PATH,

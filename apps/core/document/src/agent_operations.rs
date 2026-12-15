@@ -11,6 +11,7 @@ use crate::{
     WriteError, DOWNLOAD, MANAGE, MERGE, VIEW,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use bilibi_agent_api::version;
 use bilibi_agent_api::{
     inline_file as encode_inline_file, inline_file_output, Channels, Definitions, Guide, Handler,
     InlineFile, Operation, OperationClient, OperationFuture, PrepareFuture, ReadHandler,
@@ -23,7 +24,6 @@ use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock},
@@ -41,48 +41,14 @@ pub(crate) fn owner() -> bilibi_agent_api::Result<&'static Documents> {
     OWNER.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 
-type Fields = BTreeMap<String, Vec<String>>;
-fn refuse(fields: &mut Fields, path: &str, message: impl Into<String>) {
-    fields.entry(path.into()).or_default().push(message.into());
-}
+use bilibi_agent_api::Reader;
 
-/// Reads the typed input under `prefix`. A value the schema accepts but the
-/// rules refuse (a malformed date) is a field error on its path.
-struct Reader<'a> {
-    input: &'a Value,
-    prefix: &'static str,
-    fields: Fields,
+trait DocumentReader {
+    fn relation_id(&mut self, key: &str, nullable: bool) -> Option<Option<i64>>;
+    fn date(&mut self, key: &str) -> Option<Option<Date>>;
+    fn reference(&self, value: &Value) -> Reference;
 }
-impl<'a> Reader<'a> {
-    fn new(input: &'a Value, prefix: &'static str) -> Self {
-        Self {
-            input,
-            prefix,
-            fields: Fields::new(),
-        }
-    }
-    fn at(&self) -> &'a Value {
-        if self.prefix.is_empty() {
-            self.input
-        } else {
-            &self.input[self.prefix]
-        }
-    }
-    fn refuse(&mut self, key: &str, message: &str) {
-        let path = if self.prefix.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{}.{key}", self.prefix)
-        };
-        refuse(&mut self.fields, &path, message);
-    }
-    fn text(&self, key: &str) -> Option<String> {
-        self.at()[key].as_str().map(str::to_owned)
-    }
-    /// `None` when omitted; `Some(None)` for an empty string.
-    fn clearable_text(&self, key: &str) -> Option<Option<String>> {
-        self.text(key).map(|v| (!v.trim().is_empty()).then_some(v))
-    }
+impl DocumentReader for Reader<'_> {
     fn relation_id(&mut self, key: &str, nullable: bool) -> Option<Option<i64>> {
         let value = self.at().get(key)?;
         match value.as_i64() {
@@ -94,7 +60,6 @@ impl<'a> Reader<'a> {
             }
         }
     }
-    /// `None` when omitted; `Some(None)` for an empty string.
     fn date(&mut self, key: &str) -> Option<Option<Date>> {
         let value = self.text(key)?;
         if value.trim().is_empty() {
@@ -113,13 +78,6 @@ impl<'a> Reader<'a> {
             value["kind"].as_str().unwrap_or_default(),
             value["id"].as_str().unwrap_or_default(),
         )
-    }
-    fn done<T>(self, value: T) -> bilibi_agent_api::Result<T> {
-        if self.fields.is_empty() {
-            Ok(value)
-        } else {
-            Err(bilibi_agent_api::Error::InvalidInput(self.fields))
-        }
     }
 }
 
@@ -241,12 +199,6 @@ fn id(input: &Value) -> bilibi_agent_api::Result<i64> {
     Ok(input["id"]
         .as_i64()
         .filter(|id| *id > 0)
-        .ok_or(Error::Invalid)?)
-}
-fn version(input: &Value) -> bilibi_agent_api::Result<i64> {
-    Ok(input["version"]
-        .as_i64()
-        .filter(|v| *v > 0)
         .ok_or(Error::Invalid)?)
 }
 fn record_input(input: &Value) -> Reference {
@@ -372,16 +324,17 @@ pub(crate) fn invalid(error: WriteError, prefix: &str, field: &str) -> bilibi_ag
         | WriteError::LegalHold
         | WriteError::Protected) => bilibi_agent_api::invalid("file", error.to_string()),
         WriteError::Invalid(errors) => {
-            let mut fields = Fields::new();
-            for e in errors {
-                let path = if prefix.is_empty() || e.field == "company" {
+            bilibi_agent_api::invalid_fields(errors.into_iter().map(|e| {
+                let field = if prefix.is_empty() || e.field == "company" {
                     e.field.to_owned()
                 } else {
                     format!("{prefix}.{}", e.field)
                 };
-                refuse(&mut fields, &path, e.message);
-            }
-            bilibi_agent_api::Error::InvalidInput(fields)
+                bilibi_agent_api::FieldError {
+                    field,
+                    message: e.message,
+                }
+            }))
         }
     }
 }

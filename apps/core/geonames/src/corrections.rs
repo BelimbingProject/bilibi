@@ -106,11 +106,7 @@ impl PostcodeDraft {
 }
 
 /// One refusal of a draft value, in the words a form shows beside the field.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: String,
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PostcodeWriteError {
