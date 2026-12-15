@@ -152,6 +152,22 @@
     }
   }
 
+  function clearFrameBindings(win, keepSourceId = '') {
+    const outlet = document.getElementById('live-feedback')?.querySelector('[data-local-flash-outlet]');
+    if (!outlet) return;
+    for (const node of [...outlet.querySelectorAll('[data-flash]')]) {
+      const list = toastBindings.get(node);
+      if (!list) continue;
+      const next = list.filter((b) => b.win !== win || (keepSourceId && b.sourceId === keepSourceId));
+      if (next.length === list.length) continue;
+      if (next.length) toastBindings.set(node, next);
+      else {
+        toastBindings.delete(node);
+        if (node.dataset.forwarded === 'true') removeToastElement(node);
+      }
+    }
+  }
+
   function pruneClosedFrameBindings() {
     const outlet = document.getElementById('live-feedback')?.querySelector('[data-local-flash-outlet]');
     if (!outlet) return;
@@ -803,6 +819,12 @@
       const instance = instances.get(el);
       if (instance && instance.updated && el.isConnected) instance.updated();
     }
+    const initialHost = framedHost();
+    if (initialHost) {
+      try {
+        initialHost.postMessage({type: TOAST_CLEAR, sourceId: frameSourceId, replaceFrame: true}, location.origin);
+      } catch { /* host gone */ }
+    }
     syncToastFallback();
     adoptToasts();
     if (isToastDelegated()) syncForwardedFlashes();
@@ -877,14 +899,18 @@
     }
 
     if (data.type !== TOAST_SHOW && data.type !== TOAST_CLEAR) return;
+    const sourceId = typeof data.sourceId === 'string' ? data.sourceId : '';
+    const flashId = typeof data.flashId === 'string' ? data.flashId : '';
+    if (data.type === TOAST_CLEAR && !data.replaceFrame) {
+      if (sourceId) clearBindings(sourceId, flashId);
+      return;
+    }
     if (!event.source || event.source === window) return;
     const fromChild = [...document.querySelectorAll('iframe')].some((frame) => frame.contentWindow === event.source);
     if (!fromChild) return;
 
-    const sourceId = typeof data.sourceId === 'string' ? data.sourceId : '';
-    const flashId = typeof data.flashId === 'string' ? data.flashId : '';
     if (data.type === TOAST_CLEAR) {
-      if (sourceId) clearBindings(sourceId, flashId);
+      if (sourceId) clearFrameBindings(event.source, sourceId);
       return;
     }
 
@@ -920,6 +946,12 @@
         host.postMessage({type: TOAST_CLEAR, sourceId: frameSourceId, flashId: ''}, location.origin);
       } catch { /* host gone */ }
     });
+    const initialHost = framedHost();
+    if (initialHost) {
+      try {
+        initialHost.postMessage({type: TOAST_CLEAR, sourceId: frameSourceId, replaceFrame: true}, location.origin);
+      } catch { /* host gone */ }
+    }
     syncToastFallback();
     adoptToasts();
     if (isToastDelegated()) syncForwardedFlashes();
