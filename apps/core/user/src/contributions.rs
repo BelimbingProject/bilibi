@@ -271,10 +271,14 @@ embed!(
 );
 bilibi_dashboard::contribute!(
     "core/user",
-    bilibi_dashboard::Widget::new("base-dashboard-user-stats", "Users", "user.dashboard-users")
-        .order(20)
-        .requires(LIST)
-        .refresh(60_000)
+    bilibi_dashboard::Widget::new(
+        "base-dashboard-user-stats",
+        "Users with desks",
+        "user.dashboard-users"
+    )
+    .order(20)
+    .requires(LIST)
+    .refresh(60_000)
 );
 bilibi_dashboard::contribute!(
     "core/user",
