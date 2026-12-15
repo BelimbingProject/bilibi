@@ -69,14 +69,6 @@ pub async fn operating_standing(
     })
 }
 
-pub(crate) async fn standing(
-    client: &dyn ProofClient,
-    scope: &Scope,
-    company: i64,
-) -> Result<OperatingStanding> {
-    operating_standing(client, scope, company).await
-}
-
 /// Live, unarchived operating companies of the tenant, excluding trading
 /// partners (customers, vendors and prospects outside the primary hierarchy).
 pub async fn writable_operating_companies(

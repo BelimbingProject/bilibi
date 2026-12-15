@@ -960,7 +960,7 @@ async fn main() -> Result<(), Failure> {
     for (record_type, csv) in [
         (
             "core/person.contacts",
-            "Name,Email,Phone\nAuto Mapped Person,auto.mapped@import.test,+60 3-9999 0001\n",
+            "Name,Email\nRenamed Person,auto.mapped@import.test\n",
         ),
         (
             "core.company.create",
@@ -1024,8 +1024,7 @@ async fn main() -> Result<(), Failure> {
         ("update", "Auto Mapped Company Sdn Bhd", 1, 0, 0),
         ("update", "Auto Mapped Company Sdn Bhd", 1, 0, 0),
     ] {
-        let csv =
-            format!("Name,Email,Company\nAuto Mapped Person,auto.mapped@import.test,{company}\n");
+        let csv = format!("Name,Email,Company\nRenamed Person,auto.mapped@import.test,{company}\n");
         let load = admin
             .write(
                 db,
@@ -1105,19 +1104,15 @@ async fn main() -> Result<(), Failure> {
     println!(
         "\n== 6g. Contact sharing an email with a different person is reported clearly (#1209 2c)"
     );
-    for (duplicates, dry_run) in [
-        ("skip", true),
-        ("skip", false),
-        ("update", true),
-        ("update", false),
-    ] {
+    // Under skip, sharing an existing contact's email under a different name is a clear row error.
+    for dry_run in [true, false] {
         let collision = admin
             .write(
                 db,
                 "base.bulk_data.import.load",
                 json!({
                     "record_type": "core/person.contacts",
-                    "duplicates": duplicates,
+                    "duplicates": "skip",
                     "dry_run": dry_run,
                     "columns": ["name", "email", "phone", "company", "code"],
                     "rows": [["Different Person", "auto.mapped@import.test", null, null, null]]
@@ -1140,67 +1135,95 @@ async fn main() -> Result<(), Failure> {
             || counts.skip != 0
             || counts.update != 0
             || !message.contains("auto.mapped@import.test")
-            || !message.contains("Auto Mapped Person")
+            || !message.contains("Renamed Person")
         {
             return Err(format!(
-                "contact email conflict ({duplicates}, dry_run={dry_run}) must fail clearly, got counts={counts:?} message={message:?}"
+                "contact email conflict (skip, dry_run={dry_run}) must fail clearly, got counts={counts:?} message={message:?}"
             )
             .into());
         }
     }
-    let unchanged_name: String = sql
+    // Under update, an existing DB contact matched by email can still be renamed.
+    let rename_existing = admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({
+                "record_type": "core/person.contacts",
+                "duplicates": "update",
+                "columns": ["name", "email", "phone"],
+                "rows": [["Renamed Again", "auto.mapped@import.test", null]]
+            }),
+        )
+        .await?;
+    let renamed_run = admin
+        .settle(
+            db,
+            rename_existing["id"].as_i64().ok_or("missing rename run")?,
+        )
+        .await;
+    let renamed_name: String = sql
         .query_one(
             "SELECT name FROM persons WHERE tenant_id=1 AND email='auto.mapped@import.test'",
             &[],
         )
         .await?
         .get(0);
-    if unchanged_name != "Auto Mapped Person" {
+    if renamed_run.run.update != 1 || renamed_run.run.error != 0 || renamed_name != "Renamed Again"
+    {
         return Err(format!(
-            "contact email conflict must not overwrite existing contact name, got {unchanged_name}"
+            "duplicates=update must still rename an existing DB contact, got counts={:?} name={renamed_name}",
+            renamed_run.run
         )
         .into());
     }
-    for dry_run in [true, false] {
-        let in_file = admin
-            .write(
-                db,
-                "base.bulk_data.import.load",
-                json!({
-                    "record_type": "core/person.contacts",
-                    "duplicates": "skip",
-                    "dry_run": dry_run,
-                    "columns": ["name", "email", "phone"],
-                    "rows": [
-                        ["Alice Shared", "shared.inbox@import.test", null],
-                        ["Bob Shared", "SHARED.INBOX@import.test", null]
-                    ]
-                }),
-            )
-            .await?;
-        let fid = in_file["id"]
-            .as_i64()
-            .ok_or("missing in-file conflict run")?;
-        let run = admin.settle(db, fid).await;
-        let counts = if dry_run { run.preview } else { run.run };
-        let pass_name = if dry_run { "preview" } else { "run" };
-        let rows = admin
-            .read(
-                db,
-                "base.bulk_data.import.rows",
-                json!({"id": fid, "pass": pass_name}),
-            )
-            .await?;
-        let second_message = rows[1]["message"].as_str().unwrap_or("");
-        if counts.create != 1
-            || counts.error != 1
-            || counts.skip != 0
-            || !second_message.contains("Alice Shared")
-        {
-            return Err(format!(
-                "in-file contact email collision (dry_run={dry_run}) must create first and fail second, got counts={counts:?} msg={second_message:?}"
-            )
-            .into());
+    // Two different names sharing an email in the same file fail clearly under BOTH skip and update.
+    for (duplicates, email) in [
+        ("skip", "shared.skip@import.test"),
+        ("update", "shared.update@import.test"),
+    ] {
+        for dry_run in [true, false] {
+            let in_file = admin
+                .write(
+                    db,
+                    "base.bulk_data.import.load",
+                    json!({
+                        "record_type": "core/person.contacts",
+                        "duplicates": duplicates,
+                        "dry_run": dry_run,
+                        "columns": ["name", "email", "phone"],
+                        "rows": [
+                            ["Alice Shared", email, null],
+                            ["Bob Shared", email.to_ascii_uppercase(), null]
+                        ]
+                    }),
+                )
+                .await?;
+            let fid = in_file["id"]
+                .as_i64()
+                .ok_or("missing in-file conflict run")?;
+            let run = admin.settle(db, fid).await;
+            let counts = if dry_run { run.preview } else { run.run };
+            let pass_name = if dry_run { "preview" } else { "run" };
+            let rows = admin
+                .read(
+                    db,
+                    "base.bulk_data.import.rows",
+                    json!({"id": fid, "pass": pass_name}),
+                )
+                .await?;
+            let second_message = rows[1]["message"].as_str().unwrap_or("");
+            if counts.create != 1
+                || counts.error != 1
+                || counts.skip != 0
+                || counts.update != 0
+                || !second_message.contains("Alice Shared")
+            {
+                return Err(format!(
+                    "in-file contact email collision ({duplicates}, dry_run={dry_run}) must create first and fail second, got counts={counts:?} msg={second_message:?}"
+                )
+                .into());
+            }
         }
     }
     let create_anyway = admin
@@ -1211,7 +1234,7 @@ async fn main() -> Result<(), Failure> {
                 "record_type": "core/person.contacts",
                 "duplicates": "create",
                 "columns": ["name", "email", "phone", "company"],
-                "rows": [["Bob Shared", "shared.inbox@import.test", null, null]]
+                "rows": [["Bob Shared", "shared.skip@import.test", null, null]]
             }),
         )
         .await?;
@@ -1253,9 +1276,10 @@ async fn main() -> Result<(), Failure> {
     for needle in [
         "No desk needed",
         "review_entries",
+        "core.company.relationship.assign",
         "company",
         "duplicates",
-        "different name",
+        "different person",
         "null",
     ] {
         if !guide_body.contains(needle) {
@@ -1285,6 +1309,23 @@ async fn main() -> Result<(), Failure> {
         .is_ok()
     {
         return Err("omitting both run_id and id must be refused".into());
+    }
+    // mapping.save intentionally does not alias id -> run_id (id reads as mapping ID).
+    if admin
+        .write(
+            db,
+            "base.bulk_data.mapping.save",
+            json!({
+                "id": co_run_id,
+                "record_type": "core/person.contacts",
+                "name": "Bad Alias",
+                "mapping": {"fields": [{"field": "name", "column": "Name"}]}
+            }),
+        )
+        .await
+        .is_ok()
+    {
+        return Err("base.bulk_data.mapping.save must not accept id as alias for run_id".into());
     }
 
     println!("\n== 7. Raw upload (upload_raw, powers POST /api/v1/bulk-data/uploads)");

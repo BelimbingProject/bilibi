@@ -96,6 +96,10 @@ enum Planned {
         id: String,
         unapplied: Option<String>,
     },
+    Conflict {
+        message: String,
+        in_file: bool,
+    },
     Refused(String),
 }
 
@@ -186,6 +190,8 @@ struct Work<'a> {
     run: i64,
     pass: Pass,
     found: HashMap<(String, String), std::result::Result<String, String>>,
+    /// Record IDs created earlier in this real run, to distinguish in-file collisions.
+    created_in_run: HashSet<String>,
     /// Rows the real pass has written in this slice, per table.
     written: Written,
     last_wake: Option<Instant>,
@@ -479,14 +485,20 @@ impl Work<'_> {
                         };
                     }
                 }
-                if let Some(conflict) = self
-                    .registered
-                    .duplicate_conflict
-                    .and_then(|guard| (guard.check)(&input, candidate))
-                {
-                    return Ok(Planned::Refused(conflict));
-                }
                 let id = text_id(&candidate[id_key]).ok_or(Error::Internal)?;
+                let in_file = self.created_in_run.contains(&id);
+                if self.mapping.duplicates == Policy::Skip || in_file {
+                    if let Some(conflict) = self
+                        .registered
+                        .duplicate_conflict
+                        .and_then(|guard| (guard.check)(&input, candidate))
+                    {
+                        return Ok(Planned::Conflict {
+                            message: conflict,
+                            in_file,
+                        });
+                    }
+                }
                 if self.mapping.duplicates == Policy::Skip {
                     let labels: Vec<&str> = self
                         .offered
@@ -886,6 +898,18 @@ impl BulkData {
                 reservations.extend(stored);
             }
         }
+        let mut created_in_run = HashSet::new();
+        if pass == Pass::Run && run.next_row > 0 {
+            for row in client
+                .query(
+                    "SELECT record_id FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass='run' AND outcome='create' AND record_id IS NOT NULL",
+                    &[&scope.tenant(), &run.id],
+                )
+                .await?
+            {
+                created_in_run.insert(row.get(0));
+            }
+        }
         let mut work = Work {
             bulk: self,
             execution,
@@ -898,6 +922,7 @@ impl BulkData {
             run: id,
             pass,
             found: HashMap::new(),
+            created_in_run,
             written: Written::default(),
             last_wake: None,
             since_wake: 0,
@@ -1327,8 +1352,15 @@ impl Work<'_> {
         prior: &ReservedValues,
     ) -> Result<Recorded> {
         let mut reservations = ReservedValues::new();
+        let mut key = key;
         let (outcome, record, version, message, links) = match planned {
             Planned::Refused(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
+            Planned::Conflict { message, in_file } => {
+                if in_file {
+                    key = None;
+                }
+                (Outcome::Error, None, None, Some(message), Vec::new())
+            }
             Planned::Skip { id, unapplied } => (
                 Outcome::Skip,
                 Some(id),
@@ -1354,7 +1386,7 @@ impl Work<'_> {
                         outcome: Outcome::Error,
                         record: None,
                         version: None,
-                        key,
+                        key: None,
                         message: Some(bounded(conflict)),
                         links: Vec::new(),
                         data,
@@ -1525,6 +1557,17 @@ impl Work<'_> {
                     message: Some(bounded(message)),
                     data,
                 },
+                Planned::Conflict { message, in_file } => Recorded {
+                    row,
+                    outcome: Outcome::Error,
+                    record: None,
+                    version: None,
+                    links: Vec::new(),
+                    reservations: ReservedValues::new(),
+                    key: if in_file { None } else { key },
+                    message: Some(bounded(message)),
+                    data,
+                },
                 Planned::Skip { id, unapplied } => Recorded {
                     row,
                     outcome: Outcome::Skip,
@@ -1615,9 +1658,15 @@ impl Work<'_> {
                 }
             }
         };
+        let created_record = (result.outcome == Outcome::Create)
+            .then(|| result.record.clone())
+            .flatten();
         record(&mut tx, tenant, self.run, self.pass, vec![result], row).await?;
         self.written.add(tx.sql()).await?;
         tx.commit().await?;
+        if let Some(record_id) = created_record {
+            self.created_in_run.insert(record_id);
+        }
         self.maybe_wake(tenant, row == 1);
         Ok(true)
     }
