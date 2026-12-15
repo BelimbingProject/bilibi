@@ -193,6 +193,7 @@ WALKTHROUGHS=(
   'core|affiliation-exact-lookup|apps/core/affiliation|exact-contact-lookup-walkthrough|migrate|BILIBI_AFFILIATION_DEMO=disposable|-'
   'core|affiliation-contact-search-sublines|apps/core/affiliation|contact-search-sublines-walkthrough|migrate|BILIBI_CONTACT_SUBLINES=disposable|-'
   'core|agent-access|apps/core/agent|agent-access-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_ACCESS_DEMO=yes|-'
+  'core|agent-renewal|apps/core/agent|agent-renewal-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_RENEWAL=yes|-'
   'core|agent-chat|apps/core/agent|agent-chat-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_CHAT_DEMO=yes|-'
   'core|agent-chat-show|apps/core/agent|agent-chat-show-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_SHOW_DEMO=yes|-'
   'core|company-search-punctuation|apps/core/company|search-punctuation|fixture-seed|BILIBI_SEARCH_PUNCTUATION=disposable|-'
