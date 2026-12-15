@@ -7,12 +7,12 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="platform-operator-setup", variant=bilibi_ui::PageVariant::Form) %}
 {{ header|safe }}
-{% if select_mode && has_companies %}<section id="platform-operator-select" class="ui-inset rounded-xl border border-line bg-surface px-6">
+{% if select_mode && has_companies %}<section id="platform-operator-select" class="ui-inset bg-surface px-6">
 <h2 class="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Select Existing Company</h2>
 <form id="platform-operator-designate-form" data-event="designate" class="ui-before ui-form max-w-md">{{ company|safe }}{{ designate|safe }}</form>
 <p class="ui-before text-xs text-ink-muted">Or <button id="platform-operator-switch-create" type="button" data-event="set_mode" data-value-mode="create" class="text-action hover:underline">create a new company</button></p>
 </section>{% endif %}
-{% if !select_mode || !has_companies %}<section id="platform-operator-create" class="ui-inset rounded-xl border border-line bg-surface px-6">
+{% if !select_mode || !has_companies %}<section id="platform-operator-create" class="ui-inset bg-surface px-6">
 <h2 class="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Create Primary Company</h2>
 <form id="platform-operator-create-form" data-event="create" class="ui-before ui-form">
 <div class="grid gap-x-4 sm:grid-cols-2">{% for field in identity %}{{ field|safe }}{% endfor %}</div>

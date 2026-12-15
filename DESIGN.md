@@ -156,6 +156,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | `Detail` | Record pages and the dashboard. Same width as a list |
 
 - Never set a page's own max width.
+- **Flat, borderless cards.** Cards use `bg-surface` with flat 90° corners and no outer border or shadow; light mode lifts them cleanly off the warm sand canvas (`#f5f1e8`).
+- **Never echo an active tab or page title.** The active underlined tab is the section heading; keep any section heading immediately beneath a tab strip `sr-only` (showing only a quiet subtitle when needed), and name card titles by their sub-group rather than repeating the tab name.
 - Compact does not mean cramped. Keep related controls close and the primary action clear.
 - **Standard gaps only.** Sections, cards, toolbars and tables are spaced by the shared stack and the Compact scale, never page-owned margins. No element touches another; a missing gap is a bug, not a style. The distances and which macro owns each one are in [Spacing](#spacing).
 - **Touch screens.** Targets follow the [Compact scale](#compact-scale); every close button and icon button must still sit inside its box (a flash's ✕ once hung outside the message). Check each page in touch mode.

@@ -6,6 +6,6 @@
 {{ header }}
 {% let items = current.tabs() %}
 {% call tabs::tabs(id="settings-tabs", items=items, label="My settings", class="mb-4") %}{% endcall %}
-{% if !heading.is_empty() %}{% call ui::section_heading(title=heading, description=subheading, description_html=description_html) %}{% endcall %}{% endif %}
+{% if !heading.is_empty() %}<h2 class="sr-only">{{ heading }}</h2>{% endif %}{% if !description_html.is_empty() %}<div class="mb-3 text-xs text-ink-subtle">{{ description_html|safe }}</div>{% elif !subheading.is_empty() %}<p class="mb-3 text-xs text-ink-subtle">{{ subheading }}</p>{% endif %}
 {{ caller() }}
 {% endmacro %}
