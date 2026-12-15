@@ -88,7 +88,7 @@ impl LiveState<Scope, Error> for Stats {
                 .summary(request.db, &self.pages, request.scope, &self.args)
                 .await?;
             let accounts = read.accounts();
-            let (total, verified, pending) = match accounts {
+            let (total, verified, unverified) = match accounts {
                 Some(summary) => (
                     summary.total.to_string(),
                     summary.verified.to_string(),
@@ -99,7 +99,7 @@ impl LiveState<Scope, Error> for Stats {
             let id = self.args.id();
             let html = render(&StatStrip {
                 id: &id,
-                title: "Users",
+                title: "Users with desks",
                 href: if accounts.is_some() && !self.args.editing {
                     "/users"
                 } else {
@@ -108,7 +108,7 @@ impl LiveState<Scope, Error> for Stats {
                 items: vec![
                     StatItem::number("Total", total),
                     StatItem::number("Verified", verified),
-                    StatItem::number("Pending", pending),
+                    StatItem::number("Unverified", unverified),
                 ],
             })?;
             Ok(LiveBody {

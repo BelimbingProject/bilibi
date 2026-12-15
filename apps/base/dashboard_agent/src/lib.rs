@@ -65,17 +65,18 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         service: PAGE,
         contracts: &[("add_widget", SET), ("remove_widget", SET), ("move_up", SET), ("move_down", SET),
             ("reorder_widgets", SET), ("add_section", SET), ("remove_section", SET),
-            ("move_section_up", SET), ("move_section_down", SET)],
+            ("move_section_up", SET), ("move_section_down", SET), ("reset_layout", RESTORE)],
         pending: bilibi_module_registry::contributions::Pending::None,
     })
 }
 
 struct PageWriter(Arc<bilibi_agent_api::page::PageContracts>);
-impl ArrangementWriter for PageWriter {
-    fn set<'a>(
+impl PageWriter {
+    fn submit<'a>(
         &'a self,
         request: &'a mut LiveRequest<'_, Scope>,
         event: &'a str,
+        contract: &'static str,
         input: Value,
     ) -> ArrangementWrite<'a> {
         Box::pin(async move {
@@ -84,7 +85,7 @@ impl ArrangementWriter for PageWriter {
                 credential: request.credential,
                 service: PAGE,
                 event,
-                contract: SET,
+                contract,
             };
             self.0
                 .submit(request.db, &call, input)
@@ -97,6 +98,24 @@ impl ArrangementWriter for PageWriter {
                     _ => Error::Internal,
                 })
         })
+    }
+}
+impl ArrangementWriter for PageWriter {
+    fn set<'a>(
+        &'a self,
+        request: &'a mut LiveRequest<'_, Scope>,
+        event: &'a str,
+        input: Value,
+    ) -> ArrangementWrite<'a> {
+        self.submit(request, event, SET, input)
+    }
+    fn restore<'a>(
+        &'a self,
+        request: &'a mut LiveRequest<'_, Scope>,
+        event: &'a str,
+        input: Value,
+    ) -> ArrangementWrite<'a> {
+        self.submit(request, event, RESTORE, input)
     }
 }
 
