@@ -315,7 +315,7 @@ impl LiveState<Scope, Error> for Inbox {
                     self.list = ListState::parse(q, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(v) => {
-                    let event = v.get("event").and_then(Value::as_str).unwrap_or("");
+                    let event = v.get("type").and_then(Value::as_str).unwrap_or("");
                     match event {
                         "clear-flash" => self.flash = None,
                         "feedback_grid" => {
