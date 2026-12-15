@@ -1,6 +1,7 @@
 {#- The step-up prompt (GitHub's "Confirm access"; src/two_factor_ui.rs): a
     step-up action sent the browser here; a current authenticator code opens
     the session's window and returns to `return`. -#}
-<div data-shared-ui class="ui-stack ui-inset mx-auto w-full max-w-md">{{ header }}
+{%- import "components.html" as ui -%}
+{% call ui::page(variant=bilibi_ui::PageVariant::Form, class="ui-stack ui-inset max-w-md") %}{{ header }}
 <form id="confirm-access-form" data-event="verify" class="ui-form ui-inset bg-surface">{{ step_up }}</form>
-</div>
+{% endcall %}

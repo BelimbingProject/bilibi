@@ -698,7 +698,7 @@ impl Detail {
                 title: words.get(&super::fields::RAW_INPUT),
                 id: "address-view-raw-input",
                 value: Html::raw(format!(
-                    "<pre class=\"overflow-x-auto rounded-xl border border-line bg-surface-muted p-3 font-mono text-xs text-ink\">{}</pre>",
+                    "<pre class=\"overflow-x-auto bg-surface-muted p-3 font-mono text-xs text-ink\">{}</pre>",
                     Html::text(raw)
                 )),
             });

@@ -732,7 +732,9 @@ impl View {
             }
             details.push(&self.backups_card(&display, &status)?);
             details.push(&self.history_card(&display, &status)?);
-            self.releases.body(db, scope, active, job, details).await?
+            self.releases
+                .body(db, scope, &display, active, job, details)
+                .await?
         } else {
             self.modules
                 .body(&status, &catalogue, &self.propose, &display)?

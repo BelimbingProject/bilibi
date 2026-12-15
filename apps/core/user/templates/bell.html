@@ -11,7 +11,7 @@
 {%- import "tabs.html" as tab_ui -%}
 <div id="app-notifications" data-target="app-notifications" class="relative">
 <button type="button" id="app-notifications-bell" data-event="refresh_todos" data-notifications-toggle class="relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-action transition hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong cursor-pointer" aria-haspopup="true" aria-expanded="false" aria-controls="app-notifications-dropdown" aria-label="{{ aria_label }}" title="To do and notifications">{% call ui::icon(name="notify", class="size-4") %}{% endcall %}{% if todo_count > 0 || unread > 0 %}<span id="app-notifications-badge" class="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 inline-flex items-center justify-center rounded-full bg-brand-strong text-white text-[9px] font-semibold leading-none tabular-nums">{{ badge }}</span>{% endif %}</button>
-<div id="app-notifications-dropdown" data-notifications-panel hidden class="fixed inset-x-2 top-8 z-50 overflow-hidden rounded-lg border border-line bg-surface shadow-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-80">
+<div id="app-notifications-dropdown" data-notifications-panel hidden class="fixed inset-x-2 top-8 z-50 overflow-hidden border border-line bg-surface shadow-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-80">
 {% call tab_ui::tabs(id=tabs.id, items=tabs.tabs, label="To do and notifications") %}{% endcall %}
 {% if todo_tab %}
 <ul class="max-h-80 overflow-y-auto divide-y divide-line" aria-label="To do">

@@ -856,7 +856,7 @@ impl Board {
             .attr("data-debounce", "300")
             .autocomplete("off")
             .value(self.tasks.search.clone())
-            .class("w-full rounded-md border border-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30");
+            .class("w-full rounded-md border border-control-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30");
         let select = Field::in_form("task", "status")
             .id("schedule-task-status")
             .kind(InputKind::Select)
@@ -875,7 +875,7 @@ impl Board {
                 ("Unreviewed", "unreviewed"),
                 ("Disabled", "disabled"),
             ]))
-            .class("rounded-md border border-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-brand-strong focus:outline-none");
+            .class("rounded-md border border-control-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-brand-strong focus:outline-none");
         let compact = self.task_columns.mode() == RowMode::Compact;
         let mut rows = Vec::new();
         for task in shown.iter().flatten() {
