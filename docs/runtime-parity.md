@@ -19,7 +19,7 @@ With a running disposable app at its exact `APP_ORIGIN`, capture each page in de
 BILIBI_PROOF_PASSWORD=… node scripts/browser-proof.mjs --origin https://task.localhost --email manager@example.test --out "$HOME/browser-proof" /companies /companies/1
 ```
 
-Set `WALKTHROUGH_CHROMIUM` if Chromium is not on PATH. Copy the Markdown summary into the pull request, attach the screenshots, and use each page in both modes against the Page review checklist in `DESIGN.md`. The capture reports console and page errors; it does not perform the checklist. Guard rails requires a filled `## Browser proof` section for page or template changes, or `no visible change: <reason>` in the body.
+Use a fresh output directory for each run. Set `WALKTHROUGH_CHROMIUM` if Chromium is not on PATH. Review the summary for sensitive information before sharing. Copy the Markdown summary into the pull request, attach the screenshots, and use each page in both modes against the Page review checklist in `DESIGN.md`. The capture reports console and page errors; it does not perform the checklist. Guard rails requires a filled `## Browser proof` section for page or template changes, or `no visible change: <reason>` in the body.
 
 ## Walkthroughs in CI
 

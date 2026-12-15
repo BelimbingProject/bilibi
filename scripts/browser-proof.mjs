@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Drive Chromium over the private DevTools pipe, as the browser walkthroughs do.
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, closeSync, mkdtempSync, mkdirSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
@@ -97,7 +97,8 @@ try {
       if (new URL(current).origin !== origin.origin || new URL(current).pathname === '/login') throw new Error(`Page redirected away or to sign-in: ${path}`);
       const shot = await call('Page.captureScreenshot', {format:'png'});
       const file = join(actualOut, `${mode}-${index + 1}.png`);
-      writeFileSync(file, Buffer.from(shot.data, 'base64'), {mode:0o600});
+      const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try { writeFileSync(fd, Buffer.from(shot.data, 'base64')); } finally { closeSync(fd); }
       console.log(`- ${mode} ${path}: ${file}; ${errors.length ? errors.join('; ') : 'no console or page errors'}`);
     }
   }
