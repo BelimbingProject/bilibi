@@ -36,9 +36,10 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/address", Provenance { 
 static GRID: GridContribution = GridContribution {
     record_fields: &[],
     tables: &[TableDecl::new("addresses", "Addresses", LIST,
-        Source::tenant("SELECT id,label,line1,line2,locality,postcode,country_iso,phone,verification_status,created_at FROM addresses WHERE tenant_id=$1 AND deleted_at IS NULL"), "id", &[
+        Source::tenant("SELECT id,label,display_name,line1,line2,locality,postcode,country_iso,phone,verification_status,created_at,updated_at,search_vector FROM addresses WHERE tenant_id=$1 AND deleted_at IS NULL"), "id", &[
             Field::new("id", "ID", FieldType::Integer).protected(),
             Field::record(crate::web::fields::LABEL).protected(),
+            Field::new("display_name", "Display name", FieldType::String).protected(),
             Field::record(crate::web::fields::LINE1).protected(),
             Field::record(crate::web::fields::LINE2).protected(),
             Field::record(crate::web::fields::LOCALITY).protected(),
@@ -47,6 +48,8 @@ static GRID: GridContribution = GridContribution {
             Field::record(crate::web::fields::PHONE),
             Field::record(crate::web::fields::VERIFICATION_STATUS).protected(),
             Field::new("created_at", "Created", FieldType::DateTime).protected(),
+            Field::new("updated_at", "Updated", FieldType::DateTime).protected(),
+            Field::new("search_vector", "Search terms", FieldType::String).hidden(),
         ]).label_field("label").time_field("created_at").record_types(&["address"]).list_address("/addresses")],
     links: &[
         LinkDecl::on("country", "Country", LinkKind::One, "addresses", "country_iso", "countries", "iso"),
@@ -60,6 +63,20 @@ static GRID: GridContribution = GridContribution {
     ],
 };
 bilibi_grid::contribute!("core/address", "address.grid", &GRID);
+
+static SEARCH: bilibi_search::Searchable = bilibi_search::Searchable::new(
+    "addresses",
+    "display_name",
+    "search_vector",
+    "/addresses/{id}",
+)
+.title_trigrams()
+.subtitle(&["locality", "postcode"])
+.prefix(&["phone"])
+.digits(&["phone"])
+.updated("updated_at")
+.normalized();
+bilibi_search::contribute!("core/address", "address.search", &SEARCH);
 
 // The administration pages, each behind its
 // capability. The host checks the route's capability; every write asks again.

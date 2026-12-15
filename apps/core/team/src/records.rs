@@ -107,20 +107,32 @@ static GRID: GridContribution = GridContribution {
         "Teams",
         crate::VIEW,
         Source::tenant(
-            "SELECT t.id,t.name,t.kind,(SELECT p.id FROM core_teams p WHERE p.tenant_id=t.tenant_id AND p.id=t.parent_id AND (p.company_id IS NULL OR EXISTS(SELECT 1 FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=p.tenant_id AND d.company_id=p.company_id AND u.id=$2 AND u.kind='staff'))) AS parent_id,t.company_id,t.version FROM core_teams t WHERE t.tenant_id=$1 AND (t.company_id IS NULL OR EXISTS(SELECT 1 FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=t.tenant_id AND d.company_id=t.company_id AND u.id=$2 AND u.kind='staff'))",
+            "SELECT t.id,t.name,t.kind,(SELECT p.id FROM core_teams p WHERE p.tenant_id=t.tenant_id AND p.id=t.parent_id AND (p.company_id IS NULL OR EXISTS(SELECT 1 FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=p.tenant_id AND d.company_id=p.company_id AND u.id=$2 AND u.kind='staff'))) AS parent_id,t.company_id,t.version,t.created_at,t.search_vector FROM core_teams t WHERE t.tenant_id=$1 AND (t.company_id IS NULL OR EXISTS(SELECT 1 FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=t.tenant_id AND d.company_id=t.company_id AND u.id=$2 AND u.kind='staff'))",
         ),
         "id",
         &[
             Field::new("id", "ID", FieldType::Integer).protected(),
             Field::new("name", "Label", FieldType::String).protected(),
-            Field::new("kind", "Kind", FieldType::String).protected(),
+            Field::new("kind", "Kind", FieldType::String)
+                .picklist(crate::KINDS)
+                .protected(),
             Field::new("parent_id", "Parent team ID", FieldType::Integer).protected(),
             Field::new("company_id", "Company ID", FieldType::Integer).protected(),
             Field::new("version", "Version", FieldType::Integer).protected(),
+            Field::new("created_at", "Created", FieldType::DateTime).protected(),
+            Field::new("search_vector", "Search terms", FieldType::String).hidden(),
         ],
     )
     .label_field("name")
+    .time_field("created_at")
     .record_types(&["team"]).list_address(crate::LIST_PATH)],
     links: &[],
 };
 bilibi_grid::contribute!("core/team", "team.grid", &GRID);
+
+static SEARCH: bilibi_search::Searchable =
+    bilibi_search::Searchable::new("teams", "name", "search_vector", "/teams/{id}")
+        .title_trigrams()
+        .subtitle(&["kind"])
+        .normalized();
+bilibi_search::contribute!("core/team", "team.search", &SEARCH);
