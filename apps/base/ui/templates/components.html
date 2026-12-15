@@ -285,7 +285,11 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 <div data-fact class="relative min-w-0 rounded-md has-[pre,[data-hook=InlineLongText]]:col-span-full"><dt class="pointer-events-none absolute left-3 top-1 z-[1] max-w-[calc(100%-1.5rem)] truncate text-[0.6875rem] font-medium leading-3 text-ink-muted">{{ title }}</dt><dd{% if !id.is_empty() %} id="{{ id }}"{% endif %} class="min-h-10 min-w-0 border border-transparent px-3 pt-[0.9375rem] pb-[0.1875rem] text-base leading-5 text-ink wrap-anywhere">{{ caller() }}</dd></div>
 {% endmacro %}
 
-{#- Compact strip of statistics (items: &[StatItem]); href makes the strip a quiet link. -#}
+{#- Compact strip of statistics (items: &[StatItem]); href makes the strip a quiet link.
+    Up to three figures share one row; more wrap into rows that each start
+    flush with the title. Every figure draws a divider on its left, and the
+    clipped edge hides the one that starts each row, so no row is indented
+    and no divider trails at its end. -#}
 {% macro stat_strip(id, title, items, href="") %}
 {%- if !href.is_empty() -%}
 <a href="{{ href }}" id="{{ id }}" class="group block rounded-xl border border-line bg-surface px-3.5 py-3 shadow-xs shadow-ink/[0.03] transition hover:border-high-contrast-line hover:bg-gradient-to-b hover:from-surface hover:to-brand-surface hover:shadow-sm">{% call stat_strip_content(id=id, title=title, items=items, linked=true) %}{% endcall %}</a>
@@ -295,7 +299,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 {% endmacro %}
 
 {% macro stat_strip_content(id, title, items, linked) %}
-<div class="flex items-center justify-between gap-3"><p class="text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-ink">{{ title }}</p>{% if linked %}{% call icon(name="forward", class="size-4 shrink-0 text-brand-strong transition group-hover:translate-x-0.5") %}{% endcall %}{% endif %}</div><div class="mt-2.5 grid divide-x divide-line {{ bilibi_ui::stat_strip_columns(items.len()) }}">{% for item in items %}<div id="{{ id }}-item-{{ loop.index0 }}" class="min-w-0 {% if items.len() == 1 %}px-0{% elif loop.first %}pr-3{% elif loop.last %}pl-3{% else %}px-3{% endif %}"><p class="text-xs font-medium uppercase tracking-[0.12em] text-ink-muted">{{ item.label }}</p>{% if !item.href.is_empty() %}<a href="{{ item.href }}" class="mt-1 inline-block max-w-full font-semibold text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40 {{ item.kind.class() }}">{{ item.value }}</a>{% else %}<p class="mt-1 font-semibold text-ink-strong {{ item.kind.class() }}">{{ item.value }}</p>{% endif %}</div>{% endfor %}</div>
+<div class="flex items-center justify-between gap-3"><p class="text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-ink">{{ title }}</p>{% if linked %}{% call icon(name="forward", class="size-4 shrink-0 text-brand-strong transition group-hover:translate-x-0.5") %}{% endcall %}{% endif %}</div><div class="@container mt-2.5 -mx-1 overflow-x-clip px-1"><div class="-ml-[calc(0.75rem+1px)] grid gap-y-3 {{ bilibi_ui::stat_strip_columns(items.len()) }}">{% for item in items %}<div id="{{ id }}-item-{{ loop.index0 }}" class="min-w-0 border-l border-line px-3"><p class="text-xs font-medium uppercase tracking-[0.12em] text-ink-muted">{{ item.label }}</p>{% if !item.href.is_empty() %}<a href="{{ item.href }}" class="mt-1 inline-block max-w-full font-semibold text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40 {{ item.kind.class() }}">{{ item.value }}</a>{% else %}<p class="mt-1 font-semibold text-ink-strong {{ item.kind.class() }}">{{ item.value }}</p>{% endif %}</div>{% endfor %}</div></div>
 {% endmacro %}
 
 {#- Value-driven progress bar over native `<progress value max>` (no inline styles). -#}

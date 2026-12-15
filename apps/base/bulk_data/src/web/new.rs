@@ -1,5 +1,7 @@
 //! `/imports/new`: choose any permitted record type and a CSV or JSONL file.
-//! Receiving the file opens its run and goes on to map or start it.
+//! `?record_type=<key>` opens with that type chosen, so a page's Import link
+//! lands ready to upload. Receiving the file opens its run and goes on to map
+//! or start it.
 use super::{dismiss, render, view, Pages, INDEX};
 use crate::{Format, UploadOptions};
 use bilibi_database::Db;
@@ -12,6 +14,7 @@ use bilibi_ui::{
     ActionLink, Alert, BackLink, Button, ButtonVariant, Card, Choice, Cluster, Combobox, Form,
     Header, Html, StatusKind,
 };
+use std::collections::HashMap;
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str = "Upload a CSV or JSONL file to import records.";
@@ -28,12 +31,14 @@ pub(super) struct Upload {
 }
 
 impl Upload {
-    pub(super) fn new(pages: Pages) -> Self {
+    /// `query` may name the record type to start with; one the person cannot
+    /// import is dropped when the page renders.
+    pub(super) fn new(pages: Pages, query: &HashMap<String, String>) -> Self {
         Self {
             pages,
             uploads: Uploads::new([UploadSpec::new(UPLOAD, bilibi_ui::upload::MAX_FILE_SIZE)
                 .accept([".csv", "text/csv", ".jsonl", "application/x-ndjson"])]),
-            record_type: String::new(),
+            record_type: query.get("record_type").cloned().unwrap_or_default(),
             company: String::new(),
             error: None,
             flash: None,
@@ -66,6 +71,9 @@ impl Upload {
                 .map(|info| Choice::new(info.label.clone(), info.key).detail(info.key))
                 .collect();
             let chosen = types.iter().find(|info| info.key == self.record_type);
+            if chosen.is_none() {
+                self.record_type.clear();
+            }
             let companies = if chosen.is_some_and(|info| info.company_scoped) {
                 pages
                     .bulk

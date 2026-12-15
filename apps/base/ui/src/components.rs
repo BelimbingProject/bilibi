@@ -379,11 +379,17 @@ pub fn button_class(class: &str) -> String {
         .join(" ")
 }
 
+/// Stat strip grid columns: one row for up to three figures; more take two
+/// or three a row on a narrow strip and share one row (six at most) once the
+/// strip is wide enough.
 pub fn stat_strip_columns(count: usize) -> &'static str {
     match count {
         1 => "grid-cols-1",
         2 => "grid-cols-2",
-        _ => "grid-cols-3",
+        3 => "grid-cols-3",
+        4 => "grid-cols-2 @md:grid-cols-4",
+        5 => "grid-cols-3 @2xl:grid-cols-5",
+        _ => "grid-cols-3 @3xl:grid-cols-6",
     }
 }
 

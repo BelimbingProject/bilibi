@@ -212,7 +212,7 @@ impl Page<Scope, Error> for Pages {
                     None,
                 ),
                 "new" => (
-                    new::Upload::new(self.clone())
+                    new::Upload::new(self.clone(), request.query)
                         .render(request.db, scope)
                         .await?,
                     None,
@@ -254,7 +254,7 @@ impl Page<Scope, Error> for Pages {
                     request.framed,
                 )?)
                     as Box<dyn bilibi_ui::page::LiveState<Scope, Error>>,
-                "new" => Box::new(new::Upload::new(self.clone())),
+                "new" => Box::new(new::Upload::new(self.clone(), request.query)),
                 "detail" => Box::new(detail::Detail::new(
                     self.clone(),
                     request.path,
