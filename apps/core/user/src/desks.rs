@@ -230,7 +230,7 @@ pub(crate) async fn manageable_operating_companies(
         .collect())
 }
 /// Preview checks for giving a desk to a staff account by `user_id`, including
-/// auto-linking an existing unlinked Person by email or creating one when missing.
+/// provisioning a fresh Person when the account has none linked yet.
 pub(crate) async fn check_staff_desk(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -255,22 +255,6 @@ pub(crate) async fn check_staff_desk(
     if bilibi_authz::holds_owner_authority(client, scope, user_id).await? {
         return Err(Error::Refused(crate::AccountError::Outranked.to_string()));
     }
-    match crate::invitation_company::find_unlinked_person_by_email(
-        client,
-        scope.tenant(),
-        &account.email,
-        false,
-    )
-    .await?
-    {
-        Some(person) => {
-            crate::identity::authorize_person_link(client, scope).await?;
-            bilibi_person::check_account_binding(client, scope, person).await?;
-        }
-        None => {
-            bilibi_authz::authorize_key(client, scope, bilibi_person::CREATE).await?;
-        }
-    }
     Ok(())
 }
 /// Maps a `bilibi_person::WriteError` inside a desk-assignment transaction.
@@ -280,23 +264,20 @@ fn person_write_error(error: bilibi_person::WriteError) -> Error {
         _ => Error::Invalid,
     }
 }
-/// Resolves or creates a Person for a staff account that does not have one yet.
-async fn ensure_person_in(
+/// Provisions a fresh Person for an unlinked staff account inside the acting
+/// desk manager's audited transaction. Never claims an existing contact by
+/// email; requires `admin.user.desk.manage` and `admin.user.update` via
+/// `PersonService::provision_for_staff_desk_in`.
+async fn provision_person_in(
     service: &crate::UserService,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     name: &str,
     email: &str,
-    matched: Option<PersonId>,
 ) -> Result<PersonId> {
-    if let Some(person) = matched {
-        crate::identity::authorize_person_link(tx.sql(), scope).await?;
-        bilibi_person::lock_for_account_binding(tx, scope, person).await?;
-        return Ok(person);
-    }
     Ok(service
         .persons
-        .create_in(
+        .provision_for_staff_desk_in(
             tx,
             scope,
             &PersonInput {
@@ -448,9 +429,9 @@ impl crate::UserService {
         Ok(result)
     }
     /// Gives a desk to a staff account by `user_id` inside the caller's audited
-    /// transaction. When the account has no linked Person yet, links a unique
-    /// email-matched unlinked Person or creates one through `PersonService` in
-    /// the same transaction.
+    /// transaction. When the account has no linked Person yet, provisions a
+    /// fresh Person in the same transaction (never claiming an existing contact
+    /// by email).
     pub async fn set_staff_desk_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -468,20 +449,6 @@ impl crate::UserService {
         bilibi_company::authorize_target(tx.sql(), &live, company, crate::DESK_MANAGE).await?;
         writable(tx.sql(), live.tenant(), company, true).await?;
         require_operating(tx.sql(), live.tenant(), company).await?;
-        let peek = read_account(tx.sql(), &live, user_id, false)
-            .await?
-            .ok_or(Error::NotFound)?;
-        let matched = if peek.links.person.is_none() {
-            crate::invitation_company::find_unlinked_person_by_email(
-                tx.sql(),
-                live.tenant(),
-                &peek.email,
-                true,
-            )
-            .await?
-        } else {
-            None
-        };
         let account = read_account(tx.sql(), &live, user_id, true)
             .await?
             .ok_or(Error::NotFound)?;
@@ -506,7 +473,7 @@ impl crate::UserService {
                 return Err(Error::Refused(crate::AccountError::Outranked.to_string()));
             }
             let person =
-                ensure_person_in(self, tx, &live, &account.name, &account.email, matched).await?;
+                provision_person_in(self, tx, &live, &account.name, &account.email).await?;
             save_links_keeping(
                 self,
                 tx,
@@ -579,13 +546,6 @@ impl crate::UserService {
             person
         } else {
             bilibi_authz::authorize_key(tx.sql(), &live, crate::contributions::UPDATE).await?;
-            let matched = crate::invitation_company::find_unlinked_person_by_email(
-                tx.sql(),
-                live.tenant(),
-                &live.email,
-                true,
-            )
-            .await?;
             let account = read_account(tx.sql(), &live, live.user(), true)
                 .await?
                 .ok_or(Error::NotFound)?;
@@ -596,7 +556,7 @@ impl crate::UserService {
                 person
             } else {
                 let person =
-                    ensure_person_in(self, &mut tx, &live, &account.name, &account.email, matched)
+                    provision_person_in(self, &mut tx, &live, &account.name, &account.email)
                         .await?;
                 let keep = (!credential.is_empty()).then_some(credential);
                 save_links_keeping(

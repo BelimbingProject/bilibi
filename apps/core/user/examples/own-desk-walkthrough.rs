@@ -351,16 +351,18 @@ async fn main() -> Result<(), Error> {
     let manager = app.security.guard(db, &login.token).await?;
 
     // Create two deskless staff accounts with person_id = NULL:
-    // 910 has no matching Person (must auto-create); 911 matches an existing unlinked Person by email.
+    // 910 has no matching Person; 911 shares an email with a pre-existing unlinked
+    // Person 911 that holds a dormant desk in company 2 (must NOT be claimed!).
     sql.batch_execute(
         "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
          SELECT 910, kind, 'autocreate@example.test', password_hash, last_tenant_id FROM user_identities WHERE id = 4; \
          INSERT INTO users(id,tenant_id,identity_id,name) VALUES(910,1,910,'Auto Create Staff'); \
          INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
          SELECT 911, kind, 'automatch@example.test', password_hash, last_tenant_id FROM user_identities WHERE id = 4; \
-         INSERT INTO users(id,tenant_id,identity_id,name) VALUES(911,1,911,'Auto Match Staff'); \
+         INSERT INTO users(id,tenant_id,identity_id,name) VALUES(911,1,911,'Shared Email Staff'); \
          INSERT INTO persons(id,tenant_id,name,kind,email,code) OVERRIDING SYSTEM VALUE \
-         VALUES(911,1,'Matched Contact','human','automatch@example.test','matched-contact'); \
+         VALUES(911,1,'Dormant Contact','human','automatch@example.test','dormant-contact'); \
+         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,911,2); \
          INSERT INTO companies(id,tenant_id,name,code,status) OVERRIDING SYSTEM VALUE \
          VALUES(9100,1,'Trading Partner Co','tp_co','active'); \
          INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id) \
@@ -397,7 +399,7 @@ async fn main() -> Result<(), Error> {
     );
     assert!(
         unified_html.contains("Auto Create Staff")
-            && unified_html.contains("Auto Match Staff")
+            && unified_html.contains("Shared Email Staff")
             && unified_html.contains("No desk"),
         "/tenant unified table must show deskless staff with No desk"
     );
@@ -423,7 +425,7 @@ async fn main() -> Result<(), Error> {
     );
     println!("PASS: trading partner is refused as a desk target");
 
-    // Unauthorized caller (viewer@example.test) cannot give desks or trigger Person auto-creation.
+    // Unauthorized caller (viewer@example.test) cannot give desks or trigger Person provisioning.
     let viewer_login = users
         .login(
             db,
@@ -447,7 +449,7 @@ async fn main() -> Result<(), Error> {
         .await;
     assert!(
         unauth.is_err(),
-        "unauthorized caller must not give a desk or auto-create Person: {unauth:?}"
+        "unauthorized caller must not give a desk or provision Person: {unauth:?}"
     );
     let still_unlinked: Option<i64> = sql
         .query_one("SELECT person_id FROM users WHERE id=910", &[])
@@ -457,9 +459,9 @@ async fn main() -> Result<(), Error> {
         still_unlinked.is_none(),
         "unauthorized call must not create or link a Person"
     );
-    println!("PASS: unauthorized caller cannot give desks or trigger Person auto-creation");
+    println!("PASS: unauthorized caller cannot give desks or trigger Person provisioning");
 
-    // Give desk to 910 (no existing Person -> auto-creates Person + links + assigns desk).
+    // Give desk to 910 (no existing Person -> provisions fresh Person + assigns desk).
     let html = page(
         db,
         &pages,
@@ -478,11 +480,12 @@ async fn main() -> Result<(), Error> {
         .query_one("SELECT person_id FROM users WHERE id=910", &[])
         .await?
         .get(0);
-    let created_pid = created_person.expect("Person was not auto-created for user 910");
+    let created_pid = created_person.expect("Person was not provisioned for user 910");
     assert_eq!(desks(created_pid).await?, [1]);
-    println!("PASS: Give a desk auto-creates Person and assigns desk for unlinked staff");
+    println!("PASS: Give a desk provisions fresh Person and assigns desk for unlinked staff");
 
-    // Give desk to 911 (matches existing unlinked Person 911 by email -> reuses Person 911, no duplicate).
+    // Give desk to 911 (shares email with unlinked Person 911 who holds dormant desk at company 2):
+    // must NOT claim Person 911 or reactivate company 2's desk; provisions a fresh Person with ONLY company 1.
     let html = page(
         db,
         &pages,
@@ -497,21 +500,165 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     assert!(html.contains("Desk given."), "giving desk to 911 failed");
-    let matched_person: Option<i64> = sql
+    let fresh_911: i64 = sql
         .query_one("SELECT person_id FROM users WHERE id=911", &[])
         .await?
-        .get(0);
-    let matched_count: i64 = sql
-        .query_one(
-            "SELECT count(*) FROM persons WHERE tenant_id=1 AND lower(email)='automatch@example.test' AND retired_at IS NULL",
-            &[],
+        .get::<_, Option<i64>>(0)
+        .expect("Person was not provisioned for user 911");
+    assert_ne!(
+        fresh_911, 911,
+        "must not claim pre-existing unlinked Person 911 by email"
+    );
+    assert_eq!(
+        desks(fresh_911).await?,
+        [1],
+        "fresh Person must receive only the reviewed desk, never dormant desks"
+    );
+    println!("PASS: Give a desk provisions a fresh Person and never claims a stale contact or dormant desks by email");
+
+    // Standard Tenant Admin (lacks admin.person.create!) can give a desk to an unlinked staff account.
+    sql.batch_execute(
+        "INSERT INTO persons(id,tenant_id,name,kind,email,code) OVERRIDING SYSTEM VALUE \
+         VALUES(912,1,'Tenant Admin','human','tadmin@example.test','tadmin'); \
+         INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+         SELECT 912, kind, 'tadmin@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+         INSERT INTO users(id,tenant_id,identity_id,person_id,name) OVERRIDING SYSTEM VALUE \
+         VALUES(912,1,912,912,'Tenant Admin'); \
+         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,912,1); \
+         INSERT INTO principal_roles(tenant_id,user_id,role_id) \
+         SELECT 1, 912, id FROM roles WHERE tenant_id=1 AND code='tenant_admin' AND is_system; \
+         INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+         SELECT 913, kind, 'ta-target@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+         INSERT INTO users(id,tenant_id,identity_id,name) OVERRIDING SYSTEM VALUE VALUES(913,1,913,'TA Target Staff');",
+    )
+    .await?;
+    let ta_login = users
+        .login(
+            db,
+            "tadmin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
         )
+        .await?;
+    let ta_scope = app.security.guard(db, &ta_login.token).await?;
+    {
+        let raw = db.get().await?;
+        assert!(
+            matches!(
+                bilibi_authz::authorize_key(&**raw, &ta_scope, "admin.person.create").await,
+                Err(bilibi_database::Error::Forbidden)
+            ),
+            "standard Tenant Admin must not hold admin.person.create"
+        );
+    }
+    let ta_html = page(
+        db,
+        &pages,
+        &contracts,
+        &ta_scope,
+        &ta_login.token,
+        "tenant_desks",
+        &[
+            json!({"type":"tenant_open_assign_for","id":"913"}),
+            json!({"type":"tenant_assign","company_id":"1"}),
+        ],
+    )
+    .await?;
+    assert!(
+        ta_html.contains("Desk given."),
+        "standard Tenant Admin must be able to give a desk to an unlinked staff member"
+    );
+    let ta_person: i64 = sql
+        .query_one("SELECT person_id FROM users WHERE id=913", &[])
+        .await?
+        .get::<_, Option<i64>>(0)
+        .expect("Tenant Admin desk grant did not provision Person");
+    assert_eq!(desks(ta_person).await?, [1]);
+    println!(
+        "PASS: standard Tenant Admin (without admin.person.create) gives a desk to unlinked staff"
+    );
+
+    // Per-company Remove button gating: a single-company desk manager (company 1 only,
+    // no tenant-wide company management) sees Remove on company 1 rows, not company 2 rows.
+    sql.batch_execute(
+        "INSERT INTO persons(id,tenant_id,name,kind,email,code) OVERRIDING SYSTEM VALUE \
+         VALUES(914,1,'Single Co Manager','human','sc-mgr@example.test','sc-mgr'); \
+         INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+         SELECT 914, kind, 'sc-mgr@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+         INSERT INTO users(id,tenant_id,identity_id,person_id,name) OVERRIDING SYSTEM VALUE \
+         VALUES(914,1,914,914,'Single Co Manager'); \
+         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,914,1); \
+         INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) \
+         VALUES(1,914,'tenancy.tenant.view',true),(1,914,'admin.user.view',true),(1,914,'admin.user.update',true),(1,914,'admin.user.desk.manage',true);",
+    )
+    .await?;
+    let sc_login = users
+        .login(
+            db,
+            "sc-mgr@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let sc_scope = app.security.guard(db, &sc_login.token).await?;
+    let sc_html = page(
+        db,
+        &pages,
+        &contracts,
+        &sc_scope,
+        &sc_login.token,
+        "tenant_desks",
+        &[json!({"type":"tenant_clear_notice"})],
+    )
+    .await?;
+    // Person 2 has a desk in company 2 (id "2-2"); Manager (Person 1) has a desk in company 1 (id "1-1").
+    assert!(
+        sc_html.contains("value=\"1-1\"") && !sc_html.contains("value=\"2-2\""),
+        "single-company desk manager must see Remove on company 1 rows only, not company 2 rows"
+    );
+    println!("PASS: /tenant gates row-level Remove action by company reach");
+
+    // Unauthorized company reach (sc-mgr trying to assign company 2) must be refused
+    // before provisioning any Person for an unlinked target account.
+    sql.batch_execute(
+        "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+         SELECT 915, kind, 'oor-target@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+         INSERT INTO users(id,tenant_id,identity_id,name) OVERRIDING SYSTEM VALUE VALUES(915,1,915,'Out Of Reach Staff');",
+    )
+    .await?;
+    let persons_before: i64 = sql
+        .query_one("SELECT count(*) FROM persons WHERE tenant_id=1", &[])
         .await?
         .get(0);
-    assert_eq!(matched_person, Some(911));
-    assert_eq!(matched_count, 1, "duplicate Person row was created");
-    assert_eq!(desks(911).await?, [1]);
-    println!("PASS: Give a desk auto-links existing unlinked Person by email with zero duplicates");
+    let oor_html = page(
+        db,
+        &pages,
+        &contracts,
+        &sc_scope,
+        &sc_login.token,
+        "tenant_desks",
+        &[
+            json!({"type":"tenant_open_assign_for","id":"915"}),
+            json!({"type":"tenant_assign","company_id":"2"}),
+        ],
+    )
+    .await?;
+    assert!(
+        !oor_html.contains("Desk given."),
+        "single-company desk manager must not give a desk in an out-of-reach company"
+    );
+    let persons_after: i64 = sql
+        .query_one("SELECT count(*) FROM persons WHERE tenant_id=1", &[])
+        .await?
+        .get(0);
+    let oor_person: Option<i64> = sql
+        .query_one("SELECT person_id FROM users WHERE id=915", &[])
+        .await?
+        .get(0);
+    assert_eq!(
+        persons_before, persons_after,
+        "refused desk grant must not provision a Person"
+    );
+    assert_eq!(oor_person, None);
+    println!("PASS: out-of-reach desk grant is refused before provisioning any Person");
 
     // 1-click quick assign in a single-operating-company tenant (tenant 2 has only company 100).
     sql.batch_execute(
@@ -552,7 +699,7 @@ async fn main() -> Result<(), Error> {
         .get(0);
     let t2_pid = t2_person.expect("1-click quick assign did not auto-create Person");
     assert_eq!(desks(t2_pid).await?, [100]);
-    println!("PASS: 1-click Give a desk in single-company tenant auto-creates Person and assigns sole operating company desk");
+    println!("PASS: 1-click Give a desk in single-company tenant provisions fresh Person and assigns sole operating company desk");
 
     Ok(())
 }

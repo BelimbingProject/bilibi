@@ -165,6 +165,19 @@ impl PersonService {
     ) -> std::result::Result<Person, WriteError> {
         identity::provision(tx, input).await
     }
+    /// Create a fresh Person for an unlinked staff account during desk
+    /// assignment inside the acting administrator's audited transaction.
+    /// Verifies transaction scope plus `admin.user.desk.manage` and
+    /// `admin.user.update` without requiring `admin.person.create`.
+    pub async fn provision_for_staff_desk_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        input: &PersonInput,
+    ) -> std::result::Result<Person, WriteError> {
+        let scope = self.fresh(tx.sql(), scope).await?;
+        identity::provision_for_staff_desk(tx, &scope, input).await
+    }
     pub async fn update(
         &self,
         db: &mut Db,

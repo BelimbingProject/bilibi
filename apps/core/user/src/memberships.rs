@@ -473,7 +473,7 @@ impl UserService {
         let companies =
             crate::invitation_company::resolve_companies(tx.sql(), &scope, &input.companies)
                 .await?;
-        let primary_company = companies[0];
+        let primary_company: Option<i64> = companies.first().copied();
         let store_companies = companies.clone();
         let tenant_name: String = tx
             .sql()

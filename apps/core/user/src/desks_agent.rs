@@ -140,7 +140,7 @@ fn schema() -> Value {
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "person_id": crate::record_fields::PERSON_ID.input(json!({"minimum": 1})),
-            "user_id": {"type": "integer", "minimum": 1, "description": "Staff account ID when assigning a desk without a pre-linked Person; links or creates their Person automatically."},
+            "user_id": {"type": "integer", "minimum": 1, "description": "Staff account ID when assigning a desk without a pre-linked Person; provisions a fresh Person automatically."},
             "assigned": {"type": "boolean"}
         }
     })
@@ -150,5 +150,5 @@ fn output() -> Value {
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.desks",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions {
-    operations:&[Operation {key:"core.user.desk.set",title:"Assign or remove a desk",summary:"Give a staff member a desk in an operating company (auto-linking or creating their Person when user_id is supplied) or remove a desk. Needs permission to manage desks and reach the company; such a person may assign themselves.",keywords:&["desk","work","company","access"],capability:crate::DESK_MANAGE,input:schema,output,handler:Handler::SafeWrite(&Set),channels:Channels::Every,step_up:&[]}],guides:&[],
+    operations:&[Operation {key:"core.user.desk.set",title:"Assign or remove a desk",summary:"Give a staff member a desk in an operating company (provisioning a fresh Person when user_id is supplied without one) or remove a desk. Needs permission to manage desks and reach the company; such a person may assign themselves.",keywords:&["desk","work","company","access"],capability:crate::DESK_MANAGE,input:schema,output,handler:Handler::SafeWrite(&Set),channels:Channels::Every,step_up:&[]}],guides:&[],
 }) }

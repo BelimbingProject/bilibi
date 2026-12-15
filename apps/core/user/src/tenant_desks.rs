@@ -68,6 +68,7 @@ struct StaffDeskRow {
     email: String,
     company: Option<i64>,
     company_name: Option<String>,
+    company_archived: bool,
 }
 
 impl StaffDeskRow {
@@ -79,6 +80,7 @@ impl StaffDeskRow {
             company: row.get(3),
             company_name: row.get(4),
             user: row.get(5),
+            company_archived: row.get(6),
         }
     }
 
@@ -285,8 +287,10 @@ impl TenantDesks {
                 "WITH unified AS ( \
                      SELECT d.person_id AS person_id, d.person_name AS display_name, \
                             COALESCE(staff.email, '') AS email, d.company_id AS company_id, \
-                            d.company_name AS company_name, staff.user_id AS user_id, d.id AS sort_id \
+                            d.company_name AS company_name, staff.user_id AS user_id, \
+                            (c.status = 'archived') AS company_archived, d.id AS sort_id \
                      FROM {LIVE_DESKS} d \
+                     JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
                      LEFT JOIN LATERAL ( \
                          SELECT u.id AS user_id, i.email AS email \
                          FROM users u \
@@ -299,14 +303,15 @@ impl TenantDesks {
                      UNION ALL \
                      SELECT p.id AS person_id, COALESCE(p.name, u.name) AS display_name, \
                             i.email AS email, NULL::bigint AS company_id, \
-                            NULL::text AS company_name, u.id AS user_id, u.id AS sort_id \
+                            NULL::text AS company_name, u.id AS user_id, \
+                            false AS company_archived, u.id AS sort_id \
                      {ACCOUNTS} \
                        AND (u.person_id IS NULL OR NOT EXISTS ( \
                            SELECT 1 FROM {LIVE_DESKS} d \
                            WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id)) \
                  ) \
                  SELECT person_id, display_name, email, company_id, company_name, user_id, \
-                        count(*) OVER () AS total \
+                        company_archived, count(*) OVER () AS total \
                  FROM unified \
                  WHERE ($4::text IS NULL OR display_name ILIKE $4 OR email ILIKE $4 \
                         OR COALESCE(company_name, 'No desk') ILIKE $4) \
@@ -321,7 +326,7 @@ impl TenantDesks {
                     .query(&sql, &[&tenant, &limit, &0_i64, &pattern])
                     .await?;
             }
-            let total = rows.first().map_or(0, |row| row.get::<_, i64>(6));
+            let total = rows.first().map_or(0, |row| row.get::<_, i64>(7));
             let entries: Vec<StaffDeskRow> = rows.iter().map(StaffDeskRow::from_row).collect();
             let counts = client
                 .query_one(
@@ -444,6 +449,27 @@ impl TenantDesks {
                 toolbar
             })?);
             let sole = (manageable.len() == 1).then(|| &manageable[0]);
+            let manageable_ids: std::collections::HashSet<i64> =
+                manageable.iter().map(|company| company.id).collect();
+            let archived_removable: std::collections::HashSet<i64> = if can_manage {
+                let client = db.get().await?;
+                let mut allowed = std::collections::HashSet::new();
+                for cid in entries
+                    .iter()
+                    .filter(|entry| entry.company_archived)
+                    .filter_map(|entry| entry.company)
+                {
+                    if bilibi_company::authorize_target(&**client, scope, cid, DESK_MANAGE)
+                        .await
+                        .is_ok()
+                    {
+                        allowed.insert(cid);
+                    }
+                }
+                allowed
+            } else {
+                std::collections::HashSet::new()
+            };
             let mut rows = Vec::with_capacity(entries.len());
             for entry in &entries {
                 let key = entry.key();
@@ -496,17 +522,21 @@ impl TenantDesks {
                     .cell("email", Cell::text(&entry.email))
                     .slot("company", company_slot);
                 if can_manage {
-                    if entry.company.is_some() {
-                        row.actions = render(&IconButton {
-                            kind: IconKind::Danger,
-                            event: "tenant_request_remove",
-                            name: "id",
-                            value: &key,
-                            ..IconButton::new(
-                                "trash",
-                                &format!("Remove {}'s desk", entry.display_name),
-                            )
-                        })?;
+                    if let Some(company_id) = entry.company {
+                        if manageable_ids.contains(&company_id)
+                            || archived_removable.contains(&company_id)
+                        {
+                            row.actions = render(&IconButton {
+                                kind: IconKind::Danger,
+                                event: "tenant_request_remove",
+                                name: "id",
+                                value: &key,
+                                ..IconButton::new(
+                                    "trash",
+                                    &format!("Remove {}'s desk", entry.display_name),
+                                )
+                            })?;
+                        }
                     } else if let Some(user_id) = entry.user {
                         let uid_str = user_id.to_string();
                         let (event_name, title) = match sole {

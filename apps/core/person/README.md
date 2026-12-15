@@ -265,7 +265,7 @@ Companies and contacts have linked postal addresses, owned by [Core Address](../
 
 `PersonService::create_in` composes the same authorized creation inside a caller-owned `MutationTransaction`, so atomic account provisioning never opens an inner transaction. It retains validation, field policy and after-commit notifications.
 
-`PersonService::provision_in` is the same creation for a system principal (`Context::system`) that has authorized it itself, such as company sign-in creating an account or a membership invitation seating the company it names. It checks no capability and refuses a user context.
+`PersonService::provision_in` is the same creation for a system principal (`Context::system`) that has authorized it itself, such as company sign-in creating an account or a membership invitation seating the company it names. It checks no capability and refuses a user context. `PersonService::provision_for_staff_desk_in` provisions a fresh Person for an unlinked staff account during desk assignment inside the acting administrator's audited transaction after proving `admin.user.desk.manage` and `admin.user.update`, so Tenant Admins can give a desk without holding `admin.person.create`.
 
 `PersonService::update_provisioned_contact_in` updates a provisioned Person in the same caller-owned system transaction as account provisioning. The caller proves its ownership; the owner retains validation, retirement checks, audit capture and notifications.
 
