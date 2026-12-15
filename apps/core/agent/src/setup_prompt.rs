@@ -2,7 +2,42 @@
 //! Public installation details only; apps discover their own OAuth identity.
 //!
 //! Keep the connection contract here without tying it to host-specific commands.
+use askama::Template;
+use bilibi_database::{Error, Result};
 use bilibi_system::Instance;
+use bilibi_ui::Html;
+
+const MANAGE: &str = "/settings/ai-connections";
+
+#[derive(Template)]
+#[template(path = "ai_status_connect.html")]
+struct ConnectPrompt<'a> {
+    id_prefix: &'a str,
+    prompt_text: &'a str,
+    address: &'a str,
+    device_href: &'static str,
+    manage: &'static str,
+    plugin: bool,
+    plugin_href: &'static str,
+}
+
+pub(crate) fn connect_block(
+    id_prefix: &str,
+    prompt_text: &str,
+    address: &str,
+    plugin: bool,
+) -> Result<Html> {
+    Html::render(&ConnectPrompt {
+        id_prefix,
+        prompt_text,
+        address,
+        device_href: crate::DEVICE_PAGE,
+        manage: MANAGE,
+        plugin,
+        plugin_href: crate::PLUGIN_DOWNLOAD,
+    })
+    .map_err(|_| Error::Internal)
+}
 
 /// The MCP address of this Bilibi.
 pub fn address(instance: &Instance) -> String {

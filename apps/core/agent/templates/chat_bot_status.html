@@ -1,0 +1,20 @@
+{%- import "components.html" as ui -%}
+{% call ui::card(id="ai-chat-bot-status", title=heading) %}
+<div class="ui-surface">
+{% if !intro.is_empty() %}
+<p class="text-ink-muted">{{ intro }}</p>
+{% endif %}
+<ul class="divide-y divide-line">
+{% for bot in other_tenant %}
+<li id="ai-chat-bot-other-{{ bot.row_key }}" class="flex flex-wrap items-center justify-between gap-2 py-2"><div class="min-w-0"><p class="truncate font-medium text-ink">{{ bot.label }}</p><p class="text-ink-muted">{{ bot.status }}</p></div>{{ bot.action }}</li>
+{% endfor %}
+{% for bot in paused %}
+<li id="ai-chat-bot-paused-{{ bot.id }}" class="flex flex-wrap items-center justify-between gap-2 py-2"><div class="min-w-0"><p class="truncate font-medium text-ink">{{ bot.label }}</p><p class="text-ink-muted">Paused</p></div>{{ bot.action }}</li>
+{% endfor %}
+{% for bot in disconnected %}
+<li id="ai-chat-bot-disconnected-{{ bot.id }}" class="flex flex-wrap items-center justify-between gap-2 py-2"><div class="min-w-0"><p class="truncate font-medium text-ink">{{ bot.label }}</p><p class="text-ink-muted">{{ bot.status }}</p></div></li>
+{% endfor %}
+</ul>
+{% call ui::cluster(parts=footer_actions) %}{% endcall %}
+</div>
+{% endcall %}

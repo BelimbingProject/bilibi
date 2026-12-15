@@ -9,6 +9,7 @@
 //! SQL against Core account, company or person tables.
 mod ai_status;
 mod auto_save;
+mod bot_state;
 mod chat;
 mod chat_panels;
 mod chat_privacy;
@@ -291,7 +292,7 @@ pub struct ConnectionRefusal {
 }
 
 /// Single source mapping recorded `end_reason` values to `(wire_category, words)`.
-fn end_reason_info(reason: Option<&str>) -> (&'static str, &'static str) {
+pub(crate) fn end_reason_info(reason: Option<&str>) -> (&'static str, &'static str) {
     match reason {
         Some("password_reset") => ("password_reset", "you reset your password"),
         Some("password_changed") => ("password_changed", "you changed your password"),
@@ -778,8 +779,7 @@ fn resource_matches(stored: Option<&str>, required: Option<&str>) -> bool {
 }
 
 impl AgentAccess {
-    /// Validates a registered authorization-code request before
-    /// displaying consent.
+    /// Validates a registered authorization-code request before displaying consent.
     pub async fn authorization_request(
         &self,
         db: &mut Db,
