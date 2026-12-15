@@ -439,6 +439,132 @@ pub(super) async fn structured(
     {
         return Err("The address import should create an address from plain flattened columns without touching restricted phone.".into());
     }
+    // Two-user shared-run masking: administrator imports flattened address.phone,
+    // while manager (restricted from addresses.phone) must not see it in CSV
+    // sample rows, failed-rows CSV, saved row snapshots, source keys, or messages.
+    let shared_bytes = b"Label,Address line 1,Phone,Country\r\nAdmin Shared Office,10 Admin Way,+1-555-0199,\r\nAdmin Bad Office,20 Admin Way,+1-555-9999,ZZ\r\n";
+    let admin_run_id = administrator
+        .upload(db, ADDRESS, "admin-addresses.csv", shared_bytes)
+        .await?;
+    let admin_mapping = json!({
+        "fields": [
+            {"field": "address.label", "column": "Label"},
+            {"field": "address.line1", "column": "Address line 1"},
+            {"field": "address.phone", "column": "Phone"},
+            {"field": "address.country_iso", "column": "Country"}
+        ],
+        "source_key": "Phone"
+    });
+    let admin_preview = administrator
+        .pass(db, PREVIEW, admin_run_id, &admin_mapping)
+        .await?;
+    if admin_preview.preview.create != 1 || admin_preview.preview.error != 1 {
+        return Err(format!(
+            "Administrator's shared address preview should check 1 and fail 1, got {:?}",
+            admin_preview.preview
+        )
+        .into());
+    }
+    let pages = manager
+        .browser
+        .app
+        .services
+        .get::<bilibi_ui::page::PageService<bilibi_tenancy::Scope, bilibi_database::Error>>(
+            "base/bulk_data.pages",
+        )?;
+    let path = std::collections::HashMap::from([("id".to_owned(), admin_run_id.to_string())]);
+    let query = std::collections::HashMap::new();
+    let rendered = pages
+        .0
+        .render(bilibi_ui::page::PageRequest {
+            db,
+            scope: Some(&manager.scope),
+            operation: "detail",
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?;
+    if !rendered.html.contains("Admin Shared Office")
+        || rendered.html.contains("555-0199")
+        || rendered.html.contains("555-9999")
+    {
+        return Err(
+            "Manager's shared /imports/{id} page must show non-restricted sample cells and mask restricted address.phone."
+                .into(),
+        );
+    }
+    let admin_run = administrator
+        .pass(db, START, admin_run_id, &admin_mapping)
+        .await?;
+    if admin_run.run.create != 1 || admin_run.run.error != 1 {
+        return Err(format!(
+            "Administrator's shared address run should create 1 and fail 1, got {:?}",
+            admin_run.run
+        )
+        .into());
+    }
+    let (_, failed_bytes, _) = manager
+        .bulk
+        .failed_rows(
+            db,
+            &manager.scope,
+            admin_run.id,
+            bilibi_bulk_data::Pass::Run,
+        )
+        .await?;
+    let failed_csv = String::from_utf8(failed_bytes)?;
+    if failed_csv.contains("555-9999") || failed_csv.contains("555-0199") {
+        return Err(format!(
+            "Manager's failed-rows CSV leaked restricted address.phone: {failed_csv}"
+        )
+        .into());
+    }
+    let manager_rows = manager
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id": admin_run.id, "pass": "run"}),
+        )
+        .await?;
+    let manager_list = manager_rows
+        .as_array()
+        .ok_or("Expected array of shared rows for manager.")?;
+    if manager_list.len() != 2
+        || manager_list.iter().any(|row| {
+            !row["source_key"].is_null()
+                || !row["message"].is_null()
+                || row.to_string().contains("555-0199")
+                || row.to_string().contains("555-9999")
+        })
+    {
+        return Err(
+            "Manager's saved row snapshots, source keys, and messages must mask restricted address.phone."
+                .into(),
+        );
+    }
+    let admin_rows = administrator
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id": admin_run.id, "pass": "run"}),
+        )
+        .await?;
+    let admin_list = admin_rows
+        .as_array()
+        .ok_or("Expected array of shared rows for administrator.")?;
+    if admin_list.len() != 2
+        || !admin_list
+            .iter()
+            .any(|row| row["source_key"] == "+1-555-0199")
+        || !admin_list.iter().any(|row| row["message"].is_string())
+    {
+        return Err(
+            "Unrestricted administrator should still see source_key and failure message on their own run."
+                .into(),
+        );
+    }
     bilibi_picklists::provision_deployment(sql, tenant).await?;
     sql.execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'teams.manage',true) ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",

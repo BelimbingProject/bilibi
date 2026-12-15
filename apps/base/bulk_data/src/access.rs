@@ -592,8 +592,10 @@ impl BulkData {
                     if let Some((registered, restricted, _)) = &shared {
                         for row in &mut rows {
                             row.retain(|key, value| {
-                                offered.iter().any(|field| field.name == *key)
-                                    && !registered.value_restricted(key, value, restricted)
+                                let prefix = format!("{key}.");
+                                offered.iter().any(|field| {
+                                    field.name == *key || field.name.starts_with(&prefix)
+                                }) && !registered.value_restricted(key, value, restricted)
                             });
                         }
                     }
@@ -698,9 +700,12 @@ impl BulkData {
                         let mut object = parsed.rows.get(index)?.clone();
                         if let Some((registered, restricted, _)) = &shared {
                             object.retain(|key, value| {
+                                let prefix = format!("{key}.");
                                 !registered.value_restricted(key, value, restricted)
                                     && (restricted.is_empty()
-                                        || offered.iter().any(|field| field.name == *key))
+                                        || offered.iter().any(|field| {
+                                            field.name == *key || field.name.starts_with(&prefix)
+                                        }))
                             });
                         }
                         Some((object, reason(row)))

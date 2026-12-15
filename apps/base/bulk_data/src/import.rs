@@ -397,7 +397,13 @@ impl Work<'_> {
                 .value_restricted(key, value, &self.restricted)
             {
                 problems.push("The row includes a field you cannot import.".to_owned());
-            } else if self.offered.iter().any(|field| field.name == *key) {
+            } else if self.offered.iter().any(|field| {
+                field.name == *key
+                    || field
+                        .name
+                        .strip_prefix(key.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+            }) {
                 visible.insert(key.clone(), value.clone());
             } else if !self.registered.input_schema["properties"]
                 .as_object()

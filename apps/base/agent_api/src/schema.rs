@@ -182,6 +182,7 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
             "x-bilibi-field",
             "x-bilibi-personal-data",
             "x-bilibi-headers",
+            "x-bilibi-import-exclude",
             "default",
         ]
         .contains(&key.as_str())
@@ -239,6 +240,12 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
             })
     }) {
         return Err("x-bilibi-review-verbatim needs a list of field names on an object".into());
+    }
+    if node
+        .get("x-bilibi-import-exclude")
+        .is_some_and(|value| value != true)
+    {
+        return Err("x-bilibi-import-exclude must be true".into());
     }
     if node
         .get("x-bilibi-review-textarea")

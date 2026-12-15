@@ -319,14 +319,27 @@ impl Registered {
         Ok(fields)
     }
 
+    /// Whether `field` or any segment of a flattened dot-path (such as
+    /// `address.phone`) is withheld or restricted for this viewer.
+    pub fn path_restricted(
+        &self,
+        field: &str,
+        restrictions: &std::collections::HashSet<String>,
+    ) -> bool {
+        self.withheld_fields.contains(field)
+            || restrictions.contains(field)
+            || field.split('.').any(|segment| {
+                self.withheld_fields.contains(segment) || restrictions.contains(segment)
+            })
+    }
+
     pub fn field_restricted(
         &self,
         field: &str,
         fixed: Option<&str>,
         restrictions: &std::collections::HashSet<String>,
     ) -> bool {
-        self.withheld_fields.contains(field)
-            || restrictions.contains(field)
+        self.path_restricted(field, restrictions)
             || fixed.is_some_and(|fixed| {
                 self.nested_fields.get(field).is_some_and(|names| {
                     let blocked = names.iter().filter(|name| restrictions.contains(*name));
@@ -356,8 +369,7 @@ impl Registered {
         value: &Value,
         restrictions: &std::collections::HashSet<String>,
     ) -> bool {
-        self.withheld_fields.contains(field)
-            || restrictions.contains(field)
+        self.path_restricted(field, restrictions)
             || self.nested_fields.get(field).is_some_and(|names| {
                 crate::mapping::contains_restricted(value, &|name| {
                     names.contains(name) && restrictions.contains(name)
