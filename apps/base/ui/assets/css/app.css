@@ -2055,6 +2055,10 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 #app-instance-role [data-badge] {
   border: 1px solid var(--color-warning-line);
 }
+/* The outer shell owns connection/reconnecting banners; never duplicate them inside tile iframes. */
+[data-framed="true"] :is([data-connection], [data-updating]) {
+  display: none;
+}
 
 /* Worksheet cell/row/column selection highlight (calm tint, zero visual noise) */
 [data-hook="Worksheet"] td[data-selected="true"] {
