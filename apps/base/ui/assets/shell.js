@@ -115,8 +115,10 @@
           this.submitFeedbackForm(event.target);
         }
       };
+      this.onBlur = () => { if (this.openPanel()) this.closeAll(); };
       document.addEventListener('click', this.onClick);
       document.addEventListener('keydown', this.onKey);
+      window.addEventListener('blur', this.onBlur);
       this.root.addEventListener('input', this.onInput);
       this.root.addEventListener('change', this.onChange);
       this.root.addEventListener('submit', this.onSubmit);
@@ -129,6 +131,7 @@
       this.abort?.abort();
       document.removeEventListener('click', this.onClick);
       document.removeEventListener('keydown', this.onKey);
+      window.removeEventListener('blur', this.onBlur);
       this.root.removeEventListener('input', this.onInput);
       this.root.removeEventListener('change', this.onChange);
       this.root.removeEventListener('submit', this.onSubmit);
@@ -227,7 +230,7 @@
         }
       }
       const open = this.openPanel();
-      if (open && !open.contains(event.target)) this.close(open);
+      if (open && (!open.contains(event.target) || event.target.closest('a[href]'))) this.close(open);
     }
     key(event) {
       const dialog = document.getElementById('app-ai-leave');

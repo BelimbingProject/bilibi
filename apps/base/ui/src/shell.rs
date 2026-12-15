@@ -359,13 +359,13 @@ pub struct VersionBadge {
     pub components: Vec<VersionComponent>,
 }
 
-/// When a build was made. The badge shows it as `mmdd-hhmm` (`build`) or
+/// When a build was made. The badge shows it as `mmdd-hh:mm` (`build`) or
 /// `hh:mm` (`time`) and the tooltip as the one date and time format with its
 /// zone; both follow the top-bar time zone, and the browser formats the
 /// `local` mode (`assets/datetime.js`).
 pub struct BuildTime {
-    /// The `assets/datetime.js` format of the badge's own time: `build` for a
-    /// nightly's `mmdd-hhmm`, `time` for a development build's `hh:mm`.
+    /// The `assets/datetime.js` format of the badge's own time: `build` for
+    /// `mmdd-hh:mm`, `time` for `hh:mm`.
     pub format: &'static str,
     /// The badge's short time in the company zone and in UTC.
     pub short_company: String,
