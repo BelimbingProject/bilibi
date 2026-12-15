@@ -113,7 +113,7 @@ async fn run(seed: u64) -> Result<()> {
                     assert!((86_399..=86_400).contains(&current.expires_in));
                     check(&mut db, &grants, id, &current, enabled, false).await?;
                     // Age only this spent token, without sleeping through the grace window.
-                    db.get().await?.execute("UPDATE core_agent_tokens SET used_at=now()-interval '4 minutes' WHERE connection_id=$1 AND kind='refresh' AND token_hash=sha256(convert_to($2,'UTF8'))", &[&id, &old.refresh_token]).await?;
+                    db.get().await?.execute("UPDATE core_agent_tokens SET used_at=now()-interval '30 seconds' WHERE connection_id=$1 AND kind='refresh' AND token_hash=sha256(convert_to($2,'UTF8'))", &[&id, &old.refresh_token]).await?;
                     let retry = grants
                         .refresh(&mut db, CLIENT_ID, &old.refresh_token, None)
                         .await?;
