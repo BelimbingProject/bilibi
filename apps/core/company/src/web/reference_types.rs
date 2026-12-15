@@ -21,6 +21,7 @@ use bilibi_agent_api::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    error_sentence,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     ConfirmDialog, CreateButton, EmptyState, Field, FlashMap, FlexRow, FlexTable, Header, Html,
@@ -697,7 +698,9 @@ impl ReferenceTypes {
 
     fn form(&self, draft: &Draft) -> Result<Html> {
         let spec = self.spec;
-        let field = |key: &str| {
+        // Each error line names its field (`error_sentence`), so "may contain
+        // only letters…" reads "Code may contain only letters…".
+        let field = |key: &str, label: &str| {
             let identity = if spec.kind == Kind::LegalEntityType && matches!(key, "code" | "name") {
                 format!("legal_entity_types.{key}")
             } else {
@@ -706,13 +709,14 @@ impl ReferenceTypes {
             Field::in_form(spec.form_as, key)
                 .grid_field(identity)
                 .id(format!("{}-{}", spec.dom_field, key.replace('_', "-")))
+                .label(label)
                 .value(draft.values.get(key).cloned().unwrap_or_default())
                 .errors(
                     draft
                         .errors
                         .iter()
                         .filter(|error| error.field == key)
-                        .map(|error| error.message.clone())
+                        .map(|error| error_sentence(label, &error.message))
                         .collect(),
                 )
                 .attr("data-debounce", "300")
@@ -724,8 +728,7 @@ impl ReferenceTypes {
                     .grid_field("legal_entity_types.code"),
             )?
         } else {
-            let mut code = field("code")
-                .label("Code")
+            let mut code = field("code", "Code")
                 .placeholder(spec.code_placeholder)
                 .hint("Letters, digits, '_', '-' and '.'; fixed once created.")
                 .required();
@@ -734,20 +737,16 @@ impl ReferenceTypes {
             }
             render(&code)?
         };
-        let name = field("name")
-            .label("Label")
+        let name = field("name", "Label")
             .hint(spec.name_placeholder)
             .required();
         let category = spec.category().then(|| {
-            field("category")
+            field("category", "Category")
                 .kind(InputKind::Select)
-                .label("Category")
                 .options(category_options())
                 .required()
         });
-        let description = field("description")
-            .kind(InputKind::Textarea)
-            .label("Description");
+        let description = field("description", "Description").kind(InputKind::Textarea);
         let active = if editing {
             None
         } else if self.restricted.contains("is_active") {

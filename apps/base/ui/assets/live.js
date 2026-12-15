@@ -1101,6 +1101,26 @@
     for (const id of (field.getAttribute('aria-describedby') || '').split(/\s+/)) {
       if (/-error-\d+$/.test(id)) document.getElementById(id)?.setAttribute('hidden', '');
     }
+    if (field.id) clearSummaryItems(field.id);
+  }
+  // The error summary above the form (`error_summary` in feedback.html) drops
+  // the lines that link to that field too, recounts its heading, and goes
+  // when no line is left, so it never lists a problem already fixed.
+  function clearSummaryItems(id) {
+    for (const summary of document.querySelectorAll('[data-error-summary]')) {
+      const links = [...summary.querySelectorAll('a[data-focus-link]')]
+        .filter((link) => link.getAttribute('href') === `#${id}`);
+      if (!links.length) continue;
+      for (const link of links) link.closest('li')?.remove();
+      const left = summary.querySelectorAll('li').length;
+      if (!left) {
+        summary.remove();
+        continue;
+      }
+      const heading = document.getElementById(`${summary.id}-heading`);
+      if (heading) heading.textContent = left === 1 ? summary.dataset.headingOne
+        : summary.dataset.headingMany.replace('{count}', String(left));
+    }
   }
   for (const kind of ['input', 'change']) {
     document.addEventListener(kind, (event) => {

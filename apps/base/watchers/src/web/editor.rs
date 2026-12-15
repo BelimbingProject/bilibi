@@ -12,7 +12,7 @@
 use super::*;
 use crate::definition::Op;
 use bilibi_agent_api::page::Call;
-use bilibi_ui::{Choice, Combobox, Field, Form, InputKind, Modal, ModalWidth};
+use bilibi_ui::{Choice, Combobox, EmptyState, Field, Form, InputKind, Modal, ModalWidth};
 use std::collections::BTreeMap;
 
 const EVENT_LIMIT: usize = 4_000;
@@ -1222,12 +1222,44 @@ impl Editor {
         }
     }
 
+    /// A new watcher with no trigger this reader may watch: say so and why,
+    /// with Close only, instead of a form that can never pass its review.
+    fn nothing_to_watch() -> Result<Html> {
+        let body = render(Form {
+            id: "watcher-draft-none",
+            event: "draft_close",
+            body: render(EmptyState::missing(
+                "Nothing can be watched yet",
+                "A watcher starts from an event that an installed module offers. None offers one you can read.",
+            ))?,
+            actions: render(Button {
+                id: "watcher-draft-close",
+                variant: ButtonVariant::Primary,
+                button_type: "submit",
+                body: Html::text("Close"),
+                ..Button::default()
+            })?,
+            ..Form::default()
+        })?;
+        render(Modal {
+            id: "watcher-draft-dialog",
+            title: "New watcher",
+            cancel_event: "draft_close",
+            width: ModalWidth::Compact,
+            body,
+            ..Modal::default()
+        })
+    }
+
     pub(super) async fn dialog(&self, db: &mut Db, pages: &Pages, scope: &Scope) -> Result<Html> {
         let vocab = match Vocab::load(db, pages, scope).await {
             Ok(vocab) => vocab.observing(&self.trigger, self.observe.as_ref()),
             Err(ContractError::Backend(error)) => return Err(error),
             Err(_) => return Ok(Html::EMPTY),
         };
+        if self.watcher_id.is_none() && vocab.triggers.is_empty() {
+            return Self::nothing_to_watch();
+        }
         let trigger_chosen = vocab.trigger(&self.trigger).is_some();
         let mut parts = vec![self.head(&vocab)?];
         if let Some(observe) = &self.observe {
