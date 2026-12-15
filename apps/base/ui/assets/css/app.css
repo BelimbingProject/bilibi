@@ -811,8 +811,26 @@ body {
   gap: 0.5rem;
   pointer-events: none;
 }
+.ui-toast-rail [data-local-flash-outlet] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.ui-toast-rail [data-local-flash-outlet]:empty {
+  display: none;
+}
 .ui-toast-rail [data-flash] {
   pointer-events: auto;
+}
+.ui-toast-rail [data-flash][data-dismissing="true"] {
+  pointer-events: none;
+}
+
+/* Framed workspace tiles forward their toasts to the outer shell's single rail
+ * (assets/ui.js). Keep the tile's own rail hidden unless standalone fallback
+ * explicitly reveals it. */
+body:has([data-framed="true"]) .ui-toast-rail:not([data-toast-fallback]) {
+  display: none;
 }
 
 /* An open modal dialog is promoted to the top layer and makes the rest of the
