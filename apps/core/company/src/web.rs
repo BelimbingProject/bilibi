@@ -1050,16 +1050,8 @@ impl CompanyPage {
                     .display(&**client, scope, None, locale.locale)
                     .await?;
                 let time_zone = self.company.time_zone(&**client, scope, id).await?;
-                let zone_hits: Vec<bilibi_ui::PickerHit> = if self.zone_changing {
-                    crate::time_zone::search(&self.zone_query, Some(&time_zone.effective))
-                        .into_iter()
-                        .map(|(name, offset)| bilibi_ui::PickerHit {
-                            value: format!("zone:{name}"),
-                            label: name,
-                            kind_label: offset,
-                            instant: None,
-                        })
-                        .collect()
+                let zone_hits = if self.zone_changing {
+                    bilibi_datetime::timezone_hits(&self.zone_query, Some(&time_zone.effective))
                 } else {
                     Vec::new()
                 };
@@ -1513,7 +1505,7 @@ impl CompanyPage {
             "pick_time_zone" | "clear_time_zone" if self.operation == "detail" => {
                 let id = self.id.ok_or(Error::Invalid)?;
                 let zone = if get("type") == "pick_time_zone" {
-                    Some(get("record").strip_prefix("zone:").ok_or(Error::Invalid)?)
+                    Some(get("record"))
                 } else {
                     None
                 };

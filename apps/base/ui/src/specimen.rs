@@ -693,6 +693,7 @@ impl ComponentsSpecimen {
             )
             .required(),
         )?);
+        related.push(&crate::time_zone::specimen()?);
         let markdown_source = "# Reading notes\n\nA **strong** point with *emphasis* and `literal <code>`.\n\n## Steps\n\n1. Open the record\n2. Read the [linked page](/assets/ui-components.html#specimen-markdown)\n\n- First item\n  - Nested item\n- Second item\n\n> Keep the original source.\n\n```text\n<script>alert(1)</script> & literal code\n```\n";
         let live_panels = Html::render(&crate::LivePanelStack {
             parts: &[

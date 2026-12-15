@@ -194,6 +194,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Open with the likely answer.** A required date or time opens filled with the usual case (a logged call: the last 15 minutes), so the common task saves without typing it.
 - **Coded choices are a searchable `Combobox`** showing code and name ("MYR · Malaysian ringgit"), never a plain select of codes. Typing also finds the common name people use (RMB for CNY, RM for MYR); the field stores the standard code.
 - **A field that picks another record uses the same combobox,** with no separate search field. It needs no hint telling people to type. See [Record references](apps/base/ui/README.md#record-references) for how `RecordPicker` displays matches.
+- **A time zone is the shared `TimeZoneField`,** searched on the server, each zone with its UTC offset ("Asia/Kuala_Lumpur UTC+08:00"); never a list of every zone in the page. See [Time zone field](apps/base/ui/README.md#time-zone-field).
 - **Show results live.** A calculator or preview updates as the person types or chooses; no Convert or Calculate button.
 - **Familiar patterns win.** A currency converter is two rows of amount + currency, as on Google, with the rate's date and source in one small muted line above them.
 - This departs from the label-above layout on purpose; the shared macros own it, so no page styles its own label.

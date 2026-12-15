@@ -10,7 +10,10 @@ definitions and the request-scoped display context presentation renders with.
 
 - `localization.timezone` — tenant/company scoped IANA identifier, validated by
   `valid_timezone` against the bundled `jiff` tzdb (links such as
-  `Asia/Kuala_Lumpur` included, `timezones()` lists them). Core Company owns the
+  `Asia/Kuala_Lumpur` included, `timezones()` lists them). `utc_offset_label(zone, at)`
+  is the one offset text beside a zone name ("UTC+08:00"), and
+  `timezone_hits(query, current)` answers the search of `bilibi_ui::TimeZoneField`
+  (at most 20 zones with their offset now). Core Company owns the
   editor and writes through Settings under its own capability; Base never
   queries Core. Editor metadata is attached by P3.
 - `ui.timezone.mode` — the actor's own `company | local | utc`, default `company`.
