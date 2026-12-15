@@ -71,6 +71,7 @@ SENSITIVE = (
     # AI Connect.
     'apps/base/agent_api', 'apps/base/ai', 'apps/base/schedule_agent',
     'apps/base/session_agent', 'apps/base/system_agent', 'apps/base/dashboard_agent',
+    'apps/core/agent',
 )
 
 # The only unmapped paths that may run the smoke set alone: they change how a
