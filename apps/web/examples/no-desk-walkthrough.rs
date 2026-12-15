@@ -113,6 +113,22 @@ inventory::submit! {
 inventory::submit! {
     Contribution::new(
         ROUTES,
+        "extensions/no_desk_probe.company_delete",
+        Provenance { module: PROBE_MODULE, source: file!(), line: line!() },
+        &Route {
+            company_scope: CompanyScope::Company,
+            method: Method::Delete,
+            path: COMPANY_PROBE_PATH,
+            service: PROBE_SERVICE,
+            operation: "post",
+            access: Access::SignedIn,
+            framed: false,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        ROUTES,
         "extensions/no_desk_probe.post",
         Provenance { module: PROBE_MODULE, source: file!(), line: line!() },
         &Route {
@@ -526,7 +542,9 @@ async fn main() -> Result<()> {
         ),
     )?;
 
-    // A standalone 401 Sign in required card links to `/login?next=<encoded path>`.
+    // A standalone 401 Sign in required card on a POST-only route must NOT
+    // attach `?next=` (which would 404/405 on GET after sign-in); it links to
+    // plain `/login`. A 401 on a path with a GET route preserves `?next=`.
     let unauth_post = send(
         &address,
         "POST",
@@ -539,13 +557,33 @@ async fn main() -> Result<()> {
     require(
         unauth_post.status == 401
             && unauth_post.body.contains("Sign in required")
-            && unauth_post
-                .body
-                .contains("href=\"/login?next=%2Fextensions%2Fno-desk-post%3Ftab%3Dopen\""),
+            && unauth_post.body.contains("href=\"/login\"")
+            && !unauth_post.body.contains("href=\"/login?next="),
         format!(
-            "standalone 401 card did not preserve ?next= ({}): {}",
+            "standalone 401 card on POST-only route should point to plain /login ({}): {}",
             unauth_post.status,
             excerpt(&unauth_post.body)
+        ),
+    )?;
+    let unauth_delete_with_get = send(
+        &address,
+        "DELETE",
+        &format!("{COMPANY_PROBE_PATH}?tab=open"),
+        None,
+        true,
+        None,
+    )
+    .await?;
+    require(
+        unauth_delete_with_get.status == 401
+            && unauth_delete_with_get.body.contains("Sign in required")
+            && unauth_delete_with_get
+                .body
+                .contains("href=\"/login?next=%2Fextensions%2Fno-desk-company%3Ftab%3Dopen\""),
+        format!(
+            "standalone 401 card on path with GET route did not preserve ?next= ({}): {}",
+            unauth_delete_with_get.status,
+            excerpt(&unauth_delete_with_get.body)
         ),
     )?;
 
@@ -629,13 +667,40 @@ async fn main() -> Result<()> {
         ),
     )?;
 
-    // Open-redirect hardening: unsafe `?next=` targets fall back to `/dashboard`.
+    // Open-redirect hardening: unsafe `?next=` targets (including raw, single-
+    // and double-encoded separator spellings) are rejected both on storage and
+    // before redirect, falling back safely to `/dashboard`.
     for bad in [
         "https%3A%2F%2Fevil.example",
         "%2F%2Fevil.example",
         "%2F%5Cevil",
         "%2Flogin",
+        "%2F%252fevil.example",
+        "%2F%252Fevil.example",
+        "%2F%255cevil.example",
+        "%2F%255Cevil.example",
+        "%2F%25252fevil.example",
+        "%2F%25255cevil.example",
     ] {
+        let get_bad_unauth = send(
+            &address,
+            "GET",
+            &format!("/login?next={bad}"),
+            Some("bilibi_return=%2Fcontacts"),
+            true,
+            None,
+        )
+        .await?;
+        require(
+            get_bad_unauth.status == 200
+                && !get_bad_unauth.body.contains("name=\"login[next]\"")
+                && set_cookie_value(&get_bad_unauth, "bilibi_return").is_empty(),
+            format!(
+                "unauthenticated GET /login?next={bad} stored unsafe return path ({}): {}",
+                get_bad_unauth.status,
+                excerpt(&get_bad_unauth.body)
+            ),
+        )?;
         let signed_in_bad = send(
             &address,
             "GET",
@@ -653,6 +718,15 @@ async fn main() -> Result<()> {
                 header_value(&signed_in_bad, "location")
             ),
         )?;
+    }
+    // Also verify POST /login (both `login[next]` and forged `bilibi_return`
+    // cookies) stays within the default per-sender sign-in throttle while
+    // proving raw, single-encoded, double-encoded and loop targets fall back.
+    for bad in [
+        "https%3A%2F%2Fevil.example",
+        "%2F%252fevil.example",
+        "%2F%25255cevil.example",
+    ] {
         let post_bad = send(
             &address,
             "POST",
@@ -670,6 +744,25 @@ async fn main() -> Result<()> {
                 "POST /login open-redirect probe {bad} returned {} location={}",
                 post_bad.status,
                 header_value(&post_bad, "location")
+            ),
+        )?;
+    }
+    for bad in ["%2F%252Fevil.example", "%2F%255Cevil.example", "%2Flogin"] {
+        let cookie_bad = send(
+            &address,
+            "POST",
+            "/login",
+            Some(&format!("bilibi_return={bad}")),
+            true,
+            Some("login%5Bemail%5D=manager%40example.test&login%5Bpassword%5D=bilibi-dev"),
+        )
+        .await?;
+        require(
+            cookie_bad.status == 303 && header_value(&cookie_bad, "location") == "/dashboard",
+            format!(
+                "POST /login forged bilibi_return probe {bad} returned {} location={}",
+                cookie_bad.status,
+                header_value(&cookie_bad, "location")
             ),
         )?;
     }

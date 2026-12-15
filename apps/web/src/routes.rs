@@ -1162,6 +1162,19 @@ pub(crate) fn redirect_flash(kind: StatusKind, message: &str) -> Result<bilibi_u
     .map_err(|_| Error::Internal)
 }
 
+/// Whether `address` matches a discovered staff GET page or download route.
+pub(crate) fn has_get_or_download(app: &App, address: &str) -> bool {
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    let pages = app
+        .routes
+        .staff
+        .iter()
+        .filter(|bound| bound.route.method == Method::Get)
+        .map(|bound| bound.route.path);
+    let downloads = app.downloads.staff.iter().map(|bound| bound.download.path);
+    resolve_in(pages.chain(downloads), |pattern| *pattern, path).is_ok()
+}
+
 /// Whether `address` can be the first page after sign-in. A discovered staff
 /// page or download is followed only when this session [`may_open`] it. A
 /// path that names neither (the invitation link, a host path) is followed.
