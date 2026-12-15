@@ -21,12 +21,11 @@ use bilibi_agent_api::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ConfirmDialog, CreateButton, EmptyState, Field, FlashMap, FlexRow, FlexTable, Header, Html,
-    IconButton, IconKind, InputKind, ListColumns, Modal, Restricted, RestrictedField, StatusKind,
-    TableEmpty,
+    params, summary_sentence, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
+    Card, Choice, ConfirmDialog, CreateButton, EmptyState, Field, FlashMap, FlexRow, FlexTable,
+    Header, Html, IconButton, IconKind, InputKind, ListColumns, Modal, Restricted, RestrictedField,
+    StatusKind, TableEmpty,
 };
 use serde_json::Value;
 use std::{
@@ -698,8 +697,8 @@ impl ReferenceTypes {
 
     fn form(&self, draft: &Draft) -> Result<Html> {
         let spec = self.spec;
-        // Each error line names its field (`error_sentence`), so "may contain
-        // only letters…" reads "Code may contain only letters…".
+        // Each error line names its field (`summary_sentence`): "Code: Use only
+        // letters…" for a sentence, "Label can't be blank." for a rule.
         let field = |key: &str, label: &str| {
             let identity = if spec.kind == Kind::LegalEntityType && matches!(key, "code" | "name") {
                 format!("legal_entity_types.{key}")
@@ -716,7 +715,7 @@ impl ReferenceTypes {
                         .errors
                         .iter()
                         .filter(|error| error.field == key)
-                        .map(|error| error_sentence(label, &error.message))
+                        .map(|error| summary_sentence(label, &error.message))
                         .collect(),
                 )
                 .attr("data-debounce", "300")
