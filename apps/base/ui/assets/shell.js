@@ -28,11 +28,19 @@
   // An explicit light/dark choice stamps data-theme (the server stamps it on
   // first paint); "system" stamps nothing so prefers-color-scheme governs
   // (assets/css/app.css).
-  function projectTheme(theme) {
+  function applyThemeToDoc(doc, theme) {
+    if (!doc?.documentElement) return;
     if (theme === 'light' || theme === 'dark') {
-      if (document.documentElement.dataset.theme !== theme) document.documentElement.dataset.theme = theme;
-    } else if ('theme' in document.documentElement.dataset) {
-      delete document.documentElement.dataset.theme;
+      if (doc.documentElement.dataset.theme !== theme) doc.documentElement.dataset.theme = theme;
+    } else if ('theme' in doc.documentElement.dataset) {
+      delete doc.documentElement.dataset.theme;
+    }
+  }
+
+  function projectTheme(theme) {
+    applyThemeToDoc(document, theme);
+    for (const frame of document.querySelectorAll('iframe')) {
+      try { applyThemeToDoc(frame.contentDocument, theme); } catch {}
     }
   }
 
