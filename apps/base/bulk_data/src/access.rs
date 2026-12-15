@@ -271,11 +271,10 @@ impl BulkData {
 
     /// The company an export targets and is filed under (ADR 19). For a
     /// company-scoped record type: the company named in the request, else the
-    /// desk's when it holds the export capability, else the sole live company
-    /// (archived included, since export is read-only) the person's role
-    /// reaches for exporting it; when it reaches several, the request asks,
-    /// never guesses. Any tenant-wide export uses the desk or the tenant's
-    /// primary company (storage only, needing no desk).
+    /// desk's, else the sole live company the person's role reaches for
+    /// exporting it; when it reaches several, the request asks, never guesses.
+    /// Any tenant-wide export uses the desk or the tenant's primary company
+    /// (storage only, needing no desk).
     pub(crate) async fn export_company(
         &self,
         client: &(impl GenericClient + Sync),
@@ -299,12 +298,7 @@ impl BulkData {
             return Ok(company);
         }
         if let Some(desk) = scope.current_company() {
-            if bilibi_authz::effective_capabilities(client, scope)
-                .await?
-                .contains(export.capability)
-            {
-                return Ok(desk);
-            }
+            return Ok(desk);
         }
         match self
             .export_companies(client, scope, registered, export)
@@ -312,10 +306,6 @@ impl BulkData {
             .as_slice()
         {
             [only] => Ok(only.id),
-            [] if scope.current_company().is_some() => {
-                bilibi_authz::authorize_key(client, scope, export.capability).await?;
-                Err(WriteError::Access)
-            }
             [] if crate::files::live_companies(client, scope)
                 .await?
                 .is_empty() =>
