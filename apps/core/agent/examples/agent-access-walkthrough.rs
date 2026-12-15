@@ -970,6 +970,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let companies =
         services.get::<bilibi_core::company::CompanyService>(bilibi_core::company::SERVICE)?;
     let users = services.get::<UserService>("core/user.accounts")?;
+    let sessions = services.get::<bilibi_session::Sessions>(bilibi_session::SERVICE)?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let client = db.get().await?;
     // Approving a connection ties it to a real browser session, so give each
@@ -977,9 +978,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     for (tenant, user) in [(1_i64, 1_i64), (1, 3), (1, 4), (1, 6), (2, 5)] {
         sign_in_session(client, tenant, user).await?;
     }
-    let actor = authentication
-        .authenticate(&**client, 1, 1, "walkthrough".into())
-        .await?;
+    let actor = sessions.check(&**client, "walkthrough-1-1").await?;
     let other = authentication
         .authenticate(&**client, 2, 5, "walkthrough".into())
         .await?;
@@ -2619,8 +2618,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
 
     println!("\n== account credential resets revoke AI ==");
-    let staff = authentication
-        .authenticate(&**db.get().await?, 1, 3, "walkthrough".into())
+    let staff = sessions
+        .check(&**db.get().await?, "walkthrough-1-3")
         .await?;
     let (reset_id, reset_connection) = connect(db, &grants, &staff, "Password reset agent").await?;
     let reset_resource = "https://bilibi.localhost/mcp";
@@ -2682,7 +2681,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             db,
             &CodeExchange {
                 code: reset_code,
-                client_id: reset_client_id,
+                client_id: reset_client_id.clone(),
                 redirect_uri: reset_callback.into(),
                 code_verifier: reset_verifier.into(),
                 resource: reset_resource.into(),
@@ -2697,6 +2696,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "password reset: pending approval refused invalid_grant and next bearer refused connection_ended(password_reset); {}",
         connection_state(&**db.get().await?, reset_id).await?
     );
+
+    let approval_after_reset = grants
+        .authorize(db, &staff, &reset_params, reset_resource)
+        .await;
+    if !matches!(
+        approval_after_reset,
+        Err(OAuthError::Other(Error::Unauthorized))
+    ) {
+        return Err("approval after password reset was not refused with its ended session".into());
+    }
+    println!("password reset before approval: ended browser session refused approval: true");
 
     sign_in_session(&**db.get().await?, 1, 3).await?;
     let (two_factor_id, two_factor_connection) =

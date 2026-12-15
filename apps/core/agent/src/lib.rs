@@ -861,6 +861,28 @@ impl AgentAccess {
                 scope.mutation_context("agent_access.connection.authorize"),
             )
             .await?;
+        let (tenant, user) = (scope.tenant(), scope.user());
+        let resource = resource.to_owned();
+        // Serialize the same PKCE approval, then take its code rows before
+        // the browser session. Account-wide revocation takes all pending code
+        // rows before sessions in the same order.
+        let request_lock = format!(
+            "{tenant}\u{1f}{user}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            request.client_id, request.redirect_uri, resource, request.code_challenge
+        );
+        tx.sql()
+            .query_one(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                &[&request_lock],
+            )
+            .await?;
+        tx.sql()
+            .query(
+                "SELECT id FROM core_agent_authorization_codes WHERE tenant_id=$1 AND user_id=$2 AND client_id=$3 AND redirect_uri=$4 AND resource=$5 AND code_challenge=$6 AND connection_id IS NULL AND used_at IS NULL AND expires_at>now() ORDER BY id FOR UPDATE",
+                &[&tenant,&user,&request.client_id,&request.redirect_uri,&resource,&request.code_challenge],
+            )
+            .await?;
+        self.sessions.hold_current(tx.sql(), scope).await?;
         let code_seconds = self
             .settings
             .get_global(tx.sql(), AUTHORIZATION_CODE_SECONDS)
@@ -869,7 +891,6 @@ impl AgentAccess {
             .ok_or(Error::Invalid)?;
         let code = secrets::secret()?;
         let code_hash = secrets::digest(&code);
-        let (tenant, user) = (scope.tenant(), scope.user());
         let identity = if browser.authority.is_portable() {
             self.users
                 .portable_identity_of(tx.sql(), tenant, user)
@@ -879,16 +900,12 @@ impl AgentAccess {
         };
         let organisation = scope.actor().organisation().map(OrganisationId::get);
         let person = scope.actor().person().map(PersonId::get);
-        let resource = resource.to_owned();
         let replace = replace.to_vec();
         let enabled_session = browser.id.clone();
         tx.mutate(move |sql| {
             Box::pin(async move {
-                // Serialize approvals of the same PKCE request even when no
-                // earlier receipt exists yet. The later approval expires the
-                // earlier code before publishing its replacement.
-                let request_lock = format!("{tenant}\u{1f}{user}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", request.client_id, request.redirect_uri, resource, request.code_challenge);
-                sql.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", &[&request_lock]).await?;
+                // The later approval expires the earlier code before
+                // publishing its replacement.
                 let replaced = sql.query(
                     "UPDATE core_agent_authorization_codes SET expires_at=now() WHERE tenant_id=$1 AND user_id=$2 AND client_id=$3 AND redirect_uri=$4 AND resource=$5 AND code_challenge=$6 AND connection_id IS NULL AND used_at IS NULL AND expires_at>now() RETURNING id",
                     &[&tenant,&user,&request.client_id,&request.redirect_uri,&resource,&request.code_challenge],

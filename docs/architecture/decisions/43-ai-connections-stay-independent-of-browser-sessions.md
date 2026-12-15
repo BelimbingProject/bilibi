@@ -2,7 +2,7 @@
 
 **Document Type:** Architecture decision record
 **Status:** Accepted; implemented
-**Agents:** antigravity/gemini-4-neon-medium (author), codex/gpt-5 (amendment)
+**Agents:** antigravity/gemini-4-neon-medium (author), codex/gpt-daybreak-blue-high (amendment)
 **Scope:** OAuth agent connections, token renewal and browser sessions
 **Last Updated:** 2026-12-15
 
