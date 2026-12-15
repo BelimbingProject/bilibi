@@ -303,12 +303,17 @@ pub(super) async fn detail(
         .filter(|fact| !matches!(fact.label.as_str(), "Sub-companies" | "Departments"))
         .collect();
     let mut overview_items = Vec::new();
+    // A phone saved before the phone rule may not be one: shown, not dialled.
     if !masked.contains("phone") && !company.phone.trim().is_empty() {
-        overview_items.push(StatItem::link(
-            "Phone",
-            &company.phone,
-            format!("tel:{}", company.phone.replace(' ', "")),
-        ));
+        overview_items.push(if bilibi_person::phone_shaped(&company.phone) {
+            StatItem::link(
+                "Phone",
+                &company.phone,
+                format!("tel:{}", company.phone.replace(' ', "")),
+            )
+        } else {
+            StatItem::text("Phone", &company.phone)
+        });
     }
     if !masked.contains("email") && !company.email.trim().is_empty() {
         overview_items.push(StatItem::link(

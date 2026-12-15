@@ -1314,7 +1314,11 @@ fn fact_rule(fact: &str) -> &'static str {
         "name" => "must be 1 to 160 characters",
         "code" => "must be 1 to 255 characters and not used by another company",
         "email" => "must be an email address of at most 254 characters, or empty",
-        "phone" | "tax_id" => "must be at most 64 characters",
+        "phone" => {
+            "must be a phone number, like +60 3 1234 5678, of at most 64 characters, or empty"
+        }
+        "website" => "must be a web address, like example.com, of at most 255 characters, or empty",
+        "tax_id" => "must be at most 64 characters",
         "jurisdiction" => "must be a known two-letter country code, or empty",
         "revenue" => "must be a whole number of at least 0",
         _ => "must be at most 255 characters",
