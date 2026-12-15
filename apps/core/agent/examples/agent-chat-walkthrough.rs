@@ -204,6 +204,38 @@ async fn send_http(
     (status, json)
 }
 
+async fn get_html(url: &str, cookie: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let rest = url.strip_prefix("http://").expect("http:// url");
+    let (addr, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let path = format!("/{path}");
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+         Cookie: {cookie}\r\nAccept: text/html\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.expect("write head");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read response");
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body_str) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    let decoded = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        decode_chunked(body_str)
+    } else {
+        body_str.to_owned()
+    };
+    (status, decoded)
+}
+
 async fn post_json(
     url: &str,
     bearer: &str,
@@ -2243,6 +2275,590 @@ async fn main() {
         "personal-data erasure must redact unheld chat message and keep held one",
     );
     println!("OK 10: text absent from audit/exchange, personal-data export returned chat messages, held message survived retention & erasure, unheld message erased");
+
+    // 11. AI Chat bot states & status-bar AI tag consistency (#1566):
+    // Create a clean portable staff identity with memberships in Tenant 1 and
+    // Tenant 2 so all 5 states (zero connections, active here, working in
+    // another tenant + one-click switch + unauthorized refusal, paused +
+    // one-click turn-on, disconnected with recorded reason) are verified cleanly.
+    {
+        let pages = app
+            .services
+            .get::<bilibi_ui::page::PageService<Scope, bilibi_database::Error>>("core/agent.pages")
+            .expect("core/agent.pages");
+        let (tenant_a_name, scope_t1, scope_t2, cookie_t1, cookie_t2, token_t1, token_t2) = {
+            let client = db.get().await.expect("db");
+            let tenant_a_name: String = client
+                .query_one("SELECT name FROM tenants WHERE id=$1", &[&tenant_a])
+                .await
+                .expect("tenant_a name")
+                .get(0);
+            let identity_id: i64 = client
+                .query_one(
+                    "INSERT INTO user_identities(kind, status, email, password_hash) \
+                     VALUES('staff', 'active', 'bot-states@example.test', 'walkthrough-hash') RETURNING id",
+                    &[],
+                )
+                .await
+                .expect("identity")
+                .get(0);
+            let person_t1: i64 = client
+                .query_one(
+                    "INSERT INTO persons(tenant_id, name, kind, code) \
+                     VALUES($1, 'Bot States Tester', 'human', 'BST-1') RETURNING id",
+                    &[&tenant_a],
+                )
+                .await
+                .expect("person t1")
+                .get(0);
+            let person_t2: i64 = client
+                .query_one(
+                    "INSERT INTO persons(tenant_id, name, kind, code) \
+                     VALUES($1, 'Bot States Tester', 'human', 'BST-2') RETURNING id",
+                    &[&tenant_b],
+                )
+                .await
+                .expect("person t2")
+                .get(0);
+            client
+                .execute(
+                    "INSERT INTO user_desks(tenant_id, person_id, company_id) VALUES($1, $2, 1)",
+                    &[&tenant_a, &person_t1],
+                )
+                .await
+                .expect("desk t1");
+            client
+                .execute(
+                    "INSERT INTO user_desks(tenant_id, person_id, company_id) VALUES($1, $2, 100)",
+                    &[&tenant_b, &person_t2],
+                )
+                .await
+                .expect("desk t2");
+            let user_t1: i64 = client
+                .query_one(
+                    "INSERT INTO users(tenant_id, kind, status, name, identity_id, person_id, last_desk_id) \
+                     VALUES($1, 'staff', 'active', 'Bot States Tester', $2, $3, 1) RETURNING id",
+                    &[&tenant_a, &identity_id, &person_t1],
+                )
+                .await
+                .expect("user t1")
+                .get(0);
+            let user_t2: i64 = client
+                .query_one(
+                    "INSERT INTO users(tenant_id, kind, status, name, identity_id, person_id, last_desk_id) \
+                     VALUES($1, 'staff', 'active', 'Bot States Tester', $2, $3, 100) RETURNING id",
+                    &[&tenant_b, &identity_id, &person_t2],
+                )
+                .await
+                .expect("user t2")
+                .get(0);
+            for (tid, uid) in [(tenant_a, user_t1), (tenant_b, user_t2)] {
+                let role_id: i64 = client
+                    .query_one(
+                        "SELECT id FROM roles WHERE tenant_id=$1 ORDER BY grant_all DESC, id LIMIT 1",
+                        &[&tid],
+                    )
+                    .await
+                    .expect("role")
+                    .get(0);
+                client
+                    .execute(
+                        "INSERT INTO principal_roles(tenant_id, user_id, role_id) VALUES($1, $2, $3)",
+                        &[&tid, &uid, &role_id],
+                    )
+                    .await
+                    .expect("grant role");
+                client
+                    .execute(
+                        "INSERT INTO principal_capabilities(tenant_id, user_id, capability, is_allowed) \
+                         VALUES($1, $2, 'agent.chat.view', true) ON CONFLICT DO NOTHING",
+                        &[&tid, &uid],
+                    )
+                    .await
+                    .expect("grant chat view");
+            }
+            let tok_t1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
+            let tok_t2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
+            let sid_t1 = bilibi_session::session_id(tok_t1);
+            let sid_t2 = bilibi_session::session_id(tok_t2);
+            client
+                .execute(
+                    "INSERT INTO sessions(id, tenant_id, user_id, csrf, expires_at, authentication_authority) \
+                     VALUES($1, $2, $3, 'bst1', now() + interval '1 hour', 'portable'), \
+                           ($4, $5, $6, 'bst2', now() + interval '1 hour', 'portable')",
+                    &[&sid_t1, &tenant_a, &user_t1, &sid_t2, &tenant_b, &user_t2],
+                )
+                .await
+                .expect("sessions");
+            use sha2::Digest as _;
+            let h1 = sha2::Sha256::digest(tok_t1.as_bytes());
+            let h2 = sha2::Sha256::digest(tok_t2.as_bytes());
+            let scope_t1 = authentication
+                .authenticate_browser_session(
+                    &**client,
+                    tenant_a,
+                    user_t1,
+                    None,
+                    None,
+                    bilibi_tenancy::BrowserSessionEvidence::new("bst1".into(), &h1),
+                )
+                .await
+                .expect("scope_t1");
+            let scope_t2 = authentication
+                .authenticate_browser_session(
+                    &**client,
+                    tenant_b,
+                    user_t2,
+                    None,
+                    None,
+                    bilibi_tenancy::BrowserSessionEvidence::new("bst2".into(), &h2),
+                )
+                .await
+                .expect("scope_t2");
+            (
+                tenant_a_name,
+                scope_t1,
+                scope_t2,
+                format!("{}={tok_t1}", bilibi_web::STAFF_COOKIE),
+                format!("{}={tok_t2}", bilibi_web::STAFF_COOKIE),
+                tok_t1,
+                tok_t2,
+            )
+        };
+
+        let is_prompt_open = |html: &str| {
+            html.find("id=\"ai-chat-connect\"").is_some_and(|pos| {
+                let tag_end = html[pos..].find('>').map(|off| pos + off).unwrap_or(pos);
+                html[pos..tag_end].contains(" open")
+            })
+        };
+
+        // 11a. Zero connections -> expanded first-time "Connect your AI" prompt, badge off.
+        let (st, html_zero) = get_html(&format!("{origin}/ai/chat"), &cookie_t1).await;
+        ensure(st == 200, &format!("GET /ai/chat zero connections: {st}"));
+        ensure(
+            is_prompt_open(&html_zero) && html_zero.contains("Connect your AI"),
+            "zero connections must expand first-time Connect your AI prompt",
+        );
+        ensure(
+            !html_zero.contains("id=\"ai-chat-bot-status\""),
+            "zero connections must not render bot status card",
+        );
+        ensure(
+            html_zero.contains("id=\"app-ai-tag\"")
+                && html_zero.contains("data-state=\"off\"")
+                && html_zero.contains("No AI bots connected. Open to connect one."),
+            "zero connections badge must be off and consistent with /ai/chat",
+        );
+
+        // 11b. Connect a portable bot ("Studio Bot") and a tenant-bound bot ("Local Only Bot") in Tenant 1.
+        let (portable_bot, _tok_p) = connect_device_app(
+            &access,
+            &mut db,
+            &scope_t1,
+            "Studio Bot",
+            Some(&mcp_resource),
+            &mcp_resource,
+        )
+        .await;
+        let (tb_bot, _tok_tb) = connect_device_app(
+            &access,
+            &mut db,
+            &scope_t1,
+            "Local Only Bot",
+            Some(&mcp_resource),
+            &mcp_resource,
+        )
+        .await;
+        // Mark Local Only Bot as tenant-bound (identity_id = NULL) to simulate a tenant-SSO approval.
+        db.get()
+            .await
+            .expect("db")
+            .execute(
+                "UPDATE core_agent_connections SET identity_id=NULL WHERE id=$1",
+                &[&tb_bot],
+            )
+            .await
+            .expect("make tenant-bound");
+
+        // In Tenant 1 -> active chat composer, green badge ("on").
+        let (st, html_active) = get_html(&format!("{origin}/ai/chat"), &cookie_t1).await;
+        ensure(st == 200, "GET /ai/chat active");
+        ensure(
+            html_active.contains("id=\"chat-list-composer\"")
+                && !html_active.contains("id=\"ai-chat-bot-status\"")
+                && !html_active.contains("id=\"ai-chat-connect\""),
+            "active bot in current tenant must render composer without setup prompt",
+        );
+        ensure(
+            html_active.contains("id=\"app-ai-tag\"") && html_active.contains("data-state=\"on\""),
+            "active bot in current tenant must show green on badge",
+        );
+
+        // 11c. Browse Tenant 2 while bots are in Tenant 1:
+        // - NOT first-time setup ("Connect another AI" collapsed)
+        // - Lists Studio Bot + Tenant 1 name + one-click Work in this tenant button
+        // - Lists Local Only Bot + Tenant 1 name WITHOUT a switch button
+        // - Status-bar AI badge is neutral "other_tenant" (not green "on", not "AI · Off")
+        let (st, html_other) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(st == 200, &format!("GET /ai/chat other tenant: {st}"));
+        ensure(
+            !is_prompt_open(&html_other) && html_other.contains("Connect another AI"),
+            "other-tenant bots must keep Connect another AI collapsed",
+        );
+        ensure(
+            html_other.contains("id=\"ai-chat-bot-status\"")
+                && html_other.contains("Your AI is working in another tenant")
+                && html_other.contains("Studio Bot")
+                && html_other.contains(&format!("Working in {tenant_a_name}"))
+                && html_other.contains(&format!("id=\"ai-chat-work-here-{portable_bot}\""))
+                && html_other.contains("Local Only Bot")
+                && html_other.contains(&format!("Connected in {tenant_a_name} only"))
+                && !html_other.contains(&format!("id=\"ai-chat-work-here-{tb_bot}\""))
+                && html_other.contains("Open AI Connect"),
+            &format!("other-tenant status card missing expected content: {html_other}"),
+        );
+        ensure(
+            html_other.contains("id=\"app-ai-tag\"")
+                && html_other.contains("data-state=\"other_tenant\"")
+                && !html_other.contains("data-state=\"on\"")
+                && !html_other.contains(">AI · Off<")
+                && html_other.contains(&format!("Your AI is working in {tenant_a_name}")),
+            "status-bar AI badge must report other_tenant consistently with /ai/chat",
+        );
+
+        // 11c2. Tenant AI off in Tenant 2 while portable_bot is active in Tenant 1:
+        // DESIGN.md requires "AI · Off / Off in this tenant" first (never other_tenant),
+        // and first-time Connect must stay collapsed.
+        put_tenant_setting(
+            &mut db,
+            &mutations,
+            &settings,
+            &scope_t2,
+            bilibi_agent::TENANT_AI_ENABLED,
+            json!(false),
+        )
+        .await;
+        let (st, html_t2_off_other) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(
+            st == 200,
+            &format!("GET /ai/chat tenant off with other-tenant bot: {st}"),
+        );
+        ensure(
+            html_t2_off_other.contains("id=\"app-ai-tag\"")
+                && html_t2_off_other.contains(">AI · Off<")
+                && html_t2_off_other.contains("data-state=\"off\"")
+                && !html_t2_off_other.contains("data-state=\"other_tenant\"")
+                && html_t2_off_other.contains(">Off in this tenant<")
+                && html_t2_off_other.contains("id=\"ai-chat-tenant-off\"")
+                && !html_t2_off_other.contains(&format!("id=\"ai-chat-work-here-{portable_bot}\""))
+                && !html_t2_off_other.contains("id=\"app-ai-connect-heading\"")
+                && html_t2_off_other.contains("Connect another AI bot"),
+            "tenant AI off in current tenant must take precedence over other-tenant state and keep Connect collapsed",
+        );
+        put_tenant_setting(
+            &mut db,
+            &mutations,
+            &settings,
+            &scope_t2,
+            bilibi_agent::TENANT_AI_ENABLED,
+            json!(true),
+        )
+        .await;
+
+        // Unauthorized switch attempts must be refused cleanly:
+        let empty = std::collections::HashMap::new();
+        // (i) Another user (scope_a2) tries to switch portable_bot -> refused!
+        let mut other_user_page = pages
+            .0
+            .mount(bilibi_ui::page::PageRequest {
+                db: &mut db,
+                operation: "chat_list",
+                scope: Some(&scope_a2),
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await
+            .expect("mount other user")
+            .expect("state");
+        let steal_evt = json!({"type": "work_here", "id": portable_bot.to_string()});
+        let steal_res = other_user_page
+            .update(bilibi_ui::page::LiveRequest {
+                scope: &scope_a2,
+                credential: "walkthrough2",
+                input: bilibi_ui::page::LiveInput::Event(&steal_evt),
+                db: &mut db,
+            })
+            .await
+            .expect("steal attempt handled cleanly");
+        ensure(
+            steal_res.html.contains("no longer active"),
+            "another user's work_here must be refused cleanly",
+        );
+
+        // (ii) Forging work_here on tenant-bound tb_bot from Tenant 2 -> refused!
+        let mut chat_t2 = pages
+            .0
+            .mount(bilibi_ui::page::PageRequest {
+                db: &mut db,
+                operation: "chat_list",
+                scope: Some(&scope_t2),
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await
+            .expect("mount chat_t2")
+            .expect("state");
+        let forge_tb = json!({"type": "work_here", "id": tb_bot.to_string()});
+        let forge_res = chat_t2
+            .update(bilibi_ui::page::LiveRequest {
+                scope: &scope_t2,
+                credential: token_t2,
+                input: bilibi_ui::page::LiveInput::Event(&forge_tb),
+                db: &mut db,
+            })
+            .await
+            .expect("tenant-bound work_here handled cleanly");
+        ensure(
+            forge_res.html.contains("no longer active")
+                && !forge_res.html.contains("id=\"chat-list-composer\""),
+            "tenant-bound connection must not switch into another tenant",
+        );
+
+        // (iii) Legitimate one-click work_here on portable_bot in Tenant 2 -> switches & becomes addressable!
+        let switch_evt = json!({"type": "work_here", "id": portable_bot.to_string()});
+        let switched = chat_t2
+            .update(bilibi_ui::page::LiveRequest {
+                scope: &scope_t2,
+                credential: token_t2,
+                input: bilibi_ui::page::LiveInput::Event(&switch_evt),
+                db: &mut db,
+            })
+            .await
+            .expect("work_here");
+        ensure(
+            switched.html.contains("AI bot switched to this tenant.")
+                && switched.html.contains("id=\"chat-list-composer\"")
+                && !switched.html.contains("id=\"ai-chat-bot-status\""),
+            "one-click work_here must immediately activate bot in /ai/chat",
+        );
+        let apps_t2 = access
+            .addressable_chat_apps(&db, &scope_t2)
+            .await
+            .expect("addressable in t2");
+        ensure(
+            apps_t2.iter().any(|app| app.connection_id == portable_bot),
+            "switched bot must be addressable in Tenant 2",
+        );
+        let (st, html_t2_on) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(
+            st == 200
+                && html_t2_on.contains("id=\"app-ai-tag\"")
+                && html_t2_on.contains("data-state=\"on\""),
+            "badge in Tenant 2 must turn green (on) after switching bot here",
+        );
+
+        // Remove the tenant-bound bot in Tenant 1 so States 11c3, 11d & 11e test pure Tenant 2 states cleanly.
+        access
+            .revoke(&mut db, &scope_t1, tb_bot)
+            .await
+            .expect("revoke tb_bot");
+
+        // 11c3. Connected bot in current tenant (Tenant 2) while tenant AI is off here:
+        // has_any_connection must stay true so the panel shows the connected row with
+        // Connect another AI bot collapsed (never the expanded first-time Connect section).
+        put_tenant_setting(
+            &mut db,
+            &mutations,
+            &settings,
+            &scope_t2,
+            bilibi_agent::TENANT_AI_ENABLED,
+            json!(false),
+        )
+        .await;
+        let (st, html_t2_off_here) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(
+            st == 200,
+            &format!("GET /ai/chat tenant off with local bot: {st}"),
+        );
+        ensure(
+            html_t2_off_here.contains("id=\"app-ai-tag\"")
+                && html_t2_off_here.contains(">AI · Off<")
+                && html_t2_off_here.contains(">Off in this tenant<")
+                && html_t2_off_here.contains(&format!("id=\"app-ai-connection-{portable_bot}\""))
+                && !html_t2_off_here.contains("id=\"app-ai-connect-heading\"")
+                && !html_t2_off_here.contains("Connect your AI bot")
+                && html_t2_off_here.contains("Connect another AI bot")
+                && html_t2_off_here.contains("id=\"ai-chat-tenant-off\"")
+                && !is_prompt_open(&html_t2_off_here),
+            "connected bot here while tenant AI is off must count as existing and never expand first-time Connect",
+        );
+        put_tenant_setting(
+            &mut db,
+            &mutations,
+            &settings,
+            &scope_t2,
+            bilibi_agent::TENANT_AI_ENABLED,
+            json!(true),
+        )
+        .await;
+
+        // 11d. Paused / switched off -> NOT first-time setup, lists paused bot + one-click Turn on!
+        access
+            .set_enabled(&mut db, &scope_t2, portable_bot, false)
+            .await
+            .expect("pause bot");
+        let (st, html_paused) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(st == 200, "GET /ai/chat paused");
+        ensure(
+            !is_prompt_open(&html_paused) && html_paused.contains("Connect another AI"),
+            "paused bot must keep Connect another AI collapsed",
+        );
+        ensure(
+            html_paused.contains("id=\"ai-chat-bot-status\"")
+                && html_paused.contains("Your AI is paused")
+                && html_paused.contains("Studio Bot")
+                && html_paused.contains(&format!("id=\"ai-chat-turn-on-{portable_bot}\""))
+                && html_paused.contains("Turn on"),
+            "paused status card must list paused bot with one-click Turn on button",
+        );
+        ensure(
+            html_paused.contains("id=\"app-ai-tag\"")
+                && html_paused.contains("data-state=\"off\"")
+                && html_paused.contains("Your AI bots are paused. Open to turn one on.")
+                && html_paused.contains(">Paused<"),
+            "status-bar badge must report Paused consistently with /ai/chat",
+        );
+
+        // One-click Turn on via live event -> immediately addressable in /ai/chat!
+        let turn_on_evt = json!({"type": "switch_on", "id": portable_bot.to_string()});
+        let resumed = chat_t2
+            .update(bilibi_ui::page::LiveRequest {
+                scope: &scope_t2,
+                credential: token_t2,
+                input: bilibi_ui::page::LiveInput::Event(&turn_on_evt),
+                db: &mut db,
+            })
+            .await
+            .expect("switch_on");
+        ensure(
+            resumed.html.contains("AI bot turned on.")
+                && resumed.html.contains("id=\"chat-list-composer\"")
+                && !resumed.html.contains("id=\"ai-chat-bot-status\""),
+            "one-click Turn on must immediately restore active chat composer",
+        );
+        let (st, html_resumed) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(
+            st == 200 && html_resumed.contains("data-state=\"on\""),
+            "badge must return to green (on) after turning bot back on",
+        );
+
+        // 11e. Disconnected / ended with recorded reason -> NOT first-time setup, shows reason + reconnect link!
+        access
+            .revoke(&mut db, &scope_t2, portable_bot)
+            .await
+            .expect("revoke portable_bot");
+        let (st, html_ended) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(st == 200, "GET /ai/chat disconnected");
+        ensure(
+            !is_prompt_open(&html_ended) && html_ended.contains("Connect another AI"),
+            "disconnected bot must keep Connect another AI collapsed",
+        );
+        ensure(
+            html_ended.contains("id=\"ai-chat-bot-status\"")
+                && html_ended.contains("Your AI disconnected")
+                && html_ended.contains("Studio Bot")
+                && html_ended.contains("Connection ended — you turned it off.")
+                && html_ended.contains("Open AI Connect"),
+            &format!("disconnected status card must show recorded reason: {html_ended}"),
+        );
+        ensure(
+            html_ended.contains("id=\"app-ai-tag\"")
+                && html_ended.contains("data-state=\"off\"")
+                && html_ended.contains("Your AI connection ended. Open to reconnect.")
+                && html_ended.contains(">Disconnected<"),
+            "status-bar badge must report Disconnected consistently with /ai/chat",
+        );
+
+        // Verify another recorded reason (password_reset) renders clearly too.
+        db.get()
+            .await
+            .expect("db")
+            .execute(
+                "UPDATE core_agent_connections SET end_reason='password_reset' WHERE id=$1",
+                &[&portable_bot],
+            )
+            .await
+            .expect("set password_reset end_reason");
+        let (st, html_reset) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(
+            st == 200 && html_reset.contains("Connection ended — you reset your password."),
+            "disconnected status card must render password_reset reason in plain words",
+        );
+
+        // 11f. Switched-off tenant-bound bot in another membership (Tenant 1) while browsing Tenant 2:
+        // Must NOT be reported as "working in another tenant" or trigger other_tenant badge;
+        // must show Paused in Tenant 1 with no Turn on button and keep Connect another AI collapsed.
+        db.get()
+            .await
+            .expect("db")
+            .execute(
+                "DELETE FROM core_agent_connections WHERE id IN ($1, $2)",
+                &[&portable_bot, &tb_bot],
+            )
+            .await
+            .expect("clean previous test connections");
+        let (tb_off_bot, _tok_tb_off) = connect_device_app(
+            &access,
+            &mut db,
+            &scope_t1,
+            "Paused Local Bot",
+            Some(&mcp_resource),
+            &mcp_resource,
+        )
+        .await;
+        db.get()
+            .await
+            .expect("db")
+            .execute(
+                "UPDATE core_agent_connections SET identity_id=NULL WHERE id=$1",
+                &[&tb_off_bot],
+            )
+            .await
+            .expect("make tb_off_bot tenant-bound");
+        access
+            .set_enabled(&mut db, &scope_t1, tb_off_bot, false)
+            .await
+            .expect("switch off tb_off_bot");
+        let (st, html_tb_off) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(
+            st == 200,
+            &format!("GET /ai/chat switched-off other-membership bot: {st}"),
+        );
+        ensure(
+            !is_prompt_open(&html_tb_off)
+                && html_tb_off.contains("Connect another AI")
+                && !html_tb_off.contains("Your AI is working in another tenant")
+                && html_tb_off.contains("Your AI is paused")
+                && html_tb_off.contains("Paused Local Bot")
+                && html_tb_off.contains(&format!("Paused in {tenant_a_name}"))
+                && !html_tb_off.contains(&format!("id=\"ai-chat-turn-on-{tb_off_bot}\""))
+                && !html_tb_off.contains(&format!("id=\"ai-chat-work-here-{tb_off_bot}\""))
+                && html_tb_off.contains("id=\"app-ai-tag\"")
+                && html_tb_off.contains("data-state=\"off\"")
+                && !html_tb_off.contains("data-state=\"other_tenant\"")
+                && html_tb_off.contains(">Paused<")
+                && !html_tb_off.contains("id=\"app-ai-connect-heading\""),
+            &format!("switched-off other-membership bot must report Paused, not working in another tenant: {html_tb_off}"),
+        );
+
+        let _ = token_t1;
+        println!("OK 11: AI Chat bot states (zero, active, other-tenant + switch + authz refusal, tenant-off precedence, local-bot-while-tenant-off, paused + turn-on, switched-off other-membership, disconnected + reason) and status-bar badge verified");
+    }
 
     server.abort();
     println!("ALL AI CHAT WALKTHROUGH CHECKS PASSED");

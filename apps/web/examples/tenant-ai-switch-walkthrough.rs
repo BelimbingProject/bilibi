@@ -1010,7 +1010,8 @@ async fn main() -> Result<()> {
     // - GET /ai/confirm/{pending} shows "AI Connect is off" without mutating the row (no write on GET).
     // - Consent page (/oauth/device) shows the off notice while Tenant 1 is off.
     // - Raising permission via /settings/ai-connections while off is refused (lowering still works).
-    // - Status-bar AI tag reflects working tenant (active in Tenant 2 -> not "AI · Off").
+    // - Status-bar AI tag shows "AI · Off" / "Off in this tenant" when Tenant 1 is off,
+    //   even while a portable connection works in enabled Tenant 2 (DESIGN.md).
     // - Browser recovery (work_in_current_tenant) rescues a portable connection stranded in an off tenant.
     // - Pressing it again once the connection works here changes nothing and records nothing.
     {
@@ -1092,10 +1093,11 @@ async fn main() -> Result<()> {
         )
         .await?;
         run.check(
-            "status-bar AI tag stays active when a portable connection works in an enabled tenant",
+            "status-bar AI tag shows AI · Off in switched-off Tenant 1 even while a portable connection works in Tenant 2",
             r.status == 200
                 && r.body.contains("id=\"app-ai-tag\"")
-                && !r.body.contains(">AI · Off<")
+                && r.body.contains(">AI · Off<")
+                && r.body.contains("Off in this tenant")
                 && r.body.contains("Work in this tenant"),
             format!("status={}", r.status),
         );

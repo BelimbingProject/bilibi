@@ -10,6 +10,7 @@
 //! `Integration::own_agent_activity`), so no capability is needed; an
 //! impersonating or agent session sees only that it must use its own account.
 use crate::{
+    bot_state::BotStates,
     setup_prompt,
     web::{html, instant, refusal, Instant, Pages},
 };
@@ -66,8 +67,19 @@ struct ConnectionView {
     working_available: bool,
     working_tenant_ai_enabled: bool,
     toggle: Html,
+    work_here: Html,
     permission: &'static str,
     permission_control: Html,
+}
+struct EndedConnectionView {
+    id: i64,
+    name: String,
+    status: String,
+}
+struct OtherMembershipView {
+    id: i64,
+    name: String,
+    status: String,
 }
 /// One request the person's AI made, in words.
 struct ActivityView {
@@ -93,7 +105,10 @@ struct AiStatusView {
     /// False for an impersonating or agent session, which manages nothing here.
     own_account: bool,
     connected: bool,
+    has_existing: bool,
     connections: Vec<ConnectionView>,
+    other_memberships: Vec<OtherMembershipView>,
+    disconnected: Vec<EndedConnectionView>,
     activity: Vec<ActivityView>,
     /// Only the person's own account gets the connect steps.
     show_connect: bool,
@@ -121,14 +136,24 @@ impl AiStatus {
     }
     pub(crate) async fn view(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         // The person's own grants; a borrowed or agent session is refused.
-        let (connections, own_account) = match self.pages.access.list_connections(db, scope).await {
-            Ok(rows) => (rows, true),
-            Err(error) => {
-                refusal(error)?;
-                (Vec::new(), false)
-            }
+        let (all_connections, own_account) =
+            match self.pages.access.list_connections(db, scope).await {
+                Ok(rows) => (rows, true),
+                Err(error) => {
+                    refusal(error)?;
+                    (Vec::new(), false)
+                }
+            };
+        let other_memberships = if own_account {
+            self.pages
+                .access
+                .connections_in_other_memberships(db, scope)
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
-        let apps: HashMap<String, (String, bool)> = connections
+        let apps: HashMap<String, (String, bool)> = all_connections
             .iter()
             .map(|row| {
                 (
@@ -137,9 +162,10 @@ impl AiStatus {
                 )
             })
             .collect();
-        let live: Vec<_> = connections
-            .into_iter()
+        let mut live: Vec<_> = all_connections
+            .iter()
             .filter(|row| row.revoked_at.is_none())
+            .cloned()
             .collect();
         // One connection at a time: naming records (below) takes connections
         // of its own, so none is held across it.
@@ -186,9 +212,10 @@ impl AiStatus {
             )
         };
         let used = |id: i64| last_use.get(&id.to_string()).copied();
-        let mut live = live;
         // The most recently used first, then the newest grant.
         live.sort_by(|a, b| used(b.id).cmp(&used(a.id)).then(b.id.cmp(&a.id)));
+        let bot_states =
+            BotStates::from_inventory(&all_connections, &other_memberships, tenant_ai_enabled);
         let connections = live
             .iter()
             .map(|row| {
@@ -204,6 +231,21 @@ impl AiStatus {
                     ..Button::default()
                 })
                 .map_err(|_| Error::Internal)?;
+                let work_here = if row.working_in.is_some() && tenant_ai_enabled {
+                    Html::render(&Button {
+                        id: &format!("app-ai-work-here-{id}"),
+                        button_type: "button",
+                        event: "work_here",
+                        name: "id",
+                        value: &id,
+                        working: "Switching…",
+                        body: Html::text("Work in this tenant"),
+                        ..Button::default()
+                    })
+                    .map_err(|_| Error::Internal)?
+                } else {
+                    Html::EMPTY
+                };
                 Ok(ConnectionView {
                     id: row.id,
                     name: row.label.clone(),
@@ -231,7 +273,10 @@ impl AiStatus {
                         })
                         .transpose()?,
                     approved_client: row.approved_client.clone(),
-                    working_in: row.working_in.clone(),
+                    working_in: row
+                        .working_available
+                        .then(|| row.working_in.clone())
+                        .flatten(),
                     enabled,
                     working_available: row.working_available,
                     working_tenant_ai_enabled: row.working_tenant_ai_enabled,
@@ -245,6 +290,7 @@ impl AiStatus {
                         ..Toggle::default()
                     })
                     .map_err(|_| Error::Internal)?,
+                    work_here,
                     permission: row.permission.label(),
                     permission_control,
                 })
@@ -273,30 +319,38 @@ impl AiStatus {
             })
             .collect::<Result<Vec<_>>>()?;
         let connected = !connections.is_empty();
-        let any_working_enabled = connections
-            .iter()
-            .any(|connection| connection.enabled && connection.working_tenant_ai_enabled);
-        let any_working_tenant_off = connections
-            .iter()
-            .any(|connection| connection.enabled && !connection.working_tenant_ai_enabled);
-        let all_blocked_by_tenant_off = (!tenant_ai_enabled && !any_working_enabled)
-            || (any_working_tenant_off && !any_working_enabled);
-        let tag_title = if !own_account {
-            "AI bots are connected from your own account".to_owned()
-        } else if connections.iter().any(|connection| {
-            connection.enabled
-                && connection.working_tenant_ai_enabled
-                && !connection.working_available
-        }) {
-            crate::save_without_asking_ui::UNAVAILABLE.to_owned()
-        } else if any_working_enabled {
-            "One or more AI Connect apps are on. Open to manage them.".to_owned()
-        } else if !tenant_ai_enabled {
-            "An administrator turned AI Connect off in this tenant.".to_owned()
-        } else if any_working_tenant_off {
-            "An administrator turned AI Connect off where your AI bot is working.".to_owned()
+        let has_existing = bot_states.has_any_connection();
+        let (tag_label, tag_state, tag_quiet, tag_title, state_text) =
+            bot_states.badge_display(own_account);
+        let other_memberships = other_memberships
+            .into_iter()
+            .map(|row| OtherMembershipView {
+                id: row.id,
+                name: row.label,
+                status: if !row.enabled {
+                    format!("Paused in {}", row.tenant)
+                } else if !row.tenant_ai_enabled {
+                    format!("AI Connect is off in {}", row.tenant)
+                } else {
+                    format!("Connected in {} only", row.tenant)
+                },
+            })
+            .collect();
+        let disconnected = if connected {
+            Vec::new()
         } else {
-            "AI is off. Open to switch on a connection.".to_owned()
+            bot_states
+                .disconnected
+                .iter()
+                .map(|row| EndedConnectionView {
+                    id: row.id,
+                    name: row.label.clone(),
+                    status: match row.reason {
+                        Some(reason) => format!("Connection ended — {reason}."),
+                        None => "Connection ended.".to_owned(),
+                    },
+                })
+                .collect()
         };
         let auto_save_modal = match &self.pending_permission {
             Some(pending) => {
@@ -310,17 +364,11 @@ impl AiStatus {
         html(AiStatusView {
             tag: render(Html::render(&StatusbarTag {
                 id: "app-ai-tag",
-                label: if any_working_enabled {
-                    "AI"
-                } else if all_blocked_by_tenant_off {
-                    "AI · Off"
-                } else {
-                    "AI"
-                },
+                label: tag_label,
                 title: &tag_title,
                 controls: "app-ai-panel",
-                state: if any_working_enabled { "on" } else { "off" },
-                quiet: !any_working_enabled,
+                state: tag_state,
+                quiet: tag_quiet,
             }))?,
             footer_links: chat_open
                 .then(|| {
@@ -355,29 +403,24 @@ impl AiStatus {
             } else {
                 Html::EMPTY
             },
-            state_text: if any_working_enabled {
-                "On"
-            } else if !tenant_ai_enabled {
-                "Off in this tenant"
-            } else if any_working_tenant_off {
-                "Off in working tenant"
-            } else {
-                "Off"
-            },
+            state_text,
             tenant_ai_enabled,
             auto_save_modal,
             own_account,
             connected,
+            has_existing,
             connections,
+            other_memberships,
+            disconnected,
             activity,
             show_connect: prompt.is_some(),
-            connect: connect_block(
+            connect: setup_prompt::connect_block(
                 "app-ai",
                 &prompt.unwrap_or_default(),
                 &address,
                 own_account && crate::offers_plugin(scope, &instance.origin),
             )?,
-            chat_href: chat_target(db, scope, &self.pages, chat_open).await,
+            chat_href: crate::chat_panels::chat_target(db, scope, &self.pages, chat_open).await,
             local_only: !instance.public_address(),
         })
     }
@@ -570,6 +613,17 @@ impl LiveState<Scope, Error> for AiStatus {
                             )
                             .await?;
                         }
+                        "work_here" => {
+                            let id = parse_id()?;
+                            self.pages
+                                .access
+                                .work_in_current_tenant(request.db, request.scope, id)
+                                .await
+                                .map_err(|error| match error {
+                                    crate::OAuthError::Other(error) => error,
+                                    _ => Error::Forbidden,
+                                })?;
+                        }
                         "permission" => {
                             let id = parse_id()?;
                             let app = self
@@ -699,50 +753,6 @@ const EXCLUDED_ACTIVITY_OPERATIONS: &[&str] = &[
     "mcp.invalid_request",
     "/api/v1/search",
 ];
-
-#[derive(Template)]
-#[template(path = "ai_status_connect.html")]
-struct ConnectPrompt<'a> {
-    id_prefix: &'a str,
-    prompt_text: &'a str,
-    address: &'a str,
-    device_href: &'static str,
-    manage: &'static str,
-    plugin: bool,
-    plugin_href: &'static str,
-}
-
-pub(crate) fn connect_block(
-    id_prefix: &str,
-    prompt_text: &str,
-    address: &str,
-    plugin: bool,
-) -> Result<Html> {
-    Html::render(&ConnectPrompt {
-        id_prefix,
-        prompt_text,
-        address,
-        device_href: crate::DEVICE_PAGE,
-        manage: MANAGE,
-        plugin,
-        plugin_href: crate::PLUGIN_DOWNLOAD,
-    })
-    .map_err(|_| Error::Internal)
-}
-
-/// The latest conversation, or the list when there is none.
-async fn chat_target(db: &mut Db, scope: &Scope, pages: &Pages, chat_open: bool) -> String {
-    if !chat_open {
-        return String::new();
-    }
-    match pages.access.list_conversations(db, scope, "", 1, 0).await {
-        Ok((rows, _)) => rows
-            .first()
-            .map(|row| format!("{}/{}", crate::chat_web::CHAT_LIST_PATH, row.id))
-            .unwrap_or_else(|| crate::chat_web::CHAT_LIST_PATH.to_owned()),
-        Err(_) => crate::chat_web::CHAT_LIST_PATH.to_owned(),
-    }
-}
 
 /// Whether the short list shows a request. The protocol's own rows
 /// (initialize, ping, listing the tools, the `hello` check), looking an action up, reading how

@@ -1,6 +1,7 @@
 //! Staff-facing AI Chat pages: `/ai/chat` (one continuous thread per user in a
 //! tenant) and `/ai/chat/{id}` (direct link to a specific thread).
 use crate::{
+    chat_panels::PresenceExpiry,
     tenant_switch,
     web::{instant, Instant, Pages},
     OAuthError,
@@ -14,22 +15,15 @@ use bilibi_ui::{
     params, Badge, BadgeKind, Button, ButtonVariant, EmptyState, Field, FlashMap, Html, InputKind,
     MentionChoice, MentionInput, MessageThread, StatusKind, ThreadMessage, NO_FLASH,
 };
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const CHAT_LIST_PATH: &str = "/ai/chat";
 pub(crate) const CHAT_DESCRIPTION: &str = "Delegate tasks to your connected AI.";
 
 #[derive(Clone, Copy)]
-struct LocalFlash {
-    kind: StatusKind,
-    message: &'static str,
+pub(crate) struct LocalFlash {
+    pub(crate) kind: StatusKind,
+    pub(crate) message: &'static str,
 }
 
 fn flash_map(flash: Option<LocalFlash>) -> FlashMap<'static> {
@@ -198,6 +192,15 @@ impl ChatListPage {
         } else {
             Html::EMPTY
         };
+        let bot_states = if tenant_ai_enabled && no_bots {
+            match self.pages.access.bot_states(db, scope).await {
+                Ok(states) => Some(states),
+                Err(OAuthError::Other(error)) => return Err(error),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         ChatListView {
             flash: flash_map(self.flash),
             subtitle: CHAT_DESCRIPTION.into(),
@@ -211,7 +214,7 @@ impl ChatListPage {
                 db,
                 scope,
                 Html::EMPTY,
-                tenant_ai_enabled && no_bots,
+                bot_states.as_ref(),
             )
             .await?,
         }
@@ -249,6 +252,23 @@ impl LiveState<Scope, Error> for ChatListPage {
                 {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
+                    }
+                    "work_here" | "switch_on" => {
+                        let event_type = payload
+                            .get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
+                        if let Some(flash) = crate::chat_panels::handle_bot_action(
+                            &self.pages,
+                            request.db,
+                            request.scope,
+                            event_type,
+                            payload,
+                        )
+                        .await?
+                        {
+                            self.flash = Some(flash);
+                        }
                     }
                     "app-frame" => {
                         events = crate::chat_panels::review_bridge(
@@ -354,78 +374,6 @@ pub(crate) struct ChatDetailPage {
     message_error: Option<String>,
     flash: Option<LocalFlash>,
     presence: Arc<PresenceExpiry>,
-}
-
-/// The next moment the composer's presence changes by itself: the earliest
-/// listening window closing, as epoch milliseconds (`0` when nothing is
-/// listening). Every render records it and one subscription wakes the page at
-/// that moment, so **Listening** cannot outlive its window on an open page.
-#[derive(Default)]
-struct PresenceExpiry {
-    deadline_ms: AtomicU64,
-    changed: tokio::sync::Notify,
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
-
-impl PresenceExpiry {
-    fn record(&self, apps: &[crate::chat::AddressableApp]) {
-        let deadline = apps
-            .iter()
-            .filter(|app| app.listening)
-            .filter_map(|app| app.heard_at)
-            .filter_map(|at| at.checked_add(crate::chat::CHAT_LISTENING))
-            .filter_map(|at| at.duration_since(UNIX_EPOCH).ok())
-            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
-            .min()
-            .unwrap_or(0);
-        self.deadline_ms.store(deadline, Ordering::Relaxed);
-        self.changed.notify_one();
-    }
-
-    fn subscribe(self: &Arc<Self>, scope: &Scope) -> Subscription {
-        let (sender, receiver) = tokio::sync::broadcast::channel(1);
-        let expiry = self.clone();
-        let (tenant, user) = (scope.tenant(), scope.user());
-        tokio::spawn(async move {
-            loop {
-                let at = expiry.deadline_ms.load(Ordering::Relaxed);
-                if at == 0 {
-                    tokio::select! {
-                        _ = expiry.changed.notified() => {}
-                        _ = sender.closed() => break,
-                    }
-                    continue;
-                }
-                let now = now_ms();
-                if at > now {
-                    let wait = Duration::from_millis(at - now) + Duration::from_millis(200);
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = expiry.changed.notified() => {}
-                        _ = sender.closed() => break,
-                    }
-                    continue;
-                }
-                let change = bilibi_ui::page::Change {
-                    tenant,
-                    user: Some(user),
-                };
-                if sender.send(change).is_err() {
-                    break;
-                }
-                // The next render records the new deadline; pause so a slow
-                // render cannot turn this into a wake loop.
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        });
-        Subscription { receiver }
-    }
 }
 
 fn parse_before_seq(query: &HashMap<String, String>) -> Option<i64> {
@@ -540,6 +488,15 @@ impl ChatDetailPage {
         } else {
             Html::EMPTY
         };
+        let bot_states = if can_send && no_bots {
+            match self.pages.access.bot_states(db, scope).await {
+                Ok(states) => Some(states),
+                Err(OAuthError::Other(error)) => return Err(error),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         ChatDetailView {
             flash: flash_map(self.flash),
             title: "AI Chat".into(),
@@ -554,7 +511,7 @@ impl ChatDetailPage {
                 db,
                 scope,
                 Html::EMPTY,
-                tenant_ai_enabled && no_bots,
+                bot_states.as_ref(),
             )
             .await?,
         }
@@ -592,6 +549,23 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                 {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
+                    }
+                    "work_here" | "switch_on" => {
+                        let event_type = payload
+                            .get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
+                        if let Some(flash) = crate::chat_panels::handle_bot_action(
+                            &self.pages,
+                            request.db,
+                            request.scope,
+                            event_type,
+                            payload,
+                        )
+                        .await?
+                        {
+                            self.flash = Some(flash);
+                        }
                     }
                     "send_chat_message" => {
                         let values = params::string_values_checked(payload, 4_200)
