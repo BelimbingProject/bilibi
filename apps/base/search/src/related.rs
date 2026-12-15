@@ -20,7 +20,8 @@ pub struct RelatedTarget<'a> {
 /// One visible target kind's branch inside `rel_targets`: uses the target's
 /// GIN search vector (full query, not any-word OR) and bare-title trigram
 /// index (`*_name_searchable_trgm`) to find live records whose title matches
-/// the query, capped at [`MAX_RELATED_TARGETS`] per kind.
+/// the query, deterministically capped at [`MAX_RELATED_TARGETS`] newest rows
+/// (`ORDER BY key DESC`) per kind.
 fn target_branch(target: &RelatedTarget<'_>, lookup: crate::query::Lookup<'_>) -> String {
     let decl = target.kind.decl;
     let table = target.table;
@@ -60,7 +61,7 @@ fn target_branch(target: &RelatedTarget<'_>, lookup: crate::query::Lookup<'_>) -
         (fts_cond, "false".to_owned())
     };
     format!(
-        "(SELECT {rk}::text AS rk, ({key})::text AS tid, {title} AS tname, ({trigram_hit}) AS trigram_hit FROM {source} t WHERE {where_cond} LIMIT {MAX_RELATED_TARGETS})",
+        "(SELECT {rk}::text AS rk, ({key})::text AS tid, {title} AS tname, ({trigram_hit}) AS trigram_hit FROM {source} t WHERE {where_cond} ORDER BY {key} DESC LIMIT {MAX_RELATED_TARGETS})",
         rk = crate::query::literal(target.record_kind),
         source = table.scoped_source(),
     )
