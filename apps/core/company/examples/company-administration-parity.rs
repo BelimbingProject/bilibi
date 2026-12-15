@@ -844,12 +844,46 @@ async fn main() -> Result<(), Error> {
             )
             .await?
         } else {
-            let switched = click(&page, "platform-operator-switch-create").await?;
+            // A refused selection does not follow the reader into create mode.
+            let unselected = submit_form(
+                &page,
+                "platform-operator-designate-form",
+                json!({"company_id":""}),
+            )
+            .await?;
+            let refused = browser.send(db, &mut setup, Some(unselected)).await?;
+            assert!(refused.html.contains("Select a company in this workspace."));
+            let switched = click(&refused, "platform-operator-switch-create").await?;
             let form = browser.send(db, &mut setup, Some(switched)).await?;
+            assert!(
+                !form.html.contains("Select a company in this workspace."),
+                "{}",
+                form.html
+            );
+            // Create refusals read as sentences that start with the field. The
+            // event is sent as the live transport would, since Chromium's own
+            // email check stops this form before it is sent.
+            let invalid = json!({
+                "type":"create",
+                "name":" ",
+                "email":"nope",
+                "website":"nope",
+                "jurisdiction":"1"
+            });
+            let form = browser.send(db, &mut setup, Some(invalid)).await?;
+            for sentence in [
+                "Name can&#39;t be blank.",
+                "Email must be an email address.",
+                "Website must be a web address, like example.com.",
+                "Jurisdiction must be a two-letter country code, like MY.",
+            ] {
+                assert!(form.html.contains(sentence), "{sentence}: {}", form.html);
+            }
+            assert!(!form.html.contains("country ISO code"), "{}", form.html);
             submit_form(
                 &form,
                 "platform-operator-create-form",
-                json!({"name":"Parity Browser Primary"}),
+                json!({"name":"Parity Browser Primary","email":"","website":"","jurisdiction":""}),
             )
             .await?
         };

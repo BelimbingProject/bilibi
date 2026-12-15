@@ -402,10 +402,7 @@ pub fn validate(
         .as_ref()
         .is_some_and(|iso| iso.len() != 2 || !iso.bytes().all(|b| b.is_ascii_uppercase()))
     {
-        errors.push(FieldError::new(
-            "jurisdiction",
-            "must be a valid country ISO code",
-        ));
+        errors.push(FieldError::new("jurisdiction", JURISDICTION_RULE));
     }
     for (field, present) in [
         ("parent_id", new.parent_id.is_some_and(|id| id <= 0)),
@@ -453,6 +450,9 @@ pub fn validate(
 const PHONE_RULE: &str = "must be a phone number, like +60 3 1234 5678";
 /// Why a website that is not one is refused.
 const WEBSITE_RULE: &str = "must be a web address, like example.com";
+/// Why a jurisdiction that is not a known country code is refused; the
+/// setup page words it for people.
+pub(crate) const JURISDICTION_RULE: &str = "must be a valid country ISO code";
 /// A website is a host name with at least one dot, optionally after
 /// `http://` or `https://` and before a port or path: `example.com`,
 /// `https://www.example.com/about`. No spaces or other symbols.
@@ -568,10 +568,7 @@ pub async fn check_references(
     }
     if let Some(iso) = &company.jurisdiction {
         if !known_country(client, iso).await? {
-            errors.push(FieldError::new(
-                "jurisdiction",
-                "must be a valid country ISO code",
-            ));
+            errors.push(FieldError::new("jurisdiction", JURISDICTION_RULE));
         }
     }
     let taken = client
