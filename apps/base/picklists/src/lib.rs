@@ -6,6 +6,7 @@
 //! Values a module's logic branches on stay in code (ADR 07). The rules generalise `core/company` relationship roles.
 //! Contract: `README.md`.
 mod declaration;
+mod labels;
 mod operations;
 mod seeds;
 mod values;

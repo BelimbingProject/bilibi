@@ -9,6 +9,7 @@ mod definition;
 mod export;
 mod exports;
 mod listing;
+mod naming;
 mod oversight;
 mod schedules;
 mod store;
@@ -266,6 +267,7 @@ pub struct Reports {
     locales: Arc<bilibi_locale::Locales>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     labels: Arc<bilibi_labels::Labels>,
+    picklists: Arc<bilibi_picklists::PickLists>,
     /// The public origin emailed links point at (`APP_ORIGIN`).
     origin: String,
     builtins: Vec<&'static Builtin>,
@@ -1010,86 +1012,6 @@ impl Reports {
             .collect())
     }
 
-    async fn name_references<'a>(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        columns: &[Column],
-        rows: impl Iterator<Item = &'a mut Vec<Value>>,
-        group_keys: bool,
-    ) -> Outcome<Vec<ReferenceName>> {
-        let mut names = Vec::new();
-        let mut cells: std::collections::BTreeMap<&str, Vec<&mut Value>> = Default::default();
-        for row in rows {
-            for (column, value) in columns.iter().zip(row) {
-                if let Some(kind) = column.reference.filter(|_| !value.is_null()) {
-                    cells.entry(kind).or_default().push(value);
-                }
-            }
-        }
-        for (kind, values) in cells {
-            let ids: std::collections::BTreeSet<String> = values.iter().map(|v| cell(v)).collect();
-            let references: Vec<_> = ids
-                .into_iter()
-                .map(|id| bilibi_records::Reference::new(kind, id))
-                .collect();
-            let mut labels = std::collections::BTreeMap::new();
-            for chunk in references.chunks(100) {
-                for resolved in self.records.resolve(db, scope, chunk).await? {
-                    names.push(ReferenceName {
-                        kind: kind.to_owned(),
-                        id: resolved.reference.id.clone(),
-                        label: resolved.label.clone(),
-                    });
-                    labels.insert(
-                        resolved.reference.id,
-                        resolved.label.unwrap_or_else(|| "Restricted".into()),
-                    );
-                }
-            }
-            for value in values {
-                let id = cell(value);
-                let label = labels.get(&id).map(String::as_str).unwrap_or("Restricted");
-                *value = if group_keys {
-                    serde_json::json!({"stored_id": id, "label": label})
-                } else {
-                    Value::String(label.to_owned())
-                };
-            }
-        }
-        Ok(names)
-    }
-
-    async fn reference_names_current(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        names: &[ReferenceName],
-    ) -> Outcome<bool> {
-        let mut kinds: BTreeMap<&str, Vec<&ReferenceName>> = BTreeMap::new();
-        for name in names {
-            kinds.entry(&name.kind).or_default().push(name);
-        }
-        for (kind, names) in kinds {
-            for chunk in names.chunks(100) {
-                let references: Vec<_> = chunk
-                    .iter()
-                    .map(|name| bilibi_records::Reference::new(kind, &name.id))
-                    .collect();
-                let current = self.records.resolve(db, scope, &references).await?;
-                if current.len() != chunk.len()
-                    || current
-                        .iter()
-                        .zip(chunk)
-                        .any(|(now, before)| now.label != before.label)
-                {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
     /// Each row's own page, through Base Records: a kind its owner registers
     /// for this table names the record only when the reader may open it.
     async fn record_pages(
@@ -1414,6 +1336,25 @@ impl Reports {
                         true,
                     )
                     .await?;
+                let measure_columns: Vec<_> = summary
+                    .measures
+                    .iter()
+                    .map(|(c, a)| match a {
+                        bilibi_grid::Agg::Min | bilibi_grid::Agg::Max => c.clone(),
+                        _ => Column {
+                            agg: Some(*a),
+                            ..c.clone()
+                        },
+                    })
+                    .collect();
+                let mut values: Vec<_> = summary
+                    .lines
+                    .iter_mut()
+                    .map(|l| &mut l.values)
+                    .chain([&mut summary.total.values])
+                    .collect();
+                self.name_codes(db, scope, &measure_columns, &mut values, false)
+                    .await?;
                 RunResult::Summary {
                     groupings: summary
                         .groupings
@@ -1736,7 +1677,7 @@ fn line(out: &mut String, fields: impl IntoIterator<Item = String>) {
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/reports", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/audit", "base/settings", "base/datetime", "base/grid", "base/agent_api", "base/ui", "base/menu", "base/locale", "base/dashboard", "base/artifacts", "base/queue", "base/notifications", "base/party_ids", "base/schedule", "base/mail", "base/templates", "base/records", "base/principal_directory", "base/labels"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/audit", "base/settings", "base/datetime", "base/grid", "base/agent_api", "base/ui", "base/menu", "base/locale", "base/dashboard", "base/artifacts", "base/queue", "base/notifications", "base/party_ids", "base/schedule", "base/mail", "base/templates", "base/records", "base/principal_directory", "base/labels", "base/picklists"],
         migrations: &MIGRATIONS,
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let reports = Arc::new(Reports {
@@ -1754,6 +1695,7 @@ inventory::submit! {
                 locales: services.get("base/locale.locales")?,
                 directory: services.get("base/principal_directory.directory")?,
                 labels: services.get(bilibi_labels::SERVICE)?,
+                picklists: naming::picklists(services.get(bilibi_picklists::SERVICE)?)?,
                 origin: std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),
                 builtins: builtin::validate(bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?.entries::<Builtin>(BUILTINS)?)?,
             });
