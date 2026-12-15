@@ -79,7 +79,7 @@ struct EndedConnectionView {
 struct OtherMembershipView {
     id: i64,
     name: String,
-    tenant: String,
+    status: String,
 }
 /// One request the person's AI made, in words.
 struct ActivityView {
@@ -327,7 +327,13 @@ impl AiStatus {
             .map(|row| OtherMembershipView {
                 id: row.id,
                 name: row.label,
-                tenant: row.tenant,
+                status: if !row.enabled {
+                    format!("Paused in {}", row.tenant)
+                } else if !row.tenant_ai_enabled {
+                    format!("AI Connect is off in {}", row.tenant)
+                } else {
+                    format!("Connected in {} only", row.tenant)
+                },
             })
             .collect();
         let disconnected = if connected {

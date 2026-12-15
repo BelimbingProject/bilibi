@@ -54,7 +54,7 @@
 {% call ui::section_heading(id="app-ai-other-memberships-heading", title="In other tenants") %}{% endcall %}
 <ul class="divide-y divide-line">
 {% for item in other_memberships %}
-<li id="app-ai-membership-{{ item.id }}" class="py-1.5"><span class="block truncate font-medium text-ink">{{ item.name }}</span><span class="block text-ink-subtle">Connected in {{ item.tenant }} only</span></li>
+<li id="app-ai-membership-{{ item.id }}" class="py-1.5"><span class="block truncate font-medium text-ink">{{ item.name }}</span><span class="block text-ink-subtle">{{ item.status }}</span></li>
 {% endfor %}
 </ul>
 </section>

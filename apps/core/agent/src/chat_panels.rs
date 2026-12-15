@@ -218,8 +218,9 @@ struct OtherTenantRow {
 }
 
 struct PausedRow {
-    id: i64,
+    row_key: String,
     label: String,
+    status: String,
     action: Html,
 }
 
@@ -241,13 +242,15 @@ struct ChatBotStatusView {
 }
 
 fn bot_status_card(states: &BotStates) -> Result<Html> {
+    let has_active_other = states.has_active_other_tenant();
     let has_other = !states.other_tenant.is_empty();
     let has_paused = !states.paused.is_empty();
     let has_disconnected = !states.disconnected.is_empty();
     let any_switchable = states.other_tenant.iter().any(|bot| bot.can_switch);
+    let any_turn_on = states.paused.iter().any(|bot| bot.can_turn_on);
 
-    let (heading, intro) = match (has_other, has_paused, has_disconnected) {
-        (true, false, false) => (
+    let (heading, intro) = match (has_active_other, has_other, has_paused, has_disconnected) {
+        (true, true, false, false) => (
             "Your AI is working in another tenant",
             if any_switchable {
                 "Switch a bot to this tenant to chat with it here."
@@ -255,17 +258,25 @@ fn bot_status_card(states: &BotStates) -> Result<Html> {
                 "Your existing bots are limited to another tenant. Connect a bot here or open AI Connect."
             },
         ),
-        (false, true, false) => (
+        (false, false, true, false) => (
             "Your AI is paused",
-            "Turn a bot back on to chat with it here.",
+            if any_turn_on {
+                "Turn a bot back on to chat with it here."
+            } else {
+                "Your existing bots are paused in another tenant. Connect a bot here or open AI Connect."
+            },
         ),
-        (false, false, true) => (
+        (false, false, false, true) => (
             "Your AI disconnected",
             "Reconnect your AI bot below or in AI Connect to start chatting again.",
         ),
         _ => (
             "No AI bot is active in this tenant",
-            "Switch a bot here or turn one on to start chatting.",
+            if any_switchable || any_turn_on {
+                "Switch a bot here or turn one on to start chatting."
+            } else {
+                "Open AI Connect or connect another AI below to chat in this tenant."
+            },
         ),
     };
 
@@ -274,13 +285,16 @@ fn bot_status_card(states: &BotStates) -> Result<Html> {
         let status = if bot.can_switch {
             match bot.tenant.as_deref() {
                 Some(tenant) if !bot.working_tenant_ai_enabled => {
-                    format!("Working in {tenant} (AI Connect is off there)")
+                    format!("AI Connect is off in {tenant}")
                 }
                 Some(tenant) => format!("Working in {tenant}"),
-                None => "Working in another tenant (no longer available)".to_owned(),
+                None => "In another tenant (no longer available)".to_owned(),
             }
         } else {
             match bot.tenant.as_deref() {
+                Some(tenant) if !bot.working_tenant_ai_enabled => {
+                    format!("AI Connect is off in {tenant}")
+                }
                 Some(tenant) => format!("Connected in {tenant} only"),
                 None => "Connected in another tenant only".to_owned(),
             }
@@ -313,23 +327,33 @@ fn bot_status_card(states: &BotStates) -> Result<Html> {
 
     let mut paused = Vec::with_capacity(states.paused.len());
     for bot in &states.paused {
-        let id_str = bot.id.to_string();
-        let btn_id = format!("ai-chat-turn-on-{}", bot.id);
-        let action = Html::render(&Button {
-            id: &btn_id,
-            button_type: "button",
-            variant: ButtonVariant::Primary,
-            event: "switch_on",
-            name: "id",
-            value: &id_str,
-            working: "Turning on…",
-            body: Html::text("Turn on"),
-            ..Button::default()
-        })
-        .map_err(|_| Error::Internal)?;
+        let (status, action) = if bot.can_turn_on {
+            let id_str = bot.id.to_string();
+            let btn_id = format!("ai-chat-turn-on-{}", bot.id);
+            let button = Html::render(&Button {
+                id: &btn_id,
+                button_type: "button",
+                variant: ButtonVariant::Primary,
+                event: "switch_on",
+                name: "id",
+                value: &id_str,
+                working: "Turning on…",
+                body: Html::text("Turn on"),
+                ..Button::default()
+            })
+            .map_err(|_| Error::Internal)?;
+            ("Paused".to_owned(), button)
+        } else {
+            let status = match bot.tenant.as_deref() {
+                Some(tenant) => format!("Paused in {tenant}"),
+                None => "Paused in another tenant".to_owned(),
+            };
+            (status, Html::EMPTY)
+        };
         paused.push(PausedRow {
-            id: bot.id,
+            row_key: bot.row_key.clone(),
             label: bot.label.clone(),
+            status,
             action,
         });
     }
