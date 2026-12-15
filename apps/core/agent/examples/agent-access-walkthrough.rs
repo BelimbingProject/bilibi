@@ -384,6 +384,7 @@ async fn check_connections_ui(
         .html;
     let status_cell = format!("id=\"agent-connections-cell-{id}-status\"");
     let last_used_cell = format!("id=\"agent-connections-cell-{id}-last_used\"");
+    let refusal_cell = format!("id=\"agent-connections-cell-{id}-latest_refusal\"");
     let cell = |html: &str, id: &str| -> Option<String> {
         html.split_once(id)
             .and_then(|(_, rest)| rest.split_once("</td>"))
@@ -391,6 +392,11 @@ async fn check_connections_ui(
     };
     let status = cell(&initial, &status_cell).ok_or(Error::Internal)?;
     let last_used = cell(&initial, &last_used_cell).ok_or(Error::Internal)?;
+    let initial_refusal = cell(&initial, &refusal_cell).ok_or(Error::Internal)?;
+    let refusal_body = initial_refusal
+        .split_once('>')
+        .map(|(_, body)| body)
+        .unwrap_or("");
     let setup = initial.find("How to connect your AI bot to Bilibi");
     let trouble = initial.find("Trouble connecting?");
     let role_caps = initial.find("AI permission limits by role");
@@ -409,6 +415,7 @@ async fn check_connections_ui(
         || initial.contains("Test connection")
         || status.contains("Connected")
         || !last_used.contains("Not used yet")
+        || !refusal_body.is_empty()
         || !primary
     {
         return Err(Error::Internal);
@@ -505,8 +512,77 @@ async fn check_connections_ui(
         db,
     })
     .await?;
+    // A revoked connection with an empty handle omits bare "@" and omits "Latest refusal: None",
+    // while a recorded refusal still renders in Latest refusal.
+    let revoked_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,client_id,agent_id,handle,approved_client,revoked_at,end_reason) \
+             VALUES($1,$2,$2,'bilibi-native','Revoked empty handle',NULL,'Chrome on Linux',now(),NULL) RETURNING id",
+            &[&scope.tenant(), &scope.user()],
+        )
+        .await?
+        .get(0);
+    let after_revoked = page
+        .update(LiveRequest {
+            scope,
+            credential: "walkthrough-1-1",
+            input: LiveInput::Refresh,
+            db,
+        })
+        .await?
+        .html;
+    let revoked_handle = cell(
+        &after_revoked,
+        &format!("id=\"agent-connections-cell-{revoked_id}-handle\""),
+    )
+    .ok_or(Error::Internal)?;
+    let revoked_refusal = cell(
+        &after_revoked,
+        &format!("id=\"agent-connections-cell-{revoked_id}-latest_refusal\""),
+    )
+    .ok_or(Error::Internal)?;
+    fn body_of(td: &str) -> &str {
+        td.split_once('>').map(|(_, body)| body).unwrap_or("")
+    }
+    if !body_of(&revoked_handle).is_empty() || !body_of(&revoked_refusal).is_empty() {
+        return Err(Error::Internal);
+    }
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO core_agent_connection_refusals(connection_id,tenant_id,reason,occurred_at) \
+             VALUES($1,$2,'ai_switched_off',now())",
+            &[&revoked_id, &scope.tenant()],
+        )
+        .await?;
+    let with_refusal = page
+        .update(LiveRequest {
+            scope,
+            credential: "walkthrough-1-1",
+            input: LiveInput::Refresh,
+            db,
+        })
+        .await?
+        .html;
+    let shown_refusal = cell(
+        &with_refusal,
+        &format!("id=\"agent-connections-cell-{revoked_id}-latest_refusal\""),
+    )
+    .ok_or(Error::Internal)?;
+    if !shown_refusal.contains("switched off") {
+        return Err(Error::Internal);
+    }
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM core_agent_connections WHERE id = $1",
+            &[&revoked_id],
+        )
+        .await?;
     println!(
-        "AI Connect: inline rename, validation, stale edit, honest Last used (also while switched off), no live Connected claim, Status switch and admin placement passed"
+        "AI Connect: inline rename, validation, stale edit, honest Last used (also while switched off), no live Connected claim, empty refusal/handle omission, Status switch and admin placement passed"
     );
     Ok(())
 }
