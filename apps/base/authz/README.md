@@ -213,6 +213,10 @@ Authz is a Base Step-up consumer (`src/step_up.rs`, `apps/base/step_up/README.md
 - Agents reach the same writes: `base/authz_agent` adds reviewed-plan agent operations over the `*_in` variants (`assign_role_with_in` for role assignments, `assign_role_in`, `set_direct_in`, `set_role_capability_in`), which run inside the plan's transaction. See `apps/base/authz_agent/README.md`.
 - The account page (`core/user`) passes `Error::StepUpRequired` up, so the host sends the browser to confirm and back.
 
+## Display reads
+
+Use `holds` on a page connection (or `holds_proof` on a proof connection) to decide whether to show an action without logging. The action itself still authorizes and logs its decision.
+
 ## Running evidence
 
 No unit tests. Use a private migrated database and run:

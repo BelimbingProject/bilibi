@@ -198,7 +198,7 @@ pub(super) async fn list(
     let connection = db.get().await?;
     let client = &**connection;
     let mut actions = Html::EMPTY;
-    if allowed(client, scope, crate::CREATE).await? {
+    if bilibi_authz::holds(client, scope, crate::CREATE).await? {
         actions.push(&render(&CreateButton {
             noun: "Company",
             href: "/companies/create",

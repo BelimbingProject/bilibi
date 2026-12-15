@@ -1215,8 +1215,8 @@ impl Board {
         // Names for the tenants on this page, read through Tenancy's own
         // contract (an operator proof); a miss shows the id alone.
         let mut names: HashMap<i64, String> = HashMap::new();
-        if operator {
-            if let Ok(proof) = authorize_operator(client, scope, VIEW).await {
+        if operator && matches!(bilibi_authz::holds(client, scope, VIEW).await, Ok(true)) {
+            if let Ok(proof) = bilibi_tenancy::prove_operator(client, scope).await {
                 for id in entries.iter().filter_map(|run| run.tenant_id) {
                     if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(id) {
                         if let Ok(Some(tenant)) = core.tenants.fetch(db, &proof, id).await {

@@ -1036,13 +1036,7 @@ impl CompanyPage {
             }
             "detail" => {
                 self.history =
-                    match bilibi_authz::authorize_key(&**client, scope, "admin.audit.log.list")
-                        .await
-                    {
-                        Ok(()) => true,
-                        Err(Error::Forbidden) => false,
-                        Err(error) => return Err(error),
-                    };
+                    bilibi_authz::holds(&**client, scope, "admin.audit.log.list").await?;
                 let id = self.id.ok_or(Error::Invalid)?;
                 let locale = self.locales.resolve(&**client, scope, None).await?;
                 let display = self
