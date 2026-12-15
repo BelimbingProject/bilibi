@@ -154,6 +154,18 @@ pub(crate) fn diagnostics_list_output() -> Value {
     })
 }
 
+pub(crate) fn diagnostics_clear_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "severity": { "type": "string", "description": "Optional: clear only this diagnostic severity (requires source and kind)." },
+            "source": { "type": "string", "description": "Optional: clear only this diagnostic source (requires severity and kind)." },
+            "kind": { "type": "string", "description": "Optional: clear only this diagnostic kind (requires severity and source)." }
+        },
+        "additionalProperties": false
+    })
+}
+
 pub(crate) fn diagnostics_clear_output() -> Value {
     json!({
         "type": "object",

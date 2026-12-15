@@ -215,7 +215,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, ID, provenance!(), &Definiti
             summary: "Clear recorded server errors and warnings and immediately clear the status-bar warning tag across live sessions (platform operator with admin.system.perf.manage).",
             keywords: &["diagnostics", "errors", "warnings", "clear", "reset", "status bar"],
             capability: PERF_MANAGE,
-            input: schemas::empty_schema,
+            input: schemas::diagnostics_clear_schema,
             output: schemas::diagnostics_clear_output,
             handler: Handler::SafeWrite(&writes::Write::DiagnosticsClear),
             channels: Channels::Every,
@@ -342,7 +342,10 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
 }) }
 inventory::submit! { Contribution::new(PAGE_WRITES, DIAGNOSTICS_PAGES, provenance!(), &PageWrites {
     service: DIAGNOSTICS_PAGES,
-    contracts: &[("confirm_clear_diagnostics", DIAGNOSTICS_CLEAR)],
+    contracts: &[
+        ("confirm_clear_diagnostics", DIAGNOSTICS_CLEAR),
+        ("clear_diagnostic", DIAGNOSTICS_CLEAR),
+    ],
     pending: Pending::None,
 }) }
 
