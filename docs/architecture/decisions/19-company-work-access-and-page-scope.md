@@ -70,7 +70,7 @@ ADR 10 established background operation contracts. This decision replaces its af
 
 **Contacts you trade with, workplaces you work in.** A company becomes a workplace when people have desks there; the switcher lists your desks only; the top bar always means “I am working in X”.
 
-A company's existing record page has a Company access section listing staff who may work in it. Someone with desk-management and company-manage authority ([Core User: Desks](../../../apps/core/user/README.md#desks)) can add or remove a person, including assigning themselves a desk. Every change is audited. The person's or user's existing page presents the same relationship as Company access. These entry points and agent actions call one operation contract.
+A company's existing record page has a Staff section (`Access` tab) listing staff who may work in it. Someone with desk-management and company-manage authority ([Core User: Desks](../../../apps/core/user/README.md#desks)) can add or remove a person, including assigning themselves a desk. Every change is audited. The person's or user's existing page presents the same relationship as Company access. These entry points and agent actions call one operation contract.
 
 The switcher's workplaces come from explicit desks within the same tenant. A customer or supplier without desks remains a trading-contact record and does not appear in anyone's switcher.
 
