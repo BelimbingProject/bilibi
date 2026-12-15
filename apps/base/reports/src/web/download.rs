@@ -17,29 +17,47 @@ pub(crate) struct Csv {
 impl Download<Scope, Error> for Csv {
     fn serve<'a>(&'a self, request: DownloadRequest<'a, Scope>) -> DownloadFuture<'a, Error> {
         Box::pin(async move {
-            let id = bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
-                .ok_or(Error::NotFound)?;
-            let report = self
-                .reports
-                .get(request.db, request.scope, id)
-                .await
-                .map_err(page_error)?;
-            let input = crate::RunInput {
-                answers: show::answers(&report, &show::answer_keys(request.query)),
-                drill: show::drill_keys(request.query),
-                as_rows: request.query.get("rows").is_some_and(|v| v == "1"),
-                ..crate::RunInput::default()
-            };
             let format = match request.query.get("format").map(String::as_str) {
                 None | Some("csv") => crate::Format::Csv,
                 Some("pdf") => crate::Format::Pdf,
                 Some(_) => return Err(Error::NotFound),
             };
-            let file = self
-                .reports
-                .export(request.db, request.scope, id, &input, format)
-                .await
-                .map_err(refused)?;
+            let file = if request.operation == "builtin_csv" {
+                let key = super::builtin_key_str(request.path.get("key").map(String::as_str))?;
+                let report = self
+                    .reports
+                    .builtin(request.db, request.scope, &key)
+                    .await
+                    .map_err(page_error)?;
+                let input = crate::RunInput {
+                    answers: show::answers(&report, &show::answer_keys(request.query)),
+                    drill: show::drill_keys(request.query),
+                    as_rows: request.query.get("rows").is_some_and(|v| v == "1"),
+                    ..crate::RunInput::default()
+                };
+                self.reports
+                    .export_builtin(request.db, request.scope, &key, &input, format)
+                    .await
+                    .map_err(refused)?
+            } else {
+                let id = bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
+                    .ok_or(Error::NotFound)?;
+                let report = self
+                    .reports
+                    .get(request.db, request.scope, id)
+                    .await
+                    .map_err(page_error)?;
+                let input = crate::RunInput {
+                    answers: show::answers(&report, &show::answer_keys(request.query)),
+                    drill: show::drill_keys(request.query),
+                    as_rows: request.query.get("rows").is_some_and(|v| v == "1"),
+                    ..crate::RunInput::default()
+                };
+                self.reports
+                    .export(request.db, request.scope, id, &input, format)
+                    .await
+                    .map_err(refused)?
+            };
             Ok(FileBody::attachment(
                 file.bytes,
                 file.content_type,

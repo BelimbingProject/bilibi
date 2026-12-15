@@ -200,6 +200,20 @@ impl Arrangement {
         }
     }
 
+    pub(crate) fn is_customised(&self) -> bool {
+        self.is_customised_region(LAYOUT) || self.is_customised_region(SECTIONS)
+    }
+
+    pub(crate) fn is_customised_region(&self, key: &str) -> bool {
+        self.stored[key].is_some()
+    }
+
+    pub(crate) fn stored_excess(&self, key: &str) -> usize {
+        self.stored[key]
+            .as_ref()
+            .map_or(0, |ids| ids.len().saturating_sub(self.defaults[key].len()))
+    }
+
     pub(crate) fn version(&self, scope: &Scope, key: &str) -> String {
         let ids = |items: &[Item]| items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
         let identity = json!([

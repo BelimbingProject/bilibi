@@ -3,7 +3,7 @@
 **Document Type:** Index of architecture decision records
 **Status:** Active
 **Scope:** Decisions that shape Bilibi's architecture
-**Last Updated:** 2026-12-14
+**Last Updated:** 2026-12-15
 
 Each record states one decision, its context and its consequences. The architecture overview is [`../README.md`](../README.md).
 
@@ -153,7 +153,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | [21 Tenant-defined custom fields stay "lite" and live in the owner's row](./21-tenant-defined-custom-fields.md) | Accepted; implemented |
 | [28 Tenant customisation on shared servers](./28-tenant-customisation-is-data-on-shared-servers.md) | Accepted |
 | [34 Tenant scripts run through operation contracts](./34-tenant-scripts-run-through-operation-contracts.md) | Accepted |
-| [45 Tenants define record types as data](./45-tenant-defined-record-types.md) | Proposed |
+| [45 Tenants define record types as data](./45-tenant-defined-record-types.md) | Accepted |
 | [31 Tenant watchers run after commit as one bounded principal that owners offer their own keys to](./31-tenant-watchers-run-after-commit-as-one-bounded-principal.md) | Proposed |
 | [22 Shared products in Core, selling rules in Domains](./22-shared-products-in-core.md) | Accepted |
 | [23 Shared documents in Core, business workflows in Domains](./23-shared-documents-in-core.md) | Accepted |

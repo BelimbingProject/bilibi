@@ -38,6 +38,12 @@ pub trait ArrangementWriter: Send + Sync {
         event: &'a str,
         input: Value,
     ) -> ArrangementWrite<'a>;
+    fn restore<'a>(
+        &'a self,
+        request: &'a mut LiveRequest<'_, Scope>,
+        event: &'a str,
+        input: Value,
+    ) -> ArrangementWrite<'a>;
 }
 
 pub struct DashboardPage(Arc<Core>);
@@ -79,6 +85,22 @@ impl Core {
             )
             .await
     }
+
+    async fn restore(
+        &self,
+        request: &mut LiveRequest<'_, Scope>,
+        region: (&str, &str),
+    ) -> Result<()> {
+        let LiveInput::Event(value) = request.input else {
+            return Err(Error::Internal);
+        };
+        let event = value["type"].as_str().ok_or(Error::Invalid)?;
+        let (region, version) = region;
+        let region = if region == LAYOUT { "grid" } else { "sections" };
+        self.writer
+            .restore(request, event, json!({"region":region,"version":version}))
+            .await
+    }
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -114,6 +136,7 @@ enum Event {
     MoveSectionDown {
         id: String,
     },
+    ResetLayout,
     #[serde(rename = "clear-flash")]
     ClearFlash {
         key: String,
@@ -211,6 +234,25 @@ impl Dash {
             Event::MoveSectionDown { id } => {
                 self.step(request, sections, &mut arrangement.sections, &id, 1)
                     .await?
+            }
+            Event::ResetLayout => {
+                let mut regions = [grid, sections];
+                if arrangement.stored_excess(SECTIONS) > arrangement.stored_excess(LAYOUT) {
+                    regions.reverse();
+                }
+                let mut reset = false;
+                for region in regions {
+                    if arrangement.is_customised_region(region.0) {
+                        self.core.restore(request, region).await?;
+                        reset = true;
+                    }
+                }
+                if reset {
+                    self.flash = Some((
+                        StatusKind::Success,
+                        "Dashboard layout reset to default.".into(),
+                    ));
+                }
             }
             Event::ReorderWidgets { ids } => {
                 let current = &arrangement.grid;
@@ -408,16 +450,32 @@ fn render(
     View {
         subtitle: format!("{} · {}", scope.tenant_name, scope.user_name),
         customize: if editing {
-            Html::render(&IconButton {
-                id: "close-customize",
-                class: "icon-only",
-                event: "toggle_layout_edit",
-                ..IconButton::new("close", "Close")
-            })
+            let mut actions = Html::EMPTY;
+            if arrangement.is_customised() {
+                actions.push(
+                    &Html::render(&Button {
+                        variant: ButtonVariant::Secondary,
+                        id: "reset-layout",
+                        event: "reset_layout",
+                        body: Html::text("Reset layout"),
+                        ..Button::default()
+                    })
+                    .map_err(render_error)?,
+                );
+            }
+            actions.push(
+                &Html::render(&IconButton {
+                    id: "close-customize",
+                    class: "icon-only",
+                    event: "toggle_layout_edit",
+                    ..IconButton::new("close", "Close")
+                })
+                .map_err(render_error)?,
+            );
+            actions
         } else {
-            button("customize-layout", "Customize")
-        }
-        .map_err(render_error)?,
+            button("customize-layout", "Customize").map_err(render_error)?
+        },
         editing,
         flash: messages,
         widgets: placed(&arrangement.grid),

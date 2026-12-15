@@ -14,7 +14,7 @@ use bilibi_ui::{
     params, ActionLink, BackLink, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
     CommitStates, Fact, Facts, Field, FlexRow, FlexTable, Header, IconButton, IconKind,
     InlineChoice, InlineEdit, InlineField, InputKind, ListColumns, Modal, ModalWidth, PickerHit,
-    RecordPicker, RecordState, RelatedRecord, SectionHeading, TableEmpty,
+    RecordPicker, RecordState, RelatedRecord, SectionHeading, TableEmpty, TimeZoneField,
 };
 use serde_json::json;
 
@@ -344,6 +344,16 @@ impl Record {
                     values,
                     errors: BTreeMap::new(),
                 });
+            }
+            // The open dialog follows its values: typing in the zone box
+            // searches the zones. A change arriving after Cancel opens nothing.
+            "rule_draft" => {
+                if matches!(self.dialog, Dialog::Rule(_)) {
+                    self.dialog = Dialog::Rule(Draft {
+                        values: form(value, "rule")?,
+                        errors: BTreeMap::new(),
+                    });
+                }
             }
             "set_rule" => {
                 let posted = form(value, "rule")?;
@@ -1021,6 +1031,14 @@ impl Record {
     fn rule_dialog(&self, draft: &Draft) -> Result<Html> {
         let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
         let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
+        let zone = value("timezone");
+        let offset =
+            bilibi_datetime::utc_offset_label(&zone, jiff::Timestamp::now()).unwrap_or_default();
+        let hits = if zone.is_empty() {
+            bilibi_datetime::timezone_hits(&value("timezone_search"), None)
+        } else {
+            Vec::new()
+        };
         let rows = vec![vec![
             render(
                 Field::in_form("rule", "effective_from")
@@ -1032,23 +1050,31 @@ impl Record {
                     .errors(errors("effective_from"))
                     .required(),
             )?,
-            zone_field(
-                "work-calendar-rule-timezone",
-                "rule[timezone]",
-                "Zone",
-                value("timezone"),
-                errors("timezone"),
+            render(
+                TimeZoneField::new(
+                    "work-calendar-rule-timezone",
+                    "rule",
+                    "timezone",
+                    "Zone",
+                    &value("timezone_search"),
+                    hits,
+                )
+                .chosen(&zone, &offset)
+                .in_form(errors("timezone"))
+                .hint("Opening hours are read in this time zone.")
+                .required(),
             )?,
         ]];
         let body = render(DialogForm {
             id: "work-calendar-rule-form",
-            event: "set_rule",
+            event: "rule_draft",
+            change: true,
+            submit: "set_rule",
             rows,
             week_heading: "work-calendar-rule-week",
             week_description: week::description(),
             week: week::editor("rule", &draft.values, &draft.errors)?,
             actions: dialog_actions("Set week", "Setting…", "close_dialog")?,
-            ..DialogForm::default()
         })?;
         render(Modal {
             id: "work-calendar-rule-dialog",

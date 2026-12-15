@@ -1,16 +1,16 @@
 # ADR 45: Tenants define record types as data
 
 **Document Type:** Architecture Decision Record
-**Status:** Proposed
+**Status:** Accepted
 **Agents:** claude-code/fable-5.2 (author)
 **Scope:** Record types, lists of choices, links, formulas and scripts that a tenant adds without a release. Amends [ADR 21](./21-tenant-defined-custom-fields.md).
-**Last Updated:** 2026-12-14
+**Last Updated:** 2026-12-15
 
-A tenant (one customer business on an installation) can add a record type, such as a deal or a tool on loan, without a release. People and AI bots then work on the same rows, through the same list, record page, reports and operations. Nothing is built yet: this record asks for approval of the design and of the five choices below.
+A tenant (one customer business on an installation) can add a record type, such as a deal or a tool on loan, without a release. People and AI bots then work on the same rows, through the same list, record page, reports and operations. The owner accepted this record on 2026-12-15 and decided the five choices below as recommended. Nothing is built yet: the build follows the [build slices](#build-slices), starting with slice 1.
 
-## Choices that need approval
+## Choices the owner decided
 
-| # | Choice | Recommendation | Other option, and why it is second |
+| # | Choice | Decision | Option not chosen, and why |
 | --- | --- | --- | --- |
 | 1 | The words in the interface | **Custom records**, and each kind is a **record type**. The Custom fields page already says "record type", so people learn one word. | "Lists" or "Trackers". A second word for the same thing would split the meaning. |
 | 2 | Who may define a record type | People who hold one new capability (access key). The Tenant Owner role holds it, and a tenant may grant it to any role. A bot defines as the person it acts for. | Every staff member. A new record type adds a menu item for other people and decides who sees the rows, so the tenant should choose who does that. |
@@ -25,11 +25,11 @@ A tenant (one customer business on an installation) can add a record type, such 
 - A salesperson has two deals with one company. Stage and value are fields on the company, so the second deal overwrites the first.
 - A store-keeper lends out a tool. Bilibi has no place for a loan, so there is no list of what is out.
 
-**The owner decided the direction on 2026-12-14.** Each tenant defines record types as data, so that people and bots share one truth. The owner also refused the limits that the study behind this record proposed (no formulas, no code, one link only, nothing to do with money, stock or tax), because they were friction without a reason.
+**The owner decided the direction on 2026-12-14 and accepted this record on 2026-12-15.** Each tenant defines record types as data, so that people and bots share one truth. The owner also refused the limits that the study behind this record proposed (no formulas, no code, one link only, nothing to do with money, stock or tax), because they were friction without a reason.
 
 **Two earlier decisions still hold.** Tenant customisation on a shared server is data, and a tenant never changes the database layout ([ADR 28](./28-tenant-customisation-is-data-on-shared-servers.md)). Daily work has a page, while setup may be done through AI and inspected on Customisations ([ADR 33](./33-pages-for-business-actions-and-customisations.md)).
 
-**A trial runs in parallel with this record.** The study also proposed a measured trial, and that trial is running on a disposable copy of Bilibi. This record does not wait for the result, and the result may still change the design below.
+**A trial runs in parallel with this record.** The study also proposed a measured trial, and that trial is running on a disposable copy of Bilibi. The owner accepted this record without waiting for the result, and the result may still change the design below.
 
 This record covers record types only. Playbook pages for bots and a shared bot identity, raised in the same study, are separate decisions.
 

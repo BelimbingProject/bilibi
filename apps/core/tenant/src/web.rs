@@ -402,6 +402,18 @@ struct TenantsPage {
     reload: bool,
 }
 
+pub(crate) async fn display_operator(db: &Db, scope: &Scope, key: &str) -> Result<bool> {
+    let client = db.get().await?;
+    if !bilibi_authz::holds(&**client, scope, key).await? {
+        return Ok(false);
+    }
+    match bilibi_tenancy::prove_operator(&**client, scope).await {
+        Ok(_) => Ok(true),
+        Err(Error::Forbidden) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl TenantsPage {
     fn new(pages: &Pages, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
@@ -542,20 +554,16 @@ impl TenantsPage {
 
     async fn rename_allowed(&self, db: &Db, scope: &Scope, id: i64) -> Result<bool> {
         let client = db.get().await?;
-        match self
-            .pages
-            .authorization
-            .authorize_scope(&**client, scope, bilibi_tenancy::RENAME)
-            .await
-        {
-            Ok(()) if id == scope.tenant() => Ok(true),
-            Ok(()) => match bilibi_tenancy::prove_operator(&**client, scope).await {
-                Ok(_) => Ok(true),
-                Err(Error::Forbidden) => Ok(false),
-                Err(e) => Err(e),
-            },
+        if !bilibi_authz::holds(&**client, scope, bilibi_tenancy::RENAME).await? {
+            return Ok(false);
+        }
+        if id == scope.tenant() {
+            return Ok(true);
+        }
+        match bilibi_tenancy::prove_operator(&**client, scope).await {
+            Ok(_) => Ok(true),
             Err(Error::Forbidden) => Ok(false),
-            Err(e) => Err(e),
+            Err(error) => Err(error),
         }
     }
 
@@ -810,7 +818,7 @@ impl TenantsPage {
     }
 
     async fn body(&mut self, db: &mut Db, scope: &Scope, rows_changed: bool) -> Result<String> {
-        if !self.may(db, scope, bilibi_tenancy::LIST).await? {
+        if !display_operator(db, scope, bilibi_tenancy::LIST).await? {
             return self.own_body(db, scope).await;
         }
         // Preserve the complete directory/parent picker while reading
@@ -871,13 +879,13 @@ impl TenantsPage {
         for identity in &mut identities {
             identity.desks = counts.get(&identity.id).copied().unwrap_or(0);
         }
-        let can_create = self.create_proof(db, scope).await?.is_some();
+        let can_create = display_operator(db, scope, bilibi_tenancy::CREATE).await?;
         let may = (
-            self.may(db, scope, Move::Suspend.capability()).await?,
-            self.may(db, scope, Move::Reactivate.capability()).await?,
+            display_operator(db, scope, Move::Suspend.capability()).await?,
+            display_operator(db, scope, Move::Reactivate.capability()).await?,
             self.rename_allowed(db, scope, scope.tenant()).await?,
             can_create,
-            self.may(db, scope, bilibi_tenancy::SETUP).await?,
+            display_operator(db, scope, bilibi_tenancy::SETUP).await?,
         );
         let rows = present(
             &identities,

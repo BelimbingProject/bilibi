@@ -2,6 +2,7 @@
 //! calls and meetings, overdue first, then today, then the next seven days.
 //! Close uses the same contract as the Activities panel.
 use super::{event, refusal, render, sentences, BrowserZone, Clock, Pages, Refusal, Region};
+use crate::contributions::CALENDAR_ADDRESS;
 use crate::Reference;
 use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
@@ -13,8 +14,6 @@ use bilibi_ui::{
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-
-const CALENDAR: &str = "/activities";
 
 pub(crate) struct MyWork {
     pages: Pages,
@@ -188,7 +187,7 @@ impl MyWork {
             empty = empty.action(
                 render(ActionLink {
                     id: "my-work-calendar",
-                    href: CALENDAR,
+                    href: CALENDAR_ADDRESS,
                     body: Html::text("Open Calendar"),
                     ..ActionLink::default()
                 })

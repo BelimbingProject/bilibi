@@ -97,6 +97,29 @@ impl Reports {
         .await
     }
 
+    /// The whole result of a built-in report as a file, within the interactive
+    /// export cap. Needs `reports.export`.
+    pub async fn export_builtin(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        key: &str,
+        input: &RunInput,
+        format: Format,
+    ) -> Outcome<File> {
+        let cap = self.export_rows(db, scope).await?;
+        self.export_within(
+            db,
+            scope,
+            self.builtin(db, scope, key).await?,
+            input,
+            format,
+            cap,
+            false,
+        )
+        .await
+    }
+
     /// Whether the file can be made for this reader now, without making
     /// or auditing it. The page asks before sending the browser to a PDF, so
     /// a refusal (too many rows or columns, text a PDF cannot print) reaches
@@ -109,14 +132,39 @@ impl Reports {
         input: &RunInput,
         format: Format,
     ) -> Outcome<()> {
+        let report = self.get(db, scope, id).await?;
+        self.exportable_report(db, scope, report, input, format)
+            .await
+    }
+
+    /// Like [`Reports::exportable`], for a built-in report.
+    pub async fn exportable_builtin(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        key: &str,
+        input: &RunInput,
+        format: Format,
+    ) -> Outcome<()> {
+        let report = self.builtin(db, scope, key).await?;
+        self.exportable_report(db, scope, report, input, format)
+            .await
+    }
+
+    async fn exportable_report(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        report: Report,
+        input: &RunInput,
+        format: Format,
+    ) -> Outcome<()> {
         {
             let client = db.get().await.map_err(Error::from)?;
             crate::authorize(&**client, scope, EXPORT).await?;
         }
         let cap = self.export_rows(db, scope).await?;
-        let table = self
-            .tabulate(db, scope, self.get(db, scope, id).await?, input, cap, false)
-            .await?;
+        let table = self.tabulate(db, scope, report, input, cap, false).await?;
         render(&table, format).map(|_| ())
     }
 
@@ -137,18 +185,22 @@ impl Reports {
             let client = db.get().await.map_err(Error::from)?;
             crate::authorize(&**client, scope, EXPORT).await?;
         }
-        let id = report.id;
+        let (id, builtin) = (report.id, report.builtin);
         let table = self
             .tabulate(db, scope, report, input, cap, background)
             .await?;
         let bytes = render(&table, format)?;
         let client = db.get().await.map_err(Error::from)?;
+        let mut details = json!({"semantic": true, "source": "Reports", "summary": format!("Report exported as {}", format.key().to_uppercase()), "report_id": id, "rows": table.records, "format": format.key()});
+        if let Some(key) = builtin {
+            details["builtin"] = json!(key);
+        }
         record_action(
             &**client,
             &Attribution::from_scope(scope),
             None,
             "base.reports.exported",
-            json!({"semantic": true, "source": "Reports", "summary": format!("Report exported as {}", format.key().to_uppercase()), "report_id": id, "rows": table.records, "format": format.key()}),
+            details,
             true,
         )
         .await?;

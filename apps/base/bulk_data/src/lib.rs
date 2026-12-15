@@ -41,7 +41,10 @@ pub use record::{
     BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference, Structure,
     RECORD_TYPES,
 };
-pub use record::{ImportMatching, IMPORT_MATCHING};
+pub use record::{
+    DuplicateConflictCheck, ImportDuplicateConflict, ImportMatching, IMPORT_DUPLICATE_CONFLICTS,
+    IMPORT_MATCHING,
+};
 pub use result::{ImportOutcome, ImportResult, ImportResults, ResultLink, IMPORT_RESULTS};
 pub use store::{
     Counts, Outcome, Pass, RowResult, Run, RunState, SavedMapping, UndoCounts, UndoOutcome,
@@ -441,7 +444,7 @@ impl BulkData {
         fields.extend(definitions.iter().map(custom::field));
         Ok(fields
             .into_iter()
-            .partition(|field| !restricted.contains(&field.name)))
+            .partition(|field| !registered.path_restricted(&field.name, &restricted)))
     }
     async fn info(
         &self,

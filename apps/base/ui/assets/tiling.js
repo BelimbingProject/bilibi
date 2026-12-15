@@ -945,6 +945,86 @@
 
   window.BilibiUI.registerHook('Tiling', Tiling);
 
+  // Instant 0ms client-side filter and keyboard navigation for the workspace
+  // "Add a page" dialog (`#workspace-picker-pages`, data-hook="WorkspacePicker").
+  const WorkspacePicker = {
+    mounted() {
+      this.dialog = this.el.closest('dialog') || this.el.parentElement;
+      this.input = this.dialog?.querySelector('[data-workspace-picker-search]') || null;
+      this.onInput = () => this.filter();
+      this.onKeyDown = (event) => this.handleKeyDown(event);
+      this.input?.addEventListener('input', this.onInput);
+      this.dialog?.addEventListener('keydown', this.onKeyDown);
+      this.filter();
+      if (this.input && document.activeElement !== this.input) {
+        this.focusFrame = requestAnimationFrame(() => {
+          this.focusFrame = null;
+          if (this.input?.isConnected) this.input.focus();
+        });
+      }
+    },
+
+    updated() {
+      this.filter();
+    },
+
+    destroyed() {
+      if (this.focusFrame) cancelAnimationFrame(this.focusFrame);
+      this.input?.removeEventListener('input', this.onInput);
+      this.dialog?.removeEventListener('keydown', this.onKeyDown);
+    },
+
+    options() {
+      return [...this.el.querySelectorAll('[data-workspace-picker-option]')];
+    },
+
+    visibleOptions() {
+      return this.options().filter((option) => !option.hidden);
+    },
+
+    filter() {
+      const tokens = (this.input?.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      let visible = 0;
+      for (const option of this.options()) {
+        const haystack = `${option.dataset.pageLabel || ''} ${option.dataset.pageTrail || ''}`.toLowerCase();
+        const show = tokens.length === 0 || tokens.every((token) => haystack.includes(token));
+        if (option.hidden !== !show) option.hidden = !show;
+        if (show) visible += 1;
+      }
+      const empty = this.el.querySelector('[data-workspace-picker-empty]');
+      if (empty) {
+        const showEmpty = tokens.length > 0 && visible === 0;
+        if (empty.hidden !== !showEmpty) empty.hidden = !showEmpty;
+      }
+    },
+
+    handleKeyDown(event) {
+      if (event.key === 'Enter' && event.target === this.input) {
+        const first = this.visibleOptions()[0];
+        if (first) {
+          event.preventDefault();
+          first.click();
+        }
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const items = this.visibleOptions();
+      if (items.length === 0) return;
+      const current = items.indexOf(document.activeElement);
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        const next = current < 0 ? 0 : (current + 1) % items.length;
+        items[next].focus();
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (current <= 0 && this.input) this.input.focus();
+        else items[(current < 0 ? items.length : current) - 1].focus();
+      }
+    },
+  };
+
+  window.BilibiUI.registerHook('WorkspacePicker', WorkspacePicker);
+
   // ---- The frame side of the follow channel ----------------------------------
   // A page in a tile learns from the workspace which kinds some tile follows.
   // A record link in a tile is base/ui `lists::record_link`'s

@@ -50,6 +50,31 @@ fn id(input: &Value, key: &str) -> bilibi_agent_api::Result<i64> {
         .filter(|id| *id > 0)
         .ok_or(Error::Invalid.into())
 }
+fn positive_id(input: &Value, key: &str) -> bilibi_agent_api::Result<Option<i64>> {
+    let Some(value) = input.get(key) else {
+        return Ok(None);
+    };
+    value
+        .as_i64()
+        .filter(|id| *id > 0)
+        .map(Some)
+        .ok_or_else(|| bilibi_agent_api::invalid(key, "must be a positive id"))
+}
+/// Reads `primary` (`run_id`, `export_id`, `update_id`) or its `"id"` alias.
+fn entity_id(input: &Value, primary: &str) -> bilibi_agent_api::Result<i64> {
+    optional_entity_id(input, primary)?
+        .ok_or_else(|| bilibi_agent_api::invalid(primary, "is required"))
+}
+fn optional_entity_id(input: &Value, primary: &str) -> bilibi_agent_api::Result<Option<i64>> {
+    match (positive_id(input, primary)?, positive_id(input, "id")?) {
+        (Some(a), Some(b)) if a != b => Err(bilibi_agent_api::invalid(
+            "id",
+            format!("conflicts with {primary}"),
+        )),
+        (Some(a), _) | (None, Some(a)) => Ok(Some(a)),
+        (None, None) => Ok(None),
+    }
+}
 fn mapping(input: &Value) -> bilibi_agent_api::Result<Mapping> {
     let mapping: Mapping =
         serde_json::from_value(input["mapping"].clone()).map_err(|_| Error::Invalid)?;
@@ -180,7 +205,7 @@ impl ReadHandler for Read {
                     })
                 }
                 Self::Get => {
-                    let run = bulk.run(client, scope, id(input, "run_id")?).await?;
+                    let run = bulk.run(client, scope, entity_id(input, "run_id")?).await?;
                     let mut answer = run.json(bulk.label(&run.record_type));
                     let companies = bulk
                         .run_companies(client, scope, std::slice::from_ref(&run))
@@ -218,7 +243,7 @@ impl ReadHandler for Read {
                         .rows(
                             client,
                             scope,
-                            id(input, "run_id")?,
+                            entity_id(input, "run_id")?,
                             pass,
                             outcome,
                             undo,
@@ -241,7 +266,9 @@ impl ReadHandler for Read {
                 }
                 Self::Export => {
                     let tx = operation_client.transaction().ok_or(Error::Internal)?;
-                    let run = bulk.export_in(tx, scope, id(input, "export_id")?).await?;
+                    let run = bulk
+                        .export_in(tx, scope, entity_id(input, "export_id")?)
+                        .await?;
                     let mut answer = json!(run);
                     answer["label"] = json!(bulk.label(&run.record_type));
                     if run.downloadable {
@@ -265,7 +292,9 @@ impl ReadHandler for Read {
                         .collect::<Vec<_>>())))
                 }
                 Self::Update => {
-                    let run = bulk.update(client, scope, id(input, "update_id")?).await?;
+                    let run = bulk
+                        .update(client, scope, entity_id(input, "update_id")?)
+                        .await?;
                     let mut answer = json!(run);
                     answer["label"] = json!(bulk.label(&run.record_type));
                     Output::Data(Data::Json(answer))
@@ -277,7 +306,7 @@ impl ReadHandler for Read {
                         .update_rows(
                             client,
                             scope,
-                            id(input, "update_id")?,
+                            entity_id(input, "update_id")?,
                             outcome,
                             (page - 1) * size,
                             size,
@@ -313,7 +342,7 @@ impl ReadHandler for ReadExportFile {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let export_id = id(input, "export_id")?;
+            let export_id = entity_id(input, "export_id")?;
             let (file_name, bytes, sha256) = bulk()?
                 .export_file_within(db, scope, export_id, INLINE_READ_BYTES)
                 .await
@@ -356,36 +385,33 @@ impl Write {
     fn action(&self, input: &Value) -> bilibi_agent_api::Result<Action> {
         Ok(match self {
             Self::Preview => Action::Preview {
-                run: id(input, "run_id")?,
+                run: entity_id(input, "run_id")?,
                 version: id(input, "version")?,
                 mapping: mapping(input)?,
             },
             Self::Start => Action::Start {
-                run: id(input, "run_id")?,
+                run: entity_id(input, "run_id")?,
                 version: id(input, "version")?,
                 mapping: mapping(input)?,
             },
             Self::Pause => Action::Pause {
-                run: id(input, "run_id")?,
+                run: entity_id(input, "run_id")?,
                 version: id(input, "version")?,
             },
             Self::Resume => Action::Resume {
-                run: id(input, "run_id")?,
+                run: entity_id(input, "run_id")?,
                 version: id(input, "version")?,
             },
             Self::Cancel => Action::Cancel {
-                run: id(input, "run_id")?,
+                run: entity_id(input, "run_id")?,
                 version: id(input, "version")?,
             },
             Self::Undo => Action::Undo {
-                run: id(input, "run_id")?,
+                run: entity_id(input, "run_id")?,
                 version: id(input, "version")?,
             },
             Self::SaveMapping => Action::SaveMapping {
-                run: input
-                    .get("run_id")
-                    .map(|_| id(input, "run_id"))
-                    .transpose()?,
+                run: positive_id(input, "run_id")?,
                 record_type: input["record_type"]
                     .as_str()
                     .ok_or(Error::Invalid)?
@@ -449,7 +475,7 @@ impl Write {
                 }
             }
             Self::CancelUpdate => Action::CancelUpdate {
-                update: id(input, "update_id")?,
+                update: entity_id(input, "update_id")?,
                 version: id(input, "version")?,
             },
         })
@@ -718,6 +744,9 @@ fn mapping_schema() -> Value {
 fn id_schema() -> Value {
     json!({"type": "integer", "minimum": 1})
 }
+fn alias_id_schema(primary: &str) -> Value {
+    json!({"type": "integer", "minimum": 1, "description": format!("Alias for {primary}.")})
+}
 fn no_input() -> Value {
     json!({"type": "object", "properties": {}})
 }
@@ -725,11 +754,12 @@ fn list_schema() -> Value {
     json!({"type": "object", "properties": {"page": {"type": "integer", "minimum": 1, "maximum": 100000}, "page_size": {"type": "integer", "minimum": 1, "maximum": 100}}})
 }
 fn get_schema() -> Value {
-    json!({"type": "object", "required": ["run_id"], "properties": {"run_id": id_schema()}})
+    json!({"type": "object", "properties": {"run_id": id_schema(), "id": alias_id_schema("run_id")}})
 }
 fn rows_schema() -> Value {
-    json!({"type": "object", "required": ["run_id"], "properties": {
+    json!({"type": "object", "properties": {
         "run_id": id_schema(),
+        "id": alias_id_schema("run_id"),
         "pass": {"type": "string", "enum": ["preview", "run"]},
         "outcome": {"type": "string", "enum": ["create", "update", "action", "skip", "error"]},
         "undo": {"type": "string", "enum": ["left", "removed", "edited", "error"], "description": "After undo: records left behind, removed, edited or not removable."},
@@ -741,10 +771,10 @@ fn mappings_schema() -> Value {
     json!({"type": "object", "required": ["record_type"], "properties": {"record_type": {"type": "string", "maxLength": 200}}})
 }
 fn pass_schema() -> Value {
-    json!({"type": "object", "required": ["run_id", "version", "mapping"], "properties": {"run_id": id_schema(), "version": id_schema(), "mapping": mapping_schema()}})
+    json!({"type": "object", "required": ["version", "mapping"], "properties": {"run_id": id_schema(), "id": alias_id_schema("run_id"), "version": id_schema(), "mapping": mapping_schema()}})
 }
 fn cancel_schema() -> Value {
-    json!({"type": "object", "required": ["run_id", "version"], "properties": {"run_id": id_schema(), "version": id_schema()}})
+    json!({"type": "object", "required": ["version"], "properties": {"run_id": id_schema(), "id": alias_id_schema("run_id"), "version": id_schema()}})
 }
 fn save_schema() -> Value {
     json!({"type": "object", "required": ["record_type", "name", "mapping"], "properties": {"record_type": {"type": "string", "maxLength": 200}, "name": {"type": "string", "maxLength": 120}, "mapping": mapping_schema(), "run_id": id_schema()}})
@@ -769,14 +799,15 @@ fn update_schema() -> Value {
     }})
 }
 fn update_get_schema() -> Value {
-    json!({"type": "object", "required": ["update_id"], "properties": {"update_id": id_schema()}})
+    json!({"type": "object", "properties": {"update_id": id_schema(), "id": alias_id_schema("update_id")}})
 }
 fn update_cancel_schema() -> Value {
-    json!({"type": "object", "required": ["update_id", "version"], "properties": {"update_id": id_schema(), "version": id_schema()}})
+    json!({"type": "object", "required": ["version"], "properties": {"update_id": id_schema(), "id": alias_id_schema("update_id"), "version": id_schema()}})
 }
 fn update_rows_schema() -> Value {
-    json!({"type": "object", "required": ["update_id"], "properties": {
+    json!({"type": "object", "properties": {
         "update_id": id_schema(),
+        "id": alias_id_schema("update_id"),
         "outcome": {"type": "string", "enum": ["update", "skip", "error"]},
         "page": {"type": "integer", "minimum": 1, "maximum": 100000},
         "page_size": {"type": "integer", "minimum": 1, "maximum": 100}
@@ -796,7 +827,7 @@ fn export_schema() -> Value {
     }})
 }
 fn export_get_schema() -> Value {
-    json!({"type": "object", "required": ["export_id"], "properties": {"export_id": id_schema()}})
+    json!({"type": "object", "properties": {"export_id": id_schema(), "id": alias_id_schema("export_id")}})
 }
 fn export_output() -> Value {
     json!({"type": "object", "description": "An export: record type, filter, how many ticked records it takes (selected), columns, state (running, completed or failed), the rows it holds, the reason it failed, the browser download path once completed (use base.bulk_data.export.read to read the CSV inline), and its version. Never the file's data."})
@@ -811,7 +842,7 @@ fn list_output() -> Value {
     json!({"type": "array", "description": "Import runs or row results."})
 }
 
-const GUIDE: &str = "# Importing any permitted record (AI Connect & CSV)\n\nAny create/load contract you hold permission for is importable through `base/bulk_data`.\n\n## Fast AI load (recommended)\n\n1. Call `base.bulk_data.types` to see every record type you may import (including auto-discovered Core and Domain objects), their supported formats, each field's current pick-list codes and whether one-click Undo is available.\n2. Call `base.bulk_data.schema` with `record_type` to get the live materialized schema: restricted fields removed, tenant pick-list codes and labels resolved (a dependent choice names its parent codes, including a code added or retired since the last read), active custom fields included, and byte/row limits.\n3. Extract and review the rows with the user in your AI harness.\n4. Plan and commit `base.bulk_data.import.load` using **Tabular JSON** (`columns` + `rows`) to cut tokens ~45–60% while keeping exact types and nested objects/arrays (or `jsonl` / `csv`). By default (`dry_run: false`) it stages the file and starts the background import immediately; set `dry_run: true` to check first. For multi-megabyte files above the 1 MiB plan cap, POST raw CSV or JSONL to `/api/v1/bulk-data/uploads`.\n5. Follow live progress with `base.bulk_data.import.get` and `base.bulk_data.import.rows`, or send the person the returned `/imports/{id}` link. Pause with `base.bulk_data.import.pause`, continue from the next row with `base.bulk_data.import.resume`, stop permanently with `base.bulk_data.import.cancel`, or revert created untouched records with `base.bulk_data.import.undo` (when `undo` is true).\n\n## Mapping a browser-uploaded CSV\n\nWhen a person uploads a CSV on `/imports/new`, the run opens in `draft`. Read `base.bulk_data.import.get`, map columns (`base.bulk_data.import.preview` for a dry run, `base.bulk_data.import.start` to run), or reuse/save the tenant's shared mappings (`base.bulk_data.mapping.list` / `.save`); only the person who uploaded the file can check it or change its mapping. Failed rows download from `/imports/{id}/failed-rows` (`?pass=preview` for dry runs).\n\n# Exporting a list to CSV\n\nPlan `base.bulk_data.export.start` with the record type, list filters as JSON object text and Grid columns (or ticked `ids`). Poll `base.bulk_data.export.get` until `completed`; call `base.bulk_data.export.read` to read the CSV inline (up to 4 MiB), or the person downloads from `/exports/{id}/file`.\n\n# Updating many records at once\n\n`base.bulk_data.update.fields` lists bulk-updatable fields. Plan `base.bulk_data.update.start` with `record_type`, `field`, `value`, and either `ids` or `filter` (with optional `except_ids`). Follow with `base.bulk_data.update.get` and `.rows`; stop with `.cancel`.";
+const GUIDE: &str = "# Importing records (AI Connect & CSV)\n\nAny create contract you hold permission for is importable through `base/bulk_data`.\n\n## Key rules\n\n- **No desk needed:** Tenant-wide imports (such as companies and contacts) work without a company desk. For company-scoped imports, pass `company_id` (or omit it when your role reaches only one operating company).\n- **No review card needed:** Bulk imports do not use `review_entries`. Check the rows with the person in chat (or run with `dry_run: true` first), then `plan` and `commit` `base.bulk_data.import.load` directly.\n- **Linking contacts and trading partners:** Import companies first, then assign customer, vendor or prospect relationships (`core.company.relationship.assign`) to imported trading partners so they are excluded from staff Invite workplaces. Then import contacts (`core/person.contacts`) with a `company` column holding each company's exact registration number or name — Bilibi creates the affiliation link automatically. For other parent/child sheets, set `source_key` on the parent run and `parent_run` in the child mapping.\n- **Duplicates:** Set `duplicates` to `skip` (default, leaves matched records alone), `update` (updates matched records), or `create` (creates new records anyway). Multiple matches are always a row error. Companies match on registration number, then exact name. Contacts match on email or phone: under `skip` (and whenever two different names share an email in the same file, under `skip` or `update`), an email collision with a different person is reported as a row error rather than silently skipped; under `update`, an existing contact matched by email is updated (including renaming it).\n- **Empty cells & IDs:** Empty (`null`) cells in Tabular JSON and JSONL are treated like absent optional fields (same as blank CSV cells, so `null` on update keeps the existing value). Run, export and bulk-update operations accept `id` as an alias for `run_id`, `export_id` or `update_id`.\n\n## Fast AI load (recommended)\n\n1. Call `base.bulk_data.types` to see importable record types, formats, duplicate matching and undo support.\n2. Call `base.bulk_data.schema` with `record_type` to get the live schema (restricted fields removed, tenant pick-list codes, active custom fields and limits).\n3. Plan and commit `base.bulk_data.import.load` with **Tabular JSON** (`columns` + `rows`, saves ~45–60% tokens), `jsonl`, or `csv`. Default `dry_run: false` stages the file and starts the background import immediately; set `dry_run: true` to check first. Above the 1 MiB plan cap, POST raw CSV or JSONL to `/api/v1/bulk-data/uploads`.\n4. Follow progress with `base.bulk_data.import.get` and `base.bulk_data.import.rows` (or share `/imports/{id}`). Control runs with `.pause`, `.resume`, `.cancel`, or `.undo` (when `undo` is true).\n\n## Mapping a browser-uploaded CSV\n\nBrowser uploads on `/imports/new` open in `draft`. Read `base.bulk_data.import.get`, map columns (`base.bulk_data.import.preview` for a dry run, `base.bulk_data.import.start` to run), or reuse shared mappings (`base.bulk_data.mapping.list` / `.save`). Only the uploader can check or remap a file. Failed rows download from `/imports/{id}/failed-rows` (`?pass=preview` for dry runs).\n\n# Exporting a list to CSV\n\nPlan `base.bulk_data.export.start` with `record_type`, `filter` (JSON object text) or `ids`, and `columns`. Poll `base.bulk_data.export.get` until `completed`; read inline with `base.bulk_data.export.read` (up to 4 MiB) or download `/exports/{id}/file`.\n\n# Updating many records at once\n\n`base.bulk_data.update.fields` lists bulk-updatable fields. Plan `base.bulk_data.update.start` with `record_type`, `field`, `value`, and either `ids` or `filter` (with optional `except_ids`). Follow with `.get` and `.rows`; stop with `.cancel`.";
 
 const LOAD_CHANNELS: Channels = Channels::Only {
     channels: &[Channel::Web, Channel::Api, Channel::Mcp],

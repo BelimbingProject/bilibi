@@ -125,6 +125,30 @@ pub struct ImportMatching {
     pub keys: RowKeys,
 }
 
+/// Checks whether a matched candidate record (from `Duplicates::read`, or an
+/// earlier row of the same file during a dry run) belongs to a different record
+/// that shares a match key, returning a plain refusal message when the row
+/// must be reported as an error rather than silently skipped or overwritten.
+pub type DuplicateConflictCheck = fn(&serde_json::Map<String, Value>, &Value) -> Option<String>;
+
+/// Compact candidate facts extracted from a create row during a dry run so
+/// later rows of the same file can check for duplicate conflicts.
+pub type RowCandidate = fn(&serde_json::Map<String, Value>) -> Value;
+
+/// Optional conflict guard for a record type with duplicate matching,
+/// contributed to [`IMPORT_DUPLICATE_CONFLICTS`] under that type's key by its
+/// owner. When `keys` and `candidate` are supplied, a dry run also detects
+/// collisions between rows of the same file before anything is written.
+#[derive(Debug)]
+pub struct ImportDuplicateConflict {
+    pub check: DuplicateConflictCheck,
+    pub keys: Option<RowKeys>,
+    pub candidate: Option<RowCandidate>,
+}
+
+pub const IMPORT_DUPLICATE_CONFLICTS: &str = "base/bulk_data.import_duplicate_conflicts";
+inventory::submit! { Consumer::new::<ImportDuplicateConflict>(IMPORT_DUPLICATE_CONFLICTS, "base/bulk_data", |_| Ok(())) }
+
 pub const IMPORT_MATCHING: &str = "base/bulk_data.import_matching";
 inventory::submit! { Consumer::new::<ImportMatching>(IMPORT_MATCHING, "base/bulk_data", |_| Ok(())) }
 
@@ -254,6 +278,7 @@ pub(crate) struct Registered {
     pub field_tables: BTreeMap<&'static str, &'static str>,
     pub results: Option<&'static crate::ImportResults>,
     pub row_keys: Option<RowKeys>,
+    pub duplicate_conflict: Option<&'static ImportDuplicateConflict>,
     pub undo: Option<&'static crate::ImportUndo>,
     /// The update contract's field properties.
     pub update_fields: Vec<String>,
@@ -294,14 +319,27 @@ impl Registered {
         Ok(fields)
     }
 
+    /// Whether `field` or any segment of a flattened dot-path (such as
+    /// `address.phone`) is withheld or restricted for this viewer.
+    pub fn path_restricted(
+        &self,
+        field: &str,
+        restrictions: &std::collections::HashSet<String>,
+    ) -> bool {
+        self.withheld_fields.contains(field)
+            || restrictions.contains(field)
+            || field.split('.').any(|segment| {
+                self.withheld_fields.contains(segment) || restrictions.contains(segment)
+            })
+    }
+
     pub fn field_restricted(
         &self,
         field: &str,
         fixed: Option<&str>,
         restrictions: &std::collections::HashSet<String>,
     ) -> bool {
-        self.withheld_fields.contains(field)
-            || restrictions.contains(field)
+        self.path_restricted(field, restrictions)
             || fixed.is_some_and(|fixed| {
                 self.nested_fields.get(field).is_some_and(|names| {
                     let blocked = names.iter().filter(|name| restrictions.contains(*name));
@@ -331,8 +369,7 @@ impl Registered {
         value: &Value,
         restrictions: &std::collections::HashSet<String>,
     ) -> bool {
-        self.withheld_fields.contains(field)
-            || restrictions.contains(field)
+        self.path_restricted(field, restrictions)
             || self.nested_fields.get(field).is_some_and(|names| {
                 crate::mapping::contains_restricted(value, &|name| {
                     names.contains(name) && restrictions.contains(name)
@@ -419,9 +456,14 @@ pub(super) fn required(schema: &Value) -> Vec<&str> {
         .map(|names| names.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default()
 }
-/// "work_email" reads "Work email".
-fn label(name: &str) -> String {
-    let words = name.replace('_', " ");
+/// "work_email" reads "Work email"; "assignee_user_id" reads "Assignee".
+pub(super) fn label(name: &str) -> String {
+    let trimmed = name
+        .strip_suffix("_user_id")
+        .or_else(|| name.strip_suffix("_id"))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(name);
+    let words = trimmed.replace('_', " ");
     let mut chars = words.chars();
     chars
         .next()
@@ -867,6 +909,7 @@ pub(crate) fn register(
                 field_tables: BTreeMap::new(),
                 results: None,
                 row_keys: None,
+                duplicate_conflict: None,
                 undo: None,
                 update_fields,
                 update_beside,
@@ -902,6 +945,28 @@ pub(crate) fn register(
         if let Some(import) = &mut registered.import {
             import.duplicates = Some(&declared.duplicates);
         }
+    }
+    for entry in catalog.entries::<ImportDuplicateConflict>(IMPORT_DUPLICATE_CONFLICTS)? {
+        let conflict = entry.get::<ImportDuplicateConflict>()?;
+        let Some(registered) = types.get_mut(entry.id).filter(|registered| {
+            registered.owner_module == entry.provenance.module
+                && registered
+                    .import
+                    .as_ref()
+                    .is_some_and(|import| import.duplicates.is_some())
+        }) else {
+            return Err(invalid(
+                entry,
+                "must guard duplicate matching on its owner's import record type",
+            ));
+        };
+        if conflict.keys.is_some() != conflict.candidate.is_some() {
+            return Err(invalid(
+                entry,
+                "must provide both keys and candidate together, or neither",
+            ));
+        }
+        registered.duplicate_conflict = Some(conflict);
     }
     super::custom::register(catalog, jobs, &mut types)?;
     for entry in results {

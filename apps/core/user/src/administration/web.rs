@@ -431,14 +431,11 @@ impl Index {
     }
     async fn grants(&self, db: &Db, scope: &Scope) -> Result<Grants> {
         Ok(Grants {
-            view: self.pages.allowed(db, scope, contributions::VIEW).await?,
-            invite: self.pages.allowed(db, scope, contributions::INVITE).await?,
-            delete: self.pages.allowed(db, scope, contributions::DELETE).await?,
-            impersonate: self.pages.allowed(db, scope, IMPERSONATE).await?,
-            reset: self
-                .pages
-                .allowed(db, scope, crate::RESET_TWO_FACTOR)
-                .await?,
+            view: bilibi_authz::holds(&**db.get().await?, scope, contributions::VIEW).await?,
+            invite: bilibi_authz::holds(&**db.get().await?, scope, contributions::INVITE).await?,
+            delete: bilibi_authz::holds(&**db.get().await?, scope, contributions::DELETE).await?,
+            impersonate: bilibi_authz::holds(&**db.get().await?, scope, IMPERSONATE).await?,
+            reset: bilibi_authz::holds(&**db.get().await?, scope, crate::RESET_TWO_FACTOR).await?,
         })
     }
     /// The companies whose custom roles the actor may see, beside the

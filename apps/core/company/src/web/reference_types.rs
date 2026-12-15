@@ -7,7 +7,7 @@
 //! controls render, and a refusal is a flash, never a page-clearing error.
 //! A legal entity type's `code` and `is_active` show the restricted marker to
 //! a reader restricted from them, whose controls to set them are hidden.
-use super::{allowed, render, Flash};
+use super::{render, Flash};
 use crate::reference_types::{
     self, check_new, check_update, DepartmentType, Direction, LegalEntityType, NewType, TypeSort,
     TypeUpdate, CATEGORIES,
@@ -727,6 +727,7 @@ impl ReferenceTypes {
             let mut code = field("code")
                 .label("Code")
                 .placeholder(spec.code_placeholder)
+                .hint("Letters, digits, '_', '-' and '.'; fixed once created.")
                 .required();
             if let ModalAction::Edit { code: loaded, .. } = &draft.action {
                 code = code.value(loaded.clone()).disabled();
@@ -795,9 +796,9 @@ impl ReferenceTypes {
         }
         let spec = self.spec;
         let client = db.get().await?;
-        let can_create = allowed(&**client, scope, crate::CREATE).await?;
-        let can_update = allowed(&**client, scope, crate::UPDATE).await?;
-        let can_delete = allowed(&**client, scope, crate::DELETE).await?;
+        let can_create = bilibi_authz::holds(&**client, scope, crate::CREATE).await?;
+        let can_update = bilibi_authz::holds(&**client, scope, crate::UPDATE).await?;
+        let can_delete = bilibi_authz::holds(&**client, scope, crate::DELETE).await?;
 
         let mut actions = render(&BackLink {
             id: spec.dom_back,

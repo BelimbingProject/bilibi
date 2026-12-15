@@ -167,14 +167,18 @@ impl Departments {
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let client = db.get().await?;
         let (company, _) = crate::detail(&**client, scope, self.company_id).await?;
-        let can_target = allowed(&**client, scope, crate::TENANT_WIDE).await?
+        let can_target = bilibi_authz::holds(&**client, scope, crate::TENANT_WIDE).await?
             || crate::organisation::reaches_without_tenant_wide(scope, self.company_id);
-        let can_update =
-            allowed(&**client, scope, crate::UPDATE).await? && can_target && !company.archived();
+        let can_update = bilibi_authz::holds(&**client, scope, crate::UPDATE).await?
+            && can_target
+            && !company.archived();
         let in_operator = bilibi_authz::in_operator_tenant(&**client, scope.tenant()).await?;
-        let can_list_types = in_operator && allowed(&**client, scope, crate::LIST).await?;
-        let can_add_types = can_list_types && allowed(&**client, scope, crate::CREATE).await?;
-        let can_activate_types = can_list_types && allowed(&**client, scope, crate::UPDATE).await?;
+        let can_list_types =
+            in_operator && bilibi_authz::holds(&**client, scope, crate::LIST).await?;
+        let can_add_types =
+            can_list_types && bilibi_authz::holds(&**client, scope, crate::CREATE).await?;
+        let can_activate_types =
+            can_list_types && bilibi_authz::holds(&**client, scope, crate::UPDATE).await?;
         let departments = departments::list(
             &**client,
             scope,

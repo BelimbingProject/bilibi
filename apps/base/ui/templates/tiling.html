@@ -11,8 +11,8 @@
 {% import "components.html" as ui %}
 
 {% macro tile_controls(id, tile_id, title, focused=false, following=false) %}
-<div id="{{ id }}" data-tile-controls class="group/tile-bar absolute left-1/2 top-0 z-20 flex -translate-x-1/2 flex-col items-center text-xs">
-<button type="button" id="tile-{{ tile_id }}-move" data-role="tile-grip" aria-label="Move {{ title }}" title="Drag to move tile" class="flex cursor-grab touch-none items-start justify-center px-4 pb-1 pt-0 focus-visible:outline-none active:cursor-grabbing">
+<div id="{{ id }}" data-tile-controls class="group/tile-bar pointer-events-none absolute left-1/2 top-0 z-20 flex -translate-x-1/2 flex-col items-center text-xs">
+<button type="button" id="tile-{{ tile_id }}-move" data-role="tile-grip" aria-label="Move {{ title }}" title="Drag to move tile" class="pointer-events-auto flex cursor-grab touch-none items-start justify-center px-4 pb-1 pt-0 focus-visible:outline-none active:cursor-grabbing">
 <span data-tile-grip-pill class="flex h-2 w-24 items-center justify-center gap-1.5 rounded-b-sm {% if focused %}bg-brand-strong/45{% else %}bg-line/85{% endif %} transition-colors group-hover/tile-bar:bg-brand-strong/75 group-focus-within/tile-bar:bg-brand-strong/75" aria-hidden="true">
 <span class="size-0.5 rounded-full bg-ink/80"></span>
 <span class="size-0.5 rounded-full bg-ink/80"></span>
@@ -26,7 +26,7 @@
 {% call ui::icon_button(icon="close", label="Close {}"|format(title), title="Close tile", context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Danger, id="tile-{}-close"|format(tile_id), event="close_tile", name="id", value=tile_id) %}{% endcall %}
 </div>
 {%- if following %}
-<div class="mt-0.5 flex items-center gap-0.5">
+<div class="pointer-events-auto mt-0.5 flex items-center gap-0.5">
 <span id="{{ id }}-following" title="Follows selections" class="grid size-4 place-items-center rounded-sm bg-surface text-brand-strong">{% call ui::icon(name="link", class="size-3") %}{% endcall %}<span class="sr-only">Follows selections</span></span>
 </div>
 {%- endif %}

@@ -1,7 +1,10 @@
 //! Desk selection for staff membership invitations. The invitation authorizes
 //! the first desk and acceptance creates it in the membership transaction.
 use crate::{accounts::field_error, InvitationError, UserService};
-use bilibi_company::{require_writable_in, WriteError};
+use bilibi_company::{
+    is_operating_in, operating_standing, require_writable_in, writable_operating_companies,
+    OperatingCompany, OperatingStanding, WriteError,
+};
 use bilibi_database::{Context, Error, MutationTransaction, Result};
 use bilibi_person::{PersonInput, PersonKind};
 use bilibi_tenancy::Scope;
@@ -36,34 +39,18 @@ fn contact_name(name: &str) -> String {
 const GONE: &str = "is no longer available; choose another company";
 /// The role-assignment sentence for an archived company.
 const ARCHIVED: &str = "is archived and read-only; choose another company";
+/// The role-assignment sentence for a trading partner (customer, vendor or prospect).
+const TRADING_PARTNER: &str =
+    "is a trading partner and cannot hold a staff desk; choose one of your companies";
 
-pub(crate) struct CompanyChoice {
-    pub id: i64,
-    pub name: String,
-    pub code: String,
-}
-
-/// Live companies of the tenant, including pending ones. An archived company
-/// never takes a new desk, so it is not offered.
+/// Live, unarchived operating companies of the tenant. Archived companies and
+/// trading partners (customers, vendors and prospects) never take a staff desk,
+/// so they are not offered.
 pub(crate) async fn companies(
     client: &(impl tokio_postgres::GenericClient + Sync),
-    tenant: i64,
-) -> Result<Vec<CompanyChoice>> {
-    Ok(client
-        .query(
-            "SELECT id, name, code FROM companies \
-             WHERE tenant_id=$1 AND deleted_at IS NULL AND status<>'archived' \
-             ORDER BY lower(name), id",
-            &[&tenant],
-        )
-        .await?
-        .into_iter()
-        .map(|row| CompanyChoice {
-            id: row.get(0),
-            name: row.get(1),
-            code: row.get::<_, Option<String>>(2).unwrap_or_default(),
-        })
-        .collect())
+    scope: &Scope,
+) -> Result<Vec<OperatingCompany>> {
+    writable_operating_companies(client, scope).await
 }
 
 /// The sole eligible operating company, using at most two rows to detect
@@ -77,16 +64,21 @@ pub(crate) async fn sole_company(
 }
 
 /// A single eligible company takes the desk automatically. When there are
-/// several, suggest the inviter's current company if it still takes desks.
+/// several, suggest the inviter's current company if it is an operating
+/// company that still takes desks.
 pub(crate) async fn default_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
 ) -> Result<Option<i64>> {
     if let Some(company) = scope.current_company() {
         match require_writable_in(client, scope.tenant(), company.get(), false).await {
-            Ok(id) => return Ok(Some(id)),
+            Ok(id)
+                if operating_standing(client, scope, id).await? == OperatingStanding::Operating =>
+            {
+                return Ok(Some(id));
+            }
             Err(WriteError::Access(error)) => return Err(error),
-            Err(_) => {}
+            _ => {}
         }
     }
     sole_company(client, scope.tenant()).await
@@ -103,7 +95,11 @@ pub(crate) async fn resolve_company(
     };
     let message = if let Some(company) = company {
         match require_writable_in(client, scope.tenant(), company, false).await {
-            Ok(id) => return Ok(id),
+            Ok(id) => match operating_standing(client, scope, id).await? {
+                OperatingStanding::Operating => return Ok(id),
+                OperatingStanding::Trading => TRADING_PARTNER,
+                OperatingStanding::Missing => GONE,
+            },
             Err(WriteError::Archived) => ARCHIVED,
             Err(WriteError::Access(error)) => return Err(error.into()),
             Err(_) => GONE,
@@ -170,9 +166,9 @@ pub(crate) async fn seat(
     }
     .ok_or_else(reissue)?;
     match require_writable_in(tx.sql(), tenant, company, true).await {
-        Ok(_) => {}
+        Ok(_) if is_operating_in(tx.sql(), tenant, company).await? => {}
         Err(WriteError::Access(error)) => return Err(error),
-        Err(_) => return Err(reissue()),
+        _ => return Err(reissue()),
     }
     let scope = service
         .authentication

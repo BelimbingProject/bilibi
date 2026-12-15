@@ -224,6 +224,8 @@ fn validate_name(errors: &mut Vec<FieldError>, name: &str) -> String {
     }
     name
 }
+/// A code is letters, digits, `_`, `-` and `.`, as a relationship role's is;
+/// its case is kept (`ENG`, `sdn_bhd`).
 fn validate_code(errors: &mut Vec<FieldError>, code: &str) -> String {
     let code = code.trim().to_owned();
     if code.is_empty() {
@@ -232,6 +234,14 @@ fn validate_code(errors: &mut Vec<FieldError>, code: &str) -> String {
         errors.push(FieldError::new(
             "code",
             "should be at most 255 character(s)",
+        ));
+    } else if !code
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        errors.push(FieldError::new(
+            "code",
+            "may contain only letters, digits, '_', '-' and '.'",
         ));
     }
     code

@@ -204,6 +204,81 @@ impl Recorder {
         (rows, unavailable)
     }
 
+    /// Clears one recorded server diagnostic group inside the caller's mutation
+    /// transaction and notifies subscribed live diagnostics views after commit.
+    pub async fn clear_diagnostic_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        severity: &str,
+        source: &str,
+        kind: &str,
+    ) -> Result<Cleared> {
+        bilibi_authz::authorize_operator(tx.sql(), scope, MANAGE).await?;
+        let keep = keep_days(&self.settings, tx.sql()).await?;
+        let severity = severity.to_owned();
+        let source = source.to_owned();
+        let kind = kind.to_owned();
+        let cleared = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let deleted = sql
+                        .query(
+                            "DELETE FROM base_perf_diagnostics \
+                             WHERE severity = $1 AND source = $2 AND kind = $3 \
+                             RETURNING severity, count, (last_seen >= now() - $4::bigint * interval '1 day') AS visible",
+                            &[&severity, &source, &kind, &keep],
+                        )
+                        .await?;
+                    let mut groups = 0i64;
+                    let mut errors = 0i64;
+                    let mut warnings = 0i64;
+                    for row in deleted {
+                        if !row.get::<_, bool>(2) {
+                            continue;
+                        }
+                        groups += 1;
+                        let count: i64 = row.get(1);
+                        if row.get::<_, &str>(0) == "error" {
+                            errors += count;
+                        } else {
+                            warnings += count;
+                        }
+                    }
+                    let summary = Cleared {
+                        groups,
+                        errors,
+                        warnings,
+                    };
+                    let change = Change {
+                        kind: "base/perf.diagnostics".into(),
+                        id: 1,
+                        old: json!({
+                            "severity": severity,
+                            "source": source,
+                            "kind": kind,
+                            "groups": summary.groups,
+                            "errors": summary.errors,
+                            "warnings": summary.warnings,
+                        }),
+                        new: json!({
+                            "groups": 0,
+                            "errors": 0,
+                            "warnings": 0,
+                        }),
+                    };
+                    Ok((summary, vec![change]))
+                })
+            })
+            .await?;
+        let changes = self.diagnostics_changes.clone();
+        let tenant = scope.tenant();
+        tx.after_commit(move || {
+            let _ = changes.send(bilibi_ui::page::Change { tenant, user: None });
+        });
+        Ok(cleared)
+    }
+
     /// Clears recorded server diagnostics inside the caller's mutation transaction
     /// and notifies subscribed live diagnostics views after commit.
     pub async fn clear_diagnostics_in(
@@ -293,7 +368,7 @@ async fn read_recorded_rows(
     let keep = keep_days(settings, client).await?;
     let rows = client
         .query(
-            "SELECT severity, source, message, count, first_seen, last_seen \
+            "SELECT severity, source, kind, message, count, first_seen, last_seen \
              FROM base_perf_diagnostics \
              WHERE last_seen >= now() - $1::bigint * interval '1 day' \
              ORDER BY last_seen DESC",
@@ -305,10 +380,11 @@ async fn read_recorded_rows(
         .map(|r| Row {
             severity: r.get(0),
             source: r.get(1),
-            message: r.get(2),
-            count: r.get(3),
-            first_seen: r.get(4),
-            last_seen: r.get(5),
+            kind: Some(r.get(2)),
+            message: r.get(3),
+            count: r.get(4),
+            first_seen: r.get(5),
+            last_seen: r.get(6),
         })
         .collect();
     sort_rows(&mut rows);
@@ -320,6 +396,7 @@ async fn read_recorded_rows(
 pub struct Row {
     pub severity: String,
     pub source: String,
+    pub kind: Option<String>,
     pub message: String,
     pub count: i64,
     pub first_seen: std::time::SystemTime,

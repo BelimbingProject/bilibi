@@ -344,6 +344,7 @@ WALKTHROUGHS=(
   'web|session-place|apps/web|session-place-walkthrough|none|BILIBI_SESSION_PLACE_WALKTHROUGH=disposable BILIBI_SESSION_PLACE_ROOT=@/place|-'
   'web|operator-delete-isolation|apps/web|operator-delete-isolation-walkthrough|migrate|BILIBI_OPERATOR_DELETE_ISOLATION_DEMO=disposable BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
   'web|invitation-sign-in|apps/web|invitation-sign-in-walkthrough|none|BILIBI_INVITATION_SIGN_IN_DEMO=disposable BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
+  'web|adopter-journey|apps/web|adopter-journey-walkthrough|seed|BILIBI_DISPOSABLE_ADOPTER_JOURNEY=yes WALKTHROUGH_CHROMIUM=@chromium BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
 
   # Each mounts a container from fixtures/containers, rebuilds, runs and unmounts.
   # A line may run the example with nothing mounted first, before its first @mount.

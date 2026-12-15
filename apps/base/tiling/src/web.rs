@@ -41,13 +41,14 @@ use bilibi_menu::Menu;
 use bilibi_module_registry::contributions::{Method, Viewer};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    field_base_class,
     lists::EmptyState,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest, Subscription,
     },
-    BuiltinColumn, Button, ButtonVariant, Field, FlashMap, Html, ListColumns, StatusKind, Tab,
-    NO_FLASH,
+    BuiltinColumn, Button, ButtonVariant, Field, FlashMap, Html, InputKind, ListColumns,
+    StatusKind, Tab, NO_FLASH,
 };
 use serde::Deserialize;
 use std::{
@@ -1034,6 +1035,18 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let picker_search = (self.picker_open && !pages.is_empty()).then(|| {
+            Field::named("workspace-picker-search")
+                .kind(InputKind::Text)
+                .placeholder("Search pages…")
+                .aria_label("Search pages")
+                .autocomplete("off")
+                .wrapper_class("mb-0")
+                .class(field_base_class(false, "pl-8 pr-3"))
+                .attr("autofocus", "")
+                .attr("data-workspace-picker-search", "")
+                .attr("aria-controls", "workspace-picker-pages")
+        });
         let picker_empty = {
             let mut state = EmptyState::missing(
                 "No pages to add",
@@ -1076,6 +1089,7 @@ impl Workspace {
             tabs,
             empty,
             picker_open: self.picker_open,
+            picker_search,
             pages,
             picker_empty,
             layouts,
@@ -1244,6 +1258,7 @@ struct WorkspaceView<'a> {
     tabs: Vec<Tab<'a>>,
     empty: Option<EmptyState>,
     picker_open: bool,
+    picker_search: Option<Field>,
     pages: Vec<PickerPage>,
     picker_empty: EmptyState,
     /// The shared workspaces dialog body, while it is open.

@@ -275,9 +275,9 @@ impl Detail {
 
     async fn load(&self, db: &Db, scope: &Scope) -> Result<Loaded> {
         let account = self.pages.users.account(db, scope, self.id).await?;
-        let can_manage = self.pages.allowed(db, scope, UPDATE).await?;
-        let can_manage_roles = self.pages.allowed(db, scope, UPDATE_ROLE).await?;
-        let can_delete = self.pages.allowed(db, scope, DELETE).await?;
+        let can_manage = bilibi_authz::holds(&**db.get().await?, scope, UPDATE).await?;
+        let can_manage_roles = bilibi_authz::holds(&**db.get().await?, scope, UPDATE_ROLE).await?;
+        let can_delete = bilibi_authz::holds(&**db.get().await?, scope, DELETE).await?;
         let person = match account.links.person {
             None => None,
             Some(person) => Some(
@@ -982,9 +982,7 @@ impl Detail {
     async fn impersonate(&self, db: &Db, scope: &Scope) -> Result<Html> {
         if self.id == scope.user()
             || scope.impersonator().is_some()
-            || !self
-                .pages
-                .allowed(db, scope, crate::impersonation::IMPERSONATE)
+            || !bilibi_authz::holds(&**db.get().await?, scope, crate::impersonation::IMPERSONATE)
                 .await?
         {
             return Ok(Html::EMPTY);
@@ -1001,10 +999,8 @@ impl Detail {
 
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let loaded = self.load(db, scope).await?;
-        self.history = self
-            .pages
-            .allowed(db, scope, "admin.audit.log.list")
-            .await?;
+        self.history =
+            bilibi_authz::holds(&**db.get().await?, scope, "admin.audit.log.list").await?;
         let account = &loaded.account;
         let subtitle = scope.tenant_name.clone();
         let header = render(&Header {
@@ -1038,11 +1034,12 @@ impl Detail {
         })?;
         let details = self.details(db, scope, &loaded).await?;
         let access = self.access(db, scope, &loaded).await?;
-        self.desk_person = if self.pages.allowed(db, scope, bilibi_company::VIEW).await? {
-            account.links.person
-        } else {
-            None
-        };
+        self.desk_person =
+            if bilibi_authz::holds(&**db.get().await?, scope, bilibi_company::VIEW).await? {
+                account.links.person
+            } else {
+                None
+            };
         let links = if self.desk_person.is_some() {
             Html::render(&DeskAnchor).map_err(|_| Error::Internal)?
         } else {

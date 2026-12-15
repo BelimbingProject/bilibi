@@ -181,7 +181,7 @@ impl Invite {
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
-        let can_invite = self.pages.allowed(db, scope, INVITE).await?;
+        let can_invite = bilibi_authz::holds(&**db.get().await?, scope, INVITE).await?;
         let roles = self.grantable_roles(db, scope).await?;
         let staff = roles
             .iter()
@@ -226,7 +226,7 @@ impl Invite {
             .labels(&**client, scope)
             .await?
             .record("companies", "Company");
-        let companies = crate::invitation_company::companies(&**client, scope.tenant()).await?;
+        let companies = crate::invitation_company::companies(&**client, scope).await?;
         let chosen = if self.untouched && self.replacing.is_none() {
             crate::invitation_company::default_company(&**client, scope).await?
         } else {

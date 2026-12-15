@@ -110,6 +110,66 @@ inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/per
         fields: &["kind"],
     }),
 }) }
+fn normalized_name(value: Option<&str>) -> Option<String> {
+    let words: Vec<&str> = value?.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" ").to_lowercase())
+}
+
+fn contact_email_conflict(
+    input: &serde_json::Map<String, serde_json::Value>,
+    candidate: &serde_json::Value,
+) -> Option<String> {
+    let incoming_email = input
+        .get("email")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let existing_email = candidate
+        .get("email")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    if !incoming_email.eq_ignore_ascii_case(existing_email) {
+        return None;
+    }
+    let incoming_name = normalized_name(input.get("name").and_then(serde_json::Value::as_str))?;
+    let existing_raw = candidate
+        .get("name")
+        .and_then(serde_json::Value::as_str)?
+        .trim();
+    let existing_name = normalized_name(Some(existing_raw))?;
+    (incoming_name != existing_name).then(|| {
+        format!(
+            "Email \"{incoming_email}\" already belongs to another contact ({existing_raw}). Use a different email or import with \"Create anyway\" if they share it."
+        )
+    })
+}
+
+fn contact_email_keys(input: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    input
+        .get("email")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|email| vec![format!("email:{}", email.to_lowercase())])
+        .unwrap_or_default()
+}
+
+fn contact_email_candidate(
+    input: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "name": input.get("name").and_then(serde_json::Value::as_str).map(str::trim),
+        "email": input.get("email").and_then(serde_json::Value::as_str).map(str::trim),
+    })
+}
+
+inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_DUPLICATE_CONFLICTS, "core/person.contacts", Provenance { module: "core/person", source: file!(), line: line!() }, &bilibi_bulk_data::ImportDuplicateConflict {
+    check: contact_email_conflict,
+    keys: Some(contact_email_keys),
+    candidate: Some(contact_email_candidate),
+}) }
+
 inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_UNDO, "core/person.contacts", Provenance { module: "core/person", source: file!(), line: line!() }, &bilibi_bulk_data::ImportUndo {
     delete: "core.person.import.undo", delete_id: "person_id", delete_version: "version", created_version: "version",
 }) }

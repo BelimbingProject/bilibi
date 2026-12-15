@@ -3,14 +3,17 @@
 //! of the record type's own columns, or a row count) and opens on its
 //! Definition tab, where the author shapes it in place.
 use super::{clear_flash, flash_map, instant, refusal, render, report_path, Pages, Refusal};
-use crate::{Kind, Report};
+use crate::{
+    store::{ListSort, PageQuery},
+    Kind, Report,
+};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, error_sentence,
-    list_state::{PageCounts, FILTERS_FORM},
+    list_state::{PageCounts, SortDir, FILTERS_FORM},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, summary_sentence, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
     ColumnType, ColumnsOutcome, CreateButton, ErrorSummary, Field, Filter, FilterToolbar, FlashMap,
@@ -33,6 +36,17 @@ const STARTER_COLUMNS: usize = 5;
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
+        sortable: [
+            ("name", SortDir::Asc),
+            ("record_type", SortDir::Asc),
+            ("kind", SortDir::Asc),
+            ("sharing", SortDir::Asc),
+            ("updated", SortDir::Desc),
+        ]
+        .into_iter()
+        .map(|(k, d)| (k.to_owned(), d))
+        .collect(),
+        default_sort: Some("name".into()),
         page_sizes: PAGE_SIZES.to_vec(),
         default_page_size: 25,
         page_size_param: "per_page".into(),
@@ -48,13 +62,13 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 fn builtins() -> Vec<BuiltinColumn> {
-    let mut updated = BuiltinColumn::new("updated", "Updated");
+    let mut updated = BuiltinColumn::new("updated", "Updated").sortable("updated");
     updated.kind = ColumnType::Datetime;
     vec![
-        BuiltinColumn::new("name", "Label"),
-        BuiltinColumn::new("record_type", "Records"),
-        BuiltinColumn::new("kind", "Kind"),
-        BuiltinColumn::new("sharing", "Shared"),
+        BuiltinColumn::new("name", "Label").sortable("name"),
+        BuiltinColumn::new("record_type", "Records").sortable("record_type"),
+        BuiltinColumn::new("kind", "Kind").sortable("kind"),
+        BuiltinColumn::new("sharing", "Shared").sortable("sharing"),
         updated,
     ]
 }
@@ -135,7 +149,11 @@ impl Index {
                 &params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?,
             ) {
-                ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
+                ColumnsOutcome::Sort(key) => {
+                    if !self.state.next_sort(&key) {
+                        return Err(Error::Invalid);
+                    }
+                }
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
             "clear-flash" => clear_flash(&mut self.flash, value),
@@ -331,22 +349,65 @@ impl Index {
                     || r.description.to_lowercase().contains(&needle)
             })
             .collect();
-        let size = self.state.page_size.max(1);
-        let read = |offset: u64| {
-            pages
-                .reports
-                .page(db, scope, &search, narrowed.as_deref(), offset, size)
+        let sort = match self.state.sort_by.as_deref() {
+            Some("record_type") => ListSort::RecordType,
+            Some("kind") => ListSort::Kind,
+            Some("sharing") => ListSort::Sharing,
+            Some("updated") => ListSort::Updated,
+            _ => ListSort::Name,
         };
-        let (mut entries, mut stored) =
-            read(self.state.offset()).await.map_err(super::page_error)?;
-        let mut total = stored + builtins.len() as u64;
+        let descending = self.state.sort_dir == Some(SortDir::Desc);
+        let mut builtins = builtins;
+        builtins.sort_by(|a, b| compare_reports(a, b, &types, sort, descending));
+        let (record_type_ids, record_type_labels): (Vec<String>, Vec<String>) = types
+            .iter()
+            .map(|(id, label)| (id.clone(), label.clone()))
+            .unzip();
+        let size = self.state.page_size.max(1);
+        let builtin_count = builtins.len() as u64;
+        let window = |offset: u64| {
+            let sql_start = offset.saturating_sub(builtin_count);
+            let sql_limit = size.saturating_add(offset.min(builtin_count));
+            (
+                sql_start,
+                PageQuery {
+                    search: &search,
+                    record_types: narrowed.as_deref(),
+                    record_type_ids: &record_type_ids,
+                    record_type_labels: &record_type_labels,
+                    sort,
+                    descending,
+                    offset: i64::try_from(sql_start).unwrap_or(i64::MAX),
+                    limit: i64::try_from(sql_limit).unwrap_or(i64::MAX),
+                },
+            )
+        };
+        let (mut sql_start, query) = window(self.state.offset());
+        let (mut saved_window, mut stored) = pages
+            .reports
+            .page_query(db, scope, &query)
+            .await
+            .map_err(super::page_error)?;
+        let mut total = stored + builtin_count;
         if self.state.clamp_to_last_page(total.div_ceil(size), true) {
-            (entries, stored) = read(self.state.offset()).await.map_err(super::page_error)?;
-            total = stored + builtins.len() as u64;
+            let (clamped_start, clamped_query) = window(self.state.offset());
+            sql_start = clamped_start;
+            (saved_window, stored) = pages
+                .reports
+                .page_query(db, scope, &clamped_query)
+                .await
+                .map_err(super::page_error)?;
+            total = stored + builtin_count;
         }
-        let skip = self.state.offset().saturating_sub(stored) as usize;
-        let room = (size as usize).saturating_sub(entries.len());
-        entries.extend(builtins.into_iter().skip(skip).take(room));
+        let entries = merge_page(
+            saved_window,
+            builtins,
+            stored,
+            sql_start,
+            self.state.offset(),
+            size as usize,
+            |a, b| compare_reports(a, b, &types, sort, descending),
+        );
         let counts = PageCounts::new(self.state.page, self.state.page_size, total);
         self.rows = entries;
         if self.rows_changed {
@@ -457,7 +518,9 @@ impl Index {
             row.dom_id = Some(format!("report-{id}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("reports", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("reports", self.columns.flex_columns(), rows)
+            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
+            .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -508,6 +571,134 @@ fn row_key(report: &Report) -> String {
         Some(key) => format!("b-{key}"),
         None => report.id.to_string(),
     }
+}
+
+fn sharing_rank(report: &Report) -> u8 {
+    if report.builtin.is_some() {
+        0
+    } else if report.owned {
+        if report.shared_with_everyone {
+            1
+        } else if !report.role_ids.is_empty() {
+            2
+        } else {
+            3
+        }
+    } else {
+        4
+    }
+}
+
+/// Total order matching `store::page`'s SQL `ORDER BY` so saved and built-in
+/// reports merge seamlessly at any count without a cutoff.
+fn compare_reports(
+    a: &Report,
+    b: &Report,
+    types: &HashMap<String, String>,
+    sort: ListSort,
+    descending: bool,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let tie = || {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.builtin.is_some().cmp(&b.builtin.is_some()))
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.builtin.cmp(&b.builtin))
+    };
+    let record_label = |r: &Report| {
+        types
+            .get(&r.record_type)
+            .map(String::as_str)
+            .unwrap_or(&r.record_type)
+            .to_lowercase()
+    };
+    let primary = match sort {
+        ListSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        ListSort::RecordType => record_label(a).cmp(&record_label(b)),
+        ListSort::Kind => kind_label(a.kind).cmp(kind_label(b.kind)),
+        ListSort::Sharing => sharing_rank(a).cmp(&sharing_rank(b)),
+        ListSort::Updated => {
+            // Built-ins have no updated timestamp; keep them at the end in both directions.
+            return match (a.updated_at.is_empty(), b.updated_at.is_empty()) {
+                (true, true) => tie(),
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    let cmp = a.updated_at.cmp(&b.updated_at);
+                    let cmp = if descending { cmp.reverse() } else { cmp };
+                    cmp.then_with(tie)
+                }
+            };
+        }
+    };
+    let ordered = if descending {
+        primary.reverse()
+    } else {
+        primary
+    };
+    ordered.then_with(tie)
+}
+
+/// Merges a SQL-sorted window `saved[sql_start..]` with all sorted `builtins`
+/// and returns slice `[offset .. offset + size)` of the combined ordering.
+/// Because `sql_start = offset.saturating_sub(builtins.len())`, every item in
+/// `saved[..sql_start]` and every built-in strictly before `saved[sql_start]`
+/// precedes `offset` in the merged order.
+fn merge_page(
+    saved: Vec<Report>,
+    builtins: Vec<Report>,
+    stored_total: u64,
+    sql_start: u64,
+    offset: u64,
+    size: usize,
+    cmp: impl Fn(&Report, &Report) -> std::cmp::Ordering,
+) -> Vec<Report> {
+    use std::cmp::Ordering;
+    let Some(first_saved) = saved.first() else {
+        if stored_total == 0 {
+            return builtins
+                .into_iter()
+                .skip(offset as usize)
+                .take(size)
+                .collect();
+        }
+        return Vec::new();
+    };
+    let b_before = if sql_start == 0 {
+        0
+    } else {
+        builtins.partition_point(|b| cmp(b, first_saved) == Ordering::Less)
+    };
+    let skip = offset.saturating_sub(sql_start + b_before as u64) as usize;
+    let mut saved_iter = saved.into_iter().peekable();
+    let mut builtin_iter = builtins.into_iter().skip(b_before).peekable();
+    let mut out = Vec::with_capacity(size);
+    let mut skipped = 0usize;
+    while out.len() < size {
+        let next = match (saved_iter.peek(), builtin_iter.peek()) {
+            (Some(s), Some(b)) => {
+                if cmp(s, b) != Ordering::Greater {
+                    saved_iter.next()
+                } else {
+                    builtin_iter.next()
+                }
+            }
+            (Some(_), None) => saved_iter.next(),
+            (None, Some(_)) => builtin_iter.next(),
+            (None, None) => break,
+        };
+        let Some(item) = next else {
+            break;
+        };
+        if skipped < skip {
+            skipped += 1;
+        } else {
+            out.push(item);
+        }
+    }
+    out
 }
 
 pub(crate) fn kind_label(kind: Kind) -> &'static str {
@@ -615,14 +806,16 @@ fn new_dialog(draft: &NewDraft, types: &HashMap<String, String>) -> Result<Html>
         })?);
         actions
     };
-    let form = render(bilibi_ui::Form {
+    let form = bilibi_ui::Form {
         id: "report-new-form",
         event: "create",
         change: false,
         class: "",
         body,
         actions,
-    })?;
+    }
+    .submit_event_unvalidated("")
+    .map_err(|_| Error::Internal)?;
     render(Modal {
         id: "report-new",
         title: "New report",

@@ -19,6 +19,7 @@ bilibi-module-registry.workspace = true
 bilibi-picklists.workspace = true
 bilibi-ports.workspace = true
 bilibi-records.workspace = true
+bilibi-search.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 bilibi-user.workspace = true

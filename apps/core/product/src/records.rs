@@ -111,8 +111,17 @@ bilibi_records::declare!(
 use bilibi_grid::{Field, FieldType, GridContribution, Source, TableDecl};
 static GRID:GridContribution=GridContribution{
     record_fields:&[],tables:&[TableDecl::new("products","Products",crate::VIEW,
-        Source::tenant("SELECT id,code,name,kind,base_unit,category,status,version FROM core_products WHERE tenant_id=$1"),"id",&[
-            Field::new("id","ID",FieldType::Integer).protected(),Field::new("code","Code",FieldType::String).protected(),Field::new("name","Name",FieldType::String).protected(),Field::choice("kind","Kind",&["goods","service"]).protected(),Field::new("base_unit","Base unit",FieldType::String).protected(),Field::new("category","Category",FieldType::String).protected(),Field::choice("status","Status",&["active","retired"]).protected(),Field::new("version","Version",FieldType::Integer).protected(),
+        Source::tenant("SELECT id,code,name,kind,base_unit,category,status,version,search_vector FROM core_products WHERE tenant_id=$1"),"id",&[
+            Field::new("id","ID",FieldType::Integer).protected(),Field::new("code","Code",FieldType::String).protected(),Field::new("name","Name",FieldType::String).protected(),Field::choice("kind","Kind",&["goods","service"]).protected(),Field::new("base_unit","Base unit",FieldType::String).protected(),Field::new("category","Category",FieldType::String).protected(),Field::choice("status","Status",&["active","retired"]).protected(),Field::new("version","Version",FieldType::Integer).protected(),Field::new("search_vector","Search terms",FieldType::String).hidden(),
         ]).label_field("name").record_types(&["product"]).list_address("/products")],links:&[],
 };
 bilibi_grid::contribute!("core/product", "product.grid", &GRID);
+
+static SEARCH: bilibi_search::Searchable =
+    bilibi_search::Searchable::new("products", "name", "search_vector", "/products/{id}")
+        .title_trigrams()
+        .subtitle(&["code", "category"])
+        .prefix(&["code"])
+        .state("status", &["retired"])
+        .normalized();
+bilibi_search::contribute!("core/product", "product.search", &SEARCH);

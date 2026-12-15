@@ -391,15 +391,18 @@ pub fn validate(
     if !email.is_empty() && !email_shaped(&email) {
         errors.push(FieldError::new("email", "must be an email address"));
     }
+    if !phone.is_empty() && !bilibi_person::phone_shaped(&phone) {
+        errors.push(FieldError::new("phone", PHONE_RULE));
+    }
+    if website.as_deref().is_some_and(|site| !website_shaped(site)) {
+        errors.push(FieldError::new("website", WEBSITE_RULE));
+    }
     let jurisdiction = trimmed(&new.jurisdiction).map(|iso| iso.to_ascii_uppercase());
     if jurisdiction
         .as_ref()
         .is_some_and(|iso| iso.len() != 2 || !iso.bytes().all(|b| b.is_ascii_uppercase()))
     {
-        errors.push(FieldError::new(
-            "jurisdiction",
-            "must be a valid country ISO code",
-        ));
+        errors.push(FieldError::new("jurisdiction", JURISDICTION_RULE));
     }
     for (field, present) in [
         ("parent_id", new.parent_id.is_some_and(|id| id <= 0)),
@@ -442,6 +445,37 @@ pub fn validate(
         phone,
         website,
     })
+}
+/// Why a phone that is not one is refused, in the Person owner's words.
+const PHONE_RULE: &str = "must be a phone number, like +60 3 1234 5678";
+/// Why a website that is not one is refused.
+const WEBSITE_RULE: &str = "must be a web address, like example.com";
+/// Why a jurisdiction that is not a known country code is refused; the
+/// setup page words it for people.
+pub(crate) const JURISDICTION_RULE: &str = "must be a valid country ISO code";
+/// A website is a host name with at least one dot, optionally after
+/// `http://` or `https://` and before a port or path: `example.com`,
+/// `https://www.example.com/about`. No spaces or other symbols.
+pub(crate) fn website_shaped(website: &str) -> bool {
+    let lower = website.to_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    !website.chars().any(|c| c.is_whitespace() || c.is_control())
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        })
 }
 /// `~r/^[^\s@]+@[^\s@]+$/`, the source's shape check.
 pub fn email_shaped(email: &str) -> bool {
@@ -534,10 +568,7 @@ pub async fn check_references(
     }
     if let Some(iso) = &company.jurisdiction {
         if !known_country(client, iso).await? {
-            errors.push(FieldError::new(
-                "jurisdiction",
-                "must be a valid country ISO code",
-            ));
+            errors.push(FieldError::new("jurisdiction", JURISDICTION_RULE));
         }
     }
     let taken = client

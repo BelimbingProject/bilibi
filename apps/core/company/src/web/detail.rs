@@ -8,8 +8,8 @@ use super::detail_tabs::{
 };
 use super::fields;
 use super::views::{
-    allowed, back, badge, choice, custom_references, options, page, parent_pill, render,
-    time_zone_fact, CustomPickers, MutedValue, ParentPicker, ZonePicker, PARENT_FORM,
+    back, badge, choice, custom_references, options, page, parent_pill, render, time_zone_fact,
+    CustomPickers, MutedValue, ParentPicker, ZonePicker, PARENT_FORM,
 };
 use super::Pending;
 use crate::Company;
@@ -194,7 +194,7 @@ pub(super) async fn detail(
             || crate::organisation::reaches_tenant(client, scope).await?;
         let can_update = bilibi_authz::holds_proof(client, scope, crate::UPDATE).await?;
         let editable = can_update && !company.archived() && can_target;
-        let can_create = allowed(client, scope, crate::CREATE).await?;
+        let can_create = bilibi_authz::holds(client, scope, crate::CREATE).await?;
         let hierarchy = crate::hierarchy::hierarchy(client, scope, id).await?;
         let primary = crate::primary::is_primary(client, scope, id).await?;
         let settings_allowed = can_open_settings(service, client, scope, id, can_target).await?;
@@ -303,12 +303,17 @@ pub(super) async fn detail(
         .filter(|fact| !matches!(fact.label.as_str(), "Sub-companies" | "Departments"))
         .collect();
     let mut overview_items = Vec::new();
+    // A phone saved before the phone rule may not be one: shown, not dialled.
     if !masked.contains("phone") && !company.phone.trim().is_empty() {
-        overview_items.push(StatItem::link(
-            "Phone",
-            &company.phone,
-            format!("tel:{}", company.phone.replace(' ', "")),
-        ));
+        overview_items.push(if bilibi_person::phone_shaped(&company.phone) {
+            StatItem::link(
+                "Phone",
+                &company.phone,
+                format!("tel:{}", company.phone.replace(' ', "")),
+            )
+        } else {
+            StatItem::text("Phone", &company.phone)
+        });
     }
     if !masked.contains("email") && !company.email.trim().is_empty() {
         overview_items.push(StatItem::link(

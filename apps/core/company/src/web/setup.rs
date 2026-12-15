@@ -216,11 +216,15 @@ impl Setup {
     ) -> Result<Option<String>> {
         let get = |key| value.get(key).and_then(Value::as_str).unwrap_or("");
         match get("type") {
-            "set_mode" => match get("mode") {
-                "select" => self.select_mode = Some(true),
-                "create" => self.select_mode = Some(false),
-                _ => return Err(Error::Invalid),
-            },
+            "set_mode" => {
+                self.select_mode = Some(match get("mode") {
+                    "select" => true,
+                    "create" => false,
+                    _ => return Err(Error::Invalid),
+                });
+                // A refusal of the form being left does not follow the reader.
+                self.flash.clear();
+            }
             "designate" => {
                 let Some(id) = get("company_id").parse::<i64>().ok().filter(|id| *id > 0) else {
                     self.flash
@@ -332,7 +336,8 @@ impl Setup {
                             .into_iter()
                             .flat_map(|(field, messages)| {
                                 messages.into_iter().map(move |message| {
-                                    FieldError::new_owned(field.clone(), message)
+                                    let sentence = told(&field, &message);
+                                    FieldError::new_owned(field.clone(), sentence)
                                 })
                             })
                             .collect();
@@ -347,6 +352,18 @@ impl Setup {
         }
         Ok(None)
     }
+}
+/// A create refusal as a sentence under its field, starting with the field's
+/// label; the country rule reads in plain words, since the field takes a code.
+fn told(field: &str, message: &str) -> String {
+    let label = FIELDS
+        .iter()
+        .find(|(name, ..)| *name == field)
+        .map_or("", |(_, label, ..)| *label);
+    if field == "jurisdiction" && message == crate::organisation::JURISDICTION_RULE {
+        return format!("{label} must be a two-letter country code, like MY.");
+    }
+    bilibi_ui::error_sentence(label, message)
 }
 impl LiveState<Scope, Error> for Setup {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {

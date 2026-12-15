@@ -211,6 +211,11 @@ pub async fn decide_company_proof(
         .await?;
     Ok(decision)
 }
+/// Whether a page may display an action, without writing a decision log row.
+/// Actions must still authorize through `authorize_key` at the point of use.
+pub async fn holds(client: &impl GenericClient, scope: &Scope, key: &str) -> Result<bool> {
+    holds_proof(client.client(), scope, key).await
+}
 /// Whether an account holds `key`, decided as `decide_proof` does but never
 /// logged: for display and for the reach checks that run on every page and
 /// every authentication, where a logged row per call would flood the decision

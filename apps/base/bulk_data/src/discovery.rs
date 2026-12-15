@@ -71,48 +71,65 @@ pub(super) fn register(
         let mut fields = Vec::new();
         let mut nested_fields = BTreeMap::new();
         let mut field_tables = BTreeMap::new();
+        let mut eligible_top = Vec::new();
         for (name, schema) in properties {
-            if let Some(vocabulary) = schema["x-bilibi-field"].as_str() {
-                let mut owners = grid.tables().filter_map(|candidate| {
-                    let field = candidate.field(name)?;
-                    (field.vocabulary?.vocabulary == vocabulary)
-                        .then_some((field.id, candidate.id()))
-                });
-                if let Some((field, owner)) = owners.next() {
-                    if owners.next().is_none() && table.is_none_or(|table| table.id() != owner) {
-                        field_tables.insert(field, owner);
-                    }
-                }
-            }
+            collect_field_tables(name, schema, grid, table, &mut field_tables);
             let mut nested = BTreeSet::new();
-            if !closed_input(schema, &mut nested) {
+            if schema["x-bilibi-import-exclude"] == true || !closed_input(schema, &mut nested) {
                 withheld_fields.insert(name.clone());
-            }
-            if withheld_fields.contains(name) {
                 continue;
             }
-            if let Some(field) = csv_field(name, schema, mandatory.contains(&name.as_str())) {
-                if !nested.is_empty() {
-                    nested_fields.insert(name.clone(), nested);
-                }
-                fields.push(field);
+            if !nested.is_empty() {
+                nested_fields.insert(name.clone(), nested);
             }
+            eligible_top.push((name, schema));
+        }
+        let sole_object = eligible_top.len() == 1
+            && eligible_top[0].1["type"].as_str() == Some("object")
+            && crate::record::properties(eligible_top[0].1)
+                .is_some_and(|children| !children.is_empty());
+        for (name, schema) in eligible_top {
+            let prefix = if !sole_object
+                && schema["type"].as_str() == Some("object")
+                && crate::record::properties(schema).is_some_and(|children| !children.is_empty())
+            {
+                Some(
+                    schema
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map_or_else(|| crate::record::label(name), str::to_owned),
+                )
+            } else {
+                None
+            };
+            collect_csv_fields(
+                name,
+                schema,
+                mandatory.contains(&name.as_str()),
+                prefix.as_deref(),
+                &mut fields,
+            );
         }
         if fields.is_empty() || mandatory.iter().any(|key| withheld_fields.contains(*key)) {
             continue;
         }
-        let supports_csv = mandatory
-            .iter()
-            .all(|key| fields.iter().any(|field| field.name == *key));
+        let supports_csv = mandatory.iter().all(|key| {
+            let prefix = format!("{key}.");
+            fields
+                .iter()
+                .any(|field| field.name == *key || field.name.starts_with(&prefix))
+        });
         fields.sort_by(|a, b| b.required.cmp(&a.required).then(a.name.cmp(&b.name)));
         types.insert(
             contract.key,
             Registered {
                 key: contract.key,
                 owner_module: operation.provenance.module,
-                label: handler
-                    .record_name()
-                    .map_or_else(|| record_name(contract.title), str::to_owned),
+                label: pluralize(
+                    &handler
+                        .record_name()
+                        .map_or_else(|| record_name(contract.title), str::to_owned),
+                ),
                 table: table.map(|table| table.id()),
                 record_kind: created
                     .map(|created| created.kind)
@@ -143,6 +160,7 @@ pub(super) fn register(
                 custom: None,
                 results: None,
                 row_keys: None,
+                duplicate_conflict: None,
                 undo: None,
                 update_fields: Vec::new(),
                 update_beside: Vec::new(),
@@ -167,6 +185,107 @@ fn record_name(title: &str) -> String {
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
+}
+
+/// Pluralizes a singular record name for the Records picker ("Address" ->
+/// "Addresses", "Company" -> "Companies", "Product" -> "Products"), leaving
+/// already-plural names ("Accounts") unchanged.
+fn pluralize(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("ss")
+        || lower.ends_with("ch")
+        || lower.ends_with("sh")
+        || lower.ends_with('x')
+        || lower.ends_with('z')
+        || lower.ends_with("us")
+        || lower.ends_with("is")
+    {
+        format!("{trimmed}es")
+    } else if lower.ends_with('s') {
+        trimmed.to_owned()
+    } else if lower.ends_with('y') {
+        let prev = lower[..lower.len() - 1].chars().next_back();
+        if prev.is_some_and(|c| !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u')) {
+            format!("{}ies", &trimmed[..trimmed.len() - 1])
+        } else {
+            format!("{trimmed}s")
+        }
+    } else {
+        format!("{trimmed}s")
+    }
+}
+
+fn collect_field_tables(
+    name: &str,
+    schema: &Value,
+    grid: &Installed,
+    table: Option<&bilibi_grid::Table>,
+    field_tables: &mut BTreeMap<&'static str, &'static str>,
+) {
+    if let Some(vocabulary) = schema["x-bilibi-field"].as_str() {
+        let mut owners = grid.tables().filter_map(|candidate| {
+            let field = candidate.field(name)?;
+            (field.vocabulary?.vocabulary == vocabulary).then_some((field.id, candidate.id()))
+        });
+        if let Some((field, owner)) = owners.next() {
+            if owners.next().is_none() && table.is_none_or(|table| table.id() != owner) {
+                field_tables.insert(field, owner);
+            }
+        }
+    }
+    if let Some(children) = properties(schema) {
+        for (child_name, child_schema) in children {
+            collect_field_tables(child_name, child_schema, grid, table, field_tables);
+        }
+    }
+}
+
+/// Flattens closed nested object properties into dot-path CSV fields so people
+/// fill plain columns (e.g. Label, Address line 1, Postal code) instead of JSON.
+fn collect_csv_fields(
+    name: &str,
+    schema: &Value,
+    required: bool,
+    label_prefix: Option<&str>,
+    fields: &mut Vec<Field>,
+) {
+    if schema["type"].as_str() == Some("object") {
+        if let Some(children) = properties(schema) {
+            if !children.is_empty() {
+                let child_required = crate::record::required(schema);
+                for (child_name, child_schema) in children {
+                    if child_schema["writeOnly"] == true
+                        || child_schema["x-bilibi-import-exclude"] == true
+                    {
+                        continue;
+                    }
+                    let full_name = format!("{name}.{child_name}");
+                    let child_req = required && child_required.contains(&child_name.as_str());
+                    collect_csv_fields(&full_name, child_schema, child_req, label_prefix, fields);
+                }
+                return;
+            }
+        }
+    }
+    if let Some(mut f) = csv_field(name, schema, required) {
+        if let Some(prefix) = label_prefix {
+            let leaf_label = schema.get("title").and_then(Value::as_str).map_or_else(
+                || crate::record::label(name.rsplit('.').next().unwrap_or(name)),
+                str::to_owned,
+            );
+            f.label = format!("{prefix} · {leaf_label}");
+        } else if name.contains('.') {
+            f.label = schema.get("title").and_then(Value::as_str).map_or_else(
+                || crate::record::label(name.rsplit('.').next().unwrap_or(name)),
+                str::to_owned,
+            );
+        }
+        fields.push(f);
+    }
 }
 
 fn csv_field(name: &str, schema: &Value, required: bool) -> Option<Field> {

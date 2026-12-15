@@ -30,34 +30,93 @@ pub(crate) async fn trading_targets(client: &dyn ProofClient, scope: &Scope) -> 
 
 /// `Operating` is a company the tenant trades as. `Trading` is a customer,
 /// vendor or prospect. `Missing` is deleted, another tenant, or not a company.
-pub(crate) enum Standing {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatingStanding {
     Operating,
     Trading,
     Missing,
 }
 
+/// One live, unarchived operating company a staff desk or invitation may choose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatingCompany {
+    pub id: i64,
+    pub name: String,
+    pub code: String,
+}
+
 /// One company, proved by the directory. Company 0 is never read.
-pub(crate) async fn standing(
+pub async fn operating_standing(
     client: &dyn ProofClient,
     scope: &Scope,
     company: i64,
-) -> Result<Standing> {
+) -> Result<OperatingStanding> {
     let Ok(id) = OrganisationId::new(company) else {
-        return Ok(Standing::Missing);
+        return Ok(OperatingStanding::Missing);
     };
     if Directory.lookup(client, scope, id).await?.is_none() {
-        return Ok(Standing::Missing);
+        return Ok(OperatingStanding::Missing);
     }
     let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
     if hierarchy.contains(&company) {
-        return Ok(Standing::Operating);
+        return Ok(OperatingStanding::Operating);
     }
     let trading = trading_targets(client, scope).await?;
     Ok(if trading.contains(&company) {
-        Standing::Trading
+        OperatingStanding::Trading
     } else {
-        Standing::Operating
+        OperatingStanding::Operating
     })
+}
+
+/// Live, unarchived operating companies of the tenant, excluding trading
+/// partners (customers, vendors and prospects outside the primary hierarchy).
+pub async fn writable_operating_companies(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> Result<Vec<OperatingCompany>> {
+    let own = crate::setup::own_companies(client, scope).await?;
+    let hierarchy = crate::setup::hierarchy_ids(client, scope).await?;
+    let trading = trading_targets(client, scope).await?;
+    Ok(client
+        .query(
+            "SELECT id, name, code FROM companies \
+             WHERE tenant_id=$1 AND deleted_at IS NULL AND status<>'archived' \
+             AND ($2::bigint[] IS NULL OR id = ANY($2::bigint[])) \
+             AND (id = ANY($3::bigint[]) OR NOT (id = ANY($4::bigint[]))) \
+             ORDER BY lower(name), id",
+            &[&scope.tenant(), &own, &hierarchy, &trading],
+        )
+        .await?
+        .into_iter()
+        .map(|row| OperatingCompany {
+            id: row.get(0),
+            name: row.get(1),
+            code: row.get::<_, Option<String>>(2).unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Whether a company is an operating company of `tenant` (not a trading
+/// partner outside the primary hierarchy), for system-context flows like
+/// invitation acceptance that run before the invitee has a signed-in scope.
+pub async fn is_operating_in(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+) -> Result<bool> {
+    let hierarchy: Vec<i64> = client
+        .query_one(crate::setup::HIERARCHY_SQL, &[&tenant])
+        .await?
+        .get(0);
+    if hierarchy.contains(&company) {
+        return Ok(true);
+    }
+    let trading: Vec<i64> = client
+        .query_one(TRADING_SQL, &[&tenant, &TRADING])
+        .await?
+        .get(0);
+    Ok(!trading.contains(&company))
 }
 
 /// Every operating company of the tenant, named by the directory, in one pass.
@@ -77,11 +136,11 @@ pub(crate) async fn named(
         .collect())
 }
 
-pub(crate) fn require_operating(standing: Standing) -> Result<()> {
+pub(crate) fn require_operating(standing: OperatingStanding) -> Result<()> {
     match standing {
-        Standing::Operating => Ok(()),
-        Standing::Trading => Err(Error::Forbidden),
-        Standing::Missing => Err(Error::NotFound),
+        OperatingStanding::Operating => Ok(()),
+        OperatingStanding::Trading => Err(Error::Forbidden),
+        OperatingStanding::Missing => Err(Error::NotFound),
     }
 }
 

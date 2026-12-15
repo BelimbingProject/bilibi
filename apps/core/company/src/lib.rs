@@ -35,7 +35,10 @@ mod relationships;
 mod setup;
 mod web;
 mod work_access;
-pub use operating::sole_writable_operating_company;
+pub use operating::{
+    is_operating_in, operating_standing, sole_writable_operating_company,
+    writable_operating_companies, OperatingCompany, OperatingStanding,
+};
 pub use work_access::{
     authorize_work_target, bind_work_access, reaches_work, work_companies, work_keys, WorkAccess,
 };
@@ -365,8 +368,16 @@ impl Edit {
             "email" => {
                 self.value.len() <= 254 && (value.is_empty() || organisation::email_shaped(value))
             }
-            "phone" | "tax_id" => self.value.chars().count() <= 64,
-            "legal_name" | "registration_number" | "website" => value.chars().count() <= 255,
+            "phone" => {
+                self.value.chars().count() <= 64
+                    && (value.is_empty() || bilibi_person::phone_shaped(value))
+            }
+            "tax_id" => self.value.chars().count() <= 64,
+            "website" => {
+                value.chars().count() <= 255
+                    && (value.is_empty() || organisation::website_shaped(value))
+            }
+            "legal_name" | "registration_number" => value.chars().count() <= 255,
             "jurisdiction" => {
                 value.is_empty()
                     || (value.len() == 2 && value.bytes().all(|b| b.is_ascii_alphabetic()))
@@ -494,7 +505,9 @@ pub(crate) async fn edit_in(
             }
             code
         }
-        "name" | "legal_name" | "registration_number" | "website" => edit.value.trim().to_owned(),
+        "name" | "legal_name" | "registration_number" | "phone" | "website" => {
+            edit.value.trim().to_owned()
+        }
         "email" => edit.value.trim().to_lowercase(),
         _ => edit.value.clone(),
     };

@@ -20,10 +20,10 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Card, Choice, EmptyState, Field, FilterToolbar,
-    FlashGroup, FlashMap, FlexRow, FlexTable, Form, Header, Html, InputKind, ListColumns, ListSpec,
-    ListState, PageCounts, Pagination, RecordGroup, RecordHit, RecordLink, SearchRecords,
-    SettingsTab, TableEmpty, ToolbarControl,
+    params, Badge, BadgeKind, BuiltinColumn, Button, Card, Choice, EmptyState, Field,
+    FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable, Form, Header, Html, InputKind,
+    ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordGroup, RecordHit, RecordLink,
+    SearchRecords, SettingsTab, TableEmpty, ToolbarControl,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -400,26 +400,51 @@ fn dom(key: &str) -> String {
 }
 
 /// Why the results list is empty, and what to do next.
-fn empty(found: &Found, text: &str) -> EmptyState {
-    let (title, reason) = if text.trim().is_empty() {
-        (
-            "Search for a record".to_owned(),
-            "Type a name, code or other word.",
+fn empty(found: &Found, text: &str, selected_kind: Option<&crate::Kind>) -> Result<EmptyState> {
+    if text.trim().is_empty() {
+        return Ok(
+            EmptyState::missing("Search for a record", "Type a name, code or other word.")
+                .id("search-results-empty"),
+        );
+    }
+    if found.short {
+        return Ok(EmptyState::missing(
+            format!("Type at least {} characters", found.min_chars),
+            "",
         )
-    } else if found.short {
-        (format!("Type at least {} characters", found.min_chars), "")
-    } else if found.broad {
-        (
-            "Too many records match".to_owned(),
+        .id("search-results-empty"));
+    }
+    if found.broad {
+        return Ok(EmptyState::missing(
+            "Too many records match",
             "Add another word to narrow the search.",
         )
-    } else {
-        (
-            format!("No records match “{}”", found.text),
-            "Check the spelling, or use fewer words.",
-        )
-    };
-    EmptyState::missing(title, reason).id("search-results-empty")
+        .id("search-results-empty"));
+    }
+    if let Some(kind) = selected_kind {
+        let other = found.total(None);
+        if other > 0 {
+            let capped = found.counts.iter().any(|c| c.capped());
+            let count = format!("{other}{}", if capped { "+" } else { "" });
+            return Ok(EmptyState::missing(
+                format!("No {} match “{}”", kind.label.to_lowercase(), found.text),
+                format!("{count} in other kinds."),
+            )
+            .id("search-results-empty")
+            .action(render(Button {
+                id: "search-all-kinds",
+                button_type: "button",
+                event: "all_kinds",
+                body: Html::text("Show all kinds"),
+                ..Button::default()
+            })?));
+        }
+    }
+    Ok(EmptyState::missing(
+        format!("No records match “{}”", found.text),
+        "Check the spelling, or use fewer words.",
+    )
+    .id("search-results-empty"))
 }
 
 struct Results {
@@ -555,7 +580,12 @@ impl Results {
         table.caption = "Search results";
         table.framed = false;
         if found.hits.is_empty() {
-            table.empty = Some(TableEmpty::State(empty(&found, &self.list.search)));
+            let selected = self.kind().and_then(|id| self.pages.search.kind(id));
+            table.empty = Some(TableEmpty::State(empty(
+                &found,
+                &self.list.search,
+                selected,
+            )?));
         }
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
@@ -598,6 +628,9 @@ impl LiveState<Scope, Error> for Results {
                         &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                             .map_err(Error::refused)?,
                     ),
+                    Some("all_kinds") => self
+                        .list
+                        .apply_filters(&HashMap::from([("kind".to_owned(), "all".to_owned())])),
                     Some("page") => self
                         .list
                         .put_page(value.get("page").and_then(Value::as_str)),

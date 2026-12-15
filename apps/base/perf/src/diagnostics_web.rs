@@ -13,8 +13,8 @@ use bilibi_ui::{
         PageFuture, PageRequest, Subscription,
     },
     params, ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, ConfirmDialog,
-    CopyButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, InstantView, ListColumns,
-    StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
+    CopyButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconContext,
+    InstantView, ListColumns, StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -86,6 +86,12 @@ pub fn diagnostic_providers(
         .collect()
 }
 
+fn severity_group_counts(rows: &[Row]) -> (i64, i64) {
+    let errors = rows.iter().filter(|r| r.severity == "error").count() as i64;
+    let warnings = rows.iter().filter(|r| r.severity == "warning").count() as i64;
+    (errors, warnings)
+}
+
 fn severity_counts(rows: &[Row]) -> (i64, i64) {
     let errors = rows
         .iter()
@@ -135,11 +141,12 @@ fn panel(
     unavailable: bool,
     display: &bilibi_datetime::DisplayContext,
 ) -> Result<String> {
+    let (error_groups, warning_groups) = severity_group_counts(&rows);
     let (errors, warnings) = severity_counts(&rows);
-    let (count, word, state) = if errors > 0 {
-        (errors, "error", "error")
+    let (count, word, state) = if error_groups > 0 {
+        (error_groups, "error", "error")
     } else {
-        (warnings, "warning", "warning")
+        (warning_groups, "warning", "warning")
     };
     let label = if count == 0 && unavailable {
         "Diagnostics unavailable".to_owned()
@@ -203,11 +210,11 @@ fn panel(
     body.push(
         &Html::render(&ActionLink {
             id: "app-diagnostics-all",
-            icon: "",
-            title: "Open diagnostics",
+            icon: "fas-arrow-up-right-from-square",
+            title: "See all diagnostics",
             href: DIAGNOSTICS_PATH,
             method: "",
-            body: Html::text("All diagnostics"),
+            body: Html::text("See all"),
         })
         .map_err(|_| Error::Internal)?,
     );
@@ -252,6 +259,7 @@ impl State {
         let columns = ListColumns::mount(
             "diagnostics-table",
             vec![
+                BuiltinColumn::new("num", "#"),
                 BuiltinColumn::new("severity", "Severity"),
                 BuiltinColumn::new("source", "Source"),
                 BuiltinColumn::new("message", "Message"),
@@ -364,18 +372,36 @@ impl State {
                     &rendered.utc,
                     rendered.mode.as_str(),
                 );
-                Ok(FlexRow::new(i.to_string())
+                let mut flex_row = FlexRow::new(i.to_string())
+                    .slot("num", Html::text(&(i + 1).to_string()))
                     .slot("severity", Html::text(&row.severity))
                     .slot("source", Html::text(&row.source))
                     .slot("message", Html::text(&row.message))
                     .slot("count", Html::text(&row.count.to_string()))
-                    .cell("last", bilibi_ui::Cell::instant(instant)))
+                    .cell("last", bilibi_ui::Cell::instant(instant));
+                if can_manage {
+                    if let Some(ref kind) = row.kind {
+                        let key = serde_json::to_string(&(&row.severity, &row.source, kind))
+                            .map_err(|_| Error::Internal)?;
+                        let id = format!("diagnostic-clear-{i}");
+                        let mut icon_btn = IconButton::new("close", "Clear error");
+                        icon_btn.id = &id;
+                        icon_btn.title = "Clear this error";
+                        icon_btn.context = IconContext::Table;
+                        icon_btn.event = "clear_diagnostic";
+                        icon_btn.name = "value";
+                        icon_btn.value = &key;
+                        flex_row.actions = Html::render(&icon_btn).map_err(|_| Error::Internal)?;
+                    }
+                }
+                Ok(flex_row)
             })
             .collect::<Result<Vec<_>>>()?;
         let mut table = FlexTable::new("diagnostics-table", self.columns.flex_columns(), entries);
         table.event = "diagnostics_grid";
         table.caption = "Diagnostics";
         table.framed = false;
+        table.actions = can_manage && has_recorded;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -483,6 +509,37 @@ impl LiveState<Scope, Error> for State {
                         let values = params::string_values_checked(v, params::FIELD_LIMIT)
                             .map_err(|_| Error::Invalid)?;
                         self.columns.handle(&values);
+                    }
+                    Some("clear_diagnostic") => {
+                        let raw = v.get("value").and_then(Value::as_str).unwrap_or("");
+                        let Ok((severity, source, kind)) =
+                            serde_json::from_str::<(String, String, String)>(raw)
+                        else {
+                            return Err(Error::Invalid);
+                        };
+                        let result = self
+                            .pages
+                            .writer
+                            .submit(
+                                db,
+                                req.scope,
+                                req.credential,
+                                "clear_diagnostic",
+                                DIAGNOSTICS_CLEAR,
+                                json!({
+                                    "severity": severity,
+                                    "source": source,
+                                    "kind": kind,
+                                }),
+                            )
+                            .await;
+                        let (kind, message) = match result {
+                            Ok(()) => (StatusKind::Success, "Diagnostic cleared."),
+                            Err(Error::Forbidden) => (StatusKind::Error, CLEAR_DENIED),
+                            Err(_) => (StatusKind::Error, "Could not clear diagnostic."),
+                        };
+                        self.flash = Some((kind, message.into()));
+                        notice = Some((kind, message.into()));
                     }
                     Some("request_clear_diagnostics") => {
                         let client = db.get().await?;

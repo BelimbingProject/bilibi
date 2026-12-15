@@ -8,7 +8,7 @@
 //! `summary` once per refresh period the dashboard asks for; neither needs a
 //! capability to read, and each link is offered only to a reader its page
 //! admits.
-use super::views::{allowed, render};
+use super::views::render;
 use crate::{organisation::display_name, LIST, VIEW};
 use askama::Template;
 use bilibi_dashboard::PanelArgs;
@@ -91,7 +91,7 @@ impl Cache {
         if !fresh {
             let client = db.get().await?;
             let read = summary(&**client, scope, counts).await?;
-            let linked = allowed(&**client, scope, link).await?;
+            let linked = bilibi_authz::holds(&**client, scope, link).await?;
             let words = RecordWords::load(&**client, scope, "companies").await?;
             self.read = Some((read, linked, words, Instant::now()));
         }
@@ -158,7 +158,11 @@ impl LiveState<Scope, Error> for Stats {
                     StatItem::number("Active", read.active),
                     StatItem::text(
                         "Current",
-                        read.company.as_ref().map_or("—", |c| c.name.as_str()),
+                        read.company
+                            .as_ref()
+                            .map_or(if read.total > 0 { "No desk" } else { "—" }, |c| {
+                                c.name.as_str()
+                            }),
                     ),
                 ],
             })?;
@@ -196,7 +200,27 @@ impl LiveState<Scope, Error> for CurrentCompany {
                 .cache
                 .summary(request.db, request.scope, &self.args, VIEW, false)
                 .await?;
-            let body = match &read.company {
+            let actions = match &read.company {
+                Some(company) if linked && !self.args.editing => {
+                    let href = format!("/companies/{}", company.id);
+                    render(&ActionLink {
+                        id: "dashboard-company-open",
+                        icon: "forward",
+                        title: "Open company",
+                        href: &href,
+                        method: "",
+                        body: Html::text("Open company"),
+                    })?
+                }
+                _ => Html::EMPTY,
+            };
+            let heading = render(&SectionHeading {
+                id: "dashboard-current-company-heading",
+                title: "Current company",
+                actions,
+                ..SectionHeading::default()
+            })?;
+            let content = match &read.company {
                 None if read.total == 0 => render(
                     &EmptyState::missing("No company yet.", "")
                         .id("dashboard-current-company-none"),
@@ -208,68 +232,47 @@ impl LiveState<Scope, Error> for CurrentCompany {
                     )
                     .id("dashboard-current-company-none"),
                 )?,
-                Some(company) => {
-                    let href = format!("/companies/{}", company.id);
-                    let actions = if linked && !self.args.editing {
-                        render(&ActionLink {
-                            id: "dashboard-company-open",
-                            icon: "forward",
-                            title: "Open company",
-                            href: &href,
-                            method: "",
-                            body: Html::text("Open company"),
-                        })?
-                    } else {
-                        Html::EMPTY
-                    };
-                    let heading = render(&SectionHeading {
-                        id: "dashboard-current-company-heading",
-                        title: "Current company",
-                        actions,
-                        ..SectionHeading::default()
-                    })?;
-                    let facts = render(&Facts {
-                        id: "dashboard-company-facts",
-                        items: vec![
-                            Fact {
-                                title: words.field("name", "Name"),
-                                id: "dashboard-company-name",
-                                value: Html::text(&company.name),
-                            },
-                            Fact {
-                                title: words.field("code", "Code"),
-                                id: "",
-                                value: render(&Code {
-                                    code: &company.code,
-                                })?,
-                            },
-                            Fact {
-                                title: words.field("status", "Status"),
-                                id: "",
-                                value: render(&Badge {
-                                    kind: if company.status == "active" {
-                                        BadgeKind::Success
-                                    } else {
-                                        BadgeKind::Warning
-                                    },
-                                    dot: true,
-                                    class: "",
-                                    body: Html::text(&company.status),
-                                })?,
-                            },
-                        ],
-                    })?;
-                    let mut body = heading;
-                    body.push(&facts);
-                    render(&Card {
-                        id: "dashboard-current-company",
-                        role: "region",
-                        labelledby: "dashboard-current-company-heading",
-                        body,
-                        ..Card::default()
-                    })?
-                }
+                Some(company) => render(&Facts {
+                    id: "dashboard-company-facts",
+                    items: vec![
+                        Fact {
+                            title: words.field("name", "Name"),
+                            id: "dashboard-company-name",
+                            value: Html::text(&company.name),
+                        },
+                        Fact {
+                            title: words.field("code", "Code"),
+                            id: "",
+                            value: render(&Code {
+                                code: &company.code,
+                            })?,
+                        },
+                        Fact {
+                            title: words.field("status", "Status"),
+                            id: "",
+                            value: render(&Badge {
+                                kind: if company.status == "active" {
+                                    BadgeKind::Success
+                                } else {
+                                    BadgeKind::Warning
+                                },
+                                dot: true,
+                                class: "",
+                                body: Html::text(&company.status),
+                            })?,
+                        },
+                    ],
+                })?,
             };
+            let mut card_body = heading;
+            card_body.push(&content);
+            let body = render(&Card {
+                id: "dashboard-current-company",
+                role: "region",
+                labelledby: "dashboard-current-company-heading",
+                body: card_body,
+                ..Card::default()
+            })?;
             let id = self.args.id();
             Ok(LiveBody {
                 html: render(&View { id: &id, body })?.to_string(),

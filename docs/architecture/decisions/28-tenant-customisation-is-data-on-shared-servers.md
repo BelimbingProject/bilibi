@@ -4,7 +4,7 @@
 **Status:** Accepted
 **Agents:** claude/claude-opus-5-5-medium (author), amp/claude-opus-5.5 (custom-field rule inputs, #730), claude-code/fable-5.2 (pointer to ADR 45)
 **Scope:** What a tenant may change without a release, and where customer-supplied code may run
-**Last Updated:** 2026-12-14
+**Last Updated:** 2026-12-15
 
 A shared Bilibi server runs one program for many tenants. A release is the right way to add a new capability, but too slow and too costly for one client's rule, label or view. Customer-supplied code inside that shared program would put every other tenant at risk. Custom fields (ADR 21, tenant-defined custom fields) already show the answer for fields: store the customisation as data. The owner agreed on 2026-11-14 to apply the same boundary to all tenant customisation.
 
@@ -26,7 +26,7 @@ A shared Bilibi server runs one program for many tenants. A release is the right
 
 ## Consequences
 
-- Shared-server clients get quick, tenant-local changes within the vocabulary Bilibi offers. A new trigger, action, record type or connector still needs a shared release. [ADR 45](./45-tenant-defined-record-types.md) (proposed) makes a record type tenant data, so that a record type would no longer need a release.
+- Shared-server clients get quick, tenant-local changes within the vocabulary Bilibi offers. A new trigger, action, record type or connector still needs a shared release. [ADR 45](./45-tenant-defined-record-types.md) (accepted on 2026-12-15, not built yet) makes a record type tenant data, so a record type will no longer need a release once ADR 45 is built.
 - On-prem and dedicated-server clients keep full code customisation.
 - Code admission is implemented through the [installation policy](../../../apps/base/system/README.md#installation-policy-srcinstallation_editorrs). Operators remain responsible for real process, credential and secret isolation; the setting does not create it.
 - The watcher engine is built: [`base/watchers`](../../../apps/base/watchers/README.md), a structured watcher record with approved versions, run after commit as one bounded principal ([ADR 31](./31-tenant-watchers-run-after-commit-as-one-bounded-principal.md)). The internal operation caller admits a principal only where the contract's owner says so (`apps/base/agent_api/README.md`, "Queued jobs as callers"). See [Watcher conditions](../../../apps/base/watchers/README.md#what-a-watcher-is) for supported field paths and access checks.
