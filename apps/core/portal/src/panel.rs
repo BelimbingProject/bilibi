@@ -287,7 +287,7 @@ impl PersonPortalAccess {
         let person = self.pages.persons.read(db, scope, self.person).await?;
         let can_manage = person.retired_at.is_none()
             && person.kind == bilibi_person::PersonKind::Human
-            && self.can_manage(db, scope).await?;
+            && bilibi_authz::holds(&**db.get().await?, scope, MANAGE).await?;
         if !can_manage {
             self.invite = None;
             self.revoke_invitation = None;

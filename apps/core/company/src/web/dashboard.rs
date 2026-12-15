@@ -8,7 +8,7 @@
 //! `summary` once per refresh period the dashboard asks for; neither needs a
 //! capability to read, and each link is offered only to a reader its page
 //! admits.
-use super::views::{allowed, render};
+use super::views::render;
 use crate::{organisation::display_name, LIST, VIEW};
 use askama::Template;
 use bilibi_dashboard::PanelArgs;
@@ -91,7 +91,7 @@ impl Cache {
         if !fresh {
             let client = db.get().await?;
             let read = summary(&**client, scope, counts).await?;
-            let linked = allowed(&**client, scope, link).await?;
+            let linked = bilibi_authz::holds(&**client, scope, link).await?;
             let words = RecordWords::load(&**client, scope, "companies").await?;
             self.read = Some((read, linked, words, Instant::now()));
         }

@@ -4,7 +4,7 @@ use super::fields;
 use super::views::{badge, render};
 use super::{Pending, RecordPanel};
 use crate::Company;
-use bilibi_database::{Error, Result};
+use bilibi_database::Result;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::PanelSpec, *};
 use serde_json::Value;
@@ -27,13 +27,7 @@ pub(super) async fn allowed_panels(
     let mut active = Vec::new();
     for panel in record_panels {
         let allowed = match panel.access {
-            Access::Capability(key) => {
-                match bilibi_authz::authorize_key(client, scope, key).await {
-                    Ok(()) => true,
-                    Err(Error::Forbidden) => false,
-                    Err(error) => return Err(error),
-                }
-            }
+            Access::Capability(key) => bilibi_authz::holds(client, scope, key).await?,
             Access::SignedIn => true,
             _ => false,
         };

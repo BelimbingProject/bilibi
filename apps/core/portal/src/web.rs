@@ -904,7 +904,7 @@ impl PortalPage {
     }
 
     async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
-        let can_manage = self.can_manage(db, scope).await?;
+        let can_manage = bilibi_authz::holds(&**db.get().await?, scope, MANAGE).await?;
         let site = self.site(db, scope).await?;
         let invitable = can_manage && site.as_ref().is_some_and(|site| site.enabled);
         // A contact dropped on the page opens the same invitation review as

@@ -734,8 +734,8 @@ fn role_row(role: &RelationshipRole, mode: RowMode, can_update: bool) -> Result<
 impl RolesPage {
     async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
-        let can_create = allowed(&**client, scope, CREATE).await?;
-        let can_update = allowed(&**client, scope, UPDATE).await?;
+        let can_create = bilibi_authz::holds(&**client, scope, CREATE).await?;
+        let can_update = bilibi_authz::holds(&**client, scope, UPDATE).await?;
         let roles = self
             .shared
             .company
@@ -1384,7 +1384,7 @@ impl LinksPage {
             .await?
             .ok_or(Error::NotFound)?;
         let writable = writable(&**client, scope, self.company.get()).await?;
-        let can_view_person = allowed(&**client, scope, bilibi_person::VIEW).await?;
+        let can_view_person = bilibi_authz::holds(&**client, scope, bilibi_person::VIEW).await?;
         let can_update = writable == Writable::Yes;
         // A search the owner refuses (too long, or too many linked people to
         // search by name) shows why in place of the rows.
@@ -2123,7 +2123,8 @@ impl Panel {
         }
     }
     async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
-        let can_view_person = allowed(&**db.get().await?, scope, bilibi_person::VIEW).await?;
+        let can_view_person =
+            bilibi_authz::holds(&**db.get().await?, scope, bilibi_person::VIEW).await?;
         let mut links = self.links(db, scope).await?;
         if self
             .list

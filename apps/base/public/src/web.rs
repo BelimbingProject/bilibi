@@ -424,7 +424,7 @@ impl SitePage {
     }
 
     async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
-        let can_manage = self.can_manage(db, scope).await?;
+        let can_manage = bilibi_authz::holds(&**db.get().await?, scope, MANAGE).await?;
         let (site, origin) = self.site(db, scope).await?;
         let hostnames = self.hostnames(site.as_ref(), can_manage)?;
         let hostname_actions = if can_manage && site.is_some() {

@@ -47,7 +47,7 @@ impl SetupPage {
                 "tenant-setup-suspended-at",
             )?;
         }
-        let action = if self.may(db, scope, change.capability()).await? {
+        let action = if crate::web::display_operator(db, scope, change.capability()).await? {
             render(Button {
                 id: "tenant-setup-move",
                 event: if suspended {
