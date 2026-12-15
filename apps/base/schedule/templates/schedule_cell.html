@@ -19,7 +19,7 @@
 {%- when Cell::Instant(at) -%}
 {% call datetime(instant=at) %}{% endcall %}
 {%- when Cell::Status { kind, label, detail } -%}
-{% call ui::badge(kind=kind) %}{{ label }}{% endcall %}{% if !compact %}<p class="mt-1 text-xs text-ink-muted">{{ detail }}</p>{% endif %}
+<span title="{{ detail }}">{% call ui::badge(kind=kind) %}{{ label }}{% endcall %}</span>
 {%- when Cell::Result { label, detail } -%}
 <span class="text-xs text-ink">{{ label }}</span>{% if !compact %}<p class="text-xs text-ink-muted">{{ detail }}</p>{% endif %}
 {%- when Cell::Started { at, detail } -%}
