@@ -90,7 +90,9 @@ pub async fn authorize_work_target(
         return Err(Error::Invalid);
     }
     bilibi_authz::authorize_company_proof(client, scope, company, capability).await?;
-    crate::operating::require_operating(crate::operating::standing(client, scope, company).await?)?;
+    crate::operating::require_operating(
+        crate::operating::operating_standing(client, scope, company).await?,
+    )?;
     enforce_sign_in(client, scope, company).await?;
     fence(client, scope, company).await?;
     Ok(company)

@@ -98,5 +98,10 @@ pub fn score(
             total += 12;
         }
     }
+    // A guide whose key or title covers every query term is the topic overview
+    // an agent should read ahead of individual operations.
+    if body.is_some() && matched_identity == query_len {
+        total += 10;
+    }
     total
 }

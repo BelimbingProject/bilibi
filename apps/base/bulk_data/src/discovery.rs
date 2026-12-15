@@ -143,6 +143,7 @@ pub(super) fn register(
                 custom: None,
                 results: None,
                 row_keys: None,
+                duplicate_conflict: None,
                 undo: None,
                 update_fields: Vec::new(),
                 update_beside: Vec::new(),

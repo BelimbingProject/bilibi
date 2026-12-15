@@ -96,6 +96,10 @@ enum Planned {
         id: String,
         unapplied: Option<String>,
     },
+    Conflict {
+        message: String,
+        in_file: bool,
+    },
     Refused(String),
 }
 
@@ -186,6 +190,8 @@ struct Work<'a> {
     run: i64,
     pass: Pass,
     found: HashMap<(String, String), std::result::Result<String, String>>,
+    /// Record IDs created earlier in this real run, to distinguish in-file collisions.
+    created_in_run: HashSet<String>,
     /// Rows the real pass has written in this slice, per table.
     written: Written,
     last_wake: Option<Instant>,
@@ -374,6 +380,9 @@ impl Work<'_> {
         if !problems.is_empty() {
             return Ok((Planned::Refused(problems.join("; ")), snapshot));
         }
+        // Empty (`null`) cells in structured rows act like blank CSV cells:
+        // omitted so optional fields default cleanly and updates keep existing values.
+        input.retain(|_, value| !value.is_null());
         Ok((self.plan_input(client, input, true).await?, snapshot))
     }
 
@@ -477,6 +486,19 @@ impl Work<'_> {
                     }
                 }
                 let id = text_id(&candidate[id_key]).ok_or(Error::Internal)?;
+                let in_file = self.created_in_run.contains(&id);
+                if self.mapping.duplicates == Policy::Skip || in_file {
+                    if let Some(conflict) = self
+                        .registered
+                        .duplicate_conflict
+                        .and_then(|guard| (guard.check)(&input, candidate))
+                    {
+                        return Ok(Planned::Conflict {
+                            message: conflict,
+                            in_file,
+                        });
+                    }
+                }
                 if self.mapping.duplicates == Policy::Skip {
                     let labels: Vec<&str> = self
                         .offered
@@ -876,6 +898,18 @@ impl BulkData {
                 reservations.extend(stored);
             }
         }
+        let mut created_in_run = HashSet::new();
+        if pass == Pass::Run && run.next_row > 0 {
+            for row in client
+                .query(
+                    "SELECT record_id FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass='run' AND outcome='create' AND record_id IS NOT NULL",
+                    &[&scope.tenant(), &run.id],
+                )
+                .await?
+            {
+                created_in_run.insert(row.get(0));
+            }
+        }
         let mut work = Work {
             bulk: self,
             execution,
@@ -888,6 +922,7 @@ impl BulkData {
             run: id,
             pass,
             found: HashMap::new(),
+            created_in_run,
             written: Written::default(),
             last_wake: None,
             since_wake: 0,
@@ -1190,6 +1225,76 @@ impl Work<'_> {
             .collect()
     }
 
+    /// Compact candidate facts reserved per match key during a dry run so a
+    /// later row of the same file can report duplicate conflicts before commit.
+    fn candidate_reservations(&self, outcome: Outcome, input: &Value) -> ReservedValues {
+        let (Outcome::Create, Some(guard), Some(input)) = (
+            outcome,
+            self.registered.duplicate_conflict,
+            input.as_object(),
+        ) else {
+            return ReservedValues::new();
+        };
+        let (Some(keys), Some(candidate)) = (guard.keys, guard.candidate) else {
+            return ReservedValues::new();
+        };
+        if self.mapping.duplicates == Policy::Create {
+            return ReservedValues::new();
+        }
+        let keys = keys(input);
+        if keys.is_empty() {
+            return ReservedValues::new();
+        }
+        let snapshot = candidate(input).to_string();
+        keys.into_iter()
+            .map(|key| {
+                (
+                    format!("base.bulk_data.row_candidate:{key}"),
+                    snapshot.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Checks whether a create row in a dry run collides with an earlier row
+    /// of the same file. Returns `Some(Err(conflict))` for a different record
+    /// sharing a match key, `Some(Ok(()))` for the same record repeated, or
+    /// `None` when no earlier row matched.
+    fn prior_candidate_match(
+        &self,
+        outcome: Outcome,
+        input: &Value,
+        prior: &ReservedValues,
+    ) -> Option<std::result::Result<(), String>> {
+        let (Outcome::Create, Some(guard), Some(input)) = (
+            outcome,
+            self.registered.duplicate_conflict,
+            input.as_object(),
+        ) else {
+            return None;
+        };
+        let keys = guard.keys?;
+        if self.mapping.duplicates == Policy::Create {
+            return None;
+        }
+        let mut matched_same = false;
+        for key in keys(input) {
+            let namespace = format!("base.bulk_data.row_candidate:{key}");
+            for (entry_ns, entry_val) in prior.range((namespace.clone(), String::new())..) {
+                if entry_ns != &namespace {
+                    break;
+                }
+                if let Ok(candidate) = serde_json::from_str::<Value>(entry_val) {
+                    if let Some(conflict) = (guard.check)(input, &candidate) {
+                        return Some(Err(conflict));
+                    }
+                    matched_same = true;
+                }
+            }
+        }
+        matched_same.then_some(Ok(()))
+    }
+
     /// Why the real run would refuse a row matching an earlier row of its
     /// file. That record does not exist yet, so the owner checks the values
     /// apart from it: all of a JSON row, as for any match, and what an update
@@ -1247,8 +1352,15 @@ impl Work<'_> {
         prior: &ReservedValues,
     ) -> Result<Recorded> {
         let mut reservations = ReservedValues::new();
+        let mut key = key;
         let (outcome, record, version, message, links) = match planned {
             Planned::Refused(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
+            Planned::Conflict { message, in_file } => {
+                if in_file {
+                    key = None;
+                }
+                (Outcome::Error, None, None, Some(message), Vec::new())
+            }
             Planned::Skip { id, unapplied } => (
                 Outcome::Skip,
                 Some(id),
@@ -1267,7 +1379,21 @@ impl Work<'_> {
                 notice,
             } => {
                 let keys = self.row_keys(outcome, &input);
-                if keys.iter().any(|key| prior.contains(key)) {
+                let candidate_match = self.prior_candidate_match(outcome, &input, prior);
+                if let Some(Err(conflict)) = candidate_match {
+                    return Ok(Recorded {
+                        row,
+                        outcome: Outcome::Error,
+                        record: None,
+                        version: None,
+                        key: None,
+                        message: Some(bounded(conflict)),
+                        links: Vec::new(),
+                        data,
+                        reservations,
+                    });
+                }
+                if candidate_match.is_some() || keys.iter().any(|key| prior.contains(key)) {
                     if let Some(message) = self
                         .earlier_match_refusal(client, contract, &input, structured)
                         .await?
@@ -1306,6 +1432,7 @@ impl Work<'_> {
                         reservations,
                     });
                 }
+                let candidate_keys = self.candidate_reservations(outcome, &input);
                 match self
                     .bulk
                     .jobs
@@ -1332,6 +1459,7 @@ impl Work<'_> {
                     Ok((answer, added)) => {
                         reservations = added;
                         reservations.extend(keys);
+                        reservations.extend(candidate_keys);
                         let (outcome, record, version, mut message, links) = answer;
                         if let Some(note) = notice {
                             message = Some(match message {
@@ -1429,6 +1557,17 @@ impl Work<'_> {
                     message: Some(bounded(message)),
                     data,
                 },
+                Planned::Conflict { message, in_file } => Recorded {
+                    row,
+                    outcome: Outcome::Error,
+                    record: None,
+                    version: None,
+                    links: Vec::new(),
+                    reservations: ReservedValues::new(),
+                    key: if in_file { None } else { key },
+                    message: Some(bounded(message)),
+                    data,
+                },
                 Planned::Skip { id, unapplied } => Recorded {
                     row,
                     outcome: Outcome::Skip,
@@ -1519,9 +1658,15 @@ impl Work<'_> {
                 }
             }
         };
+        let created_record = (result.outcome == Outcome::Create)
+            .then(|| result.record.clone())
+            .flatten();
         record(&mut tx, tenant, self.run, self.pass, vec![result], row).await?;
         self.written.add(tx.sql()).await?;
         tx.commit().await?;
+        if let Some(record_id) = created_record {
+            self.created_in_run.insert(record_id);
+        }
         self.maybe_wake(tenant, row == 1);
         Ok(true)
     }

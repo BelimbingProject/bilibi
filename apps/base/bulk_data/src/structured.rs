@@ -1,8 +1,9 @@
 //! Structured import payloads (ADR 39): Tabular JSON (`columns` + `rows`) and
 //! newline-delimited JSON (`jsonl`). Both normalize to canonical UTF-8 JSONL
 //! bytes when stored in Artifacts so the background import worker streams
-//! nested objects, arrays, typed scalars and explicit nulls without a column
-//! mapping step.
+//! nested objects, arrays and typed scalars without a column mapping step
+//! (top-level `null` cells are treated as absent optional fields, matching
+//! blank CSV cells).
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;

@@ -774,6 +774,32 @@ async fn main() -> Result<()> {
             .await?;
     }
     db.release();
+    // Item 4b (#1209): Invite user form offers only operating companies (never
+    // trading partners) and refuses a trading partner submitted directly.
+    let admin_token = app
+        .user
+        .login(db, "admin@example.test", password)
+        .await?
+        .token;
+    let admin_browser = {
+        let client = db.get().await?;
+        app.security.sessions.check(&**client, &admin_token).await?
+    };
+    db.release();
+    let (admin_claims, _) =
+        connect_full_access(db, &grants, &admin_browser, "Admin Invite Check").await?;
+    let admin_authority = AgentPlan {
+        grants: &grants,
+        claims: &admin_claims,
+    };
+    let operating_name: String = {
+        let client = db.get().await?;
+        client
+            .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=1", &[])
+            .await?
+            .get(0)
+    };
+    db.release();
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -789,8 +815,66 @@ async fn main() -> Result<()> {
             && !html.contains("id=\"error-forbidden\""),
         format!("a one-company role with no desk was refused at /imports ({status})"),
     )?;
+    let (invite_status, invite_html) = exchange(&address, &admin_token, "/users/invite").await?;
+    require(
+        invite_status == 200
+            && invite_html.contains("invitation-company")
+            && invite_html.contains(&operating_name)
+            && !invite_html.contains("Walkthrough partner")
+            && !invite_html.contains("wt_partner"),
+        format!(
+            "/users/invite must offer operating company {operating_name:?} and exclude trading partner (status={invite_status})"
+        ),
+    )?;
+    let partner_invite = plans
+        .preview(
+            db,
+            &admin_authority,
+            &[PlannedOperation {
+                key: "core.user.invitation.create".into(),
+                input: json!({
+                    "name": "Partner Desk Attempt",
+                    "email": "partner-desk@example.test",
+                    "company_id": 9001,
+                    "roles": [],
+                }),
+            }],
+        )
+        .await?;
+    let partner_invite_err = partner_invite["results"][0]["error"]["fields"]["company_id"]
+        .as_array()
+        .and_then(|messages| messages.first())
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    require(
+        partner_invite["valid"] == false && partner_invite_err.contains("trading partner"),
+        format!(
+            "inviting a member into a trading partner must fail on company_id, got {partner_invite}"
+        ),
+    )?;
+    let operating_invite = plans
+        .preview(
+            db,
+            &admin_authority,
+            &[PlannedOperation {
+                key: "core.user.invitation.create".into(),
+                input: json!({
+                    "name": "Operating Desk Invite",
+                    "email": "operating-desk@example.test",
+                    "company_id": 1,
+                    "roles": [],
+                }),
+            }],
+        )
+        .await?;
+    require(
+        operating_invite["valid"] == true,
+        format!(
+            "inviting a member into operating company 1 must preview valid, got {operating_invite}"
+        ),
+    )?;
     println!(
-        "operating companies: no desk, one company, tenant-wide, partner, other tenant, deleted, company 0, sso"
+        "operating companies: no desk, one company, tenant-wide, partner, other tenant, deleted, company 0, sso, invite workplaces"
     );
     Ok(())
 }
