@@ -204,6 +204,8 @@ const TENANT_OWNER_BOOTSTRAP_MIGRATION: (&str, &str) = (
 );
 pub const PROFILE_IMAGE_KEY: &str = "ui.profile_image_asset_id";
 pub const PROFILE_IMAGE_MAX_BYTES: u64 = 1024 * 1024;
+/// The Media directory profile pictures are stored under.
+pub(crate) const PROFILE_IMAGE_DIRECTORY: &str = "profile-images";
 pub const TWO_FACTOR_RECOVERY_DROP: (&str, &str) = (
     "core-user-013-drop-two-factor-recovery",
     include_str!("../migrations/013-drop-two-factor-recovery.sql"),

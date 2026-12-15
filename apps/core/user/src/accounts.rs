@@ -636,7 +636,7 @@ impl UserService {
             .put_public_raster_image(
                 db,
                 &scope,
-                "profile-images",
+                crate::PROFILE_IMAGE_DIRECTORY,
                 upload,
                 crate::PROFILE_IMAGE_MAX_BYTES,
             )
@@ -660,6 +660,65 @@ impl UserService {
             .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Refuses an asset that is not a readable PNG, JPEG or WebP image of
+    /// this tenant within the profile picture's size limit: the checks the
+    /// page's upload makes, for an asset id an agent names.
+    pub(crate) async fn check_profile_image(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        asset_id: i64,
+    ) -> Result<bool> {
+        let asset = match self.media.get_asset(client, scope, asset_id).await {
+            Ok(asset) => asset,
+            Err(bilibi_media::Error::Database(error)) => return Err(error),
+            Err(_) => return Ok(false),
+        };
+        let raster = asset
+            .mime_type
+            .as_deref()
+            .is_some_and(|mime| ["image/png", "image/jpeg", "image/webp"].contains(&mime));
+        let size = asset.file_size.is_some_and(|bytes| {
+            (1..=crate::PROFILE_IMAGE_MAX_BYTES).contains(&u64::try_from(bytes).unwrap_or_default())
+        });
+        if !raster || !size {
+            return Ok(false);
+        }
+        match self
+            .media
+            .tenant_stream_url(client, scope.tenant(), asset_id)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(bilibi_media::Error::Database(error)) => Err(error),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Saves `asset_id` as the signed-in account's picture, after the same
+    /// checks as [`Self::check_profile_image`] inside the transaction.
+    pub(crate) async fn set_profile_image_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        asset_id: i64,
+    ) -> Result<bool> {
+        let scope = self.fresh(tx.sql(), scope).await?;
+        if !self.check_profile_image(tx.sql(), &scope, asset_id).await? {
+            return Ok(false);
+        }
+        self.settings
+            .put(
+                tx,
+                &scope,
+                Target::User { company: None },
+                crate::PROFILE_IMAGE_KEY,
+                json!(asset_id),
+            )
+            .await?;
+        Ok(true)
     }
 
     /// Removes the signed-in account's picture choice. The old Media object is

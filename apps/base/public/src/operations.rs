@@ -226,7 +226,7 @@ fn site_schema() -> Value {
         "address":{"type":"string","maxLength":63,"description":"The site's address, such as acme: lowercase letters, digits and inner hyphens, unique across the installation."},
         "title":{"type":"string","maxLength":120,"description":"The name visitors and customers see on the site's pages and in its emails."},
         "enabled":{"type":"boolean","description":"Turn the public site on or off. Leave it out to keep it as it is; a new site starts off. While off, every page of it answers 404."},
-        "logo_asset_id":{"type":"integer","minimum":1,"description":"A PNG, JPEG, GIF or WebP image already stored in Media as this workspace's own. Leave it out to keep the logo."},
+        "logo_asset_id":{"type":"integer","minimum":1,"description":"A PNG, JPEG, GIF or WebP image already stored in Media as this workspace's own. Store one with base.media.image.upload for public_site_logo. Leave it out to keep the logo."},
         "remove_logo":{"type":"boolean","description":"Remove the logo."},
         "version":{"type":"integer","minimum":1,"description":"The version you read; a site changed since is refused."},
     }})
@@ -260,3 +260,29 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/public.agent", Provena
     guides: &[Guide { key: "base.public", title: "The public site", summary: "How a workspace's public site is named and turned on: its address, title, hostnames and whether it is on.", keywords: &["public", "site", "hostname", "portal"], capability: VIEW,
         body: "A workspace's customers, visitors and the people its emails reach use its public site, never the staff site. Set it with base.public.site.set: an address such as acme, the title people see, and enabled true to turn it on; it is off until then, and while off every page of it answers 404. Give it at least one hostname with base.public.hostname.add, such as shop.example.com, after its DNS points at the installation's public address: the hostname alone names this workspace on the public listener. The first hostname is primary, and emailed links (customer invitations, password resets, calendar feeds) use the primary one. Remove one with base.public.hostname.remove. Read everything with base.public.site.get. For each write, run the dry-run check, show the complete preview, wait for explicit approval, then commit the unchanged operations." }],
 }) }
+
+/// Public site logos for `base.media.image.upload`, stored as the Public
+/// site page stores them and only for a person who may change the site.
+struct Logo;
+impl bilibi_media::ImageOwner for Logo {
+    fn describe(&self) -> &'static str {
+        "the public site's logo; save it with base.public.site.set logo_asset_id."
+    }
+    fn rules<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _target: &'a Value,
+    ) -> bilibi_media::RulesFuture<'a> {
+        Box::pin(async move {
+            bilibi_authz::authorize_key(client.sql_client().await?, scope, MANAGE).await?;
+            Ok(bilibi_media::ImageRules {
+                directory: crate::sites::LOGO_DIRECTORY,
+                max_bytes: crate::sites::LOGO_MAX_BYTES,
+                types: bilibi_media::ImageTypes::RasterOrGif,
+            })
+        })
+    }
+}
+static LOGO: Logo = Logo;
+inventory::submit! { Contribution::new(bilibi_media::IMAGE_DESTINATIONS, "public_site_logo", Provenance { module: "base/public", source: file!(), line: line!() }, &bilibi_media::ImageDestination { owner: &LOGO }) }

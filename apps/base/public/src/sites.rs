@@ -12,6 +12,10 @@ use tokio_postgres::{GenericClient, Row};
 pub const VIEW: &str = "admin.public-site.view";
 /// Set the site, turn it on or off, add and remove hostnames.
 pub const MANAGE: &str = "admin.public-site.manage";
+/// The largest logo. Media's own limit still applies.
+pub(crate) const LOGO_MAX_BYTES: u64 = 1_048_576;
+/// The Media directory logos are stored under.
+pub(crate) const LOGO_DIRECTORY: &str = "public-site";
 /// The longest title.
 pub const TITLE_MAX: usize = 120;
 /// Addresses an installation keeps for its own names.

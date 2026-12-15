@@ -1399,6 +1399,7 @@ version = "0.2.1"
 dependencies = [
  "askama",
  "axum",
+ "base64 0.23.1",
  "bilibi-agent-api",
  "bilibi-audit",
  "bilibi-authz",

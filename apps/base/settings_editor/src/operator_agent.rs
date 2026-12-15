@@ -624,3 +624,47 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/settings_editor.operat
         body: "Call base.settings_editor.setting.list with scope='global', 'tenant', or 'company' (+ company_id) to see editable settings, their current values, and whether any requires Base Step-up. Encrypted secret settings never return plaintext and cannot be set via base.settings_editor.setting.set: ask a human operator to enter the secret directly on /system/settings (you may still clear an override with base.settings_editor.setting.clear). Use base.settings_editor.setting.set for non-secret settings, base.settings_editor.settings.restore to restore overrides, and base.settings_editor.image.set/.remove for Media-backed image settings and panels.",
     }],
 }) }
+
+/// Image settings and panels for `base.media.image.upload`: `for` names the
+/// setting's `key`, and `scope` and `company_id` as `image.set` takes them,
+/// so the upload is authorized and limited as that setting's save is.
+struct SettingImage;
+impl bilibi_media::ImageOwner for SettingImage {
+    fn describe(&self) -> &'static str {
+        "an image setting or brand panel image; also give key, and scope and company_id as base.settings_editor.image.set takes them, then save it with that operation's asset_id."
+    }
+    fn target_properties(&self) -> Value {
+        let mut properties = crate::operator_schemas::image_set_schema()["properties"].clone();
+        if let Some(properties) = properties.as_object_mut() {
+            properties.remove("asset_id");
+        }
+        properties
+    }
+    fn rules<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        target: &'a Value,
+    ) -> bilibi_media::RulesFuture<'a> {
+        Box::pin(async move {
+            let bound = bound()?;
+            let settings_target = parse_target(target)?;
+            let key = text_field(target, "key");
+            let owner = authorize_image(
+                bound,
+                client.sql_client().await?,
+                scope,
+                settings_target,
+                &key,
+            )
+            .await?;
+            Ok(bilibi_media::ImageRules {
+                directory: owner.directory(),
+                max_bytes: owner.max_bytes(),
+                types: bilibi_media::ImageTypes::Raster,
+            })
+        })
+    }
+}
+static SETTING_IMAGE: SettingImage = SettingImage;
+inventory::submit! { Contribution::new(bilibi_media::IMAGE_DESTINATIONS, "setting", Provenance { module: "base/settings_editor", source: file!(), line: line!() }, &bilibi_media::ImageDestination { owner: &SETTING_IMAGE }) }

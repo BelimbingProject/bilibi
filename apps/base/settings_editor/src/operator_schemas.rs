@@ -189,6 +189,12 @@ impl ImageOwner {
             Self::Setting { field, .. } => field.key,
         }
     }
+    pub fn directory(&self) -> &'static str {
+        match self {
+            Self::Panel { panel, .. } => panel.image.directory,
+            Self::Setting { image, .. } => image.directory,
+        }
+    }
     pub fn max_bytes(&self) -> u64 {
         match self {
             Self::Panel { panel, .. } => panel.image.max_bytes,
@@ -391,7 +397,7 @@ pub(crate) fn image_set_schema() -> Value {
     );
     props.insert(
         "asset_id".into(),
-        json!({ "type": "integer", "minimum": 1, "description": "Uploaded Media raster asset ID." }),
+        json!({ "type": "integer", "minimum": 1, "description": "Uploaded Media raster asset ID: store one with base.media.image.upload for setting, with this key and scope." }),
     );
     json!({
         "type": "object",

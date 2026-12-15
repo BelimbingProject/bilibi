@@ -13,6 +13,7 @@
 mod agent;
 mod attachments;
 mod contributions;
+mod images;
 mod install;
 mod owner;
 mod quarantine;
@@ -29,6 +30,9 @@ mod web;
 pub use attachments::{
     Attachment, AttachmentErasure, AttachmentState, AttachmentSubject, Cleanup, ErasedAttachment,
     Removal, Uploader, ASSET_KIND, ATTACHMENT_KIND,
+};
+pub use images::{
+    ImageDestination, ImageOwner, ImageRules, ImageTypes, RulesFuture, IMAGE_DESTINATIONS,
 };
 pub use owner::{Subject, SubjectAction, SubjectOwner, Subjects, SUBJECTS};
 pub use quarantine::{
@@ -56,6 +60,18 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 use tokio_postgres::{Client, GenericClient};
 
+fn public_image_rules(max_bytes: u64, allowed_mime_types: &[&str]) -> Rules {
+    Rules {
+        max_bytes: Some(max_bytes),
+        allowed_mime_types: Some(
+            allowed_mime_types
+                .iter()
+                .map(|mime| (*mime).to_owned())
+                .collect(),
+        ),
+    }
+}
+
 pub(crate) fn release_if_idle(db: &mut Db) {
     if !db.has_session_state() {
         db.release();
@@ -63,6 +79,11 @@ pub(crate) fn release_if_idle(db: &mut Db) {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The image types a public image may be ([`Media::put_public_image`]).
+pub(crate) const PUBLIC_IMAGES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// The identity raster types ([`Media::put_public_raster_image`]).
+pub(crate) const RASTER_IMAGES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
 
 /// Reasons never carry paths, keys or file contents.
 #[derive(Debug, thiserror::Error)]
@@ -603,15 +624,8 @@ impl Media {
         file: Upload,
         max_bytes: u64,
     ) -> Result<Asset> {
-        self.put_public_image_with_types(
-            db,
-            scope,
-            directory,
-            file,
-            max_bytes,
-            &["image/png", "image/jpeg", "image/gif", "image/webp"],
-        )
-        .await
+        self.put_public_image_with_types(db, scope, directory, file, max_bytes, PUBLIC_IMAGES)
+            .await
     }
     /// Stores a small public PNG, JPEG or WebP identity image. The bytes are
     /// inspected by libmagic and remain subject to Media's installation limit.
@@ -623,15 +637,52 @@ impl Media {
         file: Upload,
         max_bytes: u64,
     ) -> Result<Asset> {
+        self.put_public_image_with_types(db, scope, directory, file, max_bytes, RASTER_IMAGES)
+            .await
+    }
+    /// Stores an image for a destination as its page does.
+    pub(crate) async fn put_public_image_as(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        file: Upload,
+        rules: &ImageRules,
+    ) -> Result<Asset> {
         self.put_public_image_with_types(
             db,
             scope,
-            directory,
+            rules.directory,
             file,
-            max_bytes,
-            &["image/png", "image/jpeg", "image/webp"],
+            rules.max_bytes,
+            rules.types.mime_types(),
         )
         .await
+    }
+    /// Checks an image as [`Media::put_public_image_as`] would, storing
+    /// nothing, and answers its detected type.
+    pub(crate) async fn inspect_public_image(
+        &self,
+        db: &mut Db,
+        file: &Upload,
+        rules: &ImageRules,
+    ) -> Result<String> {
+        storage::validate_key(rules.directory)?;
+        let (limit, types) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            self.limits(&**client).await?
+        };
+        release_if_idle(db);
+        let inspected = upload::inspect(
+            file,
+            false,
+            &public_image_rules(rules.max_bytes, rules.types.mime_types()),
+            upload::Limits {
+                max_bytes: limit,
+                attachment_types: &types,
+            },
+        )
+        .await?;
+        Ok(inspected.mime_type)
     }
     async fn put_public_image_with_types(
         &self,
@@ -657,15 +708,7 @@ impl Media {
             (disk, limit, types, roots)
         };
         release_if_idle(db);
-        let rules = Rules {
-            max_bytes: Some(max_bytes),
-            allowed_mime_types: Some(
-                allowed_mime_types
-                    .iter()
-                    .map(|mime| (*mime).to_owned())
-                    .collect(),
-            ),
-        };
+        let rules = public_image_rules(max_bytes, allowed_mime_types);
         let inspected = upload::inspect(
             &file,
             false,
@@ -1035,9 +1078,11 @@ inventory::submit! {
                     }))))
             }},
             Service { id: "base/media.agent", factory: |services| {
-                if !agent::bind(services.get(SERVICE)?) {
+                let media = services.get(SERVICE)?;
+                if !agent::bind(Arc::clone(&media)) {
                     return Err(bilibi_module_registry::RegistryError::Service("duplicate media agent binding".into()));
                 }
+                images::bind(media)?;
                 Ok(Arc::new(()))
             }},
             Service { id: web::PAGES, factory: |services| {

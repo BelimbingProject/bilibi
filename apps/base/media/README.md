@@ -55,6 +55,15 @@ refuse with `MimeDetectionUnavailable` instead of trusting the client.
 - Every row is tenant-scoped through the sealed `Scope`; another tenant's id is
   `NotFound`. Audit records name the asset but never its storage key or metadata.
 
+## Images from AI Connect
+
+**An agent stores a profile picture, public site logo or image setting with `base.media.image.upload`, then gives the returned `asset_id` to that image's own save.**
+
+- **Input.** `file_name`, `content` (base64, at most 8 MiB decoded) and `for`: `{"kind": …}` plus whatever that destination needs (a setting's `key`, `scope`, `company_id`).
+- **Limits are the page's.** A module whose save takes an image's asset id contributes an `ImageDestination { owner: &OWNER }` to `IMAGE_DESTINATIONS`, id = the `kind`. Its `ImageOwner::rules` checks, as the save does, that the caller may change that image, and answers the directory, size limit and `ImageTypes` its page passes to `put_public_image` / `put_public_raster_image`. Media takes no dependency on the owner, and a destination from a module that does not depend on `base/media` fails the boot.
+- **Registered today.** `profile_image` (core/user, saved with `core.user.profile.update` `image_asset_id`), `public_site_logo` (base/public, `base.public.site.set` `logo_asset_id`, GIF allowed) and `setting` (base/settings_editor, `base.settings_editor.image.set`).
+- **When it stores.** A dry run checks the caller, the size and the type read from the bytes, and stores nothing. Commit stores the file in `prepare`, before its transaction, the way the page does (same scan, same audit), so a commit that then fails leaves an unused public image, as an abandoned page upload does. A review card refuses `content`: use plan and commit.
+
 ## Malware scanning and quarantine
 
 Every stored file carries a scan state; only a readable one is ever served. Decision and rejected alternatives: [ADR 12](../../../docs/architecture/decisions/12-malware-scanning-fails-closed.md).
@@ -328,7 +337,10 @@ fixture owner registered: sign in with the walkthrough fixture accounts and fetc
 next request flip to 403. Backdated drafts can then be removed with
 `bilibi-web media-cleanup --tenant 1`.
 
-### Assets and subject owners
+### Images from AI Connect
+
+`image-upload-walkthrough` (`scripts/run-walkthroughs.sh media-image-upload`, a seeded database) connects an agent and, through MCP plan and commit, stores a PNG for `profile_image`, a GIF for `public_site_logo` and a PNG for the `branding.logo` setting, and saves each with its own operation. It shows the refusals: text named `.png`, one byte over the profile picture's 1 MiB, a GIF for a profile picture or a brand image, an unknown `kind`, an unknown asset id on the profile save, and a viewer storing the site logo or brand image (their own picture is allowed).
+
 
 On a disposable database run the host's `migrate`. Set
 `DATABASE_URL`, `BILIBI_DISPOSABLE_MEDIA_DEMO=yes`, `BILIBI_MEDIA_SIGNING_KEY`

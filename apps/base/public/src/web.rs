@@ -39,8 +39,6 @@ use std::{
 const DESCRIPTION: &str =
     "What visitors, customers and the people your emails reach see, and where.";
 const DENIED: &str = "You do not have permission to manage the public site.";
-/// The largest logo. Media's own limit still applies.
-const LOGO_MAX_BYTES: u64 = 1_048_576;
 
 /// The site's hostnames, primary first; a site has few, so one page.
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -162,9 +160,12 @@ impl SitePage {
             columns: ListColumns::mount("public-site-hostnames", builtins())
                 .map_err(|_| Error::Internal)?,
             site: None,
-            uploads: bilibi_ui::Uploads::new([bilibi_ui::UploadSpec::new("logo", LOGO_MAX_BYTES)
-                .accept(["image/png", "image/jpeg", "image/gif", "image/webp"])
-                .max_entries(1)]),
+            uploads: bilibi_ui::Uploads::new([bilibi_ui::UploadSpec::new(
+                "logo",
+                crate::sites::LOGO_MAX_BYTES,
+            )
+            .accept(["image/png", "image/jpeg", "image/gif", "image/webp"])
+            .max_entries(1)]),
             add: None,
             remove: None,
             flash: None,
@@ -518,12 +519,12 @@ impl SitePage {
             .put_public_image(
                 db,
                 scope,
-                "public-site",
+                crate::sites::LOGO_DIRECTORY,
                 bilibi_media::Upload {
                     filename: file.name,
                     bytes: file.bytes,
                 },
-                LOGO_MAX_BYTES,
+                crate::sites::LOGO_MAX_BYTES,
             )
             .await;
         match stored {
