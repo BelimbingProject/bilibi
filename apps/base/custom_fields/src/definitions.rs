@@ -845,14 +845,12 @@ impl CustomFields {
             }
             Step::Restore => {
                 if let Some(parent) = &before.parent_field {
-                    let active = self
-                        .one(client, tenant, record_type, parent, "")
-                        .await?
-                        .is_some_and(|field| !field.archived());
-                    if !active {
+                    let controlling = self.one(client, tenant, record_type, parent, "").await?;
+                    if !controlling.as_ref().is_some_and(|field| !field.archived()) {
+                        let label = controlling.map_or_else(|| parent.clone(), |field| field.label);
                         return Ok(Err(vec![FieldError::new(
                             "key",
-                            "restore the parent field first",
+                            format!("Restore “{label}” first. This field depends on it."),
                         )]));
                     }
                 }
@@ -878,7 +876,7 @@ impl CustomFields {
                     &[&tenant, &record_type, &key],
                 ).await? {
                     let label: String = child.get(0);
-                    return Ok(Err(vec![FieldError::new("key", format!("archive {label}, which depends on this field, first"))]));
+                    return Ok(Err(vec![FieldError::new("key", format!("Archive “{label}” first. It depends on this field."))]));
                 }
                 Ok(Ok(before))
             }

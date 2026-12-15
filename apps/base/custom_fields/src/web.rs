@@ -146,9 +146,14 @@ fn outcome(
         Err(ContractError::InvalidInput(fields)) => Err(fields
             .iter()
             .flat_map(|(field, messages)| {
-                messages
-                    .iter()
-                    .map(move |message| format!("{} {message}", field.replace('_', " ")))
+                // A whole sentence stands alone; a fragment follows its field.
+                messages.iter().map(move |message| {
+                    if message.starts_with(char::is_uppercase) {
+                        message.clone()
+                    } else {
+                        format!("{} {message}", field.replace('_', " "))
+                    }
+                })
             })
             .collect::<Vec<_>>()
             .join("; ")),

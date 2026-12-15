@@ -25,7 +25,7 @@ pub use {
     inventory,
 };
 
-use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{
     contributions::{
         Access, Method, PageWrites, Pending, Route, Seed, SeedAction, SeedMode, PAGE_WRITES,
@@ -65,8 +65,23 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/picklists", provenance!
         CapabilityDefinition::tenant(MANAGE),
         CapabilityDefinition::platform(INSTALLATION_MANAGE),
     ],
-    roles: &[],
+    roles: &[RoleDefinition {
+        code: "tenant_owner",
+        name: "Tenant Owner",
+        description: "Contributed system role; reconciled explicitly",
+        grant_all: false,
+        capabilities: &[VIEW, MANAGE],
+    }],
     system_principals: &[],
+}) }
+
+// A tenant's owner makes its lists (ADR 45). A site installed before this
+// grant receives it on its next upgrade: the role reconcile is versioned, so
+// this entry runs it once more.
+inventory::submit! { Contribution::new(SEEDS, "base/picklists.tenant-owner", provenance!(), &Seed {
+    version: "picklists-tenant-owner-v1",
+    mode: SeedMode::Production,
+    action: SeedAction::Service { service: "base/authz.seeds", operation: "reconcile" },
 }) }
 
 /// What boot proves once the vocabulary exists (the service factory, not the

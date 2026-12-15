@@ -115,6 +115,7 @@ Each write runs on the caller's `MutationTransaction` and records one `Change` o
 | `retire` / `restore` | Version-checked. A locked value cannot be retired; a retired default stops being the default. |
 
 - A refusal is `Ok(Err(Vec<FieldError>))`. A stale version is a refusal on `version`.
+- The Tenant Owner role holds `base.picklists.view` and `base.picklists.manage`, so a tenant's owner opens Pick-lists, makes lists and can give either permission to another role. A site installed before this grant receives it on its next upgrade (`seed-production` runs the role reconcile once more, as `picklists-tenant-owner-v1`).
 - Reading every value (`values`) needs `base.picklists.view`. **Changing a list** follows one rule (`values::required`), which the facade enforces in the write's transaction and the page reads to show its editors: a tenant list needs `base.picklists.manage`; an installation-wide list needs `base.picklists.installation.manage` in the platform-operator tenant; a list's `.requires(key)` capability applies to both.
 - **Installation-wide lists** keep their rows on the platform-operator tenant. Every tenant reads them; only the platform operator writes them, with `base.picklists.installation.manage`.
 
@@ -124,7 +125,7 @@ Use **+ Pick-list** in Pick-lists to create a list for your organisation. The pa
 
 To make choices depend on another field, choose a parent list when you create the child list. For each child value, choose the parent values it belongs to. In Custom fields, add a Pick-list field for the parent list, then choose that field under **Depends on** when you add the dependent field. See [Custom Fields](../custom_fields/README.md#behaviour) for record and import rules.
 
-Tenant-created keys start with `tenant.` and resolve in the current tenant. Mounted declarations keep their module prefix, starting values and access rules. A list key and its optional parent stay fixed. Click the list's name on its page to rename it; a mounted list keeps the name its module declares. Creating or renaming a list records one `picklist` change and uses the same access and review as editing values.
+Tenant-created keys start with `tenant.` and resolve in the current tenant. Mounted declarations keep their module prefix, starting values and access rules. A list key and its optional parent stay fixed. Use the pencil beside the list's name on its page to rename it; a mounted list keeps the name its module declares. Creating or renaming a list records one `picklist` change and uses the same access and review as editing values.
 
 ## Operator page
 
@@ -156,7 +157,7 @@ Agents curate through `base.picklists.*` (`src/operations.rs`). Each write is a 
 
 ## Storage
 
-`base_picklist_lists` stores tenant-created definitions. `base_picklist_values` (migration `base-picklists-001-values`): one row per tenant, list and code, with the default label, translations (`labels`, keyed by language), hint, position, default flag, parent codes, `retired_on` and `version`. Whether a value is locked comes from its declaration. Every statement binds the tenant.
+`base_picklist_lists` (migration `base-picklists-002-tenant-lists`) stores tenant-created definitions: one row per tenant and key, with the name and the optional parent list. `base_picklist_values` (migration `base-picklists-001-values`): one row per tenant, list and code, with the default label, translations (`labels`, keyed by language), hint, position, default flag, parent codes, `retired_on` and `version`. Whether a value is locked comes from its declaration. Every statement binds the tenant.
 
 ## Runtime check
 
