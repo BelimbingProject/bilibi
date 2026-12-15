@@ -33,7 +33,7 @@ pub(crate) fn render_control(enabled: bool) -> Result<Html> {
     };
     Html::render(&SectionHeading {
         id: "tenant-ai-switch-heading",
-        title: "Tenant switch",
+        title: "Access in this tenant",
         description,
         actions: toggle,
         ..SectionHeading::default()

@@ -582,7 +582,11 @@ impl Desks {
         }
         table.actions = can_manage;
         table.framed = false;
-        table.caption = "Company access";
+        table.caption = if self.company {
+            "Staff"
+        } else {
+            "Company access"
+        };
         table.target = &self.anchor;
         table.event = "desk_grid";
         table.zoom = self.columns.zoom;
