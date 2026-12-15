@@ -1,10 +1,10 @@
 # ADR 19: Company work access, page scope and background work
 
 **Document Type:** Architecture Decision Record
-**Status:** Accepted. Writes, imports and operating-company page reach follow it (see [What is built](#what-is-built)).
-**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision)
+**Status:** Accepted. Writes, imports, exports, bulk updates and operating-company page reach follow it (see [What is built](#what-is-built)).
+**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-08
+**Last Updated:** 2026-12-15
 
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05: let the user do things; company is just a data point about the user. On 2026-12-08 the owner decided the one-company default, shared data across a tenant's companies, and a separate tenant for true separation. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
@@ -42,6 +42,7 @@ Rejected:
 
 - **Agent plans.** The door asks no write for a desk. A plan re-proves the company its input names (`company_id`, when the person works there) or, for a write that acts in the session's desk (`WriteHandler::uses_selected_work_company`), that desk; with neither, the plan runs on the tenant.
 - **Imports.** A run, its dry run and its history need no desk. Runs belong to the tenant; Bulk Data's capabilities say who sees and works them. A run of a company-scoped record type is for the company its upload names, else the desk's, else the sole company the person's role reaches for importing it (a tenant with one company is the simplest case; when the role reaches several, the upload asks), and is worked from any desk by a person with access to that company. Any other run's file is filed under the starter's desk company, or the tenant's primary company, and that filing grants nothing ([Bulk Data](../../../apps/base/bulk_data/README.md#a-run)).
+- **Exports and bulk updates.** Exports (`/exports`) and bulk updates (`/updates`) are tenant-scoped and need no desk for tenant-wide record types. A tenant-wide export or bulk update is filed under the starter's desk company or the tenant's primary company (storage only), and runs on the tenant when started without a desk. A company-scoped export targets the `company_id` named in the request, else the starter's desk when it holds the type's export capability, else the sole live operating company (archived included, since export is read-only) the caller reaches for exporting that type (when several are reached and none is named, it refuses and asks for `company_id`). Exports stay visible only to their starter across every operating company they reach; Artifacts proves operating-company `admin.export.view` access without requiring a desk ([Bulk Data](../../../apps/base/bulk_data/README.md#an-export)).
 - **Files.** An Artifacts owner whose own grants decide access waives the filing company's desk check for those operations (`Owner::requires_desk`).
 - **Pages.** Dashboard panels, consent and suppressions, shared workspaces, approvals and prepared exports use `authorize_work_target` (or the batched list check). A route opens for an actor who holds its capability in one operating company and has no desk. A sentence that still has to be written is a `TODO(copy)` comment, not new copy.
 
@@ -112,7 +113,7 @@ Every attempt re-proves the account and its captured identity, and the captured 
 
 Artifacts accepts a company the person may work in, subject to the owning module's existing authorization. Reads and downloads re-prove access as well as the owner's rules. Retention and system-principal work keep their existing authority model.
 
-Bulk Data files exports and bulk updates under the selected company, and their jobs use that company. Import runs are the tenant's; see [What is built](#what-is-built). Exports and bulk updates continue through their existing operation contracts and field restrictions.
+Bulk Data import runs, bulk updates and tenant-wide exports are the tenant's and need no desk; company-scoped exports target the company named in the request (or the starter's desk when it holds the export capability, else the sole reachable operating company) and their jobs capture that company; see [What is built](#what-is-built). Exports and bulk updates continue through their existing operation contracts and field restrictions.
 
 ## Alternatives
 

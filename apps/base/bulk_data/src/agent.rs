@@ -788,7 +788,7 @@ fn update_output() -> Value {
 fn export_schema() -> Value {
     json!({"type": "object", "required": ["record_type", "columns"], "properties": {
         "record_type": {"type": "string", "maxLength": 200},
-        "company_id": {"type": "integer", "minimum": 1, "description": "For a company-scoped record type: the company its records belong to. Defaults to your desk, else the one company your role reaches for this export; required when your role reaches several and you have no desk. You need access to that company, whatever desk you are on."},
+        "company_id": {"type": "integer", "minimum": 1, "description": "For a company-scoped record type: the company its records belong to. Defaults to your desk when you may export it there, else the one company your role reaches for this export; required when your role reaches several and neither your desk nor the request picks one. You need access to that company, whatever desk you are on."},
         "ids": ids_schema(),
         "except_ids": except_schema(),
         "filter": {"type": "string", "maxLength": 4000, "description": "The record type's list contract filters as JSON object text (that contract's input without page and page_size), as the list shows them, such as {\"search\":\"tan\",\"kind\":\"human\"}. Omit for every record, or with ids."},

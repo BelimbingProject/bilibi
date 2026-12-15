@@ -68,7 +68,7 @@ impl History {
     fn columns(self, reports_actions: bool, company_scoped: bool) -> Vec<BuiltinColumn> {
         match self {
             Self::Imports => builtins(reports_actions, company_scoped),
-            Self::Exports => export_builtins(),
+            Self::Exports => export_builtins(company_scoped),
             Self::Updates => update_builtins(),
         }
     }
@@ -120,17 +120,19 @@ fn builtins(actions: bool, company_scoped: bool) -> Vec<BuiltinColumn> {
     columns
 }
 
-fn export_builtins() -> Vec<BuiltinColumn> {
+fn export_builtins(company_scoped: bool) -> Vec<BuiltinColumn> {
     let mut started = BuiltinColumn::new("started", "Started");
     started.kind = ColumnType::Datetime;
     let mut rows = BuiltinColumn::new("rows", "Rows");
     rows.kind = ColumnType::Integer;
-    vec![
-        BuiltinColumn::new("export", "Export"),
-        BuiltinColumn::new("state", "Status"),
-        rows,
-        started,
-    ]
+    let mut columns = vec![BuiltinColumn::new("export", "Export")];
+    // No mounted exportable type belongs to one company, so every export's
+    // company is empty: the column would only add an empty line to each touch card.
+    if company_scoped {
+        columns.push(BuiltinColumn::new("company", "Company"));
+    }
+    columns.extend([BuiltinColumn::new("state", "Status"), rows, started]);
+    columns
 }
 
 fn update_builtins() -> Vec<BuiltinColumn> {
@@ -178,7 +180,11 @@ impl Index {
         framed: bool,
     ) -> Result<Self> {
         let actions = pages.bulk.any_reports_actions();
-        let company_scoped = pages.bulk.any_company_scoped();
+        let company_scoped = match history {
+            History::Imports => pages.bulk.any_company_scoped(),
+            History::Exports => pages.bulk.any_company_scoped_export(),
+            History::Updates => false,
+        };
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
@@ -507,12 +513,17 @@ impl Index {
                     .bulk
                     .export_history(client, scope, offset, limit, None)
                     .await?;
+                let companies = self
+                    .pages
+                    .bulk
+                    .export_run_companies(client, scope, &runs)
+                    .await?;
                 if self.rows_changed {
                     self.columns
                         .load(&runs, |run: &ExportRun| run.id.to_string());
                 }
                 (
-                    self.exports(&runs, &display)?,
+                    self.exports(&runs, &companies, &display)?,
                     total,
                     "No exports yet. Use Export CSV on a record list.",
                 )
@@ -569,6 +580,7 @@ impl Index {
     fn exports(
         &self,
         exports: &[ExportRun],
+        companies: &std::collections::BTreeMap<i64, String>,
         display: &bilibi_datetime::DisplayContext,
     ) -> Result<Vec<FlexRow>> {
         let mut rows = Vec::with_capacity(exports.len());
@@ -591,6 +603,10 @@ impl Index {
                         class: "",
                         body: Html::text(&what),
                     })?,
+                )
+                .slot(
+                    "company",
+                    Html::text(companies.get(&run.id).map_or("—", String::as_str)),
                 )
                 .slot("state", super::export::status(run)?)
                 .slot(

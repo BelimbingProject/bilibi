@@ -661,8 +661,9 @@ async fn main() -> Result<(), Failure> {
     )
     .await?;
     require(
-        export_detail_html.contains("id=\"export-download\""),
-        "deskless /exports/{id} page renders with Download CSV link",
+        export_detail_html.contains("id=\"export-download\"")
+            && !export_detail_html.contains("id=\"export-company\""),
+        "deskless /exports/{id} page renders with Download CSV link and omits Company fact for tenant-wide type",
     )?;
     let updates_html = render_page(&pages, db, &nodesk_scope, "updates", HashMap::new()).await?;
     require(
@@ -800,6 +801,65 @@ async fn main() -> Result<(), Failure> {
         "export from desk X with company_id=Y contains only company Y records and downloads from desk X",
     )?;
 
+    // Seated caller on desk X (lacking EXPORT_CAP) omitting company_id falls
+    // through to sole reachable company Y and exports cleanly.
+    let fallback_y = plan_commit(
+        &plans,
+        db,
+        &staff_at_x,
+        &format!("browser:{staff_token}"),
+        "base.bulk_data.export.start",
+        json!({
+            "record_type": TYPE,
+            "filter": "{}",
+            "columns": ["code"]
+        }),
+    )
+    .await
+    .map_err(|err| format!("seated desk-X fallback export omitting company_id refused: {err}"))?;
+    let fallback_y_id = fallback_y["id"]
+        .as_i64()
+        .ok_or("missing fallback company Y export id")?;
+    settle_export(db, &bulk, &staff_at_x, fallback_y_id).await?;
+    let (_, fallback_y_bytes) = bulk.export_file(db, &staff_at_x, fallback_y_id).await?;
+    let fallback_y_csv = String::from_utf8(fallback_y_bytes)?;
+    require(
+        fallback_y_csv.contains("ITEM-Y")
+            && fallback_y_csv.contains("ITEM-Y-IMPORTED")
+            && !fallback_y_csv.contains("ITEM-X")
+            && !fallback_y_csv.contains("ITEM-Z"),
+        "seated caller on desk X omitting company_id fell through and exported sole reachable company Y",
+    )?;
+
+    // /exports renders the Company column naming company Y when a company-scoped
+    // export type is registered, and /exports/{id} shows the Company fact.
+    let company_y_name: String = db
+        .get()
+        .await?
+        .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=2", &[])
+        .await?
+        .get(0);
+    let staff_exports_html =
+        render_page(&pages, db, &staff_at_x, "exports", HashMap::new()).await?;
+    require(
+        staff_exports_html.contains("id=\"exports-head-company\"")
+            && staff_exports_html.contains(&company_y_name),
+        &format!("/exports shows Company column naming company Y ({company_y_name})"),
+    )?;
+    let staff_export_detail_html = render_page(
+        &pages,
+        db,
+        &staff_at_x,
+        "export",
+        HashMap::from([("id".into(), fallback_y_id.to_string())]),
+    )
+    .await?;
+    require(
+        staff_export_detail_html.contains("id=\"export-company\"")
+            && staff_export_detail_html.contains(&company_y_name),
+        &format!("/exports/{{id}} shows Company fact naming company Y ({company_y_name})"),
+    )?;
+
     // Unauthorized company Z is refused cleanly (never invalid_token / 401).
     let import_z = plan_commit(
         &plans,
@@ -842,6 +902,77 @@ async fn main() -> Result<(), Failure> {
             .is_err_and(|err| err["code"] == json!("missing_capability")),
         &format!("export of unauthorized company Z refused with missing_capability/Forbidden, not invalid_token ({export_z:?})"),
     )?;
+
+    // Seated caller on desk X (lacking EXPORT_CAP) reaching TWO operating
+    // companies (Y and Z) and omitting company_id gets an actionable refusal
+    // asking to name company_id.
+    let role_z: i64 = {
+        let sql = db.get().await?;
+        let role_z: i64 = sql
+            .query_one(
+                "INSERT INTO roles(tenant_id,name,code,description,company_id) VALUES(1,'Company Z items','company_z_items','Company Z only grant',$1) RETURNING id",
+                &[&company_z],
+            )
+            .await?
+            .get(0);
+        sql.execute(
+            "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES (1,$1,$2),(1,$1,$3)",
+            &[&role_z, &EXPORT_CAP, &VIEW_CAP],
+        )
+        .await?;
+        sql.execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) VALUES(1,3,$1,$2)",
+            &[&role_z, &company_z],
+        )
+        .await?;
+        sql.execute(
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,$1 FROM users WHERE tenant_id=1 AND id=3 ON CONFLICT DO NOTHING",
+            &[&company_z],
+        )
+        .await?;
+        role_z
+    };
+    let ambiguous_export = plan_commit(
+        &plans,
+        db,
+        &staff_at_x,
+        &format!("browser:{staff_token}"),
+        "base.bulk_data.export.start",
+        json!({
+            "record_type": TYPE,
+            "filter": "{}",
+            "columns": ["code"]
+        }),
+    )
+    .await;
+    require(
+        ambiguous_export.as_ref().is_err_and(|err| {
+            err["code"] == json!("invalid_input")
+                && err["fields"]["company_id"]
+                    .as_array()
+                    .is_some_and(|msgs| {
+                        msgs.iter().any(|m| {
+                            m.as_str()
+                                .is_some_and(|text| text.contains("Choose the company"))
+                        })
+                    })
+        }),
+        &format!("seated caller on desk X reaching two companies (Y, Z) omitting company_id refused asking for company_id ({ambiguous_export:?})"),
+    )?;
+    // Remove company Z grant and desk so Y is once again the sole reachable company.
+    {
+        let sql = db.get().await?;
+        sql.execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=3 AND role_id=$1",
+            &[&role_z],
+        )
+        .await?;
+        sql.execute(
+            "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=3) AND company_id=$1",
+            &[&company_z],
+        )
+        .await?;
+    }
 
     // Deskless scope whose sole reachable company for the type is Y (company 2):
     // clear desk X so only desk Y remains, keep a scope with current_company == None.
@@ -975,6 +1106,36 @@ async fn main() -> Result<(), Failure> {
             &format!("{label} is refused with Forbidden by record_type for {TYPE}"),
         )?;
     }
+
+    // Seated caller on desk X with a direct deny on EXPORT_CAP (0 reachable
+    // companies) omitting company_id is refused cleanly with Forbidden
+    // (missing_capability), never invalid_token.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,3,$1,false) ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&EXPORT_CAP],
+        )
+        .await?;
+    let denied_export = plan_commit(
+        &plans,
+        db,
+        &staff_at_x,
+        &format!("browser:{staff_token}"),
+        "base.bulk_data.export.start",
+        json!({
+            "record_type": TYPE,
+            "filter": "{}",
+            "columns": ["code"]
+        }),
+    )
+    .await;
+    require(
+        denied_export
+            .as_ref()
+            .is_err_and(|err| err["code"] == json!("missing_capability")),
+        &format!("seated caller on desk X with 0 reachable companies (direct deny) omitting company_id refused with missing_capability/Forbidden ({denied_export:?})"),
+    )?;
 
     let _ = stop.send(true);
     let _ = worker.await;
