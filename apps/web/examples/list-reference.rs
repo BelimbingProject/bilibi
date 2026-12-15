@@ -208,7 +208,6 @@ fn body(state: &mut ListState, columns: &ListColumns) -> Result<String> {
     table.sort_event = "sort";
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = "Vendors";
     table.framed = false;
     for vendor in page.entries {

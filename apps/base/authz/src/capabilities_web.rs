@@ -129,7 +129,6 @@ pub(crate) fn view(state: &mut ListState, columns: &ListColumns) -> Result<Strin
     .counts(page.counts);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.framed = false;
     if page.counts.total_entries == 0 {
         table.empty = Some(TableEmpty::Content(bilibi_ui::Html::text(

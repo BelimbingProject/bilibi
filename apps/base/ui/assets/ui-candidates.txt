@@ -1238,10 +1238,8 @@ add-widget
 add-widget-section
 add_activity
 add_label
-add_query
 add_selected_capabilities
 add_subordinate
-add_typed
 added
 adding
 addition

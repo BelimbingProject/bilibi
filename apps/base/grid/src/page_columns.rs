@@ -56,16 +56,13 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// Characters of the add box's text that are read.
-const MAX_TYPED: usize = 120;
-
 /// What one `grid` op did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
     /// The arrangement changed and was remembered for the account: load
     /// the rows again and patch the URL with [`PageColumns::params`].
     Patch,
-    /// Only what is on screen changed (the add box's suggestions).
+    /// Only the on-screen state changed, for example the saved views bar.
     Update,
     /// A built-in column's sort, by the sort key the page declared; the page's
     /// own list state orders the rows.
@@ -98,7 +95,6 @@ pub struct PageColumns {
     pub cost: Option<Cost>,
     since: String,
     pub suggestions: Vec<FlexColumn>,
-    pub add_query: String,
     scalar_sorts: BTreeMap<String, String>,
     saved: views::Saved,
     named_views: bool,
@@ -156,7 +152,6 @@ impl PageColumns {
             cost: None,
             since: String::new(),
             suggestions: Vec::new(),
-            add_query: String::new(),
             scalar_sorts: BTreeMap::new(),
             saved: views::Saved::default(),
             named_views: false,
@@ -302,7 +297,7 @@ impl PageColumns {
                 .await?
                 .unwrap_or_else(|| View::new(&self.table))
         };
-        self.clear_suggestions();
+        self.suggestions.clear();
         self.refresh_views(db, scope).await?;
         Ok(())
     }
@@ -320,11 +315,6 @@ impl PageColumns {
             params.insert("z".into(), self.view.zoom.to_string());
         }
         params
-    }
-
-    fn clear_suggestions(&mut self) {
-        self.suggestions.clear();
-        self.add_query.clear();
     }
 
     /// Prepares the columns and rows for this page of keys (the owner's row
@@ -442,8 +432,8 @@ impl PageColumns {
         self.since = view.since().to_string();
         self.extras = extras;
         self.catalog = Some(catalog);
-        let query = self.add_query.clone();
-        self.suggest(&query);
+        self.refresh_picker();
+        self.label_record_columns();
         for column in &mut self.columns {
             let path = self
                 .record_fields
@@ -580,7 +570,7 @@ impl PageColumns {
 
     /// The flexible table over the page's rows (this state's [`Self::rows`]
     /// with the page's slots filled in), wearing the arranged zoom, lenses,
-    /// comparison date and the add box's state. The page still sets its
+    /// comparison date and the available columns. The page still sets its
     /// caption, frame, sort and empty state.
     pub fn flex_table<'a>(&'a self, id: &'a str, rows: Vec<FlexRow>) -> FlexTable<'a> {
         let mut table = FlexTable::new(id, self.columns.clone(), rows);
@@ -588,7 +578,6 @@ impl PageColumns {
         table.cost = self.cost;
         table.since = Some(&self.since);
         table.suggestions = self.suggestions.clone();
-        table.add_query = &self.add_query;
         if self.named_views {
             table.views = Some(self.views_bar());
         }
@@ -661,27 +650,9 @@ impl PageColumns {
             self.view.columns.clone_from(&builtin_ids);
         }
         let outcome = match get("op") {
-            // Against the spelled columns, so a built-in the page already
-            // draws is not offered as something to add.
-            "suggest" => {
-                let text = typed(get("add"));
-                self.suggest(&text);
-                self.unspell(&builtin_ids);
-                return Ok(Outcome::Update);
-            }
             "add" if !spec.is_empty() => {
                 self.view.add_column(spec);
                 true
-            }
-            "add_typed" => {
-                let text = typed(params.get("add").map_or(&self.add_query, String::as_str));
-                match self.resolve_typed(&text) {
-                    Some(spec) => {
-                        self.view.add_column(&spec);
-                        true
-                    }
-                    None => false,
-                }
             }
             "remove" if !spec.is_empty() => {
                 self.view.remove_column(spec);
@@ -734,7 +705,7 @@ impl PageColumns {
         if !outcome {
             return Ok(Outcome::Noop);
         }
-        self.clear_suggestions();
+        self.suggestions.clear();
         // Kept or not, the page goes on to show what was arranged; a write
         // the store refused costs the memory of it, not the arrangement.
         let _ = self.views.remember(db, scope, &self.view).await;
@@ -757,10 +728,6 @@ pub fn key_text(key: &Value) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
-}
-
-fn typed(text: &str) -> String {
-    text.trim().chars().take(MAX_TYPED).collect()
 }
 
 fn cell(

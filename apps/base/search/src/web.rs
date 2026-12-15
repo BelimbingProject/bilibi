@@ -551,7 +551,6 @@ impl Results {
         let mut table = FlexTable::new("search-results", views, rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Search results";
         table.framed = false;
         if found.hits.is_empty() {

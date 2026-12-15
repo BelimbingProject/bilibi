@@ -5,7 +5,7 @@
 //! The component is presentation only: it knows nothing about catalogs, links
 //! or queries. A host hands it [`FlexColumn`]s and prepared [`FlexRow`]s and
 //! handles the one event it raises, `event` (default `"grid"`), whose payload
-//! carries an `op`: `add`, `add_typed`, `suggest`, `remove`, `move`, `lens`,
+//! carries an `op`: `add`, `remove`, `move`, `lens`,
 //! `since`, `zoom`, `zoom_preset`, `reset`, `sort`, `expand`, `collapse`.
 //! `ListColumns` (built-in columns) is one such host; the Grid catalog is
 //! another (G-series).
@@ -789,7 +789,6 @@ pub struct FlexTable<'a> {
     pub sort_target: &'a str,
     /// All remaining permitted columns. The picker filters these locally.
     pub suggestions: Vec<FlexColumn>,
-    pub add_query: &'a str,
     pub cost: Option<Cost>,
     /// The `YYYY-MM-DD` a change-since lens compares against.
     pub since: Option<&'a str>,
@@ -872,7 +871,6 @@ impl<'a> FlexTable<'a> {
             sort_event: "",
             sort_target: "",
             suggestions: Vec::new(),
-            add_query: "",
             cost: None,
             since: None,
             caption: "",

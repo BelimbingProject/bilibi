@@ -360,7 +360,6 @@ impl Index {
             FlexTable::new("picklists", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Pick-lists";
         table.framed = false;
         if counts.total_entries == 0 {
@@ -1000,7 +999,6 @@ impl Values {
             FlexTable::new("picklist-values", self.columns.flex_columns(), rows).counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = list.label;
         table.framed = false;
         table.actions = edits;

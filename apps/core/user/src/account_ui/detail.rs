@@ -691,7 +691,6 @@ impl Detail {
         );
         table.event = "assignment_grid";
         table.zoom = self.assignment_columns.zoom;
-        table.add_query = &self.assignment_columns.add_query;
         table.suggestions = self.assignment_columns.flex_suggestions();
         table.actions = can_edit;
         table.empty = Some(TableEmpty::Content(Html::text("No role assignments.")));

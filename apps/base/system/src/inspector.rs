@@ -205,7 +205,6 @@ impl Inspector {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(
             if self.list.search.is_empty() && self.list.filters["source"].is_empty() {
                 "No menu items are registered."

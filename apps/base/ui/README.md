@@ -26,7 +26,7 @@ Opening a record from a `FlexTable` carries the grid path and query into the rec
 
 The customization bar offers **Add a column…** only when the reader has more columns to choose from. Use `ListColumns::flex_suggestions()` for built-ins or [Grid’s `PageColumns::flex_table`](../grid/README.md) for a scoped catalog. Both supply all remaining choices, including columns removed from the page defaults.
 
-Focus or click the box to browse. Follow a link to see its fields and rollups. Back or Backspace in an empty box returns one level. Typing searches labels and keys across all levels. Arrow keys move the highlight, Enter chooses it and Escape closes the picker. The browser sends only the chosen spec through the table’s existing `add` operation.
+Focus or click the box to browse. Follow a link to see its fields and rollups. Back or Backspace in an empty box returns one level. Typing searches labels and keys across all levels. Arrow keys move the highlight, Enter chooses it and Escape closes the picker. After the last choice, focus returns to Customize table. The browser sends only the chosen spec through the table’s existing `add` operation.
 
 ## Phone lists and header actions
 

@@ -183,7 +183,6 @@ impl Panel {
             .sorted(Some(&self.sort_by), Some(self.sort_dir));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.caption = self.profile.caption;
         table.actions = self.can_manage;

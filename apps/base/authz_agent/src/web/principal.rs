@@ -221,7 +221,6 @@ impl State {
         table.event = "principals-grid";
         table.zoom = self.principals.columns.zoom;
         table.suggestions = self.principals.columns.flex_suggestions();
-        table.add_query = &self.principals.columns.add_query;
         table.caption = "Installed system principal access";
         table.framed = false;
         table.empty = Some(TableEmpty::Content(Html::text(

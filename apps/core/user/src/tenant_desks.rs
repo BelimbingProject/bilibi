@@ -491,7 +491,6 @@ impl TenantDesks {
             table.event = "tenant_grid";
             table.zoom = self.columns.zoom;
             table.suggestions = self.columns.flex_suggestions();
-            table.add_query = &self.columns.add_query;
             if desks.is_empty() {
                 table.empty = Some(TableEmpty::State(if self.list.search.is_empty() {
                     EmptyState::missing(

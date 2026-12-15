@@ -297,7 +297,6 @@ impl View<'_> {
             table.event = "confirm-columns";
             table.zoom = columns.zoom;
             table.suggestions = columns.flex_suggestions();
-            table.add_query = &columns.add_query;
             table.framed = false;
             table.actions = true;
             table.caption = "Example legal entity types";
@@ -380,7 +379,6 @@ impl View<'_> {
         };
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.framed = false;
         table.caption = "Example companies";
         if id == "sample-table" {

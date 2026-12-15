@@ -341,7 +341,17 @@
       }
       const add = field => option(searching ? field.label : field.name, '+', () => {
         this.close(true)
-        this.emit(this.el.dataset.gridEvent, {op: 'add', spec: field.spec})
+        const bar = this.el.closest('[data-table-customize]')
+        this.emit(this.el.dataset.gridEvent, {
+          op: 'add', spec: field.spec,
+          onReply: () => {
+            // The last choice removes the focused input. Leave a person who
+            // has already tabbed elsewhere where they are.
+            if (!this.el.isConnected && document.activeElement === document.body) {
+              bar.querySelector('button[aria-expanded]')?.focus({preventScroll: true})
+            }
+          },
+        })
       }, field.spec)
       if (searching) {
         const matches = this.fields.filter(field => tokens.every(token => field.search.includes(token)))

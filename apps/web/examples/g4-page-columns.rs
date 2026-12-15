@@ -477,7 +477,7 @@ impl LiveState<Scope, Error> for State {
                                     return Err(Error::Invalid);
                                 }
                             }
-                            // Only the add box changed: the rows stay.
+                            // Saved view controls can change without changing the rows.
                             Outcome::Update => reload = false,
                             Outcome::Patch | Outcome::Noop => {}
                         },

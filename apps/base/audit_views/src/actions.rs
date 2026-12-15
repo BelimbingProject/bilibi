@@ -242,9 +242,6 @@ impl Actions {
                 Some(message),
             ),
         };
-        // The rows changed: ListColumns forgets an unfinished add box.
-        self.columns
-            .load(&page.entries, |action| action.id.to_string());
         self.shown = Some(Shown {
             page,
             display,
@@ -387,7 +384,6 @@ impl Actions {
             .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.caption = "Audit actions";
         if shown.page.total_entries == 0 {

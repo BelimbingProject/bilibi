@@ -193,9 +193,6 @@ struct Index {
     state: ListState,
     /// The column arrangement and row height, kept while mounted.
     columns: ListColumns,
-    /// Whether this render reads the rows anew, so the columns forget an
-    /// unfinished add box.
-    rows_changed: bool,
     /// The rows last shown, by key: a termination request names one of these.
     rows: Vec<Summary>,
     pending: Option<Summary>,
@@ -207,7 +204,6 @@ impl Index {
             core,
             state: parse(query)?,
             columns: ListColumns::mount("sessions", builtins()).map_err(|_| Error::Internal)?,
-            rows_changed: true,
             rows: Vec::new(),
             pending: None,
             flash: None,
@@ -320,7 +316,7 @@ impl Index {
                         return Err(Error::Invalid);
                     }
                 }
-                ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
+                ColumnsOutcome::Update | ColumnsOutcome::Noop => {}
             },
             "clear-flash" => {
                 if self
@@ -439,9 +435,6 @@ impl Index {
                 "Search by IP address, place or user agent...",
             )],
         ))?;
-        if self.rows_changed {
-            self.columns.load(&page.entries, Summary::key);
-        }
         let mut rows = Vec::with_capacity(page.entries.len());
         for session in &page.entries {
             let key = session.key();
@@ -496,7 +489,6 @@ impl Index {
             .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Sessions";
         table.framed = false;
         table.actions = can_manage;
@@ -586,9 +578,6 @@ impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         let db = request.db;
         Box::pin(async move {
-            // Every input reads the rows again except a column operation
-            // that only changes what is on screen, which `event` says.
-            self.rows_changed = true;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.state = parse(values)?,
@@ -629,7 +618,6 @@ struct Own {
     core: Arc<Core>,
     state: ListState,
     columns: ListColumns,
-    rows_changed: bool,
     rows: Vec<OwnSummary>,
     pending: Option<OwnPending>,
     flash: Option<(StatusKind, String)>,
@@ -642,7 +630,6 @@ impl Own {
             state: ListState::parse(query, OWN_SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount("own-sessions", own_builtins())
                 .map_err(|_| Error::Internal)?,
-            rows_changed: true,
             rows: Vec::new(),
             pending: None,
             flash: None,
@@ -681,7 +668,7 @@ impl Own {
                         return Err(Error::Invalid);
                     }
                 }
-                ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
+                ColumnsOutcome::Update | ColumnsOutcome::Noop => {}
             },
             "clear-flash" => {
                 if self
@@ -858,9 +845,6 @@ impl Own {
             .skip(start)
             .take(self.state.page_size as usize)
             .collect();
-        if self.rows_changed {
-            self.columns.load(&shown, OwnSummary::key);
-        }
         let mut rows = Vec::with_capacity(shown.len());
         for session in &shown {
             let key = session.key();
@@ -915,7 +899,6 @@ impl Own {
             .counts(counts);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Your sessions";
         table.framed = false;
         table.actions = self.rows.iter().any(|row| row.id != current);
@@ -1029,7 +1012,6 @@ impl LiveState<Scope, Error> for Own {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         let db = request.db;
         Box::pin(async move {
-            self.rows_changed = true;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {

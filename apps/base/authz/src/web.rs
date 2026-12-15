@@ -356,7 +356,6 @@ fn render_page(
     .counts(counts);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = "Authorization decisions";
     table.framed = false;
     if total == 0 {

@@ -699,7 +699,6 @@ impl Index {
         table.sort_event = "sort";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Documents";
         table.framed = false;
         // Ticks, the bar and a Delete on each row only for people who may
