@@ -318,7 +318,7 @@ impl FlexSample {
             .phone_columns(&["name", "status"]);
         table.event = event;
         table.zoom = self.zoom;
-        table.suggestions = self.suggestions.clone();
+        table.suggestions = self.suggest("");
         table.add_query = &self.add_query;
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No example companies",
@@ -460,7 +460,11 @@ impl FlexSample {
         if self.columns.iter().any(|c| c.spec == spec) {
             return;
         }
-        if let Some(column) = extra().into_iter().find(|c| c.spec == spec) {
+        if let Some(column) = columns()
+            .into_iter()
+            .chain(extra())
+            .find(|c| c.spec == spec)
+        {
             self.columns.push(column);
             self.suggestions.clear();
             self.add_query.clear();
@@ -469,8 +473,9 @@ impl FlexSample {
 
     fn suggest(&self, text: &str) -> Vec<FlexColumn> {
         let down = text.to_lowercase();
-        extra()
+        columns()
             .into_iter()
+            .chain(extra())
             .filter(|c| !self.columns.iter().any(|shown| shown.spec == c.spec))
             .filter(|c| {
                 down.is_empty()

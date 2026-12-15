@@ -574,12 +574,8 @@ impl Catalog {
             .take(MAX_TOKENS)
             .map(str::to_string)
             .collect();
-        let mut specs = field_specs(root, "");
-        self.link_specs(root, "", 1, &mut specs);
-        let mut ranked: Vec<_> = specs
-            .into_iter()
-            .filter(|spec| !exclude.contains(&spec.as_str()))
-            .filter_map(|spec| self.resolve(root, &spec).ok())
+        let mut ranked: Vec<_> = self
+            .candidates(root, exclude)
             .map(|column| (score(&column, &tokens), column))
             .filter(|(score, _)| tokens.is_empty() || *score > 0)
             .collect();
@@ -594,6 +590,21 @@ impl Catalog {
             .take(limit)
             .map(|(_, c)| c)
             .collect()
+    }
+
+    /// The same scoped walk powers browsing and ranked search. A page of
+    /// search hits would omit entire branches from the picker.
+    pub(crate) fn candidates<'a>(
+        &'a self,
+        root: &'a Table,
+        exclude: &'a [&str],
+    ) -> impl Iterator<Item = Column> + 'a {
+        let mut specs = field_specs(root, "");
+        self.link_specs(root, "", 1, &mut specs);
+        specs
+            .into_iter()
+            .filter(move |spec| !exclude.contains(&spec.as_str()))
+            .filter_map(move |spec| self.resolve(root, &spec).ok())
     }
 
     fn link_specs(&self, table: &Table, prefix: &str, depth: usize, out: &mut Vec<String>) {

@@ -159,6 +159,8 @@ number, `min`/`max` an ordered value, `latest` a table with a time field.
 reachable columns (paths up to three links, 50 results at most, 4096 candidates
 at most).
 
+The [FlexTable picker](../ui/README.md#column-picker) uses the same scoped candidate walk before search ranking and pagination. Each load excludes shown specs and paths the page already draws in a slot. At the walked column limit, only removed built-ins remain available. The picker sends names and specs to the browser. Selecting a column uses the normal view and projection checks.
+
 ### Owner scalar sorting
 
 `scalar_expression(&catalog, root, path)` resolves a scalar path under a fresh scoped catalog and returns its expression, using Grid's existing owner sources and one-link cardinality rules. The caller aliases its root row `r`, binds the same tenant, user and optional company to `$1`, `$2` and `$3`, and executes immediately in that scope's bounded transaction. Rollups and many-links are refused; SQL identifiers come only from validated catalog declarations. Use it where a per-root scalar lookup is appropriate; Company uses `scalar_join` for list sort and filter queries across many companies.

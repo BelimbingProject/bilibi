@@ -22,6 +22,12 @@ Opening a record from a `FlexTable` carries the grid path and query into the rec
 
 `StepUpGate` is the host-owned cover for a page or action that still owes 2FA. It embeds only the factor provider's prompt (or compact setup card when no factor is enrolled yet) over shared skeleton placeholders; the protected page owner is not rendered until proof succeeds. `Page::step_up_title` may retain a route-specific title only from route parameters, never a protected read. Its browser hook moves focus into the prompt, traps Tab there and lets Escape leave the page.
 
+## Column picker
+
+The customization bar offers **Add a column…** only when the reader has more columns to choose from. Use `ListColumns::flex_suggestions()` for built-ins or [Grid’s `PageColumns::flex_table`](../grid/README.md) for a scoped catalog. Both supply all remaining choices, including columns removed from the page defaults.
+
+Focus or click the box to browse. Follow a link to see its fields and rollups. Back or Backspace in an empty box returns one level. Typing searches labels and keys across all levels. Arrow keys move the highlight, Enter chooses it and Escape closes the picker. The browser sends only the chosen spec through the table’s existing `add` operation.
+
 ## Phone lists and header actions
 
 Header action labels and row-link touch targets follow [DESIGN.md’s record-page](../../../DESIGN.md#record-pages) and [list rules](../../../DESIGN.md#lists).

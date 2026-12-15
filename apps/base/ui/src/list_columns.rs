@@ -187,7 +187,7 @@ impl ListColumns {
     }
     /// The add box's offers as `FlexTable` takes them.
     pub fn flex_suggestions(&self) -> Vec<FlexColumn> {
-        self.suggestions.iter().map(flex_column).collect()
+        self.find_suggestions("").iter().map(flex_column).collect()
     }
     pub fn mode(&self) -> RowMode {
         row_mode(self.zoom)
@@ -243,6 +243,9 @@ impl ListColumns {
                     .chars()
                     .take(120)
                     .collect();
+                if query.is_empty() {
+                    return ColumnsOutcome::Noop;
+                }
                 let suggestions = self.find_suggestions(&query);
                 let wanted = query.to_lowercase();
                 let Some(column) = suggestions
@@ -292,9 +295,6 @@ impl ListColumns {
         self.add_query.clear();
     }
     fn find_suggestions(&self, query: &str) -> Vec<BuiltinColumn> {
-        if query.is_empty() {
-            return vec![];
-        }
         let shown = self.visible_ids();
         let wanted = query.to_lowercase();
         self.builtins

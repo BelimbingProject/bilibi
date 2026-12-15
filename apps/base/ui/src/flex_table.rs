@@ -787,7 +787,7 @@ pub struct FlexTable<'a> {
     pub sort_event: &'a str,
     /// `data-target` for `sort_event`; ignored when sorting through `event`.
     pub sort_target: &'a str,
-    /// The columns the add-a-column box offers for what was typed.
+    /// All remaining permitted columns. The picker filters these locally.
     pub suggestions: Vec<FlexColumn>,
     pub add_query: &'a str,
     pub cost: Option<Cost>,
@@ -848,6 +848,16 @@ impl ViewsBar {
 }
 
 impl<'a> FlexTable<'a> {
+    /// Send only the names and keys, not a DOM subtree per reachable field.
+    pub fn picker_choices(&self) -> String {
+        let choices: Vec<_> = self
+            .suggestions
+            .iter()
+            .map(|column| (&column.spec, &column.label))
+            .collect();
+        serde_json::to_string(&choices).expect("column names are strings")
+    }
+
     pub fn new(id: &'a str, columns: Vec<FlexColumn>, rows: Vec<FlexRow>) -> Self {
         Self {
             id,

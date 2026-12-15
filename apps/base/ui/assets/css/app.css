@@ -2033,6 +2033,11 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   --tw-ring-shadow: 0 0 #0000;
 }
 
+/* Keep the 2px focus indicator on the picker border, clear of the list. */
+[data-hook="ColumnPicker"] input:focus-visible {
+  outline-offset: -2px;
+}
+
 /* Worksheet cell/row/column selection highlight (calm tint, zero visual noise) */
 [data-hook="Worksheet"] td[data-selected="true"] {
   background-color: color-mix(in srgb, var(--color-brand-strong) 12%, transparent);

@@ -1040,6 +1040,9 @@
       this.onKeyDown = e => {
         if (e.key !== "Escape") return
 
+        // Escape belongs to the open column picker before its enclosing bar.
+        if (this.el.hasAttribute("data-table-customize") &&
+            this.el.querySelector('[data-hook="ColumnPicker"] [aria-expanded="true"]')) return
         if (this.el.contains(document.activeElement)) {
           e.preventDefault()
           e.stopPropagation()
