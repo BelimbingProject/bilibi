@@ -42,7 +42,7 @@ Use `ExpandableCard` (macro `ui::expandable_card`) for a secondary or rarely use
 {% call ui::expandable_card(id="two-factor-move-fold", title="Move to a new phone?", summary="", open=move_open) %}…{% endcall %}
 ```
 
-- **Surface:** the flat, borderless `bg-surface` card (`data-card`, id `{id}-card`). The whole header row is the native `<summary>`: chevron (turns when open), `title`, and an optional quiet `summary` of what it holds now. The body has the card's 12 px padding under a line.
+- **Surface:** the flat, borderless `bg-surface` card (`data-card`, id `{id}-card`). The whole header row is the native `<summary>`, at least 44 px high so it is a touch target on every pointer: chevron (turns when open), `title`, and an optional quiet `summary` of what it holds now. The body has the card's 12 px padding under a line.
 - **Header actions:** `card_actions` float at the right of the header, outside the `<summary>`, so a click on them never toggles the card and the toggle stays one control for a screen reader.
 - **Open state:** `id` names the `<details data-hook="Fold">`. The live patcher keeps the open state the person gave it; `open` only decides the first render and, through the `Fold` hook, opens it again whenever it turns true. Set `open` when the body holds an error, so the error is never hidden.
 - **Specimens:** `/system/design-library#component-expandable-card` and `/assets/ui-components.html#specimen-expandable-card`.
