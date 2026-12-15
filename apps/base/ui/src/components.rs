@@ -186,7 +186,7 @@ impl StatItem {
     pub fn number(label: impl Into<String>, value: impl ToString) -> Self {
         Self {
             label: label.into(),
-            value: value.to_string(),
+            value: group_integer_digits(value.to_string()),
             kind: StatKind::Number,
             href: String::new(),
         }
@@ -214,6 +214,31 @@ impl StatItem {
             href: href.into(),
         }
     }
+}
+
+/// Group plain integer strings with `,` thousands separators (`12345` ->
+/// `"12,345"`, `-1234567` -> `"-1,234,567"`). Values that are already
+/// formatted or carry non-digit suffixes are returned unchanged.
+fn group_integer_digits(raw: String) -> String {
+    let (sign, digits) = match raw.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", raw.as_str()),
+    };
+    if digits.len() <= 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return raw;
+    }
+    let mut out = String::with_capacity(raw.len() + (digits.len() - 1) / 3);
+    out.push_str(sign);
+    let first = match digits.len() % 3 {
+        0 => 3,
+        rem => rem,
+    };
+    out.push_str(&digits[..first]);
+    for chunk in digits.as_bytes()[first..].chunks(3) {
+        out.push(',');
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    }
+    out
 }
 
 /// The one treatment for a demoted secondary action: a quiet labelled control

@@ -58,7 +58,7 @@ impl<'a> Pagination<'a> {
                     .map(|size| Choice::new(size.to_string(), size.to_string()))
                     .collect(),
             )
-            .class("h-7 w-auto rounded-md border border-line bg-surface py-0 pl-2 pr-6 text-xs tabular-nums text-ink focus:border-brand-strong focus:outline-none focus:ring-1 focus:ring-brand-strong/30")
+            .class("h-7 w-auto rounded-md border border-control-line bg-surface py-0 pl-2 pr-6 text-xs tabular-nums text-ink focus:border-brand-strong focus:outline-none focus:ring-1 focus:ring-brand-strong/30")
     }
 
     /// True while another size would change what the list shows: more than
