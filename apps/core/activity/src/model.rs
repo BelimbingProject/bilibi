@@ -254,19 +254,7 @@ impl Patch {
 }
 
 /// A field's refusal: the input path and a sentence ending.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: String,
-}
-impl FieldError {
-    pub(crate) fn new(field: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            field,
-            message: message.into(),
-        }
-    }
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError;
 
 /// At most this many guests per activity.
 pub const MAX_GUESTS: usize = 50;

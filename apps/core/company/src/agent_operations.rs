@@ -24,6 +24,7 @@ use crate::{
     organisation::{self, NewCompany, SearchQuery, INITIAL_STATUSES, STATUSES},
     FieldError,
 };
+use bilibi_agent_api::invalid_fields as invalid;
 use bilibi_agent_api::{
     json::{Data, Output, Page},
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -62,16 +63,6 @@ fn import_undo_services() -> bilibi_agent_api::Result<&'static ImportUndoService
         .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
-fn invalid(errors: Vec<FieldError>) -> bilibi_agent_api::Error {
-    let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for error in errors {
-        fields
-            .entry(error.field.into_owned())
-            .or_default()
-            .push(error.message);
-    }
-    bilibi_agent_api::Error::InvalidInput(fields)
-}
 fn parse(
     input: &Value,
 ) -> bilibi_agent_api::Result<(

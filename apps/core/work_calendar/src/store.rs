@@ -990,12 +990,12 @@ impl WorkCalendars {
                 for (index, day) in positioned.iter().enumerate() {
                     if remove[..index].contains(day) {
                         errors.push(FieldError::new(
-                            &format!("remove.{index}"),
+                            format!("remove.{index}"),
                             "is already removed earlier in this list",
                         ));
                     } else if dates.binary_search(day).is_ok() {
                         errors.push(FieldError::new(
-                            &format!("remove.{index}"),
+                            format!("remove.{index}"),
                             "is also in add: rename a holiday by adding it",
                         ));
                     }
@@ -1284,7 +1284,7 @@ impl WorkCalendars {
                     .enumerate()
                     .filter(|(_, day)| !held.contains(day))
                     .map(|(index, _)| {
-                        FieldError::new(&format!("remove.{index}"), "is not a holiday of this set")
+                        FieldError::new(format!("remove.{index}"), "is not a holiday of this set")
                     })
                     .collect();
                 if !absent.is_empty() {

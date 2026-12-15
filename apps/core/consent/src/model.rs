@@ -222,11 +222,7 @@ pub struct SuppressionInput {
     pub evidence: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: String,
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError;
 pub(crate) fn field(field: &'static str, message: impl Into<String>) -> FieldError {
     FieldError {
         field,

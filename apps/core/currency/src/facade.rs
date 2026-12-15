@@ -321,19 +321,7 @@ impl Unusable {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: String,
-}
-impl FieldError {
-    fn new(field: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            field,
-            message: message.into(),
-        }
-    }
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError;
 /// A write's answer: the saved value, or what the operator must fix.
 pub type Checked<T> = std::result::Result<T, Vec<FieldError>>;
 

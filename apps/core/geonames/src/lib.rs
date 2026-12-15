@@ -23,7 +23,8 @@ pub use model::*;
 pub use query::*;
 
 pub use contributions::{ADMIN1_PATH, COUNTRIES_PATH, POSTCODES_PATH};
-pub use corrections::{FieldError, PostcodeDraft, PostcodeWriteError, Provenance};
+pub(crate) use corrections::FieldError;
+pub use corrections::{PostcodeDraft, PostcodeWriteError, Provenance};
 pub use download::{DownloadFailure, DownloadStatus, FallbackCause};
 pub use importer::ImportFailure;
 pub use names::NameWriteError;

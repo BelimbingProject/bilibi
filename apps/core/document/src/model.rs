@@ -85,26 +85,7 @@ impl ScanStatus {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldError {
-    /// A form field, or `cf_<key>` for a tenant's custom field.
-    pub field: String,
-    pub message: String,
-}
-impl FieldError {
-    pub(crate) fn new(field: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            field: field.to_owned(),
-            message: message.into(),
-        }
-    }
-    pub(crate) fn owned(field: String, message: impl Into<String>) -> Self {
-        Self {
-            field,
-            message: message.into(),
-        }
-    }
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError<String>;
 
 /// A new document. Omitted values take their defaults: the name from the
 /// first file, today's publish date in the creator's zone, the status

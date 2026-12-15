@@ -12,6 +12,7 @@ use crate::{
     relationships::{self, RelationshipUpdate, Window},
     FieldError, WriteError,
 };
+use bilibi_agent_api::invalid_fields as invalid;
 use bilibi_agent_api::{
     json::{Data, Output, Page},
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -27,7 +28,7 @@ use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_tenancy::{PartyProofs, Scope};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     sync::{Arc, OnceLock},
 };
 
@@ -48,16 +49,6 @@ pub fn bind(
 }
 fn bound() -> bilibi_agent_api::Result<&'static Bound> {
     BOUND.get().ok_or(Error::Internal.into())
-}
-fn invalid(errors: Vec<FieldError>) -> bilibi_agent_api::Error {
-    let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for error in errors {
-        fields
-            .entry(error.field.into_owned())
-            .or_default()
-            .push(error.message);
-    }
-    bilibi_agent_api::Error::InvalidInput(fields)
 }
 fn write_error(error: WriteError) -> bilibi_agent_api::Error {
     match error {

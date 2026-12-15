@@ -3,9 +3,10 @@
 //! proved. Every write is a reviewed safe write whose preview shares the
 //! facade's checks; the Public site page calls the same contracts.
 use crate::{
-    sites::{Checked, FieldError, LogoChange, SiteInput, MANAGE, VIEW},
+    sites::{Checked, LogoChange, SiteInput, MANAGE, VIEW},
     Public,
 };
+use bilibi_agent_api::found;
 use bilibi_agent_api::{
     json::{Data, Output},
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -15,10 +16,7 @@ use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, OnceLock};
 
 pub const SITE_GET: &str = "base.public.site.get";
 pub const SITE_SET: &str = "base.public.site.set";
@@ -35,22 +33,7 @@ fn public() -> bilibi_agent_api::Result<&'static Public> {
     BOUND.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 fn checked<T>(checked: Checked<T>) -> bilibi_agent_api::Result<T> {
-    checked.map_err(|errors: Vec<FieldError>| {
-        let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for error in errors {
-            fields
-                .entry(error.field.to_owned())
-                .or_default()
-                .push(error.message);
-        }
-        bilibi_agent_api::Error::InvalidInput(fields)
-    })
-}
-fn found(error: Error) -> bilibi_agent_api::Error {
-    match error {
-        Error::NotFound => bilibi_agent_api::Error::NotFound,
-        other => other.into(),
-    }
+    checked.map_err(bilibi_agent_api::invalid_fields)
 }
 fn site_input(input: &Value) -> SiteInput {
     SiteInput {
@@ -168,6 +151,16 @@ impl Write {
         Ok(value.into())
     }
 }
+impl bilibi_agent_api::PreviewOn for Write {
+    fn preview_on<'a, C: tokio_postgres::GenericClient + Sync>(
+        &'a self,
+        client: &'a C,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(Write::preview_on(self, client, scope, input))
+    }
+}
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/public"
@@ -178,17 +171,7 @@ impl WriteHandler for Write {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            // The door's own transaction when it gives one, else its unit's
-            // connection (ADR 38).
-            match client.transaction() {
-                Some(tx) => self.preview_on(tx, scope, input).await,
-                None => {
-                    let pooled = client.sql_client().await?;
-                    self.preview_on(pooled, scope, input).await
-                }
-            }
-        })
+        bilibi_agent_api::preview_on(self, client, scope, input)
     }
     fn commit<'a>(
         &'a self,

@@ -6,6 +6,7 @@ use crate::{
     GuestRow, Mine, Patch, Priority, Reference, Repeat, Response, Shape, State, Status, WriteError,
     MANAGE, MAX_OCCURRENCES, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS, VIEW,
 };
+use bilibi_agent_api::version;
 use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
@@ -34,54 +35,20 @@ pub(crate) fn owner() -> bilibi_agent_api::Result<&'static Activities> {
     OWNER.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 
-type Fields = BTreeMap<String, Vec<String>>;
-fn refuse(fields: &mut Fields, path: &str, message: impl Into<String>) {
-    fields.entry(path.into()).or_default().push(message.into());
-}
+use bilibi_agent_api::Reader;
 
-/// Reads the typed input. A value the schema accepts but the rules refuse
-/// (an unknown code, a malformed time) is a field error on its path.
-struct Reader<'a> {
-    input: &'a Value,
-    prefix: &'static str,
-    fields: Fields,
+trait ActivityReader {
+    fn time(&mut self, key: &str) -> Option<Option<Timestamp>>;
+    fn code<T>(&mut self, key: &str, parse: fn(&str) -> Option<T>) -> Option<T>;
+    fn reference(&mut self, key: &str) -> Option<Option<Reference>>;
+    fn flag(&self, key: &str) -> Option<bool>;
+    fn minutes(&mut self, key: &str) -> Option<Option<Vec<i32>>>;
+    fn optional_flag(&mut self, key: &str) -> Option<Option<bool>>;
+    fn guests(&mut self) -> Vec<Guest>;
+    fn common(&mut self) -> Common;
+    fn tags(&mut self) -> Vec<String>;
 }
-impl<'a> Reader<'a> {
-    fn new(input: &'a Value, prefix: &'static str) -> Self {
-        Self {
-            input,
-            prefix,
-            fields: Fields::new(),
-        }
-    }
-    fn at(&self) -> &'a Value {
-        if self.prefix.is_empty() {
-            self.input
-        } else {
-            &self.input[self.prefix]
-        }
-    }
-    fn path(&self, key: &str) -> String {
-        if self.prefix.is_empty() {
-            key.into()
-        } else {
-            format!("{}.{key}", self.prefix)
-        }
-    }
-    fn refuse(&mut self, key: &str, message: &str) {
-        let path = self.path(key);
-        refuse(&mut self.fields, &path, message);
-    }
-    fn present(&self, key: &str) -> bool {
-        self.at().get(key).is_some()
-    }
-    fn text(&self, key: &str) -> Option<String> {
-        self.at()[key].as_str().map(str::to_owned)
-    }
-    /// `None` when omitted; `Some(None)` for an empty string.
-    fn clearable_text(&self, key: &str) -> Option<Option<String>> {
-        self.text(key).map(|v| (!v.trim().is_empty()).then_some(v))
-    }
+impl ActivityReader for Reader<'_> {
     fn time(&mut self, key: &str) -> Option<Option<Timestamp>> {
         let value = self.text(key)?;
         if value.trim().is_empty() {
@@ -112,7 +79,6 @@ impl<'a> Reader<'a> {
     fn flag(&self, key: &str) -> Option<bool> {
         self.at()[key].as_bool()
     }
-    /// `None` when omitted; else the offsets, each a whole number of minutes.
     fn minutes(&mut self, key: &str) -> Option<Option<Vec<i32>>> {
         let value = self.at().get(key)?;
         let parsed = value.as_array().and_then(|items| {
@@ -126,7 +92,6 @@ impl<'a> Reader<'a> {
         }
         parsed.map(Some)
     }
-    /// `None` when omitted; `Some(None)` for null (the default).
     fn optional_flag(&mut self, key: &str) -> Option<Option<bool>> {
         let value = self.at().get(key)?;
         if value.is_null() {
@@ -172,7 +137,6 @@ impl<'a> Reader<'a> {
             tags: self.tags(),
         }
     }
-    /// The tag codes, each checked against the tenant's list when it is written.
     fn tags(&mut self) -> Vec<String> {
         self.at()
             .get("tags")
@@ -183,13 +147,6 @@ impl<'a> Reader<'a> {
             .take(MAX_TAGS)
             .map(str::to_owned)
             .collect()
-    }
-    fn done<T>(self, value: T) -> bilibi_agent_api::Result<T> {
-        if self.fields.is_empty() {
-            Ok(value)
-        } else {
-            Err(bilibi_agent_api::Error::InvalidInput(self.fields))
-        }
     }
 }
 
@@ -261,7 +218,7 @@ fn repeat(input: &Value) -> bilibi_agent_api::Result<Option<Repeat>> {
         Some(value) => match value.as_i64().and_then(|v| i16::try_from(v).ok()) {
             Some(count) => Some(count),
             None => {
-                reader.refuse("count", &format!("must be from 1 to {MAX_OCCURRENCES}"));
+                reader.refuse("count", format!("must be from 1 to {MAX_OCCURRENCES}"));
                 None
             }
         },
@@ -430,12 +387,6 @@ pub(crate) fn id(input: &Value) -> bilibi_agent_api::Result<i64> {
         .filter(|id| *id > 0)
         .ok_or(Error::Invalid)?)
 }
-fn version(input: &Value) -> bilibi_agent_api::Result<i64> {
-    Ok(input["version"]
-        .as_i64()
-        .filter(|v| *v > 0)
-        .ok_or(Error::Invalid)?)
-}
 
 /// An owner refusal, typed for every door. Field errors keep their input
 /// path (`patch.` for an update).
@@ -452,16 +403,17 @@ pub(crate) fn invalid(error: WriteError, prefix: &str) -> bilibi_agent_api::Erro
             bilibi_agent_api::invalid("guest_id", WriteError::AssigneeNotRemovable.to_string())
         }
         WriteError::Invalid(errors) => {
-            let mut fields = Fields::new();
-            for e in errors {
-                let path = if prefix.is_empty() || e.field == "company" {
+            bilibi_agent_api::invalid_fields(errors.into_iter().map(|e| {
+                let field = if prefix.is_empty() || e.field == "company" {
                     e.field.to_owned()
                 } else {
                     format!("{prefix}.{}", e.field)
                 };
-                refuse(&mut fields, &path, e.message);
-            }
-            bilibi_agent_api::Error::InvalidInput(fields)
+                bilibi_agent_api::FieldError {
+                    field,
+                    message: e.message,
+                }
+            }))
         }
     }
 }

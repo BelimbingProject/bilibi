@@ -120,11 +120,7 @@ impl Person {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct FieldError {
-    pub field: &'static str,
-    pub message: &'static str,
-}
+pub(crate) type FieldError = bilibi_agent_api::FieldError<&'static str, &'static str>;
 pub(crate) fn error(field: &'static str, message: &'static str) -> FieldError {
     FieldError { field, message }
 }

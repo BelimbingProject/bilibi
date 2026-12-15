@@ -3,6 +3,7 @@ use crate::{
     contributions::*, custom, identity, Custom, DuplicateQuery, Person, PersonId, PersonInput,
     Search, Update, WriteError,
 };
+use bilibi_agent_api::version;
 use bilibi_agent_api::{
     json::{Data, Output, Page},
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -131,12 +132,6 @@ fn id(input: &Value) -> bilibi_agent_api::Result<PersonId> {
     PersonId::new(input["person_id"].as_i64().ok_or(Error::Invalid)?)
         .map_err(|_| Error::Invalid.into())
 }
-fn version(input: &Value) -> bilibi_agent_api::Result<i64> {
-    input["version"]
-        .as_i64()
-        .filter(|v| *v > 0)
-        .ok_or(Error::Invalid.into())
-}
 fn run_id(input: &Value) -> bilibi_agent_api::Result<i64> {
     input["run_id"]
         .as_i64()
@@ -147,16 +142,7 @@ fn invalid(error: WriteError) -> bilibi_agent_api::Error {
     match error {
         WriteError::Backend(Error::NotFound) => bilibi_agent_api::Error::NotFound,
         WriteError::Backend(error) => error.into(),
-        WriteError::Validation(errors) => {
-            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for error in errors {
-                fields
-                    .entry(error.field.into())
-                    .or_default()
-                    .push(error.message.into());
-            }
-            bilibi_agent_api::Error::InvalidInput(fields)
-        }
+        WriteError::Validation(errors) => bilibi_agent_api::invalid_fields(errors),
         WriteError::CustomFields(errors) => {
             let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for error in errors {

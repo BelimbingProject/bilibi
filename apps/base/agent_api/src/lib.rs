@@ -17,7 +17,9 @@ pub use hello::{hello, HELLO_MESSAGE_LIMIT};
 mod input;
 pub mod job;
 pub mod json;
-pub use input::{invalid, optional_text_field, text_field};
+pub use input::{
+    found, invalid, invalid_fields, optional_text_field, text_field, version, FieldError, Reader,
+};
 pub mod mcp;
 mod missing_capability;
 pub use missing_capability::{DoorError, MissingCapability};
@@ -125,6 +127,37 @@ impl<T: GenericClient + Sync> OperationClient for T {
     fn sql_client(&self) -> bilibi_tenancy::ProofFuture<'_, &tokio_postgres::Client> {
         Box::pin(async move { Ok(GenericClient::client(self)) })
     }
+}
+
+/// An owner preview that works on either kind of door connection.
+pub trait PreviewOn: Sync {
+    fn preview_on<'a, C: GenericClient + Sync>(
+        &'a self,
+        client: &'a C,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a>;
+}
+
+/// Run a preview on the door's transaction when present, otherwise its connection.
+///
+/// Shared helper: `bilibi_agent_api::preview_on(self, client, scope, input)`
+pub fn preview_on<'a, P: PreviewOn>(
+    owner: &'a P,
+    client: &'a dyn OperationClient,
+    scope: &'a Scope,
+    input: &'a Value,
+) -> OperationFuture<'a> {
+    Box::pin(async move {
+        match client.transaction() {
+            Some(tx) => owner.preview_on(tx, scope, input).await,
+            None => {
+                owner
+                    .preview_on(client.sql_client().await?, scope, input)
+                    .await
+            }
+        }
+    })
 }
 
 pub type ReservedValues = BTreeSet<(String, String)>;

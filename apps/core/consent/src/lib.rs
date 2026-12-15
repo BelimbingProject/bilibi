@@ -22,10 +22,11 @@ use std::sync::Arc;
 pub use contributions::{
     CHECK, DEFAULT_NEW_ADDRESS, MANAGE, PORTAL_MANAGE, PURPOSES, RECORD, SUPPRESSIONS_VIEW, VIEW,
 };
+pub(crate) use model::FieldError;
 pub use model::{
-    normalise, Answer, Batch, Capture, Channel, Contact, DecisionInput, FieldError, NewAddress,
-    Question, Reason, Recipient, Refusal, Source, SuppressionCheck, SuppressionInput, ADDRESS_MAX,
-    BATCH_MAX, EVIDENCE_MAX, KEY_MAX, LIFT_REASON_MAX,
+    normalise, Answer, Batch, Capture, Channel, Contact, DecisionInput, NewAddress, Question,
+    Reason, Recipient, Refusal, Source, SuppressionCheck, SuppressionInput, ADDRESS_MAX, BATCH_MAX,
+    EVIDENCE_MAX, KEY_MAX, LIFT_REASON_MAX,
 };
 pub use portal::{PortalDecision, PortalDecisionInput, PortalStanding};
 
