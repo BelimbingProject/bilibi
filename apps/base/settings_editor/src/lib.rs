@@ -189,6 +189,7 @@ inventory::submit! {
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/audit", "base/agent_api", "base/settings", "base/step_up", "base/ui", "base/menu", "base/media", "base/labels"],
         migrations: &[
             ("base-settings-editor-001-image-slots-backfill", include_str!("../migrations/001-image-slots-backfill.sql")),
+            ("base-settings-editor-002-company-identity-image-slots-backfill", include_str!("../migrations/002-company-identity-image-slots-backfill.sql")),
         ],
         services: &[Service { id: "base/settings_editor.agent", factory: |services| {
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
