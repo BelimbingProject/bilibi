@@ -46,6 +46,25 @@ fn fields(input: &Value) -> (&str, &str) {
     )
 }
 
+/// The picture an update names, if any.
+fn image_asset_id(input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
+    match input.get("image_asset_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(id) => id.as_i64().filter(|id| *id > 0).map(Some).ok_or_else(|| {
+            bilibi_agent_api::invalid("image_asset_id", "must be a positive asset id")
+        }),
+    }
+}
+fn image_refused() -> bilibi_agent_api::Error {
+    bilibi_agent_api::invalid(
+        "image_asset_id",
+        format!(
+            "must be a readable PNG, JPEG or WebP image of this workspace of at most {} bytes; store one with base.media.image.upload for profile_image",
+            crate::PROFILE_IMAGE_MAX_BYTES
+        ),
+    )
+}
+
 fn account_error(error: AccountError) -> bilibi_agent_api::Error {
     match error {
         AccountError::Validation(errors) => {
@@ -105,6 +124,12 @@ async fn preview_update_on(
     if current_version != version(input)? {
         return Err(bilibi_agent_api::record_changed(current_version));
     }
+    let image = image_asset_id(input)?;
+    if let Some(id) = image {
+        if !users()?.check_profile_image(sql, scope, id).await? {
+            return Err(image_refused());
+        }
+    }
     let email_changed = account.email != email;
     if email_changed {
         users()?
@@ -115,7 +140,7 @@ async fn preview_update_on(
             return Err(bilibi_agent_api::invalid("email", "has already been taken"));
         }
     }
-    Ok(json!({"summary":"Update my profile details","name":name,"email":email,"email_changed":email_changed,"version":current_version,"credential_ownership_proof":if email_changed {"portable browser session"} else {"not required"}}).into())
+    Ok(json!({"summary":"Update my profile details","name":name,"email":email,"email_changed":email_changed,"version":current_version,"image_asset_id":image,"credential_ownership_proof":if email_changed {"portable browser session"} else {"not required"}}).into())
 }
 
 impl WriteHandler for Update {
@@ -144,10 +169,16 @@ impl WriteHandler for Update {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let (name, email) = fields(input);
+            let image = image_asset_id(input)?;
             let outcome = users()?
                 .update_profile_in(tx, scope, Some(version(input)?), name, email)
                 .await
                 .map_err(account_error)?;
+            if let Some(id) = image {
+                if !users()?.set_profile_image_in(tx, scope, id).await? {
+                    return Err(image_refused());
+                }
+            }
             let account = current(tx.sql(), scope).await?;
             Ok(json!({"name":account.name,"email":account.email,"version":profile_version(scope, &account),"email_changed":outcome.email_changed,"path":"/settings/profile"}).into())
         })
@@ -187,7 +218,7 @@ fn empty_schema() -> Value {
     json!({"type":"object","properties":{}})
 }
 fn update_schema() -> Value {
-    json!({"type":"object","required":["version","name","email"],"properties":{"version":{"type":"string","maxLength":64},"name":{"type":"string"},"email":{"type":"string"}}})
+    json!({"type":"object","required":["version","name","email"],"properties":{"version":{"type":"string","maxLength":64},"name":{"type":"string"},"email":{"type":"string"},"image_asset_id":{"type":"integer","minimum":1,"description":"Set your profile picture: the asset_id base.media.image.upload returned for profile_image. Leave it out to keep the picture"}}})
 }
 fn output() -> Value {
     json!({"type":"object"})
@@ -196,7 +227,64 @@ fn output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.profile",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
     operations:&[
         Operation{key:READ,title:"Read my profile",summary:"Read your name, sign-in email and current version before editing your profile.",keywords:&["profile","name","email","me"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
-        Operation{key:UPDATE,title:"Update my profile",summary:"Change your name or portable sign-in email. An email change requires the portable browser credential that owns the shared identity.",keywords:&["profile","name","email","me"],capability:SIGNED_IN,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
+        Operation{key:UPDATE,title:"Update my profile",summary:"Change your name, portable sign-in email or profile picture. An email change requires the portable browser credential that owns the shared identity.",keywords:&["profile","name","email","picture","me"],capability:SIGNED_IN,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
         Operation{key:REMOVE_IMAGE,title:"Remove my profile picture",summary:"Clear your profile picture and show your initials.",keywords:&["profile","picture","image"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::SafeWrite(&RemoveImage),channels:Channels::Every,step_up:&[]},
     ],guides:&[],
 })}
+
+/// Profile pictures for `base.media.image.upload`: the signed-in account's
+/// own, stored as the My settings page stores it.
+struct ProfileImage;
+impl bilibi_media::ImageOwner for ProfileImage {
+    fn describe(&self) -> &'static str {
+        "your own profile picture; save it with core.user.profile.update image_asset_id."
+    }
+    fn target_key(&self, scope: &Scope, _target: &Value) -> bilibi_agent_api::Result<String> {
+        Ok(format!("user:{}", scope.user()))
+    }
+    fn rules<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _target: &'a Value,
+    ) -> bilibi_media::RulesFuture<'a> {
+        Box::pin(async move {
+            current(client.sql_client().await?, scope).await?;
+            Ok(bilibi_media::ImageRules {
+                directory: crate::PROFILE_IMAGE_DIRECTORY,
+                max_bytes: crate::PROFILE_IMAGE_MAX_BYTES,
+                types: bilibi_media::ImageTypes::Raster,
+            })
+        })
+    }
+    fn referenced_assets<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        tenant: i64,
+        asset_ids: &'a [i64],
+    ) -> bilibi_media::ReferencedFuture<'a> {
+        Box::pin(async move {
+            if asset_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let sql = client.sql_client().await?;
+            let rows = sql
+                .query(
+                    "SELECT DISTINCT asset_id FROM ( \
+                         SELECT CASE \
+                             WHEN jsonb_typeof(value) = 'number' AND value::text ~ '^[1-9][0-9]{0,18}$' \
+                             THEN (value::text)::bigint \
+                         END AS asset_id \
+                         FROM base_settings \
+                         WHERE key = $1 AND scope_type = 'user' AND tenant_id = $2 AND NOT is_encrypted \
+                     ) s \
+                     WHERE asset_id = ANY($3)",
+                    &[&crate::PROFILE_IMAGE_KEY, &tenant, &asset_ids],
+                )
+                .await?;
+            Ok(rows.into_iter().map(|row| row.get(0)).collect())
+        })
+    }
+}
+static PROFILE_IMAGE: ProfileImage = ProfileImage;
+inventory::submit! { Contribution::new(bilibi_media::IMAGE_DESTINATIONS, "profile_image", Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_media::ImageDestination { owner: &PROFILE_IMAGE }) }

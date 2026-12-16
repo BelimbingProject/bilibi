@@ -282,6 +282,7 @@ inventory::submit! {
             ("base-public-001-sites", include_str!("../migrations/001-sites.sql")),
             ("base-public-002-actions", include_str!("../migrations/002-actions.sql")),
             ("base-public-003-receipt-redirect", include_str!("../migrations/003-receipt-redirect.sql")),
+            ("base-public-004-image-slots-backfill", include_str!("../migrations/004-image-slots-backfill.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| {

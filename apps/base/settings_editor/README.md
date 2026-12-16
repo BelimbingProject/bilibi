@@ -16,7 +16,7 @@ Operators with `base.settings.global.manage` can inspect and change global, tena
 | `base.settings_editor.setting.set` | `base.settings.global.manage` | Validates and writes one non-secret setting (empty clears the override), enforcing any dynamic `step_up` guard; refuses encrypted or image settings. |
 | `base.settings_editor.setting.clear` | `base.settings.global.manage` | Removes one scope override (allowed for secrets as well, without handling plaintext). |
 | `base.settings_editor.settings.restore` | `base.settings.global.manage` | Restores all overridden settings (or a `keys` subset) at the chosen scope, checking live permissions and per-setting step-up. |
-| `base.settings_editor.image.set` | Signed in (owner capability rechecked) | Attaches a validated Media raster asset ID to a settings `ImageSetting` or global `ImagePanel`. |
+| `base.settings_editor.image.set` | Signed in (owner capability rechecked) | Attaches a validated Media raster asset ID to a settings `ImageSetting` or global `ImagePanel`. An agent stores the image first with `base.media.image.upload` (`for`: `kind` `setting`, the `key`, and `scope` / `company_id` as here), which applies the same authorization and the setting's own size limit. |
 | `base.settings_editor.image.remove` | Signed in (owner capability rechecked) | Clears a settings `ImageSetting` or global `ImagePanel` override. |
 
 Secret setting values (`encrypted: true`) are written only through the browser `save_secret_setting` event (`Pending::HumanOnly`) so plaintext secrets never enter agent context. Run `operator-settings-walkthrough` against a disposable database to exercise all six operator contracts and browser `PageContracts` / `save_secret_setting` paths.

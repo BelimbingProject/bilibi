@@ -148,6 +148,7 @@ WALKTHROUGHS=(
   'base|media-playback|apps/base/media|playback-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   # No-scanner first: its exact quarantine counts assume no earlier assets on the database.
   'base|media-scan|apps/base/media|scan-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|no-scanner;-'
+  'base|media-image-upload|apps/base/media|image-upload-walkthrough|seed|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'base|media-reconcile|apps/base/media|reconcile-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'base|perf|apps/base/perf|perf-walkthrough|migrate|BILIBI_DISPOSABLE_PERF_DEMO=yes|-;inspect'
   'base|ports-tax-codes|apps/base/ports|tax-codes-walkthrough|migrate||-'

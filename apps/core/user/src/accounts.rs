@@ -636,7 +636,7 @@ impl UserService {
             .put_public_raster_image(
                 db,
                 &scope,
-                "profile-images",
+                crate::PROFILE_IMAGE_DIRECTORY,
                 upload,
                 crate::PROFILE_IMAGE_MAX_BYTES,
             )
@@ -649,6 +649,7 @@ impl UserService {
                 scope.mutation_context("user.profile-image.save"),
             )
             .await?;
+        let previous = self.current_profile_image_id(tx.sql(), &scope).await?;
         self.settings
             .put(
                 &mut tx,
@@ -658,18 +659,133 @@ impl UserService {
                 json!(asset.id),
             )
             .await?;
+        let target_key = Self::profile_image_target_key(&scope);
+        self.media
+            .claim_image(
+                &mut tx,
+                &scope,
+                asset.id,
+                Self::profile_image_claim(&target_key),
+                previous,
+            )
+            .await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// Removes the signed-in account's picture choice. The old Media object is
-    /// retained for the same lifecycle reason as a replaced portal logo.
+    async fn current_profile_image_id(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .settings
+            .get(
+                client,
+                scope,
+                Target::User { company: None },
+                crate::PROFILE_IMAGE_KEY,
+            )
+            .await?
+            .value
+            .as_i64()
+            .filter(|id| *id > 0))
+    }
+
+    fn profile_image_target_key(scope: &Scope) -> String {
+        format!("user:{}", scope.user())
+    }
+
+    fn profile_image_claim(target_key: &str) -> bilibi_media::ImageClaim<'_> {
+        bilibi_media::ImageClaim {
+            kind: "profile_image",
+            target_key,
+            rules: bilibi_media::ImageRules {
+                directory: crate::PROFILE_IMAGE_DIRECTORY,
+                max_bytes: crate::PROFILE_IMAGE_MAX_BYTES,
+                types: bilibi_media::ImageTypes::Raster,
+            },
+        }
+    }
+
+    /// Refuses an asset that is not a readable PNG, JPEG or WebP image of
+    /// this tenant within the profile picture's size limit: the checks the
+    /// page's upload makes, for an asset id an agent names.
+    pub(crate) async fn check_profile_image(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        asset_id: i64,
+    ) -> Result<bool> {
+        let target_key = Self::profile_image_target_key(scope);
+        match self
+            .media
+            .check_image(
+                client,
+                scope,
+                asset_id,
+                Self::profile_image_claim(&target_key),
+            )
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(bilibi_media::Error::Database(error)) => Err(error),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Saves `asset_id` as the signed-in account's picture, claiming a staged
+    /// upload inside the transaction after writing the setting so live owner
+    /// reference checks observe the updated setting.
+    pub(crate) async fn set_profile_image_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        asset_id: i64,
+    ) -> Result<bool> {
+        let scope = self.fresh(tx.sql(), scope).await?;
+        let target_key = Self::profile_image_target_key(&scope);
+        let claim = Self::profile_image_claim(&target_key);
+        match self
+            .media
+            .check_image(tx.sql(), &scope, asset_id, claim)
+            .await
+        {
+            Ok(()) => {}
+            Err(bilibi_media::Error::Database(error)) => return Err(error),
+            Err(_) => return Ok(false),
+        }
+        let previous = self.current_profile_image_id(tx.sql(), &scope).await?;
+        self.settings
+            .put(
+                tx,
+                &scope,
+                Target::User { company: None },
+                crate::PROFILE_IMAGE_KEY,
+                json!(asset_id),
+            )
+            .await?;
+        match self
+            .media
+            .claim_image(tx, &scope, asset_id, claim, previous)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(bilibi_media::Error::Database(error)) => Err(error),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Removes the signed-in account's picture choice and releases its owned
+    /// Media image slot for deferred cleanup after the signed-stream lifetime.
     pub(crate) async fn remove_profile_image_in(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
     ) -> Result<()> {
         let scope = self.fresh(tx.sql(), scope).await?;
+        let target_key = Self::profile_image_target_key(&scope);
+        let previous = self.current_profile_image_id(tx.sql(), &scope).await?;
         self.settings
             .delete(
                 tx,
@@ -677,7 +793,14 @@ impl UserService {
                 Target::User { company: None },
                 crate::PROFILE_IMAGE_KEY,
             )
+            .await?;
+        self.media
+            .release_image(tx, &scope, "profile_image", &target_key, previous)
             .await
+            .map_err(|error| match error {
+                bilibi_media::Error::Database(error) => error,
+                _ => Error::Internal,
+            })
     }
 
     /// Where a fresh sign-in goes (Web's seam): a staff member with no desk

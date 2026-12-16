@@ -55,6 +55,16 @@ refuse with `MimeDetectionUnavailable` instead of trusting the client.
 - Every row is tenant-scoped through the sealed `Scope`; another tenant's id is
   `NotFound`. Audit records name the asset but never its storage key or metadata.
 
+## Images from AI Connect
+
+**An agent stages a profile picture, public site logo or image setting with `base.media.image.upload`, then gives the returned `asset_id` to that image's own save, which claims it inside its transaction.**
+
+- **Input.** `file_name`, `content` (base64, bounded before decoding to at most 8 MiB decoded), `for` (`{"kind": …}` plus whatever that destination needs, such as a setting's `key`, `scope` and `company_id`), and optional `request_key` (1–128 printable characters).
+- **Limits are the page's.** A module whose save takes an image's asset id contributes an `ImageDestination { owner: &OWNER }` to `IMAGE_DESTINATIONS`, id = the `kind`. Its `ImageOwner::rules` checks, as the save does, that the caller may change that image, and answers the directory, size limit and `ImageTypes` its page passes to `put_public_image` / `put_public_raster_image`; `ImageOwner::target_key` names the destination target key when `for` carries more than `kind`. Media takes no dependency on the owner, and a destination from a module that does not depend on `base/media` fails the boot.
+- **Registered today.** `profile_image` (core/user, saved with `core.user.profile.update` `image_asset_id`), `public_site_logo` (base/public, `base.public.site.set` `logo_asset_id`, GIF allowed) and `setting` (base/settings_editor, `base.settings_editor.image.set`).
+- **Staged lifecycle.** A dry run checks the caller, size, type read from the bytes, request-key conflicts, pending caps and stored-byte quotas, and writes nothing to disk or the database. Commit stages the file in `prepare` as a private `base_media_assets` original (`private = true`, tracked in `base_media_staged_images` with a 1-hour expiry) on Media's audited path, serialized per tenant. While staged, the asset is unservable (streams and signed URLs return `NotFound` / HTTP 404). Retrying with the same `request_key` (or identical bytes when omitted) for the same uploader and destination reuses the staged asset; reusing an explicit `request_key` with different bytes is refused. Pending staged uploads are capped at 10 per uploader and 30 per tenant, and total stored image bytes across staged uploads, active destination slots and retired images awaiting deletion are capped at 16 MiB per uploader and 64 MiB per tenant; hitting a cap sweeps expired staged rows and due retired rows first before refusing.
+- **Claiming, slot ownership and cleanup.** Each destination's preview calls `Media::check_image(client, scope, asset_id, ImageClaim)` and its commit calls `Media::claim_image(tx, scope, asset_id, ImageClaim, previous_asset_id)` inside its `MutationTransaction`. Claiming verifies the uploader, destination, target key, expiry and readability, deletes the staging row, flips `private = false` with an audited `base/media/asset` change, and records active ownership in `base_media_image_slots`; a failed or rolled-back save leaves the upload staged and unservable. Replacing or clearing a destination (`Media::release_image`) queues any previously owned asset with no remaining slot or `ImageOwner::referenced_assets` live references in `base_media_retired_images` with `delete_after = now() + media.stream_ttl_seconds`, keeping in-flight signed URLs working until they expire. Upgrade backfill migrations adopt existing profile pictures, public site logos and built-in image settings into `base_media_image_slots`. Expired unclaimed stages (`Media::cleanup_staged_images`) and due retired images (`Media::cleanup_retired_images`, rechecking all registered `ImageOwner::referenced_assets` before deleting) are removed (rows and disk files, skipping held or still-referenced assets) hourly by `base/media-draft-cleanup`, on demand by `bilibi-web media-cleanup`, and opportunistically when a staging cap or byte quota is reached. A review card refuses `content`: use plan and commit.
+
 ## Malware scanning and quarantine
 
 Every stored file carries a scan state; only a readable one is ever served. Decision and rejected alternatives: [ADR 12](../../../docs/architecture/decisions/12-malware-scanning-fails-closed.md).
@@ -272,8 +282,8 @@ session only (no session redirects to `/login`; not found and wrong tenant are
 **Unsubmitted drafts cannot fill the disk** (issue 570).
 
 - An uploader (an account, or a system principal) keeps at most 200 unretained drafts per tenant: one submit binds at most 200. At the cap an upload first removes that uploader's own drafts older than 24 hours, then refuses with `TooManyDrafts` before any bytes are written. Concurrent uploads by the same uploader may pass the cap together.
-- The `base/media-draft-cleanup` schedule (hourly, each tenant) removes every tenant's unretained drafts older than 24 hours through `cleanup_drafts`. Like every Base schedule it runs once an operator reviews and enables it on the Schedule board and the tenant allows scheduled work (`apps/base/schedule/README.md`, Per-tenant reach).
-- Remove one tenant's now with the host command:
+- The `base/media-draft-cleanup` schedule (hourly, each tenant) removes every tenant's unretained drafts older than 24 hours through `cleanup_drafts`, expired staged image uploads through `cleanup_staged_images`, and due retired slot images through `cleanup_retired_images`. Like every Base schedule it runs once an operator reviews and enables it on the Schedule board and the tenant allows scheduled work (`apps/base/schedule/README.md`, Per-tenant reach).
+- Remove one tenant's abandoned drafts, expired staged images and due retired images now with the host command:
 
       bilibi-web media-cleanup --tenant ID [--hours POSITIVE_INTEGER]   # default 24
 
@@ -327,6 +337,10 @@ fixture owner registered: sign in with the walkthrough fixture accounts and fetc
 `/media/attachments/{id}`, or change the ticket row with `psql` and watch the
 next request flip to 403. Backdated drafts can then be removed with
 `bilibi-web media-cleanup --tenant 1`.
+
+### Images from AI Connect
+
+`image-upload-walkthrough` (`scripts/run-walkthroughs.sh media-image-upload`, a seeded database) connects an agent and, through MCP plan and commit, stores a PNG for `profile_image`, a GIF for `public_site_logo` and a PNG for the `branding.logo` setting, and saves each with its own operation. It shows the refusals: text named `.png`, one byte over the profile picture's 1 MiB, a GIF for a profile picture or a brand image, an unknown `kind`, an unknown asset id on the profile save, and a viewer storing the site logo or brand image (their own picture is allowed).
 
 ### Assets and subject owners
 

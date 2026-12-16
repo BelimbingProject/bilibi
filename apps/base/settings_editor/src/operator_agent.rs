@@ -5,10 +5,11 @@
 use crate::{
     form::{Field, Step},
     operator_schemas::{
-        authorize_image, check_image_asset, image_set_schema, key_schema, list_schema,
-        object_output, parse_decision, parse_restore_keys, parse_target, plan_for_target,
-        require_non_image_field, require_setting_step_up, restore_schema, scope_label, set_schema,
-        setting_json, Bound, ImageOwner,
+        authorize_image, check_image_asset, claim_image_asset, image_set_schema, image_target_key,
+        key_schema, list_schema, object_output, parse_decision, parse_restore_keys, parse_target,
+        plan_for_target, release_image_asset, require_non_image_field, require_setting_step_up,
+        restore_schema, scope_label, set_schema, setting_image_claim, setting_json, Bound,
+        ImageOwner,
     },
     ImagePanel, ImageSetting, GLOBAL_MANAGE,
 };
@@ -346,7 +347,15 @@ async fn preview(
                 .filter(|id| *id > 0)
                 .ok_or_else(|| invalid("asset_id", "must be a positive asset ID"))?;
             let owner = authorize_image(bound, client, scope, target, &key).await?;
-            check_image_asset(bound, client, scope, owner.max_bytes(), asset_id).await?;
+            let target_key = image_target_key(target, owner.key());
+            check_image_asset(
+                bound,
+                client,
+                scope,
+                setting_image_claim(&target_key, &owner),
+                asset_id,
+            )
+            .await?;
             let before_asset_id = match &owner {
                 ImageOwner::Panel { key, .. } => {
                     bound.settings.get_global(client, key).await?.as_i64()
@@ -480,7 +489,12 @@ async fn commit(
             }
             let mut restored = Vec::with_capacity(fields.len());
             for field in &fields {
+                let previous = field.value.as_i64().filter(|id| *id > 0);
                 bound.settings.delete(tx, scope, target, field.key).await?;
+                if bound.images.contains_key(field.key) {
+                    let target_key = image_target_key(target, field.key);
+                    release_image_asset(bound, tx, scope, &target_key, previous).await?;
+                }
                 restored.push(field.key);
             }
             Ok(json!({
@@ -498,14 +512,24 @@ async fn commit(
                 .filter(|id| *id > 0)
                 .ok_or_else(|| invalid("asset_id", "must be a positive asset ID"))?;
             let owner = authorize_image(bound, tx.sql(), scope, target, &key).await?;
-            check_image_asset(bound, tx.sql(), scope, owner.max_bytes(), asset_id).await?;
+            let target_key = image_target_key(target, owner.key());
+            let claim = setting_image_claim(&target_key, &owner);
+            check_image_asset(bound, tx.sql(), scope, claim, asset_id).await?;
             if let ImageOwner::Setting { field, .. } = &owner {
                 require_setting_step_up(bound, scope, field.key).await?;
             }
+            let previous = match &owner {
+                ImageOwner::Panel { key, .. } => {
+                    bound.settings.get_global(tx.sql(), key).await?.as_i64()
+                }
+                ImageOwner::Setting { field, .. } => field.value.as_i64(),
+            }
+            .filter(|id| *id > 0);
             bound
                 .settings
                 .put(tx, scope, target, owner.key(), json!(asset_id))
                 .await?;
+            claim_image_asset(bound, tx, scope, claim, asset_id, previous).await?;
             Ok(json!({
                 "key": owner.key(),
                 "scope": scope_name,
@@ -519,10 +543,19 @@ async fn commit(
             if let ImageOwner::Setting { field, .. } = &owner {
                 require_setting_step_up(bound, scope, field.key).await?;
             }
+            let previous = match &owner {
+                ImageOwner::Panel { key, .. } => {
+                    bound.settings.get_global(tx.sql(), key).await?.as_i64()
+                }
+                ImageOwner::Setting { field, .. } => field.value.as_i64(),
+            }
+            .filter(|id| *id > 0);
             bound
                 .settings
                 .delete(tx, scope, target, owner.key())
                 .await?;
+            let target_key = image_target_key(target, owner.key());
+            release_image_asset(bound, tx, scope, &target_key, previous).await?;
             Ok(json!({
                 "key": owner.key(),
                 "scope": scope_name,
@@ -624,3 +657,95 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/settings_editor.operat
         body: "Call base.settings_editor.setting.list with scope='global', 'tenant', or 'company' (+ company_id) to see editable settings, their current values, and whether any requires Base Step-up. Encrypted secret settings never return plaintext and cannot be set via base.settings_editor.setting.set: ask a human operator to enter the secret directly on /system/settings (you may still clear an override with base.settings_editor.setting.clear). Use base.settings_editor.setting.set for non-secret settings, base.settings_editor.settings.restore to restore overrides, and base.settings_editor.image.set/.remove for Media-backed image settings and panels.",
     }],
 }) }
+
+/// Image settings and panels for `base.media.image.upload`: `for` names the
+/// setting's `key`, and `scope` and `company_id` as `image.set` takes them,
+/// so the upload is authorized and limited as that setting's save is.
+struct SettingImage;
+impl bilibi_media::ImageOwner for SettingImage {
+    fn describe(&self) -> &'static str {
+        "an image setting or brand panel image; also give key, and scope and company_id as base.settings_editor.image.set takes them, then save it with that operation's asset_id."
+    }
+    fn target_properties(&self) -> Value {
+        let mut properties = crate::operator_schemas::image_set_schema()["properties"].clone();
+        if let Some(properties) = properties.as_object_mut() {
+            properties.remove("asset_id");
+        }
+        properties
+    }
+    fn target_key(&self, _scope: &Scope, target: &Value) -> bilibi_agent_api::Result<String> {
+        let settings_target = parse_target(target)?;
+        let key = text_field(target, "key");
+        Ok(image_target_key(settings_target, &key))
+    }
+    fn rules<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        target: &'a Value,
+    ) -> bilibi_media::RulesFuture<'a> {
+        Box::pin(async move {
+            let bound = bound()?;
+            let settings_target = parse_target(target)?;
+            let key = text_field(target, "key");
+            let owner = authorize_image(
+                bound,
+                client.sql_client().await?,
+                scope,
+                settings_target,
+                &key,
+            )
+            .await?;
+            Ok(bilibi_media::ImageRules {
+                directory: owner.directory(),
+                max_bytes: owner.max_bytes(),
+                types: bilibi_media::ImageTypes::Raster,
+            })
+        })
+    }
+    fn referenced_assets<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        tenant: i64,
+        asset_ids: &'a [i64],
+    ) -> bilibi_media::ReferencedFuture<'a> {
+        Box::pin(async move {
+            if asset_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let bound = bound().map_err(|_| Error::Internal)?;
+            let mut keys: Vec<&str> = bound
+                .images
+                .keys()
+                .chain(bound.panels.keys())
+                .copied()
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            let sql = client.sql_client().await?;
+            let rows = sql
+                .query(
+                    "SELECT DISTINCT asset_id FROM ( \
+                         SELECT CASE \
+                             WHEN jsonb_typeof(value) = 'number' AND value::text ~ '^[1-9][0-9]{0,18}$' \
+                             THEN (value::text)::bigint \
+                         END AS asset_id \
+                         FROM base_settings \
+                         WHERE key = ANY($1) \
+                           AND NOT is_encrypted \
+                           AND ((scope_type = 'global' AND tenant_id = 0) \
+                                OR (scope_type IN ('tenant', 'company') AND tenant_id = $2)) \
+                     ) s \
+                     WHERE asset_id = ANY($3)",
+                    &[&keys, &tenant, &asset_ids],
+                )
+                .await?;
+            Ok(rows.into_iter().map(|row| row.get(0)).collect())
+        })
+    }
+}
+static SETTING_IMAGE: SettingImage = SettingImage;
+inventory::submit! { Contribution::new(bilibi_media::IMAGE_DESTINATIONS, "setting", Provenance { module: "base/settings_editor", source: file!(), line: line!() }, &bilibi_media::ImageDestination { owner: &SETTING_IMAGE }) }

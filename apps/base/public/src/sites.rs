@@ -12,6 +12,10 @@ use tokio_postgres::{GenericClient, Row};
 pub const VIEW: &str = "admin.public-site.view";
 /// Set the site, turn it on or off, add and remove hostnames.
 pub const MANAGE: &str = "admin.public-site.manage";
+/// The largest logo. Media's own limit still applies.
+pub(crate) const LOGO_MAX_BYTES: u64 = 1_048_576;
+/// The Media directory logos are stored under.
+pub(crate) const LOGO_DIRECTORY: &str = "public-site";
 /// The longest title.
 pub const TITLE_MAX: usize = 120;
 /// Addresses an installation keeps for its own names.
@@ -215,6 +219,17 @@ impl Public {
             .await?
             .is_some())
     }
+    fn logo_claim() -> bilibi_media::ImageClaim<'static> {
+        bilibi_media::ImageClaim {
+            kind: "public_site_logo",
+            target_key: "",
+            rules: bilibi_media::ImageRules {
+                directory: LOGO_DIRECTORY,
+                max_bytes: LOGO_MAX_BYTES,
+                types: bilibi_media::ImageTypes::RasterOrGif,
+            },
+        }
+    }
     /// The logo a save leaves the site with, after checking a new image is the
     /// tenant's own raster image (an agent may name any asset id).
     async fn checked_logo(
@@ -236,26 +251,15 @@ impl Public {
                 "must be a PNG, JPEG, GIF or WebP image of this workspace",
             )]
         };
-        let asset = match self.media.get_asset(client, scope, id).await {
-            Ok(asset) => asset,
-            Err(bilibi_media::Error::Database(error)) => return Err(error),
-            Err(_) => return Ok(Err(refused())),
-        };
-        let image = asset.mime_type.as_deref().is_some_and(|mime| {
-            ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&mime)
-        });
-        // A private attachment is refused by the stream check, as is a file
-        // that is not readable (quarantined or still being scanned).
-        let servable = self
+        match self
             .media
-            .tenant_stream_url(client, scope.tenant(), id)
+            .check_image(client, scope, id, Self::logo_claim())
             .await
-            .is_ok();
-        Ok(if image && servable {
-            Ok(Some(id))
-        } else {
-            Err(refused())
-        })
+        {
+            Ok(()) => Ok(Ok(Some(id))),
+            Err(bilibi_media::Error::Database(error)) => Err(error),
+            Err(_) => Ok(Err(refused())),
+        }
     }
 
     /// The site as it would be saved: `MANAGE`, the same checks, no write.
@@ -374,6 +378,33 @@ impl Public {
             }
             Err(error) => return Err(error),
         };
+        let previous_logo = before.as_ref().and_then(|site| site.logo_asset_id);
+        match input.logo {
+            LogoChange::Set(id) => match self
+                .media
+                .claim_image(tx, scope, id, Self::logo_claim(), previous_logo)
+                .await
+            {
+                Ok(()) => {}
+                Err(bilibi_media::Error::Database(error)) => return Err(error),
+                Err(_) => {
+                    return Ok(Err(vec![field(
+                        "logo",
+                        "must be a PNG, JPEG, GIF or WebP image of this workspace",
+                    )]));
+                }
+            },
+            LogoChange::Remove => {
+                self.media
+                    .release_image(tx, scope, "public_site_logo", "", previous_logo)
+                    .await
+                    .map_err(|error| match error {
+                        bilibi_media::Error::Database(error) => error,
+                        _ => Error::Internal,
+                    })?;
+            }
+            LogoChange::Keep => {}
+        }
         site.hostnames = hostnames(tx.sql(), tenant).await?;
         self.forget();
         Ok(Ok(site))

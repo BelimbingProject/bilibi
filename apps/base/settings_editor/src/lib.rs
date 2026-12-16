@@ -187,7 +187,9 @@ bilibi_menu::contribute!(
 inventory::submit! {
     Module { id: "base/settings_editor", layer: bilibi_module_registry::Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/audit", "base/agent_api", "base/settings", "base/step_up", "base/ui", "base/menu", "base/media", "base/labels"],
-        migrations: &[],
+        migrations: &[
+            ("base-settings-editor-001-image-slots-backfill", include_str!("../migrations/001-image-slots-backfill.sql")),
+        ],
         services: &[Service { id: "base/settings_editor.agent", factory: |services| {
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
             let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;

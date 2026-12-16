@@ -219,6 +219,9 @@ impl Media {
         id: i64,
     ) -> Result<Stored> {
         let snapshot = self.fetch_scan_snapshot(client, tenant, id).await?;
+        if self.is_staged_image(client, tenant, id).await? {
+            return Err(Error::NotFound);
+        }
         if self.private_tree(client, id).await? {
             return Err(Error::PrivateAsset);
         }

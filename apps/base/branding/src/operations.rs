@@ -224,6 +224,18 @@ fn change(input: &Value) -> bilibi_agent_api::Result<Change> {
     Ok(Change { name, logo, accent })
 }
 
+fn branding_logo_claim() -> bilibi_media::ImageClaim<'static> {
+    bilibi_media::ImageClaim {
+        kind: "setting",
+        target_key: "global:0:branding.logo",
+        rules: bilibi_media::ImageRules {
+            directory: "branding",
+            max_bytes: crate::LOGO_MAX_BYTES,
+            types: bilibi_media::ImageTypes::Raster,
+        },
+    }
+}
+
 /// A new logo must be the operator tenant's own raster image that Media will
 /// serve (an agent may name any asset id).
 async fn check_logo(
@@ -238,30 +250,13 @@ async fn check_logo(
         )
     };
     let media = &bound()?.media;
-    let asset = match media.get_asset(client, scope, id).await {
-        Ok(asset) => asset,
-        Err(bilibi_media::Error::Database(error)) => return Err(error.into()),
-        Err(_) => return Err(refused()),
-    };
-    let image = asset
-        .mime_type
-        .as_deref()
-        .is_some_and(|mime| ["image/png", "image/jpeg", "image/webp"].contains(&mime));
-    let allowed_size = asset.file_size.is_some_and(|bytes| {
-        (1..=crate::LOGO_MAX_BYTES).contains(&u64::try_from(bytes).unwrap_or_default())
-    });
-    if !image || !allowed_size {
-        return Err(refused());
-    }
-    let servable = match media.tenant_stream_url(client, scope.tenant(), id).await {
-        Ok(_) => true,
-        Err(bilibi_media::Error::Database(error)) => return Err(error.into()),
-        Err(_) => false,
-    };
-    if servable {
-        Ok(())
-    } else {
-        Err(refused())
+    match media
+        .check_image(client, scope, id, branding_logo_claim())
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(bilibi_media::Error::Database(error)) => Err(error.into()),
+        Err(_) => Err(refused()),
     }
 }
 
@@ -422,13 +417,43 @@ impl WriteHandler for Write {
                         branding
                             .settings
                             .put(tx, scope, Target::Global, item.key(), value)
-                            .await?
+                            .await?;
+                        if item == Item::Logo {
+                            let logo = next.logo.ok_or(Error::Internal)?;
+                            branding
+                                .media
+                                .claim_image(tx, scope, logo, branding_logo_claim(), stored.logo)
+                                .await
+                                .map_err(|error| match error {
+                                    bilibi_media::Error::Database(error) => error.into(),
+                                    _ => bilibi_agent_api::invalid(
+                                        "logo_asset_id",
+                                        "must be a PNG, JPEG or WebP image of this workspace, at most 1 MiB, that passed its file check",
+                                    ),
+                                })?;
+                        }
                     }
                     None => {
                         branding
                             .settings
                             .delete(tx, scope, Target::Global, item.key())
-                            .await?
+                            .await?;
+                        if item == Item::Logo {
+                            branding
+                                .media
+                                .release_image(
+                                    tx,
+                                    scope,
+                                    "setting",
+                                    "global:0:branding.logo",
+                                    stored.logo,
+                                )
+                                .await
+                                .map_err(|error| match error {
+                                    bilibi_media::Error::Database(error) => error,
+                                    _ => Error::Internal,
+                                })?;
+                        }
                     }
                 }
             }
