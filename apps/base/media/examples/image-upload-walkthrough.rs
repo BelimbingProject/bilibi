@@ -1118,7 +1118,7 @@ async fn main() -> Result<()> {
     println!("shared slot refcount and clear/remove retirement ok");
 
     println!("== 11. pre-upgrade backfill adoption, adopted-asset quota, shared-asset & unslotted live-owner guard");
-    // Seed 3 unslotted pre-upgrade public assets directly (as before this migration).
+    // Seed 4 unslotted pre-upgrade public assets directly (as before the backfill migrations).
     let legacy_profile = media
         .put_public_raster_image(
             db,
@@ -1158,6 +1158,19 @@ async fn main() -> Result<()> {
         )
         .await?
         .id;
+    let legacy_company = media
+        .put_public_raster_image(
+            db,
+            &scope,
+            "company-identity-images",
+            Upload {
+                filename: "legacy-company.png".into(),
+                bytes: sized_png(904, one_mib),
+            },
+            bilibi_core::company::IDENTITY_IMAGE_MAX_BYTES,
+        )
+        .await?
+        .id;
     {
         let client = db.get().await?;
         // Simulate a legacy pre-scan asset with NULL created_by_id on public_sites.
@@ -1189,18 +1202,27 @@ async fn main() -> Result<()> {
                 &[&json!(legacy_brand)],
             )
             .await?;
+        client
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) \
+                 VALUES('company.identity_image_asset_id',1,'company',1,$1,false) \
+                 ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=EXCLUDED.value",
+                &[&json!(legacy_company)],
+            )
+            .await?;
         let slots_before: i64 = client
             .query_one("SELECT count(*) FROM base_media_image_slots", &[])
             .await?
             .get(0);
         assert_eq!(slots_before, 0);
-        // Re-run the three real backfill migrations through bilibi_database::migrate.
+        // Re-run the four real backfill migrations through bilibi_database::migrate.
         client
             .execute(
                 "DELETE FROM bilibi_migrations WHERE version IN ( \
                  'core-user-045-profile-image-slots-backfill', \
                  'base-public-004-image-slots-backfill', \
-                 'base-settings-editor-001-image-slots-backfill')",
+                 'base-settings-editor-001-image-slots-backfill', \
+                 'base-settings-editor-002-company-identity-image-slots-backfill')",
                 &[],
             )
             .await?;
@@ -1230,17 +1252,22 @@ async fn main() -> Result<()> {
                 ("public_site_logo".into(), String::new(), legacy_logo),
                 (
                     "setting".into(),
+                    "company:1:company.identity_image_asset_id".into(),
+                    legacy_company,
+                ),
+                (
+                    "setting".into(),
                     "global:0:branding.logo".into(),
-                    legacy_brand
+                    legacy_brand,
                 ),
             ]
         );
     }
-    assert_counts(db, &root, 3, 0, 3, "after backfill migration adoption").await?;
+    assert_counts(db, &root, 4, 0, 4, "after backfill migration adoption").await?;
 
-    // Adopted assets count toward uploader's 16 MiB quota: ai owns 2 MiB (legacy_profile +
-    // legacy_brand), so 14 more 1 MiB replacements fill 16 MiB and the 15th is refused.
-    for cycle in 0..14_u32 {
+    // Adopted assets count toward uploader's 16 MiB quota: ai owns 3 MiB (legacy_profile +
+    // legacy_brand + legacy_company), so 13 more 1 MiB replacements fill 16 MiB and the 14th is refused.
+    for cycle in 0..13_u32 {
         let next = ai
             .write(
                 db,
@@ -1272,31 +1299,31 @@ async fn main() -> Result<()> {
         17,
         0,
         17,
-        "adopted 2 MiB + 14 MiB replacements = 16 MiB",
+        "adopted 3 MiB + 13 MiB replacements = 16 MiB",
     )
     .await?;
-    let fifteenth = upload(
-        "post-upgrade-15.png",
+    let fourteenth = upload(
+        "post-upgrade-14.png",
         &sized_png(999, one_mib),
         json!({ "kind": "profile_image" }),
     );
-    let adopted_quota_err = ai.refused(db, &fifteenth).await?;
+    let adopted_quota_err = ai.refused(db, &fourteenth).await?;
     assert!(
         adopted_quota_err.contains("image storage quota"),
         "{adopted_quota_err}"
     );
-    ai.commit_refused(db, UPLOAD, &fifteenth).await?;
+    ai.commit_refused(db, UPLOAD, &fourteenth).await?;
     assert_counts(
         db,
         &root,
         17,
         0,
         17,
-        "after 15th refusal with adopted assets",
+        "after 14th refusal with adopted assets",
     )
     .await?;
 
-    // Sweeping retired assets removes legacy_profile + 13 replaced uploads, keeping 3 active.
+    // Sweeping retired assets removes legacy_profile + 12 replaced uploads, keeping 4 active.
     db.get()
         .await?
         .execute(
@@ -1307,14 +1334,14 @@ async fn main() -> Result<()> {
     let swept_adopted = media.cleanup_retired_images(db, 1).await?;
     assert_eq!(
         (swept_adopted.removed, swept_adopted.file_failures),
-        (14, 0)
+        (13, 0)
     );
     assert_counts(
         db,
         &root,
-        3,
+        4,
         0,
-        3,
+        4,
         "after sweeping replaced adopted profile",
     )
     .await?;
@@ -1342,7 +1369,15 @@ async fn main() -> Result<()> {
         .await?;
     let swept_one = media.cleanup_retired_images(db, 1).await?;
     assert_eq!((swept_one.removed, swept_one.file_failures), (1, 0));
-    assert_counts(db, &root, 2, 0, 2, "legacy_logo shared + legacy_brand").await?;
+    assert_counts(
+        db,
+        &root,
+        3,
+        0,
+        3,
+        "legacy_logo shared + legacy_brand + legacy_company",
+    )
+    .await?;
 
     ai.write(db, "core.user.profile.remove_image", json!({}))
         .await?;
@@ -1379,7 +1414,146 @@ async fn main() -> Result<()> {
         .get(0);
     assert_eq!(stale_retired, 0);
     assert_servable(db, &media, &scope, legacy_logo).await?;
-    assert_counts(db, &root, 2, 0, 2, "live-owner guard preserved legacy_logo").await?;
+    assert_counts(db, &root, 3, 0, 3, "live-owner guard preserved legacy_logo").await?;
+
+    // Share adopted legacy_company with profile_image, then clear profile_image:
+    // company.identity_image_asset_id still owns legacy_company so it must never be retired or deleted.
+    let p = ai.read(db, "core.user.profile.read", json!({})).await?;
+    ai.write(
+        db,
+        "core.user.profile.update",
+        json!({
+            "version": p["version"],
+            "name": p["name"],
+            "email": p["email"],
+            "image_asset_id": legacy_company,
+        }),
+    )
+    .await?;
+    ai.write(db, "core.user.profile.remove_image", json!({}))
+        .await?;
+    let retired_company_while_shared: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_media_retired_images WHERE media_asset_id = $1",
+            &[&legacy_company],
+        )
+        .await?
+        .get(0);
+    assert_eq!(retired_company_while_shared, 0);
+    assert_servable(db, &media, &scope, legacy_company).await?;
+    assert_counts(
+        db,
+        &root,
+        3,
+        0,
+        3,
+        "clearing profile_image kept shared legacy_company",
+    )
+    .await?;
+
+    // Replacing company.identity_image_asset_id retires and cleans up legacy_company after delete_after.
+    let company_replacement = ai
+        .write(
+            db,
+            UPLOAD,
+            upload(
+                "company-replacement.png",
+                &distinct_png(950),
+                json!({
+                    "kind": "setting",
+                    "scope": "company",
+                    "company_id": 1,
+                    "key": "company.identity_image_asset_id",
+                }),
+            ),
+        )
+        .await?;
+    let company_replacement_id = company_replacement["asset_id"]
+        .as_i64()
+        .ok_or("no asset_id")?;
+    ai.write(
+        db,
+        "base.settings_editor.image.set",
+        json!({
+            "scope": "company",
+            "company_id": 1,
+            "key": "company.identity_image_asset_id",
+            "asset_id": company_replacement_id,
+        }),
+    )
+    .await?;
+    let retired_legacy_company: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_media_retired_images WHERE media_asset_id = $1",
+            &[&legacy_company],
+        )
+        .await?
+        .get(0);
+    assert_eq!(retired_legacy_company, 1);
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let swept_company_old = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!(
+        (swept_company_old.removed, swept_company_old.file_failures),
+        (1, 0)
+    );
+    assert_unservable(db, &media, &signer, &scope, legacy_company).await?;
+    assert_servable(db, &media, &scope, company_replacement_id).await?;
+    assert_counts(
+        db,
+        &root,
+        3,
+        0,
+        3,
+        "after replacing company.identity_image_asset_id and sweeping legacy_company",
+    )
+    .await?;
+
+    // Clearing company.identity_image_asset_id retires and cleans up its replacement after delete_after.
+    ai.write(
+        db,
+        "base.settings_editor.image.remove",
+        json!({
+            "scope": "company",
+            "company_id": 1,
+            "key": "company.identity_image_asset_id",
+        }),
+    )
+    .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let swept_company_clear = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!(
+        (
+            swept_company_clear.removed,
+            swept_company_clear.file_failures
+        ),
+        (1, 0)
+    );
+    assert_unservable(db, &media, &signer, &scope, company_replacement_id).await?;
+    assert_counts(
+        db,
+        &root,
+        2,
+        0,
+        2,
+        "after clearing company.identity_image_asset_id and sweeping replacement",
+    )
+    .await?;
 
     // Clearing the unslotted public_site_logo and branding.logo still retires & deletes both via previous_asset_id.
     ai.write(
