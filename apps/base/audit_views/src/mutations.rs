@@ -324,12 +324,20 @@ impl Mutations {
             .resolve(db, scope, &refs)
             .await
             .unwrap_or_default();
-        let mut paths = std::collections::HashMap::<(&str, &str), String>::new();
+        let mut subjects =
+            std::collections::HashMap::<(&str, &str), bilibi_records::Resolved>::new();
         for (reference, row) in refs.iter().zip(resolved) {
-            if let Some(path) = row.path {
-                paths.insert((reference.kind.as_str(), reference.id.as_str()), path);
-            }
+            subjects.insert((reference.kind.as_str(), reference.id.as_str()), row);
         }
+        let references = diff::References::read(
+            &self.pages.records,
+            db,
+            scope,
+            entries
+                .iter()
+                .filter(|mutation| self.open.contains(&mutation.id)),
+        )
+        .await;
         let names = {
             let client = db.get().await?;
             let mut ids = Vec::new();
@@ -345,18 +353,17 @@ impl Mutations {
         };
         let mut rows = Vec::new();
         for mutation in &entries {
-            let href = paths
-                .get(&(
-                    mutation.auditable_type.as_str(),
-                    mutation.auditable_id.as_str(),
-                ))
-                .cloned();
+            let resolved = subjects.get(&(
+                mutation.auditable_type.as_str(),
+                mutation.auditable_id.as_str(),
+            ));
             rows.push(row(
                 &shown.display,
                 self.open.contains(&mutation.id),
                 mutation,
                 &names,
-                href,
+                (&self.pages.records, &references),
+                resolved,
             )?);
         }
         let counts = PageCounts::new(
@@ -410,9 +417,9 @@ struct MutationsView {
     pagination: Html,
 }
 
-/// One rendered field of an open diff.
+/// One rendered field of an open diff: `label` is what the reader calls it.
 pub(crate) struct DiffLine {
-    pub field: String,
+    pub label: String,
     pub sensitive: bool,
     pub withheld: bool,
     pub restricted: Html,
@@ -426,11 +433,13 @@ pub(crate) fn diff_lines(
     display: &DisplayContext,
     prefix: &str,
     entry: &MutationEntry,
+    (records, references): (&bilibi_records::Records, &diff::References),
     old_class: &str,
     new_class: &str,
 ) -> Result<Vec<DiffLine>> {
     let mut lines = Vec::new();
-    for row in diff::rows(entry) {
+    for mut row in diff::rows(entry) {
+        references.apply(records, entry, &mut row);
         let (old_class, new_class) = if row.sensitive {
             ("", "")
         } else {
@@ -457,7 +466,7 @@ pub(crate) fn diff_lines(
                 &row.new,
                 new_class,
             )?,
-            field: row.field,
+            label: diff::field_label(records, &entry.auditable_type, &row.field),
             sensitive: row.sensitive,
             withheld: row.withheld,
         });
@@ -515,35 +524,57 @@ pub(crate) fn capitalize(word: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The last segment of a PHP or Elixir module name (`App\Models\Company`,
-/// `Core.Company`), or the kind as recorded.
-fn short_type(kind: &str) -> &str {
-    kind.rsplit(['\\', '.']).next().unwrap_or(kind)
+/// The fields whose stored value names the record itself, in the order tried.
+const NAME_FIELDS: [&str; 3] = ["name", "title", "label"];
+
+/// The kind in words: the noun `base/records` registers for it, otherwise the
+/// last segment of the recorded kind (`authz.field_restriction`,
+/// `base/settings`, a PHP or Elixir module name) in words.
+fn kind_words(records: &bilibi_records::Records, kind: &str) -> String {
+    if records.kind(kind).is_some() {
+        return capitalize(&records.kind_nouns(kind).0);
+    }
+    diff::words(kind.rsplit(['\\', '.', '/']).next().unwrap_or(kind))
 }
 
-fn subject_label(mutation: &MutationEntry) -> String {
-    if let Some(identifier) = mutation
-        .subject_identifier
-        .as_deref()
-        .filter(|text| !text.is_empty())
-    {
-        return identifier.to_owned();
-    }
-    if let Some(name) = mutation
-        .subject_name
-        .as_deref()
-        .filter(|text| !text.is_empty())
-    {
-        return name.to_owned();
-    }
-    short_type(&mutation.auditable_type).to_owned()
+/// What the record is called, for this reader: its current name from
+/// `base/records`, the name recorded with the change, or the name the change
+/// itself holds. A field withheld from the reader has no value left to name it.
+fn subject_name(
+    mutation: &MutationEntry,
+    resolved: Option<&bilibi_records::Resolved>,
+) -> Option<String> {
+    let present = |text: Option<&str>| {
+        text.filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+    };
+    present(resolved.and_then(|row| row.label.as_deref()))
+        .or_else(|| present(mutation.subject_identifier.as_deref()))
+        .or_else(|| present(mutation.subject_name.as_deref()))
+        .or_else(|| {
+            NAME_FIELDS.iter().find_map(|field| {
+                [&mutation.new_values, &mutation.old_values]
+                    .into_iter()
+                    .find_map(|values| present(values.get(*field).and_then(Value::as_str)))
+            })
+        })
 }
 
-fn subject_sub(mutation: &MutationEntry) -> String {
-    format!(
-        "{} #{}",
-        short_type(&mutation.auditable_type),
-        mutation.auditable_id
+/// The subject in words ("Role · QA Test Role"), and the kind and ID as
+/// recorded, which the exact filters take.
+fn subject(
+    mutation: &MutationEntry,
+    records: &bilibi_records::Records,
+    resolved: Option<&bilibi_records::Resolved>,
+) -> (String, String) {
+    let kind = kind_words(records, &mutation.auditable_type);
+    let label = match subject_name(mutation, resolved) {
+        Some(name) => format!("{kind} · {name}"),
+        None => kind,
+    };
+    (
+        label,
+        format!("{} #{}", mutation.auditable_type, mutation.auditable_id),
     )
 }
 
@@ -552,12 +583,14 @@ fn row(
     open: bool,
     mutation: &MutationEntry,
     names: &crate::names::Names,
-    href: Option<String>,
+    (records, references): (&bilibi_records::Records, &diff::References),
+    resolved: Option<&bilibi_records::Resolved>,
 ) -> Result<FlexRow> {
     let cell = |cell: Cell| render(CellView { cell });
     let mut flex = FlexRow::new(mutation.id.to_string());
     flex.dom_id = Some(format!("mutations-{}", mutation.id));
     let (kind, label) = event_badge(&mutation.event);
+    let (subject_label, subject_sub) = subject(mutation, records, resolved);
     let fields = diff::changed_fields(mutation);
     let details_id = format!("mutation-{}-details", mutation.id);
     let lines = if open && !fields.is_empty() {
@@ -567,6 +600,7 @@ fn row(
             display,
             &format!("mutation-{}", mutation.id),
             mutation,
+            (records, references),
             "",
             "",
         )?
@@ -603,9 +637,9 @@ fn row(
         (
             "auditable_type",
             cell(Cell::Subject {
-                label: subject_label(mutation),
-                sub: subject_sub(mutation),
-                href,
+                label: subject_label,
+                sub: subject_sub,
+                href: resolved.and_then(|row| row.path.clone()),
             })?,
         ),
         (
@@ -613,7 +647,7 @@ fn row(
             cell(Cell::Details {
                 id: details_id,
                 mutation: mutation.id,
-                summary: diff::summary_from_fields(&fields),
+                summary: diff::summary_from_fields(records, &mutation.auditable_type, &fields),
                 open: open && !fields.is_empty(),
                 lines,
             })?,

@@ -28,11 +28,11 @@
 //! the record's history as of that moment, and an open panel follows an
 //! in-page edit. Values the record's owner withholds from this reader render
 //! the restricted marker; capture-time redaction stays "redacted".
-use crate::{mutations, present};
+use crate::{diff, mutations, present};
 use askama::Template;
 use bilibi_audit::MutationEntry;
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::DisplayPolicy;
+use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
 use bilibi_tenancy::{ClientIdentity, Scope, SelfReport};
 use bilibi_ui::{
@@ -53,6 +53,8 @@ pub(crate) struct Panels {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    /// Names the records a change's stored ids point at.
+    pub records: Arc<bilibi_records::Records>,
     /// Other modules' kinds that extend a record kind (`HISTORY_KINDS`).
     pub extensions: Arc<std::collections::BTreeMap<&'static str, Vec<&'static str>>>,
 }
@@ -237,6 +239,7 @@ impl Page<Scope, Error> for Panels {
                     display: self.display.clone(),
                     locales: self.locales.clone(),
                     directory: self.directory.clone(),
+                    records: self.records.clone(),
                     extensions: self.extensions.clone(),
                 },
                 id,
@@ -269,7 +272,32 @@ fn event_badge(event: &str) -> (BadgeKind, String) {
 }
 
 impl Panel {
-    async fn read(&self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn read(&self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let (display, trail, names) = self.trail(db, scope).await?;
+        // After the trail's connection is back: names take their own.
+        let references = diff::References::read(&self.pages.records, db, scope, trail.iter()).await;
+        let mut entries = Vec::new();
+        for entry in &trail {
+            entries.push(self.entry(&display, &names, &references, entry)?);
+        }
+        History {
+            id: &self.id,
+            title: &self.title,
+            trigger_class: DEMOTED_ACTION_CLASS,
+            count: history_count(&trail),
+            entries,
+        }
+        .render()
+        .map_err(|_| Error::Internal)
+    }
+
+    /// The reader's clock, the trail with the reader's withheld fields taken
+    /// out, and the actors' names, on one connection given back at the end.
+    async fn trail(
+        &self,
+        db: &Db,
+        scope: &Scope,
+    ) -> Result<(DisplayContext, Vec<MutationEntry>, crate::names::Names)> {
         let client = db.get().await?;
         let locale = self
             .pages
@@ -312,71 +340,71 @@ impl Panel {
             }
         }
         let names = crate::names::Names::read(&self.pages.directory, &**client, scope, ids).await;
-        let mut entries = Vec::new();
-        for entry in &trail {
-            let prefix = format!("{}-entry-{}", self.id, entry.id);
-            let (badge, event) = event_badge(&entry.event);
-            let mut actor = format!(
-                "{}{}",
-                present::actor_label(&entry.into(), names.get(entry.actor_id)),
-                present::impersonated_suffix(
-                    &entry.into(),
-                    entry.impersonator_id.and_then(|id| names.get(id)),
-                )
-            );
-            if let Some(client) = &entry.client_identity {
-                actor.push_str(&format!(" · {}: {client}", ClientIdentity::LABEL));
-            }
-            if let Some(report) = &entry.agent_self_report {
-                actor.push_str(&format!(" · {}: {report}", SelfReport::LABEL));
-            }
-            if let Some(permission) = crate::permission_label(entry.agent_permission.as_deref()) {
-                actor.push_str(&format!(" · AI Connect: {permission}"));
-            } else if present::acted_through_ai(
-                entry.agent_permission.as_deref(),
-                entry.client_identity.as_deref(),
-                entry.agent_self_report.as_deref(),
-            ) && entry.client_identity.is_none()
-                && entry.agent_self_report.is_none()
-            {
-                // TODO(copy): the existing term, with no level to put after it.
-                actor.push_str(" · AI Connect");
-            }
-            entries.push(Entry {
-                id: entry.id,
-                subject: self
-                    .records
-                    .iter()
-                    .find(|set| set.holds(entry))
-                    .map(|set| set.heading(entry))
-                    .unwrap_or_default(),
-                badge,
-                event,
-                when: present::time(
-                    &display,
-                    &format!("{prefix}-occurred"),
-                    entry.occurred_at,
-                    "text-xs text-ink-muted",
-                )?,
-                actor,
-                lines: mutations::diff_lines(
-                    &display,
-                    &prefix,
-                    entry,
-                    "text-danger-ink",
-                    "text-success-ink",
-                )?,
-            });
+        Ok((display, trail, names))
+    }
+
+    /// One drawn entry of the trail.
+    fn entry(
+        &self,
+        display: &DisplayContext,
+        names: &crate::names::Names,
+        references: &diff::References,
+        entry: &MutationEntry,
+    ) -> Result<Entry> {
+        let prefix = format!("{}-entry-{}", self.id, entry.id);
+        let (badge, event) = event_badge(&entry.event);
+        let mut actor = format!(
+            "{}{}",
+            present::actor_label(&entry.into(), names.get(entry.actor_id)),
+            present::impersonated_suffix(
+                &entry.into(),
+                entry.impersonator_id.and_then(|id| names.get(id)),
+            )
+        );
+        if let Some(client) = &entry.client_identity {
+            actor.push_str(&format!(" · {}: {client}", ClientIdentity::LABEL));
         }
-        History {
-            id: &self.id,
-            title: &self.title,
-            trigger_class: DEMOTED_ACTION_CLASS,
-            count: history_count(&trail),
-            entries,
+        if let Some(report) = &entry.agent_self_report {
+            actor.push_str(&format!(" · {}: {report}", SelfReport::LABEL));
         }
-        .render()
-        .map_err(|_| Error::Internal)
+        if let Some(permission) = crate::permission_label(entry.agent_permission.as_deref()) {
+            actor.push_str(&format!(" · AI Connect: {permission}"));
+        } else if present::acted_through_ai(
+            entry.agent_permission.as_deref(),
+            entry.client_identity.as_deref(),
+            entry.agent_self_report.as_deref(),
+        ) && entry.client_identity.is_none()
+            && entry.agent_self_report.is_none()
+        {
+            // TODO(copy): the existing term, with no level to put after it.
+            actor.push_str(" · AI Connect");
+        }
+        Ok(Entry {
+            id: entry.id,
+            subject: self
+                .records
+                .iter()
+                .find(|set| set.holds(entry))
+                .map(|set| set.heading(entry))
+                .unwrap_or_default(),
+            badge,
+            event,
+            when: present::time(
+                display,
+                &format!("{prefix}-occurred"),
+                entry.occurred_at,
+                "text-xs text-ink-muted",
+            )?,
+            actor,
+            lines: mutations::diff_lines(
+                display,
+                &prefix,
+                entry,
+                (&self.pages.records, references),
+                "text-danger-ink",
+                "text-success-ink",
+            )?,
+        })
     }
 }
 
