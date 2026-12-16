@@ -782,6 +782,33 @@ impl<'a> IconButton<'a> {
             method: "",
         }
     }
+
+    /// Destructive table-row delete, remove or clear action (`delete` icon,
+    /// `IconKind::Danger`, `IconContext::Table`).
+    pub fn delete(label: &'a str) -> Self {
+        Self {
+            kind: IconKind::Danger,
+            ..Self::new("delete", label)
+        }
+    }
+
+    /// Table-row edit action (`edit` icon, `IconKind::Neutral`,
+    /// `IconContext::Table`).
+    pub fn edit(label: &'a str) -> Self {
+        Self::new("edit", label)
+    }
+
+    /// Table-row duplicate action (`duplicate` icon, `IconKind::Neutral`,
+    /// `IconContext::Table`).
+    pub fn duplicate(label: &'a str) -> Self {
+        Self::new("duplicate", label)
+    }
+
+    /// Table-row archive or retire action (`archive` icon, `IconKind::Neutral`,
+    /// `IconContext::Table`).
+    pub fn archive(label: &'a str) -> Self {
+        Self::new("archive", label)
+    }
 }
 
 /// The primary create button of a page header: "+ Noun".

@@ -13,8 +13,8 @@ use bilibi_ui::{
         PageFuture, PageRequest, Subscription,
     },
     params, ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, ConfirmDialog,
-    CopyButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconContext,
-    InstantView, ListColumns, StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
+    CopyButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, InstantView,
+    ListColumns, StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -384,10 +384,9 @@ impl State {
                         let key = serde_json::to_string(&(&row.severity, &row.source, kind))
                             .map_err(|_| Error::Internal)?;
                         let id = format!("diagnostic-clear-{i}");
-                        let mut icon_btn = IconButton::new("close", "Clear error");
+                        let mut icon_btn = IconButton::delete("Clear error");
                         icon_btn.id = &id;
                         icon_btn.title = "Clear this error";
-                        icon_btn.context = IconContext::Table;
                         icon_btn.event = "clear_diagnostic";
                         icon_btn.name = "value";
                         icon_btn.value = &key;

@@ -440,7 +440,7 @@ fn render_role(
             id: "role-copy",
             href: &href,
             title: "Copy this role into a new one",
-            ..IconButton::new("duplicate", "Copy role")
+            ..IconButton::duplicate("Copy role")
         })?);
     }
     back.push(&render(BackLink {

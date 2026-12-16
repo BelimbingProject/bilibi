@@ -553,11 +553,10 @@ impl Index {
                 let id = format!("media-quarantine-purge-{key}");
                 actions.push(&render(IconButton {
                     id: &id,
-                    kind: IconKind::Danger,
                     event: "request_purge",
                     name: "key",
                     value: &key,
-                    ..IconButton::new("trash", "Purge contents")
+                    ..IconButton::delete("Purge contents")
                 })?);
             }
             let mut row = FlexRow::new(key.clone())

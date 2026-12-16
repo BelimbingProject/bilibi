@@ -299,12 +299,11 @@ fn roles(record: &Record) -> Result<Html> {
             let id_value = role.id.to_string();
             let button = render(IconButton {
                 id: &id,
-                kind: IconKind::Danger,
                 title: &label,
                 event: "remove_role",
                 name: "role",
                 value: &id_value,
-                ..IconButton::new("delete", &label)
+                ..IconButton::delete(&label)
             })?;
             parts.push(render(Removable {
                 label: &role.name,
@@ -373,12 +372,11 @@ fn members(state: &State, record: &Record) -> Result<Html> {
             let value = m.user_id.to_string();
             row.actions = render(IconButton {
                 id: &id,
-                kind: IconKind::Danger,
                 title: "Remove from team",
                 event: "remove_one",
                 name: "user",
                 value: &value,
-                ..IconButton::new("delete", &label)
+                ..IconButton::delete(&label)
             })?;
         }
         rows.push(row);

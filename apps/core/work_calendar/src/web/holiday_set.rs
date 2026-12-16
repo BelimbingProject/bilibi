@@ -12,7 +12,7 @@ use crate::{
 use bilibi_ui::{
     params, ActionLink, BackLink, BuiltinColumn, Button, Card, Choice, ColumnsOutcome, Combobox,
     CommitStates, ConfirmDialog, Fact, Facts, Field, FlexRow, FlexTable, Header, IconButton,
-    IconKind, InlineChoice, InlineEdit, InlineField, InputKind, ListColumns, Modal, RecordLink,
+    InlineChoice, InlineEdit, InlineField, InputKind, ListColumns, Modal, RecordLink,
     SectionHeading, TableEmpty,
 };
 use serde_json::json;
@@ -600,11 +600,10 @@ impl Record {
             if manage {
                 row.actions = render(IconButton {
                     id: &format!("holiday-set-remove-{date}"),
-                    kind: IconKind::Danger,
                     event: "request_remove_holiday",
                     name: "key",
                     value: &date,
-                    ..IconButton::new("delete", &format!("Remove {}", holiday.name))
+                    ..IconButton::delete(&format!("Remove {}", holiday.name))
                 })?;
             }
             row.dom_id = Some(format!("holiday-set-row-{date}"));
@@ -716,7 +715,7 @@ impl Record {
             actions.push(&render(IconButton {
                 id: "holiday-set-copy",
                 event: "open_copy",
-                ..IconButton::new("duplicate", "Copy holiday set")
+                ..IconButton::duplicate("Copy holiday set")
             })?);
         }
         let header = render(Header {

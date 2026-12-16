@@ -61,7 +61,7 @@ struct AreaCell<'a> {
 
 /// The row's own status commands as icon buttons on one line: event, the
 /// status it sets, icon, the name shown on a phone, and the tooltip.
-const ACTIONS: [(&str, &str, &str, &str, &str); 3] = [
+const ACTIONS: [(&str, &str, &str, &str, &str); 2] = [
     ("triage", "triaged", "confirm", "Triage", "Mark as triaged"),
     (
         "promote",
@@ -70,7 +70,6 @@ const ACTIONS: [(&str, &str, &str, &str, &str); 3] = [
         "GitHub",
         "Mark as filed on GitHub",
     ),
-    ("dismiss", "dismissed", "archive", "Dismiss", "Dismiss"),
 ];
 
 fn instant(display: &DisplayContext, at: std::time::SystemTime) -> Result<Instant> {
@@ -196,6 +195,17 @@ impl Inbox {
                         ..IconButton::new(icon, label)
                     })?);
                 }
+            }
+            if entry.status != "dismissed" {
+                action_html.push(&render(&IconButton {
+                    id: &format!("feedback-dismiss-{id}"),
+                    event: "dismiss",
+                    name: "value",
+                    value: &id,
+                    title: "Dismiss",
+                    class: "ui-named-action",
+                    ..IconButton::archive("Dismiss")
+                })?);
             }
             let mut row = FlexRow::new(entry.id.to_string())
                 .slot("source", Html::text(&source_label))

@@ -33,8 +33,8 @@ use bilibi_ui::forms::{Attrs, Field, InputKind};
 use bilibi_ui::page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState};
 use bilibi_ui::{
     params, BuiltinColumn, Button, ButtonVariant, Choice, ConfirmDialog, EmptyState, FlashMap,
-    FlexRow, FlexTable, Html, IconButton, IconContext, IconKind, ListColumns, MultiSelect,
-    StatusKind, TableEmpty, NO_FLASH,
+    FlexRow, FlexTable, Html, IconButton, IconContext, ListColumns, MultiSelect, StatusKind,
+    TableEmpty, NO_FLASH,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -628,19 +628,15 @@ impl Screen {
                 } else {
                     "This field is no longer in the catalog; remove the restriction instead"
                 },
-                ..IconButton::new(
-                    "edit",
-                    &format!("Change the roles {subject} is restricted for"),
-                )
+                ..IconButton::edit(&format!("Change the roles {subject} is restricted for"))
             })?;
             actions.push(&render(IconButton {
                 id: &format!("{dom}-remove"),
                 context: IconContext::Inline,
-                kind: IconKind::Danger,
                 event: "request_remove",
                 name: "key",
                 value: &key,
-                ..IconButton::new("delete", &format!("Remove the restriction on {subject}"))
+                ..IconButton::delete(&format!("Remove the restriction on {subject}"))
             })?);
             let mut row = FlexRow::new(key.clone())
                 .slot(

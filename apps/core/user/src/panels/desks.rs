@@ -14,7 +14,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
     params, status_badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
     ColumnsOutcome, ConfirmDialog, EmptyState, FilterToolbar, FlexRow, FlexTable, Html, IconButton,
-    IconKind, ListColumns, ListSpec, ListState, NoticeKind, Pagination, PanelNotice, RecordLink,
+    ListColumns, ListSpec, ListState, NoticeKind, Pagination, PanelNotice, RecordLink,
     SectionHeading, SortDir, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
@@ -469,11 +469,10 @@ impl Desks {
                     format!("Remove access to {name}")
                 };
                 item.actions = render(&IconButton {
-                    kind: IconKind::Danger,
                     event: "desk_remove",
                     name: "id",
                     value: &id_str,
-                    ..IconButton::new("trash", &remove_label)
+                    ..IconButton::delete(&remove_label)
                 })?;
             }
             rows.push(item);

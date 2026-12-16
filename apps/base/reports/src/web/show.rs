@@ -988,7 +988,7 @@ impl Show {
             actions.push(&render(IconButton {
                 id: "report-copy",
                 event: "request_copy",
-                ..IconButton::new("duplicate", "Duplicate report")
+                ..IconButton::duplicate("Duplicate report")
             })?);
         }
         if can.author && report.owned {

@@ -1819,7 +1819,7 @@ impl Detail {
             actions.push(&render(IconButton {
                 id: "document-copy",
                 event: "copy",
-                ..IconButton::new("duplicate", "Copy document")
+                ..IconButton::duplicate("Copy document")
             })?);
         }
         if editable {

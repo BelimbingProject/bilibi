@@ -1412,7 +1412,7 @@ impl ConnectionsPage {
                             event: "permission",
                             name: "id",
                             value: &id_text,
-                            ..IconButton::new("pencil", "Change permissions")
+                            ..IconButton::edit("Change permissions")
                         })
                         .map_err(|_| Error::Internal)?;
                         Html::render(&AutoSaveCell {

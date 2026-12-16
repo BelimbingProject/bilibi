@@ -721,7 +721,7 @@ fn role_row(role: &RelationshipRole, mode: RowMode, can_update: bool) -> Result<
         let label = format!("Edit {}", role.name);
         let dom = format!("edit-relationship-role-{id}");
         let value = id.to_string();
-        let mut edit = IconButton::new("edit", &label);
+        let mut edit = IconButton::edit(&label);
         edit.id = &dom;
         edit.event = "edit";
         edit.name = "id";
@@ -1271,7 +1271,7 @@ fn link_row(
     if actions && !entry.relationship.unlinked() {
         let value = id.to_string();
         let edit_id = format!("edit-rel-{id}");
-        let mut edit = IconButton::new("edit", "Edit relationship dates");
+        let mut edit = IconButton::edit("Edit relationship dates");
         edit.id = &edit_id;
         edit.event = "edit";
         edit.name = "id";

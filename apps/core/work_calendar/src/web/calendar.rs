@@ -12,9 +12,9 @@ use crate::{
 };
 use bilibi_ui::{
     params, ActionLink, BackLink, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
-    CommitStates, Fact, Facts, Field, FlexRow, FlexTable, Header, IconButton, IconKind,
-    InlineChoice, InlineEdit, InlineField, InputKind, ListColumns, Modal, ModalWidth, PickerHit,
-    RecordPicker, RecordState, RelatedRecord, SectionHeading, TableEmpty, TimeZoneField,
+    CommitStates, Fact, Facts, Field, FlexRow, FlexTable, Header, IconButton, InlineChoice,
+    InlineEdit, InlineField, InputKind, ListColumns, Modal, ModalWidth, PickerHit, RecordPicker,
+    RecordState, RelatedRecord, SectionHeading, TableEmpty, TimeZoneField,
 };
 use serde_json::json;
 
@@ -863,11 +863,10 @@ impl Record {
             if manage {
                 row.actions = render(IconButton {
                     id: &format!("work-calendar-leave-out-{set}"),
-                    kind: IconKind::Danger,
                     event: "leave_out",
                     name: "key",
                     value: set,
-                    ..IconButton::new("x-mark", &format!("Leave out {set}"))
+                    ..IconButton::delete(&format!("Leave out {set}"))
                 })?;
             }
             row.dom_id = Some(format!("work-calendar-set-{set}"));
@@ -951,11 +950,10 @@ impl Record {
                 let id = exception.id.to_string();
                 row.actions = render(IconButton {
                     id: &format!("work-calendar-exception-remove-{id}"),
-                    kind: IconKind::Danger,
                     event: "request_remove_exception",
                     name: "key",
                     value: &id,
-                    ..IconButton::new("delete", &format!("Remove {}", exception.name))
+                    ..IconButton::delete(&format!("Remove {}", exception.name))
                 })?;
             }
             row.dom_id = Some(format!("work-calendar-exception-{}", exception.id));

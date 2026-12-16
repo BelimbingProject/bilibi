@@ -29,9 +29,9 @@ use bilibi_ui::{
     },
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
     CommitStates, CommitStatus, ConfirmDialog, CreateButton, EmptyState, Field, FilterToolbar,
-    FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton, IconKind, InlineEdit,
-    InlineField, InputKind, ListColumns, ListSpec, ListState, Modal, Pagination, RowMode,
-    StatusKind, TableEmpty, Toggle, ToolbarControl, NO_FLASH,
+    FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton, InlineEdit, InlineField,
+    InputKind, ListColumns, ListSpec, ListState, Modal, Pagination, RowMode, StatusKind,
+    TableEmpty, Toggle, ToolbarControl, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
@@ -764,31 +764,22 @@ impl Index {
     /// Archive or restore.
     fn actions(&self, definition: &Definition) -> Result<Html> {
         let id = row_id(definition);
-        let (icon, label, event, action, kind) = if definition.archived() {
+        let (base, event, action) = if definition.archived() {
             (
-                "unarchive",
-                "Restore",
+                IconButton::new("unarchive", "Restore"),
                 "request_restore",
                 "restore",
-                IconKind::Neutral,
             )
         } else {
-            (
-                "archive",
-                "Archive",
-                "request_archive",
-                "archive",
-                IconKind::Danger,
-            )
+            (IconButton::archive("Archive"), "request_archive", "archive")
         };
         let dom = format!("custom-field-{}-{action}", definition.id);
         render(IconButton {
             id: &dom,
-            kind,
             event,
             name: "key",
             value: &id,
-            ..IconButton::new(icon, label)
+            ..base
         })
     }
 
