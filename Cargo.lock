@@ -1707,6 +1707,7 @@ dependencies = [
  "bilibi-personal-data",
  "bilibi-principal-directory",
  "bilibi-queue",
+ "bilibi-records",
  "bilibi-schedule",
  "bilibi-session",
  "bilibi-settings",
