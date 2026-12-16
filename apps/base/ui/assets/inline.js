@@ -7,6 +7,7 @@
       this.active = false;
       this.draft = null;
       this.dismissedError = false;
+      this.editable = this.el.dataset.editable === 'true';
       this.pending = new Set();
       this.long = this.el.dataset.hook === 'InlineLongText';
       this.choice = this.el.dataset.hook === 'InlineChoice';
@@ -23,7 +24,7 @@
           if (['Enter', ' ', 'F2'].includes(event.key)) {
             event.preventDefault();
             this.start(undefined, event.key === 'F2');
-          } else if (event.key === 'Escape' && (this.draft || ['error', 'conflict'].includes(this.el.dataset.status))) {
+          } else if (event.key === 'Escape' && (this.draft || (!this.dismissedError && ['error', 'conflict'].includes(this.el.dataset.status)))) {
             event.preventDefault();
             event.stopPropagation();
             this.cancel(true);
@@ -106,11 +107,15 @@
     },
     trigger() { return this.el.querySelector('[data-role="trigger"]'); },
     updated() {
-      // Permission loss removes the editor on the server and discards its draft.
-      if (this.el.dataset.editable !== 'true') {
+      // Permission loss or lifecycle retirement removes the editor on the
+      // server, discards its draft, and hides any stale prior outcome.
+      const editable = this.el.dataset.editable === 'true';
+      if (!editable) {
         this.active = false;
         this.draft = null;
+        if (this.editable && !this.pending.size) this.dismissedError = true;
       }
+      this.editable = editable;
       // The patcher updates data-* on the retained editor. Follow the owner's
       // latest render when idle; an active/refused/pending editor stays intact.
       // Only its matching successful reply or cancellation releases a draft.
@@ -241,8 +246,12 @@
         onReply: (reply) => {
           this.pending.delete(draft);
           if (!this.el.isConnected) return;
+          let reopen = false;
           if (reply.type === 'error') {
-            if (this.draft === draft) this.message(reply.message || 'The change was not confirmed. Open the field to retry, or press Escape to discard the draft.');
+            if (this.draft === draft) {
+              this.message(reply.message || 'The change was not confirmed. Open the field to retry, or press Escape to discard the draft.');
+              reopen = !this.active && this.long && this.el.dataset.editable === 'true';
+            }
           } else if (this.el.dataset.status === 'saved') {
             if (this.el.dataset.value === draft.value && this.el.dataset.timezone === draft.timezone) {
               const comparison = this.el.dataset.comparisonValue ?? draft.value;
@@ -260,8 +269,29 @@
             if (this.draft === draft) this.draft = null;
           } else if (this.draft === draft && this.el.dataset.status === 'conflict') {
             this.draft = null;
+          } else if (!this.active && this.long && this.draft === draft && this.el.dataset.status === 'error' && this.el.dataset.editable === 'true') {
+            reopen = true;
+          }
+          if (reopen) {
+            const input = this.control();
+            if (input) {
+              this.active = true;
+              this.original = draft.original;
+              this.comparison = draft.comparison;
+              this.timezone = draft.timezone;
+              this.openedPendingValue = undefined;
+              input.value = draft.value;
+            } else {
+              reopen = false;
+            }
           }
           this.updated();
+          if (reopen) {
+            const active = document.activeElement;
+            if (!active || active === document.body || active.contains(this.el) || this.el.contains(active)) {
+              this.control()?.focus({preventScroll: true});
+            }
+          }
         },
       });
     },

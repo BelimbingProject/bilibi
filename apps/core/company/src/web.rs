@@ -2057,7 +2057,23 @@ impl LiveState<Scope, Error> for CompanyPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Refresh => {}
+                LiveInput::Refresh => {
+                    if self.operation == "detail" {
+                        if let Some(id) = self.id {
+                            let archived = {
+                                let client = request.db.get().await?;
+                                crate::detail(&**client, request.scope, id)
+                                    .await?
+                                    .0
+                                    .archived()
+                            };
+                            request.db.release();
+                            if archived {
+                                self.statuses.clear();
+                            }
+                        }
+                    }
+                }
                 LiveInput::Params(values) => {
                     if self.operation == "detail" {
                         let next_tab = detail::parse_tab(values);
