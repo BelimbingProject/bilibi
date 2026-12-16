@@ -10,25 +10,22 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="shared-workspaces-page") %}
-{% call ui::header(subtitle=crate::shared_web::DESCRIPTION) %}Shared workspaces{% endcall %}
-{%- if has_company %}
-{%- if tree.is_empty() %}
-<a id="shared-workspace-start" href="/workspace" class="inline-block text-sm text-link underline">Open a workspace to share its current tiles</a>
-{%- else %}
-<form id="shared-workspace-form" data-event="publish_layout" class="ui-before space-y-2">
+{% call ui::header(subtitle=crate::shared_web::DESCRIPTION, actions=header_actions) %}Shared workspaces{% endcall %}
+{% call ui::card(inner_class="p-0") %}{{ table }}{% endcall %}
+{%- if show_publish %}
+{% call dialog::modal(id="shared-workspace-publish-dialog", title="Share workspace", description="Publish the current tiles for everyone in this company, or limit them to selected roles.", cancel_event="close_publish", close_icon=true, owns_flash=true, messages=flash) %}
+{% call form::form(id="shared-workspace-form", event="publish_layout", actions=publish_actions) %}
 {% call form::input(field=label) %}{% endcall %}
 <input type="hidden" name="layout[tree]" value="{{ tree }}" />
 {%- if let Some(group) = company %}
 {% call form::radio_group(group=group) %}{% endcall %}
 {%- endif %}
 {% call form::multi_select(control=roles) %}{% endcall %}
-{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="shared-workspace-publish", button_type="submit") %}Publish{% endcall %}
-</form>
-{%- endif %}
-{%- endif %}
-{% call ui::card(inner_class="p-0") %}{{ table }}{% endcall %}
 {% endcall %}
+{% endcall %}
+{%- endif %}
 {%- if pending_delete %}
 {% call dialog::confirm_dialog(id="shared-workspace-delete-confirmation", consequence="The shared workspace will be deleted for everyone in this company.", detail="Personal copies are unaffected. This cannot be undone.", confirm="Delete", working="Deleting…", confirm_event="confirm_delete_layout", cancel_event="cancel_delete_layout") %}{% endcall %}
 {%- endif %}
+{% endcall %}
 </div>

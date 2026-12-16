@@ -288,7 +288,7 @@ struct CreatedCell<'a> {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex items-center justify-end">{{ add_to }}{{ reset }}{{ impersonate }}{{ change_roles }}{{ revoke }}{{ delete }}</div>"#,
+    source = r#"<div class="flex items-center justify-end gap-1">{{ add_to }}{{ reset }}{{ impersonate }}{{ change_roles }}{{ revoke }}{{ delete }}</div>"#,
     ext = "html"
 )]
 struct Actions {

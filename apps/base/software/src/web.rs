@@ -1195,6 +1195,7 @@ impl View {
         table.zoom = self.backups.zoom;
         table.suggestions = self.backups.flex_suggestions();
         table.caption = "Database backups";
+        table.framed = false;
         table.empty = Some(TableEmpty::Content(Html::text(
             "No backup has been recorded for the ten most recent jobs.",
         )));
