@@ -57,7 +57,7 @@ pub(crate) fn summary(
     let mut summary = bilibi_ui::ErrorSummary::new(id);
     for (key, target, label) in labels {
         for error in errors.get(*key).into_iter().flatten() {
-            summary.push(*target, bilibi_ui::error_sentence(label, error));
+            summary.push(*target, bilibi_ui::summary_sentence(label, error));
         }
     }
     summary
