@@ -569,6 +569,23 @@ pub(super) fn spec(base: &bilibi_ui::ListSpec, definitions: &[Definition]) -> bi
     spec
 }
 
+/// The custom filters an agent may name on a list: those the list's spec has
+/// room for, as the page offers them.
+pub(super) async fn filter_details(
+    client: &tokio_postgres::Client,
+    scope: &Scope,
+    base: &bilibi_ui::ListSpec,
+) -> Result<Vec<Value>> {
+    let definitions = crate::custom::fields()?
+        .active(client, scope, crate::custom::RECORD_TYPE)
+        .await?;
+    let definitions = &definitions[..definitions.len().min(LIST_MAX)];
+    let spec = spec(base, definitions);
+    Ok(definitions.iter().flat_map(|field| {
+        filter_keys(field).into_iter().filter(|(key, _)| spec.filters.contains_key(key)).map(move |(key, operator)| serde_json::json!({"key":key,"type":"string","label":field.label,"operator":operator}))
+    }).collect())
+}
+
 /// The conditions the list's filters make, and why a filter that cannot be
 /// applied was not (by its URL key); a blank filter makes none.
 pub(super) fn conditions(
