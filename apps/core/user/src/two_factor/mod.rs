@@ -125,6 +125,12 @@ impl Enrollment {
             secret,
         })
     }
+
+    /// The same key under another entry name: a customer's portal names
+    /// the entry after itself, not the staff host. Only the label changes.
+    pub(crate) fn named(self, issuer: &str) -> Result<Self> {
+        Self::new(issuer.to_owned(), self.account, self.secret)
+    }
 }
 
 /// What a proven code is spent on.
@@ -524,7 +530,8 @@ impl UserService {
         }
     }
 
-    /// The public installation host distinguishes entries in authenticator apps.
+    /// The public installation host distinguishes entries in authenticator
+    /// apps. A customer's portal pages rename it ([`Enrollment::named`]).
     fn issuer(&self) -> Result<String> {
         let origin = url::Url::parse(&self.origin).map_err(|_| Error::Invalid)?;
         let issuer = match origin.host().ok_or(Error::Invalid)? {

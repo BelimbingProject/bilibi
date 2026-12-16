@@ -247,15 +247,17 @@ impl LiveState<Scope, Error> for SetupPrompt {
 /// protected portal page or action needs 2FA and none is set up yet.
 pub struct PortalSetupPrompt(SetupPrompt);
 impl PortalSetupPrompt {
+    /// `title` is the portal's title, the authenticator entry's name.
     pub async fn new(
         db: &Db,
         users: Arc<UserService>,
         portal: &bilibi_tenancy::PortalScope,
+        title: &str,
         query: &HashMap<String, String>,
     ) -> Result<Self, Error> {
-        Ok(Self(
-            SetupPrompt::build(db, users, portal.scope(), query, true).await?,
-        ))
+        let mut prompt = SetupPrompt::build(db, users, portal.scope(), query, true).await?;
+        prompt.enrollment.entry_name = Some(title.to_owned());
+        Ok(Self(prompt))
     }
 }
 
