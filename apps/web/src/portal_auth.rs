@@ -30,7 +30,7 @@ use bilibi_database::Error;
 use bilibi_portal::{AcceptError, PortalService, RegisterError, Site};
 use bilibi_ui::{
     Attrs, Field, FlashMap, Html, InputKind, PortalCard, PortalCardLink, PortalDocument,
-    PortalForm, SecretInput, COMPANY_ARCHIVED, CREDENTIALS_REJECTED, PASSWORD_RESET,
+    PortalForm, Reveal, SecretInput, COMPANY_ARCHIVED, CREDENTIALS_REJECTED, PASSWORD_RESET,
     RESET_LINK_INVALID, RESET_REQUESTED, SIGN_IN_THROTTLED, WORKSPACE_UNAVAILABLE,
 };
 use bilibi_user::CredentialError;
@@ -209,6 +209,7 @@ fn sign_in_card(
                     &Field::in_form("portal", "password")
                         .id("portal-password")
                         .kind(InputKind::Password)
+                        .reveal(Reveal::Subject("password".into()))
                         .label("Password")
                         .errors(form.password_errors)
                         .autocomplete("current-password")
