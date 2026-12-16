@@ -5,9 +5,9 @@
 //!
 //! `send`/`stream` are the only outgoing HTTP path; `ConnectorPolicy` checks
 //! where a connector's own socket, or an `Outgoing::pinned` HTTP call, may go;
-//! `record_incoming` and `record_incoming_system` are the API adapter seam,
-//! called once after dispatch. Recording is a machine measurement on an
-//! independent connection, outside the caller's transaction and mutation
+//! `record_incoming`, `record_incoming_principal` and `record_incoming_system`
+//! are the adapter seam, called once after dispatch. Recording is a machine
+//! measurement on an independent connection, outside the caller's transaction and mutation
 //! capture; manual deletion is an audited mutation. `web` is the API Exchanges
 //! list and detail (`/system/api-exchanges`).
 mod agent;
@@ -495,6 +495,14 @@ impl Integration {
             });
         }
         Ok(id)
+    }
+    /// Record a verified tenant-owned call handled without a person.
+    pub async fn record_incoming_principal(
+        &self,
+        scope: &SystemScope,
+        incoming: &Incoming,
+    ) -> Result<String> {
+        self.incoming(Origin::Principal(scope), incoming).await
     }
     /// A call the API edge could not associate with a tenant, such as a refused
     /// or unknown credential: no tenant or person is asserted, and only the

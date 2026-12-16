@@ -123,14 +123,16 @@ integration.record_incoming(&scope, &Incoming {
     operation: Some("company.update".into()), response_status: Some(403), duration_ms: Some(12),
     connection_id: Some(connection), agent_id: Some(agent), run_id: Some(run), ..Incoming::default()
 }).await?;
+// A verified delivery or job for a tenant, with no person:
+integration.record_incoming_principal(&system_scope, &Incoming {
+    operation: Some("webhook.deliver".into()), response_status: Some(200), ..Incoming::default()
+}).await?;
 // A credential that resolved no tenant (refused, unknown, expired):
 integration.record_incoming_system(&Incoming { method: Some("POST".into()),
     endpoint: Some("/api/v1/operations".into()), response_status: Some(401), ..Incoming::default() }).await?;
 ```
 
-Call once after dispatch, including refused and failed requests. An edge open to callers with no credential must not write a row for each refusal that proved nothing: a row stays until retention deletes it (180 days by default), so count those instead, as the agent edge does (`apps/web/README.md`). The tenant and
-user come only from the sealed scope; a system row asserts neither, and only the
-platform operator can see it. Connection, agent and run ids are observations,
+Call once after dispatch, including refused and failed requests. An edge open to callers with no credential must not write a row for each refusal that proved nothing: a row stays until retention deletes it (180 days by default), so count those instead, as the agent edge does (`apps/web/README.md`). The tenant and user come only from the sealed scope. A principal row takes the tenant from `SystemScope`, has no user, and appears in the same tenant exchange list with the same bounds and payload retention. A system row asserts neither tenant nor user, and only the platform operator can see it. Connection, agent and run ids are observations,
 never authority. `agent_self_report` is the agent's shape-checked
 `harness/model-version-effort` (`bilibi_tenancy::SelfReport`), and
 `agent_self_report_malformed` records that the caller sent one that failed the
@@ -193,6 +195,7 @@ and returning the bounded ASCII challenge text (`200 OK` plain text); the
 default refuses `GET`. Both `verify`/`handle` and `challenge` answer `Refused`
 without a reason: the host exposes one fixed refusal and audits only its own
 codes. Handlers must not panic and `verify`/`handle` never see the response.
+After verification establishes the tenant, a handler can record a delivery with `record_incoming_principal` and its trusted `SystemScope`. Unverified refusals remain aggregate counts.
 
 `reference_webhook.rs` is the specimen at `/webhooks/integration-reference`:
 HMAC-SHA256 over `"{timestamp}.{nonce}." + body` in `X-Bilibi-Signature`
