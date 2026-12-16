@@ -539,7 +539,10 @@ pub(super) fn filter_keys(definition: &Definition) -> Vec<(String, &'static str)
 }
 
 /// The list's spec with each field's sort and filter keys added; several
-/// choices and a record do not sort.
+/// choices and a record do not sort. A list holds at most 64 address names
+/// (`ListSpec::validate`) and a number or date field takes two, so the
+/// fields are filters in their order while their keys fit; the first that
+/// does not and every later one are offered as columns and sorts only.
 pub(super) fn spec(base: &bilibi_ui::ListSpec, definitions: &[Definition]) -> bilibi_ui::ListSpec {
     let mut spec = base.clone();
     for definition in definitions {
@@ -549,12 +552,19 @@ pub(super) fn spec(base: &bilibi_ui::ListSpec, definitions: &[Definition]) -> bi
                 bilibi_ui::SortDir::Asc,
             );
         }
+    }
+    for definition in definitions {
+        let mut next = spec.clone();
         // An empty condition leaves the address, as an empty search does.
         for (key, _) in filter_keys(definition) {
-            spec.filters
+            next.filters
                 .insert(key.clone(), bilibi_ui::Filter::string(""));
-            spec.omit_blank.push(key);
+            next.omit_blank.push(key);
         }
+        if next.validate().is_err() {
+            break;
+        }
+        spec = next;
     }
     spec
 }
@@ -618,8 +628,12 @@ pub(super) async fn controls(
     let mut controls = Vec::new();
     for definition in definitions {
         for (key, op) in filter_keys(definition) {
+            // The form holds the list's filters: one the spec had no room
+            // for (`spec`) is not offered.
+            let Some(value) = form.get(&key).map(String::as_str) else {
+                continue;
+            };
             let id = format!("persons-{}", key.replace('_', "-"));
-            let value = form.get(&key).map(String::as_str).unwrap_or_default();
             let label = match op {
                 "gte" if definition.kind == Kind::Date => format!("{} from", definition.label),
                 "lte" if definition.kind == Kind::Date => format!("{} to", definition.label),

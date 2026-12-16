@@ -1010,8 +1010,11 @@ fn agent_filter_details<'a>(
         let definitions = crate::custom::fields()?
             .active(client, scope, crate::custom::RECORD_TYPE)
             .await?;
-        Ok(definitions.iter().take(super::custom::LIST_MAX).flat_map(|field| {
-            super::custom::filter_keys(field).into_iter().map(move |(key, operator)| json!({"key":key,"type":"string","label":field.label,"operator":operator}))
+        let definitions = &definitions[..definitions.len().min(super::custom::LIST_MAX)];
+        // The filters the page offers: those its spec has room for.
+        let spec = super::custom::spec(&SPEC, definitions);
+        Ok(definitions.iter().flat_map(|field| {
+            super::custom::filter_keys(field).into_iter().filter(|(key, _)| spec.filters.contains_key(key)).map(move |(key, operator)| json!({"key":key,"type":"string","label":field.label,"operator":operator}))
         }).collect())
     })
 }
