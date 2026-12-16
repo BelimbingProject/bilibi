@@ -75,6 +75,7 @@ pub use tenant_context::{
     TenantSessionSwitch, TenantSwitchFuture,
 };
 pub use two_factor_ui::{PortalConfirm, PortalSetupPrompt, PortalTwoFactor};
+pub use web::PortalPassword;
 mod verification;
 mod web;
 mod wording;

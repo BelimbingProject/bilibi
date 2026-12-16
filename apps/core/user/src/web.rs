@@ -5,6 +5,8 @@
 //! errors of the last attempt, and a success or failure shows in the page's
 //! flash group until dismissed. No capability applies: the session proves
 //! who, and the current password proves the holder inside the service.
+//! [`PortalPassword`] is the same page for a customer on the portal
+//! (`/portal/account/password`), drawn without the settings shell.
 use crate::{
     appearance::{self, AppearancePage, Stored},
     password::check_policy,
@@ -19,7 +21,7 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    Attrs, Button, ButtonVariant, FlashGroup, FlashMap, Header, Html, SecretInput,
+    Attrs, BackLink, Button, ButtonVariant, FlashGroup, FlashMap, Header, Html, SecretInput,
 };
 use std::sync::Arc;
 
@@ -28,6 +30,10 @@ const INCORRECT: &str = "is incorrect";
 const CONFIRMATION_MISMATCH: &str = "does not match password";
 const UPDATED: &str = "Password changed. Your AI bots have been disconnected.";
 const NOT_UPDATED: &str = "Your password was not changed. Try again.";
+/// A customer has no AI bots; the change signs out their other devices.
+const PORTAL_UPDATED: &str = "Password changed. Your other devices are signed out.";
+/// Where a customer's password page goes back to: the portal's My account.
+const PORTAL_ACCOUNT_PATH: &str = "/portal/account";
 
 /// The field errors of the last attempt; values are never echoed back.
 #[derive(Clone, Debug, Default)]
@@ -43,6 +49,8 @@ struct PasswordView {
     flash: Html,
     header: Html,
     current: bilibi_ui::SettingsTab,
+    /// Drawn for a customer on the portal: no settings shell.
+    portal: bool,
     heading: &'static str,
     subheading: &'static str,
     current_password: Html,
@@ -52,7 +60,11 @@ struct PasswordView {
 }
 
 impl PasswordView {
-    fn render_page(form: &PasswordForm, flash: FlashMap<'_>) -> Result<String, Error> {
+    fn render_page(
+        form: &PasswordForm,
+        flash: FlashMap<'_>,
+        portal: bool,
+    ) -> Result<String, Error> {
         let secret = |key: &str, label: &str, autocomplete: &str, errors: &[String]| {
             Html::render(
                 &SecretInput::in_form("password_change", key, "password")
@@ -90,14 +102,36 @@ impl PasswordView {
                 flash,
             }))?,
             header: fragment(Html::render(&Header {
-                title: Html::text("My settings"),
+                title: Html::text(if portal {
+                    "Change my password"
+                } else {
+                    "My settings"
+                }),
                 subtitle: "",
                 title_actions: Html::EMPTY,
-                actions: Html::EMPTY,
+                actions: if portal {
+                    fragment(Html::render(&BackLink {
+                        href: PORTAL_ACCOUNT_PATH,
+                        id: "password-back",
+                        title: "Back to My account",
+                        ..BackLink::default()
+                    }))?
+                } else {
+                    Html::EMPTY
+                },
             }))?,
             current: bilibi_ui::SettingsTab::Password,
-            heading: "Update Password",
-            subheading: "At least 8 characters. Changing password will disconnect AI bots.",
+            portal,
+            heading: if portal {
+                "Choose a new password"
+            } else {
+                "Update Password"
+            },
+            subheading: if portal {
+                "At least 8 characters. You stay signed in here; your other devices are signed out."
+            } else {
+                "At least 8 characters. Changing password will disconnect AI bots."
+            },
             current_password: secret(
                 "current_password",
                 "Current password",
@@ -252,7 +286,11 @@ impl Page<Scope, Error> for Pages {
             }
             match request.operation {
                 "password" if request.query.is_empty() => Ok(PageBody {
-                    html: PasswordView::render_page(&PasswordForm::default(), FlashMap::default())?,
+                    html: PasswordView::render_page(
+                        &PasswordForm::default(),
+                        FlashMap::default(),
+                        false,
+                    )?,
                     live: true,
                     title: None,
                 }),
@@ -285,12 +323,9 @@ impl Page<Scope, Error> for Pages {
                 return Ok(Some(state));
             }
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
-                "password" if request.query.is_empty() => Box::new(PasswordPage {
-                    users: self.users.clone(),
-                    form: PasswordForm::default(),
-                    success: false,
-                    failure: false,
-                }),
+                "password" if request.query.is_empty() => {
+                    Box::new(PasswordPage::new(self.users.clone(), false))
+                }
                 "appearance" if request.query.is_empty() => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
                     let stored =
@@ -317,6 +352,7 @@ struct PasswordPage {
     form: PasswordForm,
     success: bool,
     failure: bool,
+    portal: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -336,6 +372,15 @@ enum PasswordEvent {
 }
 
 impl PasswordPage {
+    fn new(users: Arc<UserService>, portal: bool) -> Self {
+        Self {
+            users,
+            form: PasswordForm::default(),
+            success: false,
+            failure: false,
+            portal,
+        }
+    }
     async fn change(
         &mut self,
         request: &mut LiveRequest<'_, Scope>,
@@ -366,17 +411,17 @@ impl PasswordPage {
             self.form = form;
             return Ok(());
         }
-        match self
-            .users
-            .change_password(
-                request.db,
-                request.credential,
-                &request.scope.csrf,
-                current,
-                password,
-            )
-            .await
-        {
+        let (token, csrf) = (request.credential, &request.scope.csrf);
+        let changed = if self.portal {
+            self.users
+                .change_portal_password(request.db, token, csrf, current, password)
+                .await
+        } else {
+            self.users
+                .change_password(request.db, token, csrf, current, password)
+                .await
+        };
+        match changed {
             Ok(()) => self.success = true,
             Err(CredentialError::IncorrectPassword) => form.current_errors.push(INCORRECT.into()),
             Err(CredentialError::Policy(violation)) => {
@@ -429,16 +474,46 @@ impl LiveState<Scope, Error> for PasswordPage {
                     }
                 }
             }
+            let updated = if self.portal { PORTAL_UPDATED } else { UPDATED };
             let flash = FlashMap {
-                success: if self.success { UPDATED } else { "" },
+                success: if self.success { updated } else { "" },
                 error: if self.failure { NOT_UPDATED } else { "" },
                 ..FlashMap::default()
             };
             Ok(LiveBody {
-                html: PasswordView::render_page(&self.form, flash)?,
+                html: PasswordView::render_page(&self.form, flash, self.portal)?,
                 rows: 1,
                 ..LiveBody::default()
             })
+        })
+    }
+}
+
+/// A customer's password page on the portal (`/portal/account/password`):
+/// the staff page's form and checks over the customer's own portal session,
+/// drawn without the settings shell and back to My account.
+pub struct PortalPassword(PasswordPage);
+impl PortalPassword {
+    pub fn new(users: Arc<UserService>) -> Self {
+        Self(PasswordPage::new(users, true))
+    }
+}
+impl LiveState<bilibi_tenancy::PortalScope, Error> for PortalPassword {
+    fn update<'a>(
+        &'a mut self,
+        request: LiveRequest<'a, bilibi_tenancy::PortalScope>,
+    ) -> LiveFuture<'a, Error> {
+        let LiveRequest {
+            scope,
+            credential,
+            input,
+            db,
+        } = request;
+        self.0.update(LiveRequest {
+            db,
+            scope: scope.scope(),
+            credential,
+            input,
         })
     }
 }

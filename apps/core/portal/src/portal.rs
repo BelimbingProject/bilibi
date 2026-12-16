@@ -1,12 +1,13 @@
 //! The portal's own pages (ADR 16), served to a signed-in customer with its
 //! `PortalScope`: the home (`/portal`), the customer's account
 //! (`/portal/account`), and Core User's notifications list
-//! (`/portal/notifications`), authenticator page and step-up prompt drawn
-//! for a customer. All ask for `PORTAL_ACCOUNT` again and read
+//! (`/portal/notifications`), password page, authenticator page and step-up
+//! prompt drawn for a customer. All ask for `PORTAL_ACCOUNT` again and read
 //! only what the scope names. The pages are built from
 //! the shared header, card and facts models.
 use crate::{
-    facade::PortalService, ACCOUNT_PATH, NOTIFICATIONS_PATH, PORTAL_ACCOUNT, TWO_FACTOR_PATH,
+    facade::PortalService, ACCOUNT_PATH, NOTIFICATIONS_PATH, PASSWORD_PATH, PORTAL_ACCOUNT,
+    TWO_FACTOR_PATH,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::contributions::{Access, Embed, EmbedContext, Viewer, EMBEDS};
@@ -215,8 +216,8 @@ impl LiveState<PortalScope, Error> for Home {
 
 impl Pages {
     /// Live portal pages: `/portal` (home, mounting contributed `portal.home`
-    /// embeds), and Core User's authenticator setup and step-up prompt drawn
-    /// for a customer.
+    /// embeds), and Core User's password page, authenticator setup and
+    /// step-up prompt drawn for a customer.
     async fn live(
         &self,
         db: &Db,
@@ -234,6 +235,9 @@ impl Pages {
                 home_panels: self.home_panels.clone(),
                 active_panels: Vec::new(),
             })),
+            "password" => Some(Box::new(bilibi_user::PortalPassword::new(
+                self.users.clone(),
+            ))),
             "two_factor" => Some(Box::new(
                 bilibi_user::PortalTwoFactor::new(db, self.users.clone(), portal, request.query)
                     .await?,
@@ -268,7 +272,6 @@ impl Pages {
     async fn account(&self, db: &Db, portal: &PortalScope) -> Result<Html> {
         let scope = portal.scope();
         let company = self.company(db, portal).await?;
-        let site = self.access.site_of(db, portal).await?;
         let mut body = render(&Header {
             title: Html::text("My account"),
             subtitle: "The details you sign in with",
@@ -295,18 +298,15 @@ impl Pages {
             id: "portal-account-facts",
             items,
         })?;
-        // Changing the password goes through the emailed reset link, which
-        // proves the holder of the address as an in-place form would not.
-        if site.is_some() {
-            card.push(&render(&ActionLink {
-                id: "portal-account-password",
-                icon: "key",
-                title: "Change my password",
-                href: "/portal/forgot",
-                body: Html::text("Change my password"),
-                ..ActionLink::default()
-            })?);
-        }
+        // The current password proves the holder, as on the staff page.
+        card.push(&render(&ActionLink {
+            id: "portal-account-password",
+            icon: "key",
+            title: "Change my password",
+            href: PASSWORD_PATH,
+            body: Html::text("Change my password"),
+            ..ActionLink::default()
+        })?);
         // A tenant may ask for an authenticator code at sign-in; this is
         // where the customer sets one up.
         card.push(&render(&ActionLink {
@@ -331,6 +331,7 @@ impl Page<PortalScope, Error> for Pages {
         match operation {
             "home" => Some("Home"),
             "account" => Some("My account"),
+            "password" => Some("Change my password"),
             "notifications" => Some("Notifications"),
             "two_factor" => Some("Authenticator app"),
             "setup_two_factor" => Some("Set up 2FA to continue"),
@@ -384,7 +385,12 @@ impl Page<PortalScope, Error> for Pages {
         Box::pin(async move {
             if !matches!(
                 request.operation,
-                "home" | "notifications" | "two_factor" | "setup_two_factor" | "confirm"
+                "home"
+                    | "notifications"
+                    | "password"
+                    | "two_factor"
+                    | "setup_two_factor"
+                    | "confirm"
             ) {
                 return Ok(None);
             }
