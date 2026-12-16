@@ -283,6 +283,28 @@ impl bilibi_media::ImageOwner for Logo {
             })
         })
     }
+    fn referenced_assets<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        tenant: i64,
+        asset_ids: &'a [i64],
+    ) -> bilibi_media::ReferencedFuture<'a> {
+        Box::pin(async move {
+            if asset_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let sql = client.sql_client().await?;
+            let rows = sql
+                .query(
+                    "SELECT DISTINCT logo_asset_id \
+                     FROM public_sites \
+                     WHERE tenant_id = $1 AND logo_asset_id = ANY($2)",
+                    &[&tenant, &asset_ids],
+                )
+                .await?;
+            Ok(rows.into_iter().map(|row| row.get(0)).collect())
+        })
+    }
 }
 static LOGO: Logo = Logo;
 inventory::submit! { Contribution::new(bilibi_media::IMAGE_DESTINATIONS, "public_site_logo", Provenance { module: "base/public", source: file!(), line: line!() }, &bilibi_media::ImageDestination { owner: &LOGO }) }

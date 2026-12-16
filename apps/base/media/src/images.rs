@@ -31,11 +31,12 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use staged::{sha256_hex, InspectRequest, StageRequest};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock},
 };
+use tokio_postgres::GenericClient;
 
 /// Contribution namespace: `Contribution::new(IMAGE_DESTINATIONS,
 /// "profile_image", provenance, &ImageDestination { owner: &OWNER })`. The id
@@ -77,6 +78,8 @@ pub struct ImageRules {
 
 pub type RulesFuture<'a> =
     Pin<Box<dyn Future<Output = bilibi_agent_api::Result<ImageRules>> + Send + 'a>>;
+pub type ReferencedFuture<'a> =
+    Pin<Box<dyn Future<Output = bilibi_database::Result<Vec<i64>>> + Send + 'a>>;
 
 /// The module that owns a destination's save.
 pub trait ImageOwner: Send + Sync {
@@ -101,6 +104,17 @@ pub trait ImageOwner: Send + Sync {
         scope: &'a Scope,
         target: &'a Value,
     ) -> RulesFuture<'a>;
+    /// Returns the subset of `asset_ids` currently referenced by this
+    /// destination's live records in `tenant`. Checked before retiring or
+    /// deleting an image asset so cleanup never removes a live reference.
+    fn referenced_assets<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _tenant: i64,
+        _asset_ids: &'a [i64],
+    ) -> ReferencedFuture<'a> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// Contribution payload under [`IMAGE_DESTINATIONS`].
@@ -164,6 +178,27 @@ fn owners(catalog: &Catalog, modules: &[&Module]) -> bilibi_module_registry::Res
 }
 fn bound() -> bilibi_agent_api::Result<&'static Bound> {
     BOUND.get().ok_or(bilibi_database::Error::Internal.into())
+}
+
+/// Queries every registered [`ImageOwner`] for the subset of `asset_ids` still
+/// referenced by live records in `tenant`. Fails closed if image destinations
+/// are not bound.
+pub(super) async fn owner_referenced_assets(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    asset_ids: &[i64],
+) -> crate::Result<BTreeSet<i64>> {
+    if asset_ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let owners = &BOUND.get().ok_or(bilibi_database::Error::Internal)?.owners;
+    let mut found = BTreeSet::new();
+    for owner in owners.values() {
+        for id in owner.referenced_assets(client, tenant, asset_ids).await? {
+            found.insert(id);
+        }
+    }
+    Ok(found)
 }
 
 /// The destination `for.kind` names, with its canonical kind and `for` object.

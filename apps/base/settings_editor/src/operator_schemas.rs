@@ -282,8 +282,13 @@ pub(crate) async fn claim_image_asset(
     scope: &Scope,
     claim: bilibi_media::ImageClaim<'_>,
     asset_id: i64,
+    previous_asset_id: Option<i64>,
 ) -> bilibi_agent_api::Result<()> {
-    match bound.media.claim_image(tx, scope, asset_id, claim).await {
+    match bound
+        .media
+        .claim_image(tx, scope, asset_id, claim, previous_asset_id)
+        .await
+    {
         Ok(()) => Ok(()),
         Err(bilibi_media::Error::Database(error)) => Err(error.into()),
         Err(_) => Err(image_asset_refused()),
@@ -295,10 +300,11 @@ pub(crate) async fn release_image_asset(
     tx: &mut bilibi_database::MutationTransaction<'_>,
     scope: &Scope,
     target_key: &str,
+    previous_asset_id: Option<i64>,
 ) -> bilibi_agent_api::Result<()> {
     bound
         .media
-        .release_image(tx, scope, "setting", target_key)
+        .release_image(tx, scope, "setting", target_key, previous_asset_id)
         .await
         .map_err(|error| match error {
             bilibi_media::Error::Database(error) => error.into(),

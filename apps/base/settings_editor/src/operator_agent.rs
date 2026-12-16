@@ -489,10 +489,11 @@ async fn commit(
             }
             let mut restored = Vec::with_capacity(fields.len());
             for field in &fields {
+                let previous = field.value.as_i64().filter(|id| *id > 0);
                 bound.settings.delete(tx, scope, target, field.key).await?;
                 if bound.images.contains_key(field.key) {
                     let target_key = image_target_key(target, field.key);
-                    release_image_asset(bound, tx, scope, &target_key).await?;
+                    release_image_asset(bound, tx, scope, &target_key, previous).await?;
                 }
                 restored.push(field.key);
             }
@@ -517,11 +518,18 @@ async fn commit(
             if let ImageOwner::Setting { field, .. } = &owner {
                 require_setting_step_up(bound, scope, field.key).await?;
             }
-            claim_image_asset(bound, tx, scope, claim, asset_id).await?;
+            let previous = match &owner {
+                ImageOwner::Panel { key, .. } => {
+                    bound.settings.get_global(tx.sql(), key).await?.as_i64()
+                }
+                ImageOwner::Setting { field, .. } => field.value.as_i64(),
+            }
+            .filter(|id| *id > 0);
             bound
                 .settings
                 .put(tx, scope, target, owner.key(), json!(asset_id))
                 .await?;
+            claim_image_asset(bound, tx, scope, claim, asset_id, previous).await?;
             Ok(json!({
                 "key": owner.key(),
                 "scope": scope_name,
@@ -535,12 +543,19 @@ async fn commit(
             if let ImageOwner::Setting { field, .. } = &owner {
                 require_setting_step_up(bound, scope, field.key).await?;
             }
+            let previous = match &owner {
+                ImageOwner::Panel { key, .. } => {
+                    bound.settings.get_global(tx.sql(), key).await?.as_i64()
+                }
+                ImageOwner::Setting { field, .. } => field.value.as_i64(),
+            }
+            .filter(|id| *id > 0);
             bound
                 .settings
                 .delete(tx, scope, target, owner.key())
                 .await?;
             let target_key = image_target_key(target, owner.key());
-            release_image_asset(bound, tx, scope, &target_key).await?;
+            release_image_asset(bound, tx, scope, &target_key, previous).await?;
             Ok(json!({
                 "key": owner.key(),
                 "scope": scope_name,
@@ -686,6 +701,49 @@ impl bilibi_media::ImageOwner for SettingImage {
                 max_bytes: owner.max_bytes(),
                 types: bilibi_media::ImageTypes::Raster,
             })
+        })
+    }
+    fn referenced_assets<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        tenant: i64,
+        asset_ids: &'a [i64],
+    ) -> bilibi_media::ReferencedFuture<'a> {
+        Box::pin(async move {
+            if asset_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let bound = bound().map_err(|_| Error::Internal)?;
+            let mut keys: Vec<&str> = bound
+                .images
+                .keys()
+                .chain(bound.panels.keys())
+                .copied()
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            let sql = client.sql_client().await?;
+            let rows = sql
+                .query(
+                    "SELECT DISTINCT asset_id FROM ( \
+                         SELECT CASE \
+                             WHEN jsonb_typeof(value) = 'number' AND value::text ~ '^[1-9][0-9]{0,18}$' \
+                             THEN (value::text)::bigint \
+                         END AS asset_id \
+                         FROM base_settings \
+                         WHERE key = ANY($1) \
+                           AND NOT is_encrypted \
+                           AND ((scope_type = 'global' AND tenant_id = 0) \
+                                OR (scope_type IN ('tenant', 'company') AND tenant_id = $2)) \
+                     ) s \
+                     WHERE asset_id = ANY($3)",
+                    &[&keys, &tenant, &asset_ids],
+                )
+                .await?;
+            Ok(rows.into_iter().map(|row| row.get(0)).collect())
         })
     }
 }

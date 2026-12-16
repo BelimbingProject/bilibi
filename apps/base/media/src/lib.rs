@@ -32,8 +32,8 @@ pub use attachments::{
     Removal, Uploader, ASSET_KIND, ATTACHMENT_KIND,
 };
 pub use images::{
-    ImageClaim, ImageDestination, ImageOwner, ImageRules, ImageTypes, RulesFuture,
-    IMAGE_DESTINATIONS, MAX_IMAGE_BYTES_PER_TENANT, MAX_IMAGE_BYTES_PER_UPLOADER,
+    ImageClaim, ImageDestination, ImageOwner, ImageRules, ImageTypes, ReferencedFuture,
+    RulesFuture, IMAGE_DESTINATIONS, MAX_IMAGE_BYTES_PER_TENANT, MAX_IMAGE_BYTES_PER_UPLOADER,
     MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER, STAGED_IMAGE_TTL,
 };
 pub use owner::{Subject, SubjectAction, SubjectOwner, Subjects, SUBJECTS};

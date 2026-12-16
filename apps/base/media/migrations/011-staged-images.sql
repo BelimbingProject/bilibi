@@ -26,7 +26,7 @@ CREATE TABLE base_media_image_slots (
  destination_kind text NOT NULL CHECK (length(destination_kind) BETWEEN 1 AND 64),
  target_key text NOT NULL CHECK (length(target_key) <= 512),
  media_asset_id bigint NOT NULL,
- uploaded_by_id bigint NOT NULL CHECK (uploaded_by_id > 0),
+ uploaded_by_id bigint CHECK (uploaded_by_id IS NULL OR uploaded_by_id > 0),
  claimed_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY (tenant_id, destination_kind, target_key),
  FOREIGN KEY (tenant_id, media_asset_id) REFERENCES base_media_assets (tenant_id, id) ON DELETE CASCADE
@@ -34,12 +34,13 @@ CREATE TABLE base_media_image_slots (
 CREATE INDEX base_media_image_slots_asset_idx
  ON base_media_image_slots (tenant_id, media_asset_id);
 CREATE INDEX base_media_image_slots_uploader_idx
- ON base_media_image_slots (tenant_id, uploaded_by_id, media_asset_id);
+ ON base_media_image_slots (tenant_id, uploaded_by_id, media_asset_id)
+ WHERE uploaded_by_id IS NOT NULL;
 
 CREATE TABLE base_media_retired_images (
  media_asset_id bigint PRIMARY KEY,
  tenant_id bigint NOT NULL REFERENCES tenants(id),
- uploaded_by_id bigint NOT NULL CHECK (uploaded_by_id > 0),
+ uploaded_by_id bigint CHECK (uploaded_by_id IS NULL OR uploaded_by_id > 0),
  delete_after timestamptz NOT NULL,
  created_at timestamptz NOT NULL DEFAULT now(),
  FOREIGN KEY (tenant_id, media_asset_id) REFERENCES base_media_assets (tenant_id, id) ON DELETE CASCADE
@@ -47,4 +48,5 @@ CREATE TABLE base_media_retired_images (
 CREATE INDEX base_media_retired_images_tenant_due_idx
  ON base_media_retired_images (tenant_id, delete_after, media_asset_id);
 CREATE INDEX base_media_retired_images_uploader_idx
- ON base_media_retired_images (tenant_id, uploaded_by_id, delete_after, media_asset_id);
+ ON base_media_retired_images (tenant_id, uploaded_by_id, delete_after, media_asset_id)
+ WHERE uploaded_by_id IS NOT NULL;

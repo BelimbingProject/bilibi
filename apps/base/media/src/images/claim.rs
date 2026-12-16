@@ -1,6 +1,6 @@
 //! Destination image verification, transactional claiming with slot ownership,
 //! and replacement/removal retirement.
-use super::ImageRules;
+use super::{owner_referenced_assets, ImageRules};
 use crate::{audit, scan, stored, Error, Media, Result, Stored, COLUMNS, EXTERNAL};
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_tenancy::Scope;
@@ -50,6 +50,25 @@ fn check_asset_rules(row: &Stored, rules: ImageRules) -> Result<()> {
     Ok(())
 }
 
+async fn unslotted_previous_asset(
+    sql: &(impl GenericClient + Sync),
+    tenant: i64,
+    asset_id: i64,
+) -> Result<Option<(i64, Option<i64>)>> {
+    let row = sql
+        .query_opt(
+            "SELECT id, created_by_id FROM base_media_assets \
+             WHERE id=$1 AND tenant_id=$2 AND NOT private",
+            &[&asset_id, &tenant],
+        )
+        .await?;
+    Ok(row.map(|row| {
+        let id: i64 = row.get("id");
+        let created_by: Option<i64> = row.get("created_by_id");
+        (id, created_by.filter(|uid| *uid > 0))
+    }))
+}
+
 impl Media {
     async fn stream_ttl_seconds(&self, client: &(impl GenericClient + Sync)) -> Result<u64> {
         self.setting(client, "media.stream_ttl_seconds")
@@ -63,16 +82,22 @@ impl Media {
         sql: &(impl GenericClient + Sync),
         tenant: i64,
         asset_id: i64,
-        uploaded_by_id: i64,
+        uploaded_by_id: Option<i64>,
     ) -> Result<()> {
-        let still_used = sql
+        let still_slotted = sql
             .query_opt(
                 "SELECT 1 FROM base_media_image_slots WHERE tenant_id=$1 AND media_asset_id=$2 LIMIT 1",
                 &[&tenant, &asset_id],
             )
             .await?
             .is_some();
-        if still_used {
+        if still_slotted {
+            return Ok(());
+        }
+        if !owner_referenced_assets(sql, tenant, &[asset_id])
+            .await?
+            .is_empty()
+        {
             return Ok(());
         }
         let ttl = self.stream_ttl_seconds(sql).await? as f64;
@@ -136,15 +161,18 @@ impl Media {
     /// staging row, if staged), verifies `claim`, promotes a staged upload by
     /// deleting its staging row and setting `private = false` with an audited
     /// `base/media/asset` change, records destination ownership in
-    /// `base_media_image_slots`, and retires any replaced uniquely-owned asset
-    /// into `base_media_retired_images` for cleanup after
-    /// `media.stream_ttl_seconds`.
+    /// `base_media_image_slots`, and retires any replaced asset (tracked in
+    /// the slot or passed as `previous_asset_id`) that no slot or live
+    /// [`super::ImageOwner`] still references. Call after writing the
+    /// destination's own record inside the same transaction so owner reference
+    /// checks observe the updated destination state.
     pub async fn claim_image(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         asset_id: i64,
         claim: ImageClaim<'_>,
+        previous_asset_id: Option<i64>,
     ) -> Result<()> {
         let tenant = scope.tenant();
         lock_tenant_images(tx.sql(), tenant).await?;
@@ -227,55 +255,63 @@ impl Media {
                 .or_else(|| (scope.user() > 0).then_some(scope.user()))
         };
 
-        if let Some(owner_id) = owner_user {
-            let previous = tx
-                .sql()
-                .query_opt(
-                    "SELECT media_asset_id, uploaded_by_id FROM base_media_image_slots \
-                     WHERE tenant_id=$1 AND destination_kind=$2 AND target_key=$3 FOR UPDATE",
-                    &[&tenant, &claim.kind, &claim.target_key],
-                )
-                .await?;
-            tx.sql()
-                .execute(
-                    "INSERT INTO base_media_image_slots \
-                     (tenant_id, destination_kind, target_key, media_asset_id, uploaded_by_id) \
-                     VALUES ($1, $2, $3, $4, $5) \
-                     ON CONFLICT (tenant_id, destination_kind, target_key) DO UPDATE \
-                     SET media_asset_id=EXCLUDED.media_asset_id, \
-                         uploaded_by_id=EXCLUDED.uploaded_by_id, \
-                         claimed_at=now()",
-                    &[
-                        &tenant,
-                        &claim.kind,
-                        &claim.target_key,
-                        &asset_id,
-                        &owner_id,
-                    ],
-                )
-                .await?;
-            tx.sql()
-                .execute(
-                    "DELETE FROM base_media_retired_images WHERE media_asset_id=$1 AND tenant_id=$2",
-                    &[&asset_id, &tenant],
-                )
-                .await?;
-            if let Some(previous) = previous {
+        let previous = tx
+            .sql()
+            .query_opt(
+                "SELECT media_asset_id, uploaded_by_id FROM base_media_image_slots \
+                 WHERE tenant_id=$1 AND destination_kind=$2 AND target_key=$3 FOR UPDATE",
+                &[&tenant, &claim.kind, &claim.target_key],
+            )
+            .await?;
+        tx.sql()
+            .execute(
+                "INSERT INTO base_media_image_slots \
+                 (tenant_id, destination_kind, target_key, media_asset_id, uploaded_by_id) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (tenant_id, destination_kind, target_key) DO UPDATE \
+                 SET media_asset_id=EXCLUDED.media_asset_id, \
+                     uploaded_by_id=EXCLUDED.uploaded_by_id, \
+                     claimed_at=now()",
+                &[
+                    &tenant,
+                    &claim.kind,
+                    &claim.target_key,
+                    &asset_id,
+                    &owner_user,
+                ],
+            )
+            .await?;
+        tx.sql()
+            .execute(
+                "DELETE FROM base_media_retired_images WHERE media_asset_id=$1 AND tenant_id=$2",
+                &[&asset_id, &tenant],
+            )
+            .await?;
+        let replaced = match previous {
+            Some(previous) => {
                 let old_asset_id: i64 = previous.get("media_asset_id");
-                let old_uploaded_by: i64 = previous.get("uploaded_by_id");
-                if old_asset_id != asset_id {
-                    self.retire_if_unreferenced(tx.sql(), tenant, old_asset_id, old_uploaded_by)
-                        .await?;
-                }
+                let old_uploaded_by: Option<i64> = previous.get("uploaded_by_id");
+                (old_asset_id != asset_id).then_some((old_asset_id, old_uploaded_by))
             }
+            None => match previous_asset_id.filter(|prev| *prev > 0 && *prev != asset_id) {
+                Some(prev_id) => unslotted_previous_asset(tx.sql(), tenant, prev_id).await?,
+                None => None,
+            },
+        };
+        if let Some((old_asset_id, old_uploaded_by)) = replaced {
+            self.retire_if_unreferenced(tx.sql(), tenant, old_asset_id, old_uploaded_by)
+                .await?;
         }
         Ok(())
     }
 
     /// Releases a destination's owned image slot inside the caller's
     /// transaction (for example when clearing a profile picture, site logo, or
-    /// image setting). If no other slot still references the previously owned
-    /// asset, queues it in `base_media_retired_images` for cleanup after
+    /// image setting). Call after clearing the destination's own record so
+    /// live owner reference checks observe the cleared state. If no other slot
+    /// or live [`super::ImageOwner`] still references the previously owned
+    /// asset (tracked in the slot or passed as `previous_asset_id`), queues it
+    /// in `base_media_retired_images` for cleanup after
     /// `media.stream_ttl_seconds`.
     pub async fn release_image(
         &self,
@@ -283,6 +319,7 @@ impl Media {
         scope: &Scope,
         kind: &str,
         target_key: &str,
+        previous_asset_id: Option<i64>,
     ) -> Result<()> {
         let tenant = scope.tenant();
         lock_tenant_images(tx.sql(), tenant).await?;
@@ -295,9 +332,17 @@ impl Media {
                 &[&tenant, &kind, &target_key],
             )
             .await?;
-        if let Some(removed) = removed {
-            let old_asset_id: i64 = removed.get("media_asset_id");
-            let old_uploaded_by: i64 = removed.get("uploaded_by_id");
+        let released = match removed {
+            Some(removed) => Some((
+                removed.get::<_, i64>("media_asset_id"),
+                removed.get::<_, Option<i64>>("uploaded_by_id"),
+            )),
+            None => match previous_asset_id.filter(|prev| *prev > 0) {
+                Some(prev_id) => unslotted_previous_asset(tx.sql(), tenant, prev_id).await?,
+                None => None,
+            },
+        };
+        if let Some((old_asset_id, old_uploaded_by)) = released {
             self.retire_if_unreferenced(tx.sql(), tenant, old_asset_id, old_uploaded_by)
                 .await?;
         }

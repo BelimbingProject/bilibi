@@ -257,6 +257,34 @@ impl bilibi_media::ImageOwner for ProfileImage {
             })
         })
     }
+    fn referenced_assets<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        tenant: i64,
+        asset_ids: &'a [i64],
+    ) -> bilibi_media::ReferencedFuture<'a> {
+        Box::pin(async move {
+            if asset_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let sql = client.sql_client().await?;
+            let rows = sql
+                .query(
+                    "SELECT DISTINCT asset_id FROM ( \
+                         SELECT CASE \
+                             WHEN jsonb_typeof(value) = 'number' AND value::text ~ '^[1-9][0-9]{0,18}$' \
+                             THEN (value::text)::bigint \
+                         END AS asset_id \
+                         FROM base_settings \
+                         WHERE key = $1 AND scope_type = 'user' AND tenant_id = $2 AND NOT is_encrypted \
+                     ) s \
+                     WHERE asset_id = ANY($3)",
+                    &[&crate::PROFILE_IMAGE_KEY, &tenant, &asset_ids],
+                )
+                .await?;
+            Ok(rows.into_iter().map(|row| row.get(0)).collect())
+        })
+    }
 }
 static PROFILE_IMAGE: ProfileImage = ProfileImage;
 inventory::submit! { Contribution::new(bilibi_media::IMAGE_DESTINATIONS, "profile_image", Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_media::ImageDestination { owner: &PROFILE_IMAGE }) }

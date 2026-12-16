@@ -378,10 +378,11 @@ impl Public {
             }
             Err(error) => return Err(error),
         };
+        let previous_logo = before.as_ref().and_then(|site| site.logo_asset_id);
         match input.logo {
             LogoChange::Set(id) => match self
                 .media
-                .claim_image(tx, scope, id, Self::logo_claim())
+                .claim_image(tx, scope, id, Self::logo_claim(), previous_logo)
                 .await
             {
                 Ok(()) => {}
@@ -395,7 +396,7 @@ impl Public {
             },
             LogoChange::Remove => {
                 self.media
-                    .release_image(tx, scope, "public_site_logo", "")
+                    .release_image(tx, scope, "public_site_logo", "", previous_logo)
                     .await
                     .map_err(|error| match error {
                         bilibi_media::Error::Database(error) => error,

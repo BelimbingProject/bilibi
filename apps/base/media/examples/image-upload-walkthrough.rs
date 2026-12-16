@@ -14,7 +14,7 @@ use bilibi_agent_api::{
 use bilibi_base::{
     authz::grants::Grants,
     media::{
-        Error as MediaError, Media, Signer, MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER,
+        Error as MediaError, Media, Signer, Upload, MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER,
         SERVICE as MEDIA_SERVICE,
     },
     step_up::StepUp,
@@ -1116,6 +1116,305 @@ async fn main() -> Result<()> {
     )
     .await?;
     println!("shared slot refcount and clear/remove retirement ok");
+
+    println!("== 11. pre-upgrade backfill adoption, adopted-asset quota, shared-asset & unslotted live-owner guard");
+    // Seed 3 unslotted pre-upgrade public assets directly (as before this migration).
+    let legacy_profile = media
+        .put_public_raster_image(
+            db,
+            &scope,
+            "profile-images",
+            Upload {
+                filename: "legacy-profile.png".into(),
+                bytes: sized_png(901, one_mib),
+            },
+            bilibi_core::user::PROFILE_IMAGE_MAX_BYTES,
+        )
+        .await?
+        .id;
+    let legacy_logo = media
+        .put_public_image(
+            db,
+            &scope,
+            "public-site",
+            Upload {
+                filename: "legacy-logo.png".into(),
+                bytes: sized_png(902, one_mib),
+            },
+            1_048_576,
+        )
+        .await?
+        .id;
+    let legacy_brand = media
+        .put_public_raster_image(
+            db,
+            &scope,
+            "branding",
+            Upload {
+                filename: "legacy-brand.png".into(),
+                bytes: sized_png(903, one_mib),
+            },
+            1_048_576,
+        )
+        .await?
+        .id;
+    {
+        let client = db.get().await?;
+        // Simulate a legacy pre-scan asset with NULL created_by_id on public_sites.
+        client
+            .execute(
+                "UPDATE base_media_assets SET created_by_id = NULL WHERE id = $1",
+                &[&legacy_logo],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) \
+                 VALUES('ui.profile_image_asset_id',1,'user',$1,$2,false) \
+                 ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=EXCLUDED.value",
+                &[&scope.user(), &json!(legacy_profile)],
+            )
+            .await?;
+        client
+            .execute(
+                "UPDATE public_sites SET logo_asset_id = $1 WHERE tenant_id = 1",
+                &[&legacy_logo],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) \
+                 VALUES('branding.logo',0,'global',0,$1,false) \
+                 ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=EXCLUDED.value",
+                &[&json!(legacy_brand)],
+            )
+            .await?;
+        let slots_before: i64 = client
+            .query_one("SELECT count(*) FROM base_media_image_slots", &[])
+            .await?
+            .get(0);
+        assert_eq!(slots_before, 0);
+        // Re-run the three real backfill migrations through bilibi_database::migrate.
+        client
+            .execute(
+                "DELETE FROM bilibi_migrations WHERE version IN ( \
+                 'core-user-045-profile-image-slots-backfill', \
+                 'base-public-004-image-slots-backfill', \
+                 'base-settings-editor-001-image-slots-backfill')",
+                &[],
+            )
+            .await?;
+    }
+    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    {
+        let client = db.get().await?;
+        let adopted: Vec<(String, String, i64)> = client
+            .query(
+                "SELECT destination_kind, target_key, media_asset_id \
+                 FROM base_media_image_slots WHERE tenant_id = 1 \
+                 ORDER BY destination_kind, target_key",
+                &[],
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect();
+        assert_eq!(
+            adopted,
+            vec![
+                (
+                    "profile_image".into(),
+                    format!("user:{}", scope.user()),
+                    legacy_profile,
+                ),
+                ("public_site_logo".into(), String::new(), legacy_logo),
+                (
+                    "setting".into(),
+                    "global:0:branding.logo".into(),
+                    legacy_brand
+                ),
+            ]
+        );
+    }
+    assert_counts(db, &root, 3, 0, 3, "after backfill migration adoption").await?;
+
+    // Adopted assets count toward uploader's 16 MiB quota: ai owns 2 MiB (legacy_profile +
+    // legacy_brand), so 14 more 1 MiB replacements fill 16 MiB and the 15th is refused.
+    for cycle in 0..14_u32 {
+        let next = ai
+            .write(
+                db,
+                UPLOAD,
+                upload(
+                    &format!("post-upgrade-{cycle}.png"),
+                    &sized_png(920 + cycle, one_mib),
+                    json!({ "kind": "profile_image" }),
+                ),
+            )
+            .await?;
+        let next_id = next["asset_id"].as_i64().ok_or("no asset_id")?;
+        let p = ai.read(db, "core.user.profile.read", json!({})).await?;
+        ai.write(
+            db,
+            "core.user.profile.update",
+            json!({
+                "version": p["version"],
+                "name": p["name"],
+                "email": p["email"],
+                "image_asset_id": next_id,
+            }),
+        )
+        .await?;
+    }
+    assert_counts(
+        db,
+        &root,
+        17,
+        0,
+        17,
+        "adopted 2 MiB + 14 MiB replacements = 16 MiB",
+    )
+    .await?;
+    let fifteenth = upload(
+        "post-upgrade-15.png",
+        &sized_png(999, one_mib),
+        json!({ "kind": "profile_image" }),
+    );
+    let adopted_quota_err = ai.refused(db, &fifteenth).await?;
+    assert!(
+        adopted_quota_err.contains("image storage quota"),
+        "{adopted_quota_err}"
+    );
+    ai.commit_refused(db, UPLOAD, &fifteenth).await?;
+    assert_counts(
+        db,
+        &root,
+        17,
+        0,
+        17,
+        "after 15th refusal with adopted assets",
+    )
+    .await?;
+
+    // Sweeping retired assets removes legacy_profile + 13 replaced uploads, keeping 3 active.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let swept_adopted = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!(
+        (swept_adopted.removed, swept_adopted.file_failures),
+        (14, 0)
+    );
+    assert_counts(
+        db,
+        &root,
+        3,
+        0,
+        3,
+        "after sweeping replaced adopted profile",
+    )
+    .await?;
+
+    // User picks the existing public_site_logo as their profile picture, then clears profile_image:
+    // public_sites.logo_asset_id must NEVER be retired or deleted.
+    let p = ai.read(db, "core.user.profile.read", json!({})).await?;
+    ai.write(
+        db,
+        "core.user.profile.update",
+        json!({
+            "version": p["version"],
+            "name": p["name"],
+            "email": p["email"],
+            "image_asset_id": legacy_logo,
+        }),
+    )
+    .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let swept_one = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!((swept_one.removed, swept_one.file_failures), (1, 0));
+    assert_counts(db, &root, 2, 0, 2, "legacy_logo shared + legacy_brand").await?;
+
+    ai.write(db, "core.user.profile.remove_image", json!({}))
+        .await?;
+    assert_servable(db, &media, &scope, legacy_logo).await?;
+
+    // Even if legacy_logo's slot row were absent and a stale retirement row were due,
+    // cleanup_retired_images refuses to delete it because Logo::referenced_assets still names it.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "DELETE FROM base_media_image_slots WHERE tenant_id = 1 AND media_asset_id = $1",
+                &[&legacy_logo],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO base_media_retired_images(media_asset_id, tenant_id, uploaded_by_id, delete_after) \
+                 VALUES($1, 1, NULL, now() - interval '1 second') ON CONFLICT (media_asset_id) DO NOTHING",
+                &[&legacy_logo],
+            )
+            .await?;
+    }
+    let guarded = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!((guarded.removed, guarded.file_failures), (0, 0));
+    let stale_retired: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_media_retired_images WHERE media_asset_id = $1",
+            &[&legacy_logo],
+        )
+        .await?
+        .get(0);
+    assert_eq!(stale_retired, 0);
+    assert_servable(db, &media, &scope, legacy_logo).await?;
+    assert_counts(db, &root, 2, 0, 2, "live-owner guard preserved legacy_logo").await?;
+
+    // Clearing the unslotted public_site_logo and branding.logo still retires & deletes both via previous_asset_id.
+    ai.write(
+        db,
+        "base.public.site.set",
+        json!({ "address": "image-walkthrough", "title": "Image walkthrough", "remove_logo": true }),
+    )
+    .await?;
+    ai.write(
+        db,
+        "base.settings_editor.image.remove",
+        json!({ "key": "branding.logo" }),
+    )
+    .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let final_sweep = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!((final_sweep.removed, final_sweep.file_failures), (2, 0));
+    assert_counts(
+        db,
+        &root,
+        0,
+        0,
+        0,
+        "after clearing unslotted legacy_logo & legacy_brand",
+    )
+    .await?;
+    println!(
+        "upgrade backfill, adopted-asset quota, shared-asset protection & live-owner guard ok"
+    );
 
     println!("image-upload-walkthrough ok");
     Ok(())

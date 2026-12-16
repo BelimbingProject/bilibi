@@ -649,15 +649,7 @@ impl UserService {
                 scope.mutation_context("user.profile-image.save"),
             )
             .await?;
-        let target_key = Self::profile_image_target_key(&scope);
-        self.media
-            .claim_image(
-                &mut tx,
-                &scope,
-                asset.id,
-                Self::profile_image_claim(&target_key),
-            )
-            .await?;
+        let previous = self.current_profile_image_id(tx.sql(), &scope).await?;
         self.settings
             .put(
                 &mut tx,
@@ -667,8 +659,37 @@ impl UserService {
                 json!(asset.id),
             )
             .await?;
+        let target_key = Self::profile_image_target_key(&scope);
+        self.media
+            .claim_image(
+                &mut tx,
+                &scope,
+                asset.id,
+                Self::profile_image_claim(&target_key),
+                previous,
+            )
+            .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    async fn current_profile_image_id(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .settings
+            .get(
+                client,
+                scope,
+                Target::User { company: None },
+                crate::PROFILE_IMAGE_KEY,
+            )
+            .await?
+            .value
+            .as_i64()
+            .filter(|id| *id > 0))
     }
 
     fn profile_image_target_key(scope: &Scope) -> String {
@@ -714,7 +735,8 @@ impl UserService {
     }
 
     /// Saves `asset_id` as the signed-in account's picture, claiming a staged
-    /// upload inside the transaction before writing the setting.
+    /// upload inside the transaction after writing the setting so live owner
+    /// reference checks observe the updated setting.
     pub(crate) async fn set_profile_image_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -723,15 +745,17 @@ impl UserService {
     ) -> Result<bool> {
         let scope = self.fresh(tx.sql(), scope).await?;
         let target_key = Self::profile_image_target_key(&scope);
+        let claim = Self::profile_image_claim(&target_key);
         match self
             .media
-            .claim_image(tx, &scope, asset_id, Self::profile_image_claim(&target_key))
+            .check_image(tx.sql(), &scope, asset_id, claim)
             .await
         {
             Ok(()) => {}
             Err(bilibi_media::Error::Database(error)) => return Err(error),
             Err(_) => return Ok(false),
         }
+        let previous = self.current_profile_image_id(tx.sql(), &scope).await?;
         self.settings
             .put(
                 tx,
@@ -741,7 +765,15 @@ impl UserService {
                 json!(asset_id),
             )
             .await?;
-        Ok(true)
+        match self
+            .media
+            .claim_image(tx, &scope, asset_id, claim, previous)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(bilibi_media::Error::Database(error)) => Err(error),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Removes the signed-in account's picture choice and releases its owned
@@ -753,6 +785,7 @@ impl UserService {
     ) -> Result<()> {
         let scope = self.fresh(tx.sql(), scope).await?;
         let target_key = Self::profile_image_target_key(&scope);
+        let previous = self.current_profile_image_id(tx.sql(), &scope).await?;
         self.settings
             .delete(
                 tx,
@@ -762,7 +795,7 @@ impl UserService {
             )
             .await?;
         self.media
-            .release_image(tx, &scope, "profile_image", &target_key)
+            .release_image(tx, &scope, "profile_image", &target_key, previous)
             .await
             .map_err(|error| match error {
                 bilibi_media::Error::Database(error) => error,

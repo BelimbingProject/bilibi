@@ -2,7 +2,7 @@
 //! images: removes rows in batches (skipping held or still-referenced assets),
 //! releasing any idle pooled connection before deleting disk files
 //! off-connection.
-use super::claim::lock_tenant_images;
+use super::{claim::lock_tenant_images, owner_referenced_assets};
 use crate::{
     audit, release_if_idle, storage, stored, Cleanup, Error, Media, Result, ASSET_KIND, COLUMNS,
 };
@@ -18,6 +18,12 @@ const CLEANUP_BATCH: i64 = 500;
 enum QueueKind {
     Staged,
     Retired,
+}
+
+enum BatchStep {
+    Skip,
+    Unqueued,
+    Removed((String, String)),
 }
 
 impl Media {
@@ -206,12 +212,12 @@ impl Media {
                     .await?
                     .map(|row| stored(&row))
                 else {
-                    return Ok::<_, Error>(None);
+                    return Ok::<_, Error>(BatchStep::Skip);
                 };
                 match kind {
                     QueueKind::Staged => {
                         if !row.private {
-                            return Ok(None);
+                            return Ok(BatchStep::Skip);
                         }
                         let expired = tx
                             .sql()
@@ -223,7 +229,7 @@ impl Media {
                             .await?
                             .is_some();
                         if !expired {
-                            return Ok(None);
+                            return Ok(BatchStep::Skip);
                         }
                     }
                     QueueKind::Retired => {
@@ -237,7 +243,7 @@ impl Media {
                             .await?
                             .is_some();
                         if !due {
-                            return Ok(None);
+                            return Ok(BatchStep::Skip);
                         }
                         let still_referenced = tx
                             .sql()
@@ -250,8 +256,18 @@ impl Media {
                             )
                             .await?
                             .is_some();
-                        if still_referenced {
-                            return Ok(None);
+                        let owner_live = !owner_referenced_assets(tx.sql(), tenant, &[asset_id])
+                            .await?
+                            .is_empty();
+                        if still_referenced || owner_live {
+                            // Remove the stale retirement entry while keeping the asset row and file intact.
+                            tx.sql()
+                                .execute(
+                                    "DELETE FROM base_media_retired_images WHERE media_asset_id=$1 AND tenant_id=$2",
+                                    &[&asset_id, &tenant],
+                                )
+                                .await?;
+                            return Ok(BatchStep::Unqueued);
                         }
                     }
                 }
@@ -284,17 +300,21 @@ impl Media {
                         })
                     })
                     .await?;
-                Ok(Some(file))
+                Ok(BatchStep::Removed(file))
             }
             .await;
             match step {
-                Ok(Some(file)) => {
+                Ok(BatchStep::Removed(file)) => {
                     tx.commit().await?;
                     state.clean = true;
                     state.report.removed += 1;
                     state.files.push(file);
                 }
-                Ok(None) => {
+                Ok(BatchStep::Unqueued) => {
+                    tx.commit().await?;
+                    state.clean = true;
+                }
+                Ok(BatchStep::Skip) => {
                     tx.rollback().await?;
                     state.clean = true;
                 }
