@@ -538,8 +538,7 @@ impl<'a> IdentityImage<'a> {
     }
 }
 
-/// A compact status badge. The dot marks a status; a badge that names a type,
-/// role or category passes `dot: false`.
+/// A compact status badge. `dot` is kept for source compatibility and ignored.
 #[derive(Template, Debug, Default)]
 #[template(
     source = r#"{% import "components.html" as ui %}{% call ui::badge(kind=kind, dot=dot, class=class) %}{{ body|safe }}{% endcall %}"#,
@@ -556,14 +555,14 @@ impl Badge<'_> {
     pub fn status(kind: BadgeKind, text: &str) -> Self {
         Self {
             kind,
-            dot: true,
+            dot: false,
             class: "",
             body: Html::text(text),
         }
     }
 }
 
-/// Render a dotted status badge of `kind` showing `text`.
+/// Render a status badge of `kind` showing `text`.
 ///
 /// Shared helper: `.slot("status", bilibi_ui::status_badge(BadgeKind::Success, "Posted"))`
 pub fn status_badge(kind: BadgeKind, text: &str) -> Html {
