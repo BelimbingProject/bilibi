@@ -178,6 +178,12 @@ fn distinct_png(tag: u32) -> Vec<u8> {
     bytes
 }
 
+fn sized_png(tag: u32, total_bytes: usize) -> Vec<u8> {
+    let mut bytes = distinct_png(tag);
+    bytes.resize(total_bytes, (tag & 0xff) as u8);
+    bytes
+}
+
 fn count_files(root: &Path) -> Result<i64> {
     let mut count = 0_i64;
     let mut stack = vec![root.to_path_buf()];
@@ -832,7 +838,7 @@ async fn main() -> Result<()> {
         authority: &t2_authority,
         ..ai
     };
-    tenant2
+    let t2_staged = tenant2
         .write(
             db,
             UPLOAD,
@@ -843,9 +849,31 @@ async fn main() -> Result<()> {
             ),
         )
         .await?;
+    let _t2_asset = t2_staged["asset_id"].as_i64().ok_or("no asset_id")?;
     assert_counts(db, &root, 34, 31, 34, "after tenant-2 upload").await?;
 
-    // Tidy up all remaining staged rows so kept-DB inspection only sees the 3 claimed assets.
+    println!("== 8. cross-tenant claim refusal");
+    let t2_profile = tenant2
+        .read(db, "core.user.profile.read", json!({}))
+        .await?;
+    let cross_tenant_claim = json!({
+        "version": t2_profile["version"],
+        "name": t2_profile["name"],
+        "email": t2_profile["email"],
+        "image_asset_id": ai_staged_ids[1],
+    });
+    let cross_tenant_plan = tenant2
+        .plan(db, "core.user.profile.update", &cross_tenant_claim)
+        .await?;
+    assert_eq!(cross_tenant_plan["valid"], false, "{cross_tenant_plan}");
+    tenant2
+        .commit_refused(db, "core.user.profile.update", &cross_tenant_claim)
+        .await?;
+    assert!(is_private(db, ai_staged_ids[1]).await?);
+    assert_counts(db, &root, 34, 31, 34, "after cross-tenant claim refusal").await?;
+    println!("cross-tenant staged claim refused with zero state change");
+
+    // Tidy up staged rows from quota test before replacement-loop & byte-quota proofs.
     db.get()
         .await?
         .execute(
@@ -857,8 +885,237 @@ async fn main() -> Result<()> {
     let final_t2 = media.cleanup_staged_images(db, 2).await?;
     assert_eq!((final_t1.removed, final_t1.file_failures), (30, 0));
     assert_eq!((final_t2.removed, final_t2.file_failures), (1, 0));
-    assert_counts(db, &root, 3, 0, 3, "final tidy state").await?;
+    assert_counts(db, &root, 3, 0, 3, "after stage-cap cleanup").await?;
     println!("quotas (10/uploader, 30/tenant), opportunistic sweep, tenant isolation & cleanup ok");
+
+    println!("== 9. replacement loop (> pending cap), retired cleanup & durable 16 MiB byte quota");
+    let mut prev_profile_asset = profile_asset;
+    for cycle in 0..12_u32 {
+        let next = ai
+            .write(
+                db,
+                UPLOAD,
+                upload(
+                    &format!("replace-{cycle}.png"),
+                    &distinct_png(600 + cycle),
+                    json!({ "kind": "profile_image" }),
+                ),
+            )
+            .await?;
+        let next_id = next["asset_id"].as_i64().ok_or("no asset_id")?;
+        let p = ai.read(db, "core.user.profile.read", json!({})).await?;
+        ai.write(
+            db,
+            "core.user.profile.update",
+            json!({
+                "version": p["version"],
+                "name": p["name"],
+                "email": p["email"],
+                "image_asset_id": next_id,
+            }),
+        )
+        .await?;
+        // Replaced asset stays servable while inside its signed-stream grace period.
+        assert_servable(db, &media, &scope, prev_profile_asset).await?;
+        prev_profile_asset = next_id;
+    }
+    // 12 replacements queued 12 retired assets alongside the 3 active slot assets.
+    assert_counts(db, &root, 15, 0, 15, "after 12 claim-and-replace cycles").await?;
+    let retired_count: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_media_retired_images WHERE tenant_id = 1",
+            &[],
+        )
+        .await?
+        .get(0);
+    assert_eq!(retired_count, 12);
+
+    // Advance delete_after and sweep retired images -> only the 3 active assets remain on DB & disk.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let swept = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!((swept.removed, swept.file_failures), (12, 0));
+    assert_counts(
+        db,
+        &root,
+        3,
+        0,
+        3,
+        "after retired cleanup (12 cycles bounded to 3)",
+    )
+    .await?;
+
+    // Rapid 1 MiB replacement loop hits durable 16 MiB uploader byte quota before delete_after passes.
+    let one_mib = bilibi_core::user::PROFILE_IMAGE_MAX_BYTES as usize;
+    for cycle in 0..15_u32 {
+        let next = ai
+            .write(
+                db,
+                UPLOAD,
+                upload(
+                    &format!("mib-{cycle}.png"),
+                    &sized_png(700 + cycle, one_mib),
+                    json!({ "kind": "profile_image" }),
+                ),
+            )
+            .await?;
+        let next_id = next["asset_id"].as_i64().ok_or("no asset_id")?;
+        let p = ai.read(db, "core.user.profile.read", json!({})).await?;
+        ai.write(
+            db,
+            "core.user.profile.update",
+            json!({
+                "version": p["version"],
+                "name": p["name"],
+                "email": p["email"],
+                "image_asset_id": next_id,
+            }),
+        )
+        .await?;
+    }
+    // 3 original slots (1 now retired) + 15 x 1 MiB (14 retired + 1 active) = 18 assets.
+    assert_counts(db, &root, 18, 0, 18, "at 15 MiB + active slots").await?;
+    let over_quota_input = upload(
+        "mib-16.png",
+        &sized_png(799, one_mib),
+        json!({ "kind": "profile_image" }),
+    );
+    let quota_err = ai.refused(db, &over_quota_input).await?;
+    assert!(quota_err.contains("image storage quota"), "{quota_err}");
+    ai.commit_refused(db, UPLOAD, &over_quota_input).await?;
+    assert_counts(db, &root, 18, 0, 18, "after 16 MiB byte-quota refusal").await?;
+
+    // Once delete_after passes, the next upload opportunistically sweeps retired images and succeeds.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let recovered = ai.write(db, UPLOAD, over_quota_input).await?;
+    let recovered_id = recovered["asset_id"].as_i64().ok_or("no asset_id")?;
+    // 15 retired assets swept, 3 active + 1 newly staged = 4 assets.
+    assert_counts(
+        db,
+        &root,
+        4,
+        1,
+        4,
+        "after opportunistic retired sweep + upload",
+    )
+    .await?;
+    let p = ai.read(db, "core.user.profile.read", json!({})).await?;
+    ai.write(
+        db,
+        "core.user.profile.update",
+        json!({
+            "version": p["version"],
+            "name": p["name"],
+            "email": p["email"],
+            "image_asset_id": recovered_id,
+        }),
+    )
+    .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let swept_one = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!((swept_one.removed, swept_one.file_failures), (1, 0));
+    assert_counts(
+        db,
+        &root,
+        3,
+        0,
+        3,
+        "after claiming recovered upload & sweeping previous",
+    )
+    .await?;
+    println!("replacement loop (12 cycles), 16 MiB byte-quota refusal, and opportunistic retired sweep ok");
+
+    println!("== 10. shared slot refcount & clear/remove retirement across all three destinations");
+    // Share brand_asset across both branding.logo and ai's profile_image.
+    let p = ai.read(db, "core.user.profile.read", json!({})).await?;
+    ai.write(
+        db,
+        "core.user.profile.update",
+        json!({
+            "version": p["version"],
+            "name": p["name"],
+            "email": p["email"],
+            "image_asset_id": brand_asset,
+        }),
+    )
+    .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let swept_prev = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!((swept_prev.removed, swept_prev.file_failures), (1, 0));
+    assert_counts(db, &root, 2, 0, 2, "logo_asset + shared brand_asset").await?;
+
+    // Removing profile_image does NOT retire brand_asset while branding.logo still owns it.
+    ai.write(db, "core.user.profile.remove_image", json!({}))
+        .await?;
+    let retired_while_shared: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_media_retired_images WHERE media_asset_id = $1",
+            &[&brand_asset],
+        )
+        .await?
+        .get(0);
+    assert_eq!(retired_while_shared, 0);
+    assert_servable(db, &media, &scope, brand_asset).await?;
+
+    // Removing branding.logo and public_site_logo releases both remaining slots -> retired & swept.
+    ai.write(
+        db,
+        "base.settings_editor.image.remove",
+        json!({ "key": "branding.logo" }),
+    )
+    .await?;
+    ai.write(
+        db,
+        "base.public.site.set",
+        json!({ "address": "image-walkthrough", "title": "Image walkthrough", "remove_logo": true }),
+    )
+    .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_retired_images SET delete_after = now() - interval '1 second' WHERE tenant_id = 1",
+            &[],
+        )
+        .await?;
+    let swept_all = media.cleanup_retired_images(db, 1).await?;
+    assert_eq!((swept_all.removed, swept_all.file_failures), (2, 0));
+    assert_counts(
+        db,
+        &root,
+        0,
+        0,
+        0,
+        "after clearing all slots & sweeping retired",
+    )
+    .await?;
+    println!("shared slot refcount and clear/remove retirement ok");
 
     println!("image-upload-walkthrough ok");
     Ok(())

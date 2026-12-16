@@ -1,13 +1,13 @@
-//! Staged AI Connect image lifecycle: private unservable staging, request-key
-//! idempotency, uploader/tenant caps, transactional claim on destination save,
-//! and bounded expired-stage cleanup.
-use super::{refusal, ImageOwner, ImageRules};
+//! Staged AI Connect image uploads: private unservable staging, request-key
+//! idempotency, uploader/tenant count and stored-byte caps, and per-tenant
+//! serialized registration.
+use super::{claim::lock_tenant_images, refusal, ImageOwner, ImageRules};
 use crate::{
-    audit, public_image_rules, release_if_idle, scan, storage, stored, upload, Asset, Error, Media,
-    NewAsset, Placement, Result, COLUMNS, EXTERNAL,
+    public_image_rules, release_if_idle, storage, upload, Asset, Error, Media, NewAsset, Placement,
+    Result,
 };
 use bilibi_agent_api::plans::PlanAuthority;
-use bilibi_database::{Change, Db, MutationTransaction};
+use bilibi_database::Db;
 use bilibi_tenancy::{Impersonator, Scope};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -20,14 +20,12 @@ pub const STAGED_IMAGE_TTL: Duration = Duration::from_secs(3600);
 pub const MAX_STAGED_PER_UPLOADER: i64 = 10;
 /// Pending staged uploads a tenant may hold across all uploaders at once.
 pub const MAX_STAGED_PER_TENANT: i64 = 30;
-
-/// What a destination save expects when checking or claiming an image asset.
-#[derive(Clone, Copy, Debug)]
-pub struct ImageClaim<'a> {
-    pub kind: &'a str,
-    pub target_key: &'a str,
-    pub rules: ImageRules,
-}
+/// Total stored bytes one uploader may hold across staged, active slot and
+/// retired-but-not-yet-deleted images in a tenant.
+pub const MAX_IMAGE_BYTES_PER_UPLOADER: i64 = 16 * 1024 * 1024;
+/// Total stored bytes a tenant may hold across staged, active slot and
+/// retired-but-not-yet-deleted images.
+pub const MAX_IMAGE_BYTES_PER_TENANT: i64 = 64 * 1024 * 1024;
 
 pub(super) struct StagedImage {
     pub asset: Asset,
@@ -123,31 +121,77 @@ async fn staged_counts(
     Ok((row.get(0), row.get(1)))
 }
 
-fn check_asset_rules(row: &crate::Stored, rules: ImageRules) -> Result<()> {
-    if row.disk == EXTERNAL {
-        return Err(Error::SourceNotStored);
-    }
-    let allowed_type = row
-        .asset
-        .mime_type
-        .as_deref()
-        .is_some_and(|mime| rules.types.mime_types().contains(&mime));
-    if !allowed_type {
-        return Err(Error::DisallowedType);
-    }
-    let allowed_size = row.asset.file_size.is_some_and(|bytes| {
-        (1..=rules.max_bytes).contains(&u64::try_from(bytes).unwrap_or_default())
-    });
-    if !allowed_size {
-        return Err(Error::InvalidSize);
-    }
-    Ok(())
+/// Deduplicated stored bytes for `user` and `tenant` across staged uploads,
+/// active destination slots, and retired images awaiting deletion.
+async fn tracked_image_bytes(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    user: i64,
+    live_only: bool,
+) -> Result<(i64, i64)> {
+    let sql = if live_only {
+        "WITH tracked AS ( \
+             SELECT media_asset_id, uploaded_by_id FROM base_media_staged_images \
+             WHERE tenant_id=$1 AND expires_at > now() \
+             UNION \
+             SELECT media_asset_id, uploaded_by_id FROM base_media_image_slots \
+             WHERE tenant_id=$1 \
+             UNION \
+             SELECT media_asset_id, uploaded_by_id FROM base_media_retired_images \
+             WHERE tenant_id=$1 AND delete_after > now() \
+         ), \
+         tenant_assets AS ( \
+             SELECT DISTINCT t.media_asset_id, COALESCE(a.file_size, 0)::bigint AS file_size \
+             FROM tracked t \
+             JOIN base_media_assets a ON a.id=t.media_asset_id AND a.tenant_id=$1 \
+         ), \
+         uploader_assets AS ( \
+             SELECT DISTINCT t.media_asset_id, COALESCE(a.file_size, 0)::bigint AS file_size \
+             FROM tracked t \
+             JOIN base_media_assets a ON a.id=t.media_asset_id AND a.tenant_id=$1 \
+             WHERE t.uploaded_by_id=$2 \
+         ) \
+         SELECT COALESCE((SELECT sum(file_size)::bigint FROM uploader_assets), 0), \
+                COALESCE((SELECT sum(file_size)::bigint FROM tenant_assets), 0)"
+    } else {
+        "WITH tracked AS ( \
+             SELECT media_asset_id, uploaded_by_id FROM base_media_staged_images \
+             WHERE tenant_id=$1 \
+             UNION \
+             SELECT media_asset_id, uploaded_by_id FROM base_media_image_slots \
+             WHERE tenant_id=$1 \
+             UNION \
+             SELECT media_asset_id, uploaded_by_id FROM base_media_retired_images \
+             WHERE tenant_id=$1 \
+         ), \
+         tenant_assets AS ( \
+             SELECT DISTINCT t.media_asset_id, COALESCE(a.file_size, 0)::bigint AS file_size \
+             FROM tracked t \
+             JOIN base_media_assets a ON a.id=t.media_asset_id AND a.tenant_id=$1 \
+         ), \
+         uploader_assets AS ( \
+             SELECT DISTINCT t.media_asset_id, COALESCE(a.file_size, 0)::bigint AS file_size \
+             FROM tracked t \
+             JOIN base_media_assets a ON a.id=t.media_asset_id AND a.tenant_id=$1 \
+             WHERE t.uploaded_by_id=$2 \
+         ) \
+         SELECT COALESCE((SELECT sum(file_size)::bigint FROM uploader_assets), 0), \
+                COALESCE((SELECT sum(file_size)::bigint FROM tenant_assets), 0)"
+    };
+    let row = client.query_one(sql, &[&tenant, &user]).await?;
+    Ok((row.get(0), row.get(1)))
+}
+
+fn exceeds_byte_quota(uploader_bytes: i64, tenant_bytes: i64, incoming_bytes: i64) -> bool {
+    uploader_bytes.saturating_add(incoming_bytes) > MAX_IMAGE_BYTES_PER_UPLOADER
+        || tenant_bytes.saturating_add(incoming_bytes) > MAX_IMAGE_BYTES_PER_TENANT
 }
 
 impl Media {
     /// Read-only dry-run check for `base.media.image.upload`: inspects size and
-    /// libmagic type off-connection, then checks request-key conflict/reuse and
-    /// pending staging caps without writing to disk or the database.
+    /// libmagic type off-connection, then checks request-key conflict/reuse,
+    /// pending staging caps, and durable stored-byte quotas without writing to
+    /// disk or the database.
     pub(super) async fn inspect_staged_image(
         &self,
         db: &mut Db,
@@ -203,6 +247,11 @@ impl Media {
         if uploader_live >= MAX_STAGED_PER_UPLOADER || tenant_live >= MAX_STAGED_PER_TENANT {
             return Err(Error::TooManyStagedImages);
         }
+        let (uploader_bytes, tenant_bytes) =
+            tracked_image_bytes(&**client, scope.tenant(), scope.user(), true).await?;
+        if exceeds_byte_quota(uploader_bytes, tenant_bytes, inspected.size) {
+            return Err(Error::ImageStorageQuotaExceeded);
+        }
         Ok(InspectedImage {
             mime_type: inspected.mime_type,
             reused_asset_id: None,
@@ -210,9 +259,9 @@ impl Media {
     }
 
     /// Stage an image upload privately for one destination: idempotent by
-    /// `request_key`, bounded per uploader and per tenant with opportunistic
-    /// expired-stage cleanup, and serialized per tenant under a transaction
-    /// advisory lock.
+    /// `request_key`, bounded per uploader and per tenant (both pending count
+    /// and total stored bytes) with opportunistic cleanup, and serialized per
+    /// tenant under a transaction advisory lock.
     pub(super) async fn stage_image(
         &self,
         db: &mut Db,
@@ -295,8 +344,9 @@ impl Media {
                 .map_err(map_err)?;
         }
 
-        // Enforce caps before disk I/O, sweeping expired rows opportunistically.
-        self.ensure_staging_room(db, tenant, user, &req.rules)
+        // Enforce pending count and durable stored-byte quotas before disk I/O,
+        // sweeping expired stages and due retired images opportunistically.
+        self.ensure_staging_room(db, tenant, user, inspected.size, &req.rules)
             .await?;
         release_if_idle(db);
 
@@ -338,13 +388,9 @@ impl Media {
                 {
                     return Err(map_live(Error::InvalidSize));
                 }
-                tx.sql()
-                    .execute(
-                        "SELECT pg_advisory_xact_lock(hashtextextended('base_media_staged_images', $1))",
-                        &[&tenant],
-                    )
+                lock_tenant_images(tx.sql(), tenant)
                     .await
-                    .map_err(|error| map_live(error.into()))?;
+                    .map_err(map_live)?;
                 if let Some(existing) = existing_staged(
                     tx.sql(),
                     tenant,
@@ -381,6 +427,13 @@ impl Media {
                 if uploader_live >= MAX_STAGED_PER_UPLOADER || tenant_live >= MAX_STAGED_PER_TENANT
                 {
                     return Err(map_live(Error::TooManyStagedImages));
+                }
+                let (uploader_bytes, tenant_bytes) =
+                    tracked_image_bytes(tx.sql(), tenant, user, true)
+                        .await
+                        .map_err(map_live)?;
+                if exceeds_byte_quota(uploader_bytes, tenant_bytes, inspected.size) {
+                    return Err(map_live(Error::ImageStorageQuotaExceeded));
                 }
                 let asset = self
                     .register_original(
@@ -504,35 +557,59 @@ impl Media {
         db: &mut Db,
         tenant: i64,
         user: i64,
+        incoming_bytes: i64,
         rules: &ImageRules,
     ) -> bilibi_agent_api::Result<()> {
         let map_err = |error: Error| refusal(error, rules);
-        let (mut uploader_count, mut tenant_count) = {
+        let (mut uploader_count, mut tenant_count, mut uploader_bytes, mut tenant_bytes) = {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            staged_counts(&**client, tenant, user, false)
+            let (uc, tc) = staged_counts(&**client, tenant, user, false)
                 .await
-                .map_err(map_err)?
+                .map_err(map_err)?;
+            let (ub, tb) = tracked_image_bytes(&**client, tenant, user, false)
+                .await
+                .map_err(map_err)?;
+            (uc, tc, ub, tb)
         };
-        if uploader_count >= MAX_STAGED_PER_UPLOADER {
+        if uploader_count >= MAX_STAGED_PER_UPLOADER
+            || uploader_bytes.saturating_add(incoming_bytes) > MAX_IMAGE_BYTES_PER_UPLOADER
+        {
             self.cleanup_staged_images_for(db, tenant, Some(user))
                 .await
                 .map_err(map_err)?;
+            self.cleanup_retired_images_for(db, tenant, Some(user))
+                .await
+                .map_err(map_err)?;
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             (uploader_count, tenant_count) = staged_counts(&**client, tenant, user, false)
+                .await
+                .map_err(map_err)?;
+            (uploader_bytes, tenant_bytes) = tracked_image_bytes(&**client, tenant, user, false)
                 .await
                 .map_err(map_err)?;
         }
-        if tenant_count >= MAX_STAGED_PER_TENANT {
+        if tenant_count >= MAX_STAGED_PER_TENANT
+            || tenant_bytes.saturating_add(incoming_bytes) > MAX_IMAGE_BYTES_PER_TENANT
+        {
             self.cleanup_staged_images_for(db, tenant, None)
+                .await
+                .map_err(map_err)?;
+            self.cleanup_retired_images_for(db, tenant, None)
                 .await
                 .map_err(map_err)?;
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             (uploader_count, tenant_count) = staged_counts(&**client, tenant, user, false)
+                .await
+                .map_err(map_err)?;
+            (uploader_bytes, tenant_bytes) = tracked_image_bytes(&**client, tenant, user, false)
                 .await
                 .map_err(map_err)?;
         }
         if uploader_count >= MAX_STAGED_PER_UPLOADER || tenant_count >= MAX_STAGED_PER_TENANT {
             return Err(map_err(Error::TooManyStagedImages));
+        }
+        if exceeds_byte_quota(uploader_bytes, tenant_bytes, incoming_bytes) {
+            return Err(map_err(Error::ImageStorageQuotaExceeded));
         }
         Ok(())
     }
@@ -567,134 +644,5 @@ impl Media {
             .await?
             .ok_or(Error::NotFound)?;
         format_epoch(row.get("expires_at"))
-    }
-
-    /// Read-only destination check for previews: accepts either an unexpired
-    /// staged image uploaded by this caller for `claim`, or an already-public
-    /// readable image of this tenant matching `claim.rules`.
-    pub async fn check_image(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        asset_id: i64,
-        claim: ImageClaim<'_>,
-    ) -> Result<()> {
-        let snapshot = self
-            .fetch_scan_snapshot(client, scope.tenant(), asset_id)
-            .await?;
-        check_asset_rules(&snapshot.row, claim.rules)?;
-        let staged = client
-            .query_opt(
-                "SELECT uploaded_by_id, destination_kind, target_key, (expires_at > now()) AS live \
-                 FROM base_media_staged_images WHERE media_asset_id=$1 AND tenant_id=$2",
-                &[&asset_id, &scope.tenant()],
-            )
-            .await?;
-        if let Some(staged) = staged {
-            let uploaded_by: i64 = staged.get("uploaded_by_id");
-            let kind: String = staged.get("destination_kind");
-            let target_key: String = staged.get("target_key");
-            let live: bool = staged.get("live");
-            if !live
-                || scope.user() <= 0
-                || uploaded_by != scope.user()
-                || kind != claim.kind
-                || target_key != claim.target_key
-                || !snapshot.row.private
-            {
-                return Err(Error::NotFound);
-            }
-            snapshot.readable().await?;
-            return Ok(());
-        }
-        if self.private_tree(client, asset_id).await? {
-            return Err(Error::PrivateAsset);
-        }
-        snapshot.readable().await?;
-        Ok(())
-    }
-
-    /// Transactional destination claim for commits: locks the asset (and its
-    /// staging row, if staged), verifies `claim`, and promotes a staged upload
-    /// by deleting its staging row and setting `private = false` with an
-    /// audited `base/media/asset` change inside the caller's transaction.
-    pub async fn claim_image(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        asset_id: i64,
-        claim: ImageClaim<'_>,
-    ) -> Result<()> {
-        let tenant = scope.tenant();
-        let row = tx
-            .sql()
-            .query_opt(
-                &format!("SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2 FOR UPDATE"),
-                &[&asset_id, &tenant],
-            )
-            .await?
-            .map(|row| stored(&row))
-            .ok_or(Error::NotFound)?;
-        check_asset_rules(&row, claim.rules)?;
-        Self::check_readability(
-            row.asset.scan_state,
-            row.purge_requested,
-            self.settings.get_global(tx.sql(), scan::POLICY),
-        )
-        .await?;
-        let staged = tx
-            .sql()
-            .query_opt(
-                "SELECT uploaded_by_id, destination_kind, target_key, (expires_at > now()) AS live \
-                 FROM base_media_staged_images WHERE media_asset_id=$1 AND tenant_id=$2 FOR UPDATE",
-                &[&asset_id, &tenant],
-            )
-            .await?;
-        if let Some(staged) = staged {
-            let uploaded_by: i64 = staged.get("uploaded_by_id");
-            let kind: String = staged.get("destination_kind");
-            let target_key: String = staged.get("target_key");
-            let live: bool = staged.get("live");
-            if !live
-                || scope.user() <= 0
-                || uploaded_by != scope.user()
-                || kind != claim.kind
-                || target_key != claim.target_key
-                || !row.private
-            {
-                return Err(Error::NotFound);
-            }
-            Self::acting(tx, scope)?;
-            let old = audit(&row);
-            tx.mutate(move |sql| {
-                Box::pin(async move {
-                    sql.execute(
-                        "DELETE FROM base_media_staged_images WHERE media_asset_id=$1 AND tenant_id=$2",
-                        &[&asset_id, &tenant],
-                    )
-                    .await?;
-                    let updated = sql
-                        .query_one(
-                            &format!("UPDATE base_media_assets SET private=false, updated_at=now() WHERE id=$1 AND tenant_id=$2 AND private=true RETURNING {COLUMNS}"),
-                            &[&asset_id, &tenant],
-                        )
-                        .await?;
-                    let updated = stored(&updated);
-                    let change = Change {
-                        kind: "base/media/asset".into(),
-                        id: asset_id,
-                        old,
-                        new: audit(&updated),
-                    };
-                    Ok(((), vec![change]))
-                })
-            })
-            .await?;
-            return Ok(());
-        }
-        if self.private_tree(tx.sql(), asset_id).await? {
-            return Err(Error::PrivateAsset);
-        }
-        Ok(())
     }
 }

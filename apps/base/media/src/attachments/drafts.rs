@@ -75,10 +75,14 @@ impl Handler for CleanupJob {
                 .media
                 .cleanup_staged_images(db, execution.tenant())
                 .await;
-            match (drafts, staged) {
+            let retired = self
+                .media
+                .cleanup_retired_images(db, execution.tenant())
+                .await;
+            match (drafts, staged, retired) {
                 // Files that would not go are counted for the operator; the
                 // rows are gone, so a retry would find nothing.
-                (Ok(_), Ok(_)) => Outcome::Completed,
+                (Ok(_), Ok(_), Ok(_)) => Outcome::Completed,
                 _ => Outcome::Retry("draft_cleanup_unavailable"),
             }
         }))

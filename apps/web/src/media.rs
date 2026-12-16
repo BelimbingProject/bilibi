@@ -277,9 +277,10 @@ fn services(
     Ok(services)
 }
 
-/// `media-cleanup`: remove one tenant's abandoned attachment drafts and expired
-/// staged image uploads now. The `base/media-draft-cleanup` schedule does the
-/// same hourly in every tenant that allows it, once an operator enables it.
+/// `media-cleanup`: remove one tenant's abandoned attachment drafts, expired
+/// staged image uploads and due retired slot images now. The
+/// `base/media-draft-cleanup` schedule does the same hourly in every tenant
+/// that allows it, once an operator enables it.
 pub async fn cleanup(
     pool: &bilibi_database_pool::Pool,
     tenant: i64,
@@ -303,11 +304,19 @@ pub async fn cleanup(
             bilibi_module_registry::server_log!(Error, "Staged image cleanup failed: {error}");
             bilibi_database::Error::Invalid
         })?;
+    let retired = media
+        .cleanup_retired_images(&mut db, tenant)
+        .await
+        .map_err(|error| {
+            bilibi_module_registry::server_log!(Error, "Retired image cleanup failed: {error}");
+            bilibi_database::Error::Invalid
+        })?;
     println!(
-        "Removed {} abandoned attachment draft(s) and {} expired staged image(s); {} file(s) need disk reconciliation.",
+        "Removed {} abandoned attachment draft(s), {} expired staged image(s) and {} retired image(s); {} file(s) need disk reconciliation.",
         drafts.removed,
         staged.removed,
-        drafts.file_failures + staged.file_failures
+        retired.removed,
+        drafts.file_failures + staged.file_failures + retired.file_failures
     );
     Ok(())
 }

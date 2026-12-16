@@ -33,7 +33,8 @@ pub use attachments::{
 };
 pub use images::{
     ImageClaim, ImageDestination, ImageOwner, ImageRules, ImageTypes, RulesFuture,
-    IMAGE_DESTINATIONS, MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER, STAGED_IMAGE_TTL,
+    IMAGE_DESTINATIONS, MAX_IMAGE_BYTES_PER_TENANT, MAX_IMAGE_BYTES_PER_UPLOADER,
+    MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER, STAGED_IMAGE_TTL,
 };
 pub use owner::{Subject, SubjectAction, SubjectOwner, Subjects, SUBJECTS};
 pub use quarantine::{
@@ -165,6 +166,8 @@ pub enum Error {
         "Too many pending image uploads; save an existing upload or wait for older ones to expire"
     )]
     TooManyStagedImages,
+    #[error("Image storage quota reached; wait for replaced or expired images to clean up")]
+    ImageStorageQuotaExceeded,
     #[error("This request key was already used for a different pending upload")]
     RequestKeyConflict,
     #[error("A legal hold keeps this file")]

@@ -7,8 +7,9 @@ use crate::{
     operator_schemas::{
         authorize_image, check_image_asset, claim_image_asset, image_set_schema, image_target_key,
         key_schema, list_schema, object_output, parse_decision, parse_restore_keys, parse_target,
-        plan_for_target, require_non_image_field, require_setting_step_up, restore_schema,
-        scope_label, set_schema, setting_image_claim, setting_json, Bound, ImageOwner,
+        plan_for_target, release_image_asset, require_non_image_field, require_setting_step_up,
+        restore_schema, scope_label, set_schema, setting_image_claim, setting_json, Bound,
+        ImageOwner,
     },
     ImagePanel, ImageSetting, GLOBAL_MANAGE,
 };
@@ -489,6 +490,10 @@ async fn commit(
             let mut restored = Vec::with_capacity(fields.len());
             for field in &fields {
                 bound.settings.delete(tx, scope, target, field.key).await?;
+                if bound.images.contains_key(field.key) {
+                    let target_key = image_target_key(target, field.key);
+                    release_image_asset(bound, tx, scope, &target_key).await?;
+                }
                 restored.push(field.key);
             }
             Ok(json!({
@@ -534,6 +539,8 @@ async fn commit(
                 .settings
                 .delete(tx, scope, target, owner.key())
                 .await?;
+            let target_key = image_target_key(target, owner.key());
+            release_image_asset(bound, tx, scope, &target_key).await?;
             Ok(json!({
                 "key": owner.key(),
                 "scope": scope_name,
@@ -651,7 +658,7 @@ impl bilibi_media::ImageOwner for SettingImage {
         }
         properties
     }
-    fn target_key(&self, target: &Value) -> bilibi_agent_api::Result<String> {
+    fn target_key(&self, _scope: &Scope, target: &Value) -> bilibi_agent_api::Result<String> {
         let settings_target = parse_target(target)?;
         let key = text_field(target, "key");
         Ok(image_target_key(settings_target, &key))

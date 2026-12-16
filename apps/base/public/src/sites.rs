@@ -378,8 +378,8 @@ impl Public {
             }
             Err(error) => return Err(error),
         };
-        if let LogoChange::Set(id) = input.logo {
-            match self
+        match input.logo {
+            LogoChange::Set(id) => match self
                 .media
                 .claim_image(tx, scope, id, Self::logo_claim())
                 .await
@@ -392,7 +392,17 @@ impl Public {
                         "must be a PNG, JPEG, GIF or WebP image of this workspace",
                     )]));
                 }
+            },
+            LogoChange::Remove => {
+                self.media
+                    .release_image(tx, scope, "public_site_logo", "")
+                    .await
+                    .map_err(|error| match error {
+                        bilibi_media::Error::Database(error) => error,
+                        _ => Error::Internal,
+                    })?;
             }
+            LogoChange::Keep => {}
         }
         site.hostnames = hostnames(tx.sql(), tenant).await?;
         self.forget();

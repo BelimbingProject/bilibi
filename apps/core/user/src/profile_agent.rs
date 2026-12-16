@@ -239,6 +239,9 @@ impl bilibi_media::ImageOwner for ProfileImage {
     fn describe(&self) -> &'static str {
         "your own profile picture; save it with core.user.profile.update image_asset_id."
     }
+    fn target_key(&self, scope: &Scope, _target: &Value) -> bilibi_agent_api::Result<String> {
+        Ok(format!("user:{}", scope.user()))
+    }
     fn rules<'a>(
         &'a self,
         client: &'a dyn OperationClient,

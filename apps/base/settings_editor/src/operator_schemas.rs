@@ -290,6 +290,22 @@ pub(crate) async fn claim_image_asset(
     }
 }
 
+pub(crate) async fn release_image_asset(
+    bound: &Bound,
+    tx: &mut bilibi_database::MutationTransaction<'_>,
+    scope: &Scope,
+    target_key: &str,
+) -> bilibi_agent_api::Result<()> {
+    bound
+        .media
+        .release_image(tx, scope, "setting", target_key)
+        .await
+        .map_err(|error| match error {
+            bilibi_media::Error::Database(error) => error.into(),
+            _ => bilibi_database::Error::Internal.into(),
+        })
+}
+
 pub(crate) fn parse_restore_keys(input: &Value) -> bilibi_agent_api::Result<Option<Vec<String>>> {
     let Some(items) = input.get("keys").and_then(Value::as_array) else {
         return Ok(None);

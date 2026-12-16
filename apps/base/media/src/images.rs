@@ -7,10 +7,15 @@
 //! upload keeps the page's limits without Media depending on the owner.
 //! Staged uploads stay private and unservable until the destination's own save
 //! claims them inside its transaction (`Media::claim_image`).
+mod claim;
 mod cleanup;
 mod staged;
 
-pub use staged::{ImageClaim, MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER, STAGED_IMAGE_TTL};
+pub use claim::ImageClaim;
+pub use staged::{
+    MAX_IMAGE_BYTES_PER_TENANT, MAX_IMAGE_BYTES_PER_UPLOADER, MAX_STAGED_PER_TENANT,
+    MAX_STAGED_PER_UPLOADER, STAGED_IMAGE_TTL,
+};
 
 use crate::{Error, Media, Upload};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -82,10 +87,10 @@ pub trait ImageOwner: Send + Sync {
     fn target_properties(&self) -> Value {
         json!({})
     }
-    /// Canonical destination target key (for example a setting's scope,
-    /// company and key) that scopes staged uploads and idempotency; empty by
-    /// default.
-    fn target_key(&self, _target: &Value) -> bilibi_agent_api::Result<String> {
+    /// Canonical destination target key (for example a user's profile slot or
+    /// a setting's scope, company and key) that scopes staged uploads,
+    /// idempotency and destination ownership; empty by default.
+    fn target_key(&self, _scope: &Scope, _target: &Value) -> bilibi_agent_api::Result<String> {
         Ok(String::new())
     }
     /// Checks, as the save does, that the caller may change this image now,
@@ -266,6 +271,10 @@ pub(super) fn refusal(error: Error, rules: &ImageRules) -> bilibi_agent_api::Err
             "content",
             "too many pending image uploads; save an existing upload or wait for older ones to expire",
         ),
+        Error::ImageStorageQuotaExceeded => bilibi_agent_api::invalid(
+            "content",
+            "image storage quota reached; wait for replaced or expired images to clean up before uploading another",
+        ),
         Error::Held => bilibi_agent_api::invalid(
             "request_key",
             "a previous upload with this request_key is under a legal hold; use a new request_key",
@@ -360,7 +369,7 @@ impl WriteHandler for ImageUpload {
                 Ok(dest) => dest,
                 Err(error) => return kept(error),
             };
-            let target_key = match owner.target_key(target) {
+            let target_key = match owner.target_key(scope, target) {
                 Ok(key) => key,
                 Err(error) => return kept(error),
             };
@@ -414,7 +423,7 @@ impl WriteHandler for ImageUpload {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let (owner, kind, target) = destination(input)?;
-            owner.target_key(target)?;
+            owner.target_key(scope, target)?;
             owner.rules(client, scope, target).await?;
             let checked = answered(prepared)?;
             let name = checked["file_name"].as_str().unwrap_or("the image");
@@ -451,7 +460,7 @@ impl WriteHandler for ImageUpload {
                 Ok(dest) => dest,
                 Err(error) => return kept(error),
             };
-            let target_key = match owner.target_key(target) {
+            let target_key = match owner.target_key(scope, target) {
                 Ok(key) => key,
                 Err(error) => return kept(error),
             };
@@ -503,7 +512,7 @@ impl WriteHandler for ImageUpload {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let (owner, kind, target) = destination(input)?;
-            let target_key = owner.target_key(target)?;
+            let target_key = owner.target_key(scope, target)?;
             owner.rules(tx.sql(), scope, target).await?;
             let stored = answered(prepared)?;
             let asset_id = stored

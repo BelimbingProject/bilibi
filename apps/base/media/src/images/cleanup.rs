@@ -1,7 +1,8 @@
-//! Bounded expired-stage cleanup for AI Connect image uploads: removes expired
-//! `base_media_staged_images` and their private `base_media_assets` rows in
-//! batches (skipping held assets), releasing any idle pooled connection before
-//! deleting disk files off-connection.
+//! Bounded cleanup for expired staged image uploads and due retired slot
+//! images: removes rows in batches (skipping held or still-referenced assets),
+//! releasing any idle pooled connection before deleting disk files
+//! off-connection.
+use super::claim::lock_tenant_images;
 use crate::{
     audit, release_if_idle, storage, stored, Cleanup, Error, Media, Result, ASSET_KIND, COLUMNS,
 };
@@ -13,25 +14,44 @@ use tokio_postgres::Client;
 const CLEANUP_PRINCIPAL: &str = "media.staged_images.cleanup";
 const CLEANUP_BATCH: i64 = 500;
 
+#[derive(Clone, Copy)]
+enum QueueKind {
+    Staged,
+    Retired,
+}
+
 impl Media {
+    async fn require_live_tenant(&self, db: &Db, tenant: i64) -> Result<()> {
+        let client = db.get().await?;
+        let live = client
+            .query_opt(
+                "SELECT 1 FROM tenants WHERE id=$1 AND deleted_at IS NULL",
+                &[&tenant],
+            )
+            .await?;
+        if live.is_none() {
+            return Err(Error::NotFound);
+        }
+        Ok(())
+    }
+
     /// Remove one tenant's expired staged images (not under a legal hold),
     /// releasing any idle pooled connection before removing each batch's files
     /// off-connection. Attributed to system principal
     /// `media.staged_images.cleanup`.
     pub async fn cleanup_staged_images(&self, db: &mut Db, tenant: i64) -> Result<Cleanup> {
-        {
-            let client = db.get().await?;
-            let live = client
-                .query_opt(
-                    "SELECT 1 FROM tenants WHERE id=$1 AND deleted_at IS NULL",
-                    &[&tenant],
-                )
-                .await?;
-            if live.is_none() {
-                return Err(Error::NotFound);
-            }
-        }
+        self.require_live_tenant(db, tenant).await?;
         self.cleanup_staged_images_for(db, tenant, None).await
+    }
+
+    /// Remove one tenant's retired slot images whose `delete_after` grace
+    /// period has elapsed (not under a legal hold and with zero remaining slot
+    /// references), releasing any idle pooled connection before removing each
+    /// batch's files off-connection. Attributed to system principal
+    /// `media.staged_images.cleanup`.
+    pub async fn cleanup_retired_images(&self, db: &mut Db, tenant: i64) -> Result<Cleanup> {
+        self.require_live_tenant(db, tenant).await?;
+        self.cleanup_retired_images_for(db, tenant, None).await
     }
 
     pub(super) async fn cleanup_staged_images_for(
@@ -40,6 +60,41 @@ impl Media {
         tenant: i64,
         uploader: Option<i64>,
     ) -> Result<Cleanup> {
+        self.cleanup_queue(db, tenant, uploader, QueueKind::Staged)
+            .await
+    }
+
+    pub(super) async fn cleanup_retired_images_for(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        uploader: Option<i64>,
+    ) -> Result<Cleanup> {
+        self.cleanup_queue(db, tenant, uploader, QueueKind::Retired)
+            .await
+    }
+
+    async fn cleanup_queue(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        uploader: Option<i64>,
+        kind: QueueKind,
+    ) -> Result<Cleanup> {
+        let query = match kind {
+            QueueKind::Staged => {
+                "SELECT media_asset_id FROM base_media_staged_images \
+                 WHERE tenant_id=$1 AND expires_at <= now() AND media_asset_id > $2 \
+                 AND ($3::bigint IS NULL OR uploaded_by_id=$3) \
+                 ORDER BY media_asset_id LIMIT $4"
+            }
+            QueueKind::Retired => {
+                "SELECT media_asset_id FROM base_media_retired_images \
+                 WHERE tenant_id=$1 AND delete_after <= now() AND media_asset_id > $2 \
+                 AND ($3::bigint IS NULL OR uploaded_by_id=$3) \
+                 ORDER BY media_asset_id LIMIT $4"
+            }
+        };
         let mut state = StagedCleanupState::default();
         let mut after = 0_i64;
         loop {
@@ -48,13 +103,7 @@ impl Media {
             let batch = async {
                 let client = db.get_mut().await?;
                 let candidates: Vec<i64> = client
-                    .query(
-                        "SELECT media_asset_id FROM base_media_staged_images \
-                         WHERE tenant_id=$1 AND expires_at <= now() AND media_asset_id > $2 \
-                         AND ($3::bigint IS NULL OR uploaded_by_id=$3) \
-                         ORDER BY media_asset_id LIMIT $4",
-                        &[&tenant, &after, &uploader, &CLEANUP_BATCH],
-                    )
+                    .query(query, &[&tenant, &after, &uploader, &CLEANUP_BATCH])
                     .await?
                     .into_iter()
                     .map(|row| row.get(0))
@@ -72,11 +121,12 @@ impl Media {
                     }
                 };
                 let mut removed = self
-                    .remove_staged_batch(
+                    .remove_image_batch(
                         hold_guard.client(),
                         tenant,
                         &candidates,
                         &holds,
+                        kind,
                         &mut state,
                     )
                     .await;
@@ -125,12 +175,13 @@ impl Media {
         Ok(state.report)
     }
 
-    async fn remove_staged_batch(
+    async fn remove_image_batch(
         &self,
         client: &mut Client,
         tenant: i64,
         candidates: &[i64],
         holds: &RecordHolds,
+        kind: QueueKind,
         state: &mut StagedCleanupState,
     ) -> Result<()> {
         let held_assets = holds.records(&*client, ASSET_KIND, candidates).await?;
@@ -142,11 +193,14 @@ impl Media {
             let mut tx = self.boundary.begin(client, context).await?;
             state.clean = false;
             let step = async {
-                // Canonical lock order: base_media_assets before base_media_staged_images.
+                // Canonical lock order: tenant image lock -> base_media_assets -> queue row.
+                lock_tenant_images(tx.sql(), tenant).await?;
                 let Some(row) = tx
                     .sql()
                     .query_opt(
-                        &format!("SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2 FOR UPDATE"),
+                        &format!(
+                            "SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2 FOR UPDATE"
+                        ),
                         &[&asset_id, &tenant],
                     )
                     .await?
@@ -154,31 +208,67 @@ impl Media {
                 else {
                     return Ok::<_, Error>(None);
                 };
-                if !row.private {
-                    return Ok(None);
-                }
-                let expired = tx
-                    .sql()
-                    .query_opt(
-                        "SELECT 1 FROM base_media_staged_images \
-                         WHERE media_asset_id=$1 AND tenant_id=$2 AND expires_at <= now() FOR UPDATE",
-                        &[&asset_id, &tenant],
-                    )
-                    .await?
-                    .is_some();
-                if !expired {
-                    return Ok(None);
+                match kind {
+                    QueueKind::Staged => {
+                        if !row.private {
+                            return Ok(None);
+                        }
+                        let expired = tx
+                            .sql()
+                            .query_opt(
+                                "SELECT 1 FROM base_media_staged_images \
+                                 WHERE media_asset_id=$1 AND tenant_id=$2 AND expires_at <= now() FOR UPDATE",
+                                &[&asset_id, &tenant],
+                            )
+                            .await?
+                            .is_some();
+                        if !expired {
+                            return Ok(None);
+                        }
+                    }
+                    QueueKind::Retired => {
+                        let due = tx
+                            .sql()
+                            .query_opt(
+                                "SELECT 1 FROM base_media_retired_images \
+                                 WHERE media_asset_id=$1 AND tenant_id=$2 AND delete_after <= now() FOR UPDATE",
+                                &[&asset_id, &tenant],
+                            )
+                            .await?
+                            .is_some();
+                        if !due {
+                            return Ok(None);
+                        }
+                        let still_referenced = tx
+                            .sql()
+                            .query_opt(
+                                "SELECT 1 WHERE EXISTS (SELECT 1 FROM base_media_image_slots WHERE tenant_id=$1 AND media_asset_id=$2) \
+                                 OR EXISTS (SELECT 1 FROM base_media_staged_images WHERE tenant_id=$1 AND media_asset_id=$2) \
+                                 OR EXISTS (SELECT 1 FROM base_media_assets WHERE parent_id=$2) \
+                                 OR EXISTS (SELECT 1 FROM base_media_attachments WHERE media_asset_id=$2)",
+                                &[&tenant, &asset_id],
+                            )
+                            .await?
+                            .is_some();
+                        if still_referenced {
+                            return Ok(None);
+                        }
+                    }
                 }
                 let old = audit(&row);
                 let (disk, key) = (row.disk, row.key);
+                let delete_queue = match kind {
+                    QueueKind::Staged => {
+                        "DELETE FROM base_media_staged_images WHERE media_asset_id=$1 AND tenant_id=$2"
+                    }
+                    QueueKind::Retired => {
+                        "DELETE FROM base_media_retired_images WHERE media_asset_id=$1 AND tenant_id=$2"
+                    }
+                };
                 let file = tx
                     .mutate(move |sql| {
                         Box::pin(async move {
-                            sql.execute(
-                                "DELETE FROM base_media_staged_images WHERE media_asset_id=$1 AND tenant_id=$2",
-                                &[&asset_id, &tenant],
-                            )
-                            .await?;
+                            sql.execute(delete_queue, &[&asset_id, &tenant]).await?;
                             sql.execute(
                                 "DELETE FROM base_media_assets WHERE id=$1 AND tenant_id=$2",
                                 &[&asset_id, &tenant],
