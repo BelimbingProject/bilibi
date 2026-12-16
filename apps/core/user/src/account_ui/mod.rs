@@ -89,6 +89,7 @@ pub(crate) fn company_picker(
     form: &str,
     key: &str,
     label: &str,
+    hint: &str,
     query: &str,
     hits: &[bilibi_tenancy::NamedOrganisation],
     chosen: Option<&bilibi_tenancy::NamedOrganisation>,
@@ -99,7 +100,7 @@ pub(crate) fn company_picker(
         .iter()
         .map(|company| (company.id.get(), company.name.clone()))
         .collect();
-    render(&bilibi_ui::RecordPicker::named(
+    let mut picker = bilibi_ui::RecordPicker::named(
         COMPANY,
         id,
         form,
@@ -110,7 +111,11 @@ pub(crate) fn company_picker(
         chosen.map(|company| (company.id.get(), company.name.as_str())),
         events,
         errors,
-    ))
+    );
+    if !hint.is_empty() {
+        picker = picker.hint(hint);
+    }
+    render(&picker)
 }
 /// The company a picker hit raised (`record=company:<id>`).
 pub(crate) fn picked_company(event: &Value) -> Result<bilibi_party_ids::OrganisationId> {

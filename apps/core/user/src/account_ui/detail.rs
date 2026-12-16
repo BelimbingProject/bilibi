@@ -25,9 +25,9 @@ use bilibi_ui::{
     lists::RecordLink,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     ActionLink, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    CommitStates, CommitStatus, ConfirmDialog, Fact, Facts, Field, FilterToolbar, FlashGroup,
-    FlexRow, FlexTable, Header, IconButton, InlineChoice, InlineEdit, InlineField, InputKind,
-    ListColumns, PageVariant, SectionHeading, TableEmpty, ToolbarControl,
+    CommitStates, CommitStatus, ConfirmDialog, CreateButton, Fact, Facts, Field, FilterToolbar,
+    FlashGroup, FlexRow, FlexTable, Header, IconButton, InlineChoice, InlineEdit, InlineField,
+    InputKind, ListColumns, PageVariant, SectionHeading, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,7 +93,7 @@ struct ChoiceEditor {
 struct AccessView {
     heading: Html,
     assignments: Html,
-    assignment_fields: Html,
+    assignment: AssignmentFields,
     can_edit_capabilities: bool,
     control: &'static str,
     show_assign: bool,
@@ -110,6 +110,22 @@ struct AccessView {
     cap_search: String,
     caps: Html,
     selected_caps: usize,
+}
+struct AssignmentFields {
+    company: Html,
+    from: Html,
+    until: Html,
+    purpose: Html,
+    schedule_open: bool,
+}
+impl AssignmentFields {
+    const EMPTY: Self = Self {
+        company: Html::EMPTY,
+        from: Html::EMPTY,
+        until: Html::EMPTY,
+        purpose: Html::EMPTY,
+        schedule_open: false,
+    };
 }
 struct RoleOption {
     id: i64,
@@ -493,7 +509,7 @@ impl Detail {
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
-    ) -> Result<Html> {
+    ) -> Result<AssignmentFields> {
         let grants = &self.pages.grants;
         let chosen = match self
             .access
@@ -521,38 +537,53 @@ impl Detail {
         } else {
             Vec::new()
         };
-        let mut body = super::company_picker(
+        let company = super::company_picker(
             "role-assignment-company",
             "assignment",
             "company",
-            "Company (empty: every workplace; a grant adds no desk)",
+            "Company",
+            if chosen.is_none() {
+                "All companies"
+            } else {
+                ""
+            },
             query,
             &hits,
             chosen.as_ref(),
             ("pick_assignment_company", "change_assignment_company"),
             Vec::new(),
         )?;
-        body.push(&render(
+        let from = render(
             &Field::named("assignment_from")
                 .label("Valid from")
                 .kind(InputKind::Date)
                 .value(&self.access.assignment_from)
-                .hint("Leave empty to make the assignment effective now."),
-        )?);
-        body.push(&render(
+                .wrapper_class("mb-0"),
+        )?;
+        let until = render(
             &Field::named("assignment_until")
                 .label("Valid until")
                 .kind(InputKind::Date)
                 .value(&self.access.assignment_until)
-                .hint("Leave empty for no end date. Otherwise access ends after this UTC date."),
-        )?);
-        body.push(&render(
+                .wrapper_class("mb-0"),
+        )?;
+        let purpose = render(
             &Field::named("assignment_purpose")
                 .label("Purpose")
                 .value(&self.access.assignment_purpose)
-                .hint("Name the engagement and its appointment or authority reference."),
-        )?);
-        Ok(body)
+                .hint("For external auditors or time-bound engagements.")
+                .wrapper_class("mb-0"),
+        )?;
+        let schedule_open = !self.access.assignment_from.trim().is_empty()
+            || !self.access.assignment_until.trim().is_empty()
+            || !self.access.assignment_purpose.trim().is_empty();
+        Ok(AssignmentFields {
+            company,
+            from,
+            until,
+            purpose,
+            schedule_open,
+        })
     }
     async fn role_assignments(
         &self,
@@ -690,6 +721,7 @@ impl Detail {
             rows,
         );
         table.event = "assignment_grid";
+        table.framed = false;
         table.zoom = self.assignment_columns.zoom;
         table.suggestions = self.assignment_columns.flex_suggestions();
         table.actions = can_edit;
@@ -850,6 +882,17 @@ impl Detail {
             id: "user-roles-heading",
             title: "Roles & Permissions",
             count: Some(assignments.len() + providers.len() + groups.len()),
+            actions: if control == "available" {
+                render(&CreateButton {
+                    noun: "Roles",
+                    id: "toggle-assign-roles-btn",
+                    event: "toggle_assign_roles",
+                    button_type: "button",
+                    ..CreateButton::default()
+                })?
+            } else {
+                Html::EMPTY
+            },
             ..SectionHeading::default()
         })?;
         let body = render(&AccessView {
@@ -864,14 +907,14 @@ impl Detail {
                     &groups,
                 )
                 .await?,
-            assignment_fields: if loaded.can_edit_roles() {
+            assignment: if loaded.can_edit_roles() {
                 self.assignment_fields(&**client, scope).await?
             } else {
-                Html::EMPTY
+                AssignmentFields::EMPTY
             },
             can_edit_capabilities: loaded.can_edit(),
             control,
-            show_assign: self.access.show_assign,
+            show_assign: self.access.show_assign && self.pending.is_none(),
             role_search: self.access.role_search.clone(),
             roles,
             selected_roles: self.access.selected_roles.len(),
@@ -1347,13 +1390,21 @@ impl Detail {
         match outcome {
             // Base Step-up: the host sends the browser to confirm and back.
             Err(error @ Error::StepUpRequired { .. }) => return Err(error),
-            Ok(()) => self.flash.success(match &rule {
-                AuthzRule::SetRoles { .. } => "Role assignments updated.".into(),
-                AuthzRule::RemoveRole { name, .. } => format!("The {name} role was removed."),
-                AuthzRule::Deny(key) => format!("{key} is denied for this user."),
-                AuthzRule::RemoveGrant(key) => format!("The direct grant of {key} was removed."),
-                AuthzRule::RemoveDenial(key) => format!("The deny rule for {key} was removed."),
-            }),
+            Ok(()) => {
+                if matches!(rule, AuthzRule::SetRoles { .. }) {
+                    self.access.selected_roles.clear();
+                    self.access.show_assign = false;
+                }
+                self.flash.success(match &rule {
+                    AuthzRule::SetRoles { .. } => "Role assignments updated.".into(),
+                    AuthzRule::RemoveRole { name, .. } => format!("The {name} role was removed."),
+                    AuthzRule::Deny(key) => format!("{key} is denied for this user."),
+                    AuthzRule::RemoveGrant(key) => {
+                        format!("The direct grant of {key} was removed.")
+                    }
+                    AuthzRule::RemoveDenial(key) => format!("The deny rule for {key} was removed."),
+                });
+            }
             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
             Err(Error::Forbidden) => self.flash.error(forbidden(&rule)),
             Err(Error::Refused(message)) => self.flash.error(message),
