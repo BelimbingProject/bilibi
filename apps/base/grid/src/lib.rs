@@ -251,6 +251,7 @@ inventory::submit! {
             ("base-grid-002", include_str!("../migrations/002-reference-recorded-at.sql")),
             ("base-grid-003-reference-tasks", include_str!("../migrations/003-reference-tasks.sql")),
             ("base-grid-004-shared-views", include_str!("../migrations/004-shared-views.sql")),
+            ("base-grid-005-personal-views", include_str!("../migrations/005-personal-views.sql")),
         ],
         services: &[Service { id: PAGE_VIEWS, factory: page_views::service }, Service { id: OVERSIGHT_QUERIES, factory: oversight::service }],
     }

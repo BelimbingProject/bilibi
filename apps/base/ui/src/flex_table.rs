@@ -824,25 +824,97 @@ pub struct ViewLink {
     pub deletable: bool,
 }
 
-/// The saved views of a list: the strip of views to open, the save form in
-/// the notch, and the state of a delete awaiting its confirmation.
+/// Draft values kept in the Save view dialog when a submission is refused.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SaveViewDraft {
+    pub name: String,
+    /// `"only_me"`, `"everyone"`, or `"role"`.
+    pub audience: String,
+    /// Selected staff role ID as decimal text, or empty.
+    pub role_id: String,
+}
+
+impl SaveViewDraft {
+    pub fn audience(&self) -> &str {
+        if self.audience.is_empty() {
+            "only_me"
+        } else {
+            &self.audience
+        }
+    }
+}
+
+/// The saved views of a list: the strip of views to open, the Save view modal
+/// opened from the customization bar, and the state of a delete awaiting its
+/// confirmation.
 #[derive(Clone, Debug, Default)]
 pub struct ViewsBar {
     pub links: Vec<ViewLink>,
-    /// Whether the reader may share a view; the form then asks with whom.
+    /// Whether the reader may share a view; the modal then asks with whom.
     pub can_share: bool,
-    /// The roles a view may be shared with, by name.
+    /// The staff roles a view may be shared with, by name.
     pub roles: Vec<(i64, String)>,
     /// The view whose delete awaits the reader's confirmation.
     pub confirming: Option<i64>,
-    /// What the last save or delete said, when it was refused.
+    /// What the last delete said, when it was refused.
     pub notice: Option<String>,
+    /// Incremented after every successful save so the browser closes the modal.
+    pub save_seq: u64,
+    /// Inline refusal shown inside the Save view modal.
+    pub save_error: Option<String>,
+    /// Draft values kept in the Save view modal after a refused save.
+    pub save_draft: SaveViewDraft,
 }
 
 impl ViewsBar {
     /// Whether this view's delete awaits the reader's confirmation.
     pub fn confirming_link(&self, link: &ViewLink) -> bool {
         self.confirming == Some(link.id)
+    }
+
+    pub fn save_name_field(&self, table_id: &str) -> crate::forms::Field {
+        let mut field = crate::forms::Field::named("name")
+            .id(format!("{table_id}-save-view-name"))
+            .label("View name")
+            .value(self.save_draft.name.clone())
+            .placeholder("e.g. Monday")
+            .autocomplete("off")
+            .required()
+            .wrapper_class("mb-3");
+        field.attrs.maxlength = Some("80".into());
+        field
+    }
+
+    pub fn save_audience_group(&self, table_id: &str) -> crate::forms::RadioGroup {
+        let mut choices = vec![
+            crate::forms::Choice::new("Only me", "only_me"),
+            crate::forms::Choice::new("Everyone", "everyone"),
+        ];
+        if !self.roles.is_empty() {
+            choices.push(crate::forms::Choice::new("Specific role", "role"));
+        }
+        crate::forms::RadioGroup::new(
+            format!("{table_id}-save-view-audience"),
+            "audience",
+            choices,
+        )
+        .label("Visible to")
+        .value(self.save_draft.audience())
+        .wrapper_class("mb-3")
+    }
+
+    pub fn save_role_combobox(&self, table_id: &str) -> crate::forms::Combobox {
+        let choices = self
+            .roles
+            .iter()
+            .map(|(id, name)| crate::forms::Choice::new(name.clone(), id.to_string()))
+            .collect();
+        crate::forms::Combobox::new(format!("{table_id}-save-view-role"), "role_id")
+            .label("Role")
+            .value(self.save_draft.role_id.clone())
+            .options(choices)
+            .placeholder("Choose a role…")
+            .wrapper_class("mb-3")
     }
 }
 
