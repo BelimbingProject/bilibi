@@ -395,6 +395,8 @@ impl SetupPage {
         if let Some(draft) = &self.moving {
             page.push(&draft.render()?);
         }
+        page.push(&self.invite_dialog(db, &setup).await?);
+        page.push(&self.revoke_dialog()?);
         let mut body = self.flash_html()?;
         body.push(&render(bilibi_ui::Page {
             id: "tenant-setup",
@@ -402,8 +404,6 @@ impl SetupPage {
             body: page,
             ..bilibi_ui::Page::default()
         })?);
-        body.push(&self.invite_dialog(db, &setup).await?);
-        body.push(&self.revoke_dialog()?);
         Ok((body.to_string(), setup.tenant_name.clone()))
     }
 
