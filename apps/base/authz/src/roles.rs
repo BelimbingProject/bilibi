@@ -499,6 +499,44 @@ pub async fn held(client: &impl GenericClient, scope: &Scope, role: i64) -> Resu
         .get(0))
 }
 
+/// What other than people names `role`: a shared list view, a shared report or
+/// a report subscription. Those tables belong to other modules and reference
+/// roles, so they are read by name and skipped when not installed. The refusal
+/// that says what to stop first, or `None`.
+pub async fn shared_use(
+    client: &impl GenericClient,
+    scope: &Scope,
+    role: i64,
+) -> Result<Option<&'static str>> {
+    const USES: [(&str, &str); 3] = [
+        (
+            "base_grid_shared_view_roles",
+            "A shared list view still uses this role. Stop sharing it with this role first.",
+        ),
+        (
+            "base_report_shares",
+            "A shared report still uses this role. Stop sharing it with this role first.",
+        ),
+        (
+            "base_report_subscription_roles",
+            "A report subscription still uses this role. Remove the role from it first.",
+        ),
+    ];
+    for (table, message) in USES {
+        let sql = format!(
+            "SELECT to_regclass('{table}') IS NOT NULL AND EXISTS(SELECT 1 FROM {table} WHERE tenant_id=$1 AND role_id=$2)"
+        );
+        let used: bool = client
+            .query_one(&sql, &[&scope.tenant(), &role])
+            .await?
+            .get(0);
+        if used {
+            return Ok(Some(message));
+        }
+    }
+    Ok(None)
+}
+
 /// One tenant role with a stable code, for tenant policy settings keyed by role code.
 #[derive(Clone, Debug)]
 pub struct CodedRole {
