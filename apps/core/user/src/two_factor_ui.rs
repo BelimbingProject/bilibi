@@ -717,8 +717,7 @@ pub struct PortalTwoFactor(TwoFactorPage);
 impl PortalTwoFactor {
     /// `query` carries the portal address a step-up sent the customer from
     /// (`return`); a finished setup goes back there. `title` is the portal's
-    /// title, as its top bar shows it: the authenticator entry's name and
-    /// who to contact after a lost phone.
+    /// title, as its top bar shows it: the authenticator entry's name.
     pub async fn new(
         db: &Db,
         users: Arc<UserService>,
@@ -733,7 +732,15 @@ impl PortalTwoFactor {
             .filter(|path| crate::portal_return_path(path).is_some());
         page.enrollment.portal = true;
         page.enrollment.entry_name = Some(title.to_owned());
-        page.recovery_hint = format!("2FA stays on once set up. Lost your phone? Contact {title}.");
+        let client = db.get().await?;
+        let company = client.query_opt(
+            "SELECT c.name FROM tenant_primary_companies p JOIN companies c ON c.tenant_id=p.tenant_id AND c.id=p.company_id AND c.deleted_at IS NULL WHERE p.tenant_id=$1",
+            &[&portal.scope().tenant()],
+        ).await?.map(|row| row.get::<_, String>(0));
+        page.recovery_hint = match company.filter(|name| !name.trim().is_empty()) {
+            Some(name) => format!("2FA stays on once set up. Lost your phone? Contact {name}."),
+            None => "2FA stays on once set up. Lost your phone? Contact the company.".to_owned(),
+        };
         Ok(Self(page))
     }
 }
