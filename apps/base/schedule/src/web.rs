@@ -1415,7 +1415,7 @@ fn retention_panel(days: Option<i64>, can_manage: bool) -> Result<Html> {
     })?;
     render(Card {
         id: "schedule-retention",
-        title: "Schedule history retention",
+        title: "History retention",
         body,
         ..Card::default()
     })

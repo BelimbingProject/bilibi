@@ -482,7 +482,11 @@ impl Desks {
         let heading_id = format!("{}-heading", self.anchor);
         let mut card_body = render(&SectionHeading {
             id: &heading_id,
-            title: "Company access",
+            title: if self.company {
+                "Staff"
+            } else {
+                "Company access"
+            },
             count: Some(total as usize),
             description: if self.company {
                 "Staff who can work in this company."
@@ -578,7 +582,11 @@ impl Desks {
         }
         table.actions = can_manage;
         table.framed = false;
-        table.caption = "Company access";
+        table.caption = if self.company {
+            "Staff"
+        } else {
+            "Company access"
+        };
         table.target = &self.anchor;
         table.event = "desk_grid";
         table.zoom = self.columns.zoom;

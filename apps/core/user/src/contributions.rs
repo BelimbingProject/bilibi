@@ -358,7 +358,8 @@ settings_section!(
     PROFILE_PICTURE,
     "profile",
     "profile-picture",
-    "Profile picture",
+    "Picture",
+    "profile picture",
     "avatar",
     "photo"
 );
@@ -366,7 +367,8 @@ settings_section!(
     PROFILE_DETAILS,
     "profile",
     "profile-details",
-    "Profile details",
+    "Details",
+    "profile details",
     "name",
     "email"
 );

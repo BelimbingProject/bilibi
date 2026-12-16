@@ -181,8 +181,8 @@ async fn main() -> Result<()> {
     let mut socket = connect(&addr, &host, &token).await?;
     let mounted = mount(&mut socket).await?;
     run.expect(
-        "the company page mounts the Company access panel",
-        html(&mounted).contains("Company access"),
+        "the company page mounts the Staff panel",
+        html(&mounted).contains("Staff who can work in this company."),
         format!("panel {} bytes", html(&mounted).len()),
     );
 
