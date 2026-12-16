@@ -783,6 +783,30 @@ impl<'a> IconButton<'a> {
             method: "",
         }
     }
+
+    /// Delete, remove or clear a row's record: the `delete` icon in the danger
+    /// tone. `close` is for dismissing an overlay, never for removing a row.
+    pub fn delete(label: &'a str) -> Self {
+        Self {
+            kind: IconKind::Danger,
+            ..Self::new("delete", label)
+        }
+    }
+
+    /// Edit or open a row's record for change: the `edit` icon.
+    pub fn edit(label: &'a str) -> Self {
+        Self::new("edit", label)
+    }
+
+    /// Make a copy of a row's record: the `duplicate` icon.
+    pub fn duplicate(label: &'a str) -> Self {
+        Self::new("duplicate", label)
+    }
+
+    /// Archive a row's record: the `archive` icon.
+    pub fn archive(label: &'a str) -> Self {
+        Self::new("archive", label)
+    }
 }
 
 /// The primary create button of a page header: "+ Noun".
