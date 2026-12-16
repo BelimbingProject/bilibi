@@ -19,7 +19,7 @@
 //! A row reads in words, as the record's own page does: the field's Grid label
 //! when a Grid table holds the kind, otherwise the stored key in words
 //! (`company_id` is "Company"); yes or no for a flag; and the name of the
-//! record a stored id points at (`company_id`, `user`) when `base/records`
+//! record a stored id points at (`company_id`) when `base/records`
 //! names it for this reader. A record it cannot name keeps its number.
 use crate::present;
 use askama::Template;
@@ -226,10 +226,9 @@ pub struct References {
 
 impl References {
     /// The kind a stored value points at when its key names a registered one
-    /// (`company_id` or `company`), and the id it holds.
+    /// (`company_id`), and the id it holds.
     fn reference(records: &Records, field: &str, value: Option<&Value>) -> Option<Reference> {
-        let kind = field.strip_suffix("_id").unwrap_or(field);
-        let kind = records.kind(kind)?.key;
+        let kind = records.kind(field.strip_suffix("_id")?)?.key;
         let id = match value? {
             Value::Number(number) => number.as_i64()?.to_string(),
             Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => {

@@ -72,7 +72,7 @@ table is the shared FlexTable over `ListColumns`.
 | Kind in words | The noun `base/records` registers for the kind, else the last segment of the recorded kind in words (`authz.field_restriction` is "Field restriction") |
 | Details | The changed fields by label (at most four, then a count); a press opens the diff. The values stay on the server until the row is open, as in the source |
 | Field label | The Grid field's label when a Grid table holds the kind, else the key in words (`grant_all` is "Grant all", `scope_id` is "Scope ID", `custom_fields.segment` is "Custom fields › Segment"); an id that points at a registered kind of record is named for it (`company_id` is "Company") |
-| Value | A flag reads Yes or No. An id that points at a registered kind of record (`company_id`, `user`) reads as that record's name when the reader may see it, else as the number. A value shaped like an instant renders through the page's clock with seconds. A key naming a password, secret, token, key or hash is capture-redacted and reads muted |
+| Value | A flag reads Yes or No. An id that points at a registered kind of record (`company_id`) reads as that record's name when the reader may see it, else as the number. A value shaped like an instant renders through the page's clock with seconds. A key naming a password, secret, token, key or hash is capture-redacted and reads muted |
 
 `src/diff.rs` is the one diff model both this screen and the history panel
 render, so a change reads the same on both, field labels and named values included. Actor labels are the person's
