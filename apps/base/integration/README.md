@@ -132,9 +132,7 @@ integration.record_incoming_system(&Incoming { method: Some("POST".into()),
     endpoint: Some("/api/v1/operations".into()), response_status: Some(401), ..Incoming::default() }).await?;
 ```
 
-Call once after dispatch, including refused and failed requests. An edge open to callers with no credential must not write a row for each refusal that proved nothing: a row stays until retention deletes it (180 days by default), so count those instead, as the agent edge does (`apps/web/README.md`). The tenant and
-user come only from the sealed scope. A principal row takes the tenant from `SystemScope`, has no user, and appears in the same tenant exchange list with the same bounds and payload retention. A system row asserts neither tenant nor user, and only the
-platform operator can see it. Connection, agent and run ids are observations,
+Call once after dispatch, including refused and failed requests. An edge open to callers with no credential must not write a row for each refusal that proved nothing: a row stays until retention deletes it (180 days by default), so count those instead, as the agent edge does (`apps/web/README.md`). The tenant and user come only from the sealed scope. A principal row takes the tenant from `SystemScope`, has no user, and appears in the same tenant exchange list with the same bounds and payload retention. A system row asserts neither tenant nor user, and only the platform operator can see it. Connection, agent and run ids are observations,
 never authority. `agent_self_report` is the agent's shape-checked
 `harness/model-version-effort` (`bilibi_tenancy::SelfReport`), and
 `agent_self_report_malformed` records that the caller sent one that failed the
