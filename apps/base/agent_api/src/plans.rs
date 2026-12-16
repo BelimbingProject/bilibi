@@ -883,7 +883,7 @@ impl Plans {
                 .await?;
             if valid {
                 return self
-                    .finish_commit_session(session, &request, reservations, prepared)
+                    .finish_commit_session(session, &request, reservations, prepared, false)
                     .await;
             }
             if !can_retry_simulated {
@@ -917,7 +917,7 @@ impl Plans {
         let session = self.open_commit_session(client, &request, true).await?;
         self.admit_all(session.tx.sql(), &session.work_scope, operations)
             .await?;
-        self.finish_commit_session(session, &request, sim_reservations, prepared)
+        self.finish_commit_session(session, &request, sim_reservations, prepared, true)
             .await
     }
     async fn finish_commit_session(
@@ -926,6 +926,7 @@ impl Plans {
         request: &CommitRequest<'_>,
         reservations: crate::PreviewReservations<'_>,
         prepared: (&[Option<Value>], &[Option<Value>]),
+        preview_before_step: bool,
     ) -> std::result::Result<Value, DoorError> {
         let (preview_prepared, prepared) = prepared;
         let CommitRequest {
@@ -984,6 +985,7 @@ impl Plans {
         }
         let mut committed = Vec::new();
         let mut audit_events = Vec::new();
+        let step_reservations = crate::PreviewReservations::default();
         for (index, op) in operations.iter().enumerate() {
             let registered = self
                 .registry
@@ -995,15 +997,9 @@ impl Plans {
             };
             let input = crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
             crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
-            let staged = prepared[index]
-                .as_ref()
-                .or(preview_prepared[index].as_ref());
-            let result = owner
-                .commit_prepared(&mut tx, &work_scope, &input, staged)
-                .await
-                .map_err(|error| match error {
-                    source @ (Error::Forbidden
-                    | Error::Backend(bilibi_database::Error::Forbidden)) => DoorError::missing(
+            let map_owner_error = |error| match error {
+                source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
+                    DoorError::missing(
                         MissingCapability::for_owner_refusal(
                             registered.definition.key,
                             registered.definition.capability,
@@ -1011,9 +1007,33 @@ impl Plans {
                             &work_scope,
                         ),
                         source,
-                    ),
-                    other => DoorError::Other(other),
-                })?;
+                    )
+                }
+                other => DoorError::Other(other),
+            };
+            // After a rolled-back simulation preview, the fresh write
+            // transaction has none of the simulation's transaction-local state.
+            // Re-run each non-simulated step's preview_for_commit right before
+            // commit_prepared so handlers checking a transaction-local review
+            // fence see prior steps' writes and their own live review here.
+            if preview_before_step && !owner.simulates_preview() {
+                owner
+                    .preview_for_commit(
+                        &crate::TransactionRead(tx.sql(), &step_reservations),
+                        &work_scope,
+                        &input,
+                        preview_prepared[index].as_ref(),
+                    )
+                    .await
+                    .map_err(map_owner_error)?;
+            }
+            let staged = prepared[index]
+                .as_ref()
+                .or(preview_prepared[index].as_ref());
+            let result = owner
+                .commit_prepared(&mut tx, &work_scope, &input, staged)
+                .await
+                .map_err(map_owner_error)?;
             if let Some(event) = owner.audit_event(&op.key) {
                 audit_events.push(event);
             }

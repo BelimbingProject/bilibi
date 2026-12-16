@@ -3,16 +3,202 @@
 use bilibi_agent_api::{
     mcp::{self, Outcome, Session},
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Error as AgentError, Registry, Reviews,
+    Channels, Definitions, Error as AgentError, Handler, Operation, OperationClient,
+    OperationFuture, Registry, Reviews, WriteHandler, DEFINITIONS,
 };
 use bilibi_authz::grants::Grants;
-use bilibi_database::Db;
+use bilibi_database::{Change, Db, Error as DbError, MutationTransaction};
+use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_step_up::StepUp;
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+const FENCED_REVIEW_GUC: &str = "walkthrough.test_reviews";
+
+struct FencedReference;
+
+fn fenced_write_schema() -> Value {
+    json!({"type":"object","required":["value"],"properties":{
+        "value":{"type":"integer","minimum":0,"maximum":100},
+        "expected_version":{"type":"integer","minimum":0,"maximum":9007199254740991_i64}
+    }})
+}
+
+fn fenced_digest(tenant: i64, current_version: i64, value: i64) -> String {
+    format!("t{tenant}:v{current_version}->{value}")
+}
+
+fn parse_review_fences(raw: Option<String>) -> Vec<String> {
+    raw.filter(|text| !text.is_empty())
+        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+        .unwrap_or_default()
+}
+
+impl WriteHandler for FencedReference {
+    fn owner(&self) -> &'static str {
+        "base/agent_api"
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let value = input["value"].as_i64().ok_or(DbError::Invalid)?;
+            let row = client
+                .query_opt(
+                    "SELECT value,version FROM base_agent_api_reference WHERE tenant_id=$1 FOR UPDATE",
+                    &[&scope.tenant()],
+                )
+                .await?;
+            let (current_value, version) = row
+                .map(|row| (row.get::<_, i64>(0), row.get::<_, i64>(1)))
+                .unwrap_or((0, 0));
+            if let Some(expected) = input.get("expected_version").and_then(Value::as_i64) {
+                if expected != version {
+                    return Err(bilibi_agent_api::record_changed(version));
+                }
+            }
+            let raw = client
+                .query_opt("SELECT current_setting($1, true)", &[&FENCED_REVIEW_GUC])
+                .await?
+                .and_then(|row| row.get::<_, Option<String>>(0));
+            let mut fences = parse_review_fences(raw);
+            fences.push(fenced_digest(scope.tenant(), version, value));
+            let encoded = serde_json::to_string(&fences).map_err(|_| DbError::Invalid)?;
+            client
+                .query_opt(
+                    "SELECT set_config($1, $2, true)",
+                    &[&FENCED_REVIEW_GUC, &encoded],
+                )
+                .await?;
+            Ok(json!({
+                "before":{"value":current_value,"version":version},
+                "after":{"value":value,"version":version + 1}
+            })
+            .into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let tenant = scope.tenant();
+            let value = input["value"].as_i64().ok_or(DbError::Invalid)?;
+            let expected = input.get("expected_version").and_then(Value::as_i64);
+            let result = tx
+                .mutate(move |sql| {
+                    Box::pin(async move {
+                        sql.execute(
+                            "SELECT pg_advisory_xact_lock(hashtextextended('agent-reference-' || $1::text,0))",
+                            &[&tenant.to_string()],
+                        )
+                        .await?;
+                        let old = sql
+                            .query_opt(
+                                "SELECT value,version FROM base_agent_api_reference WHERE tenant_id=$1 FOR UPDATE",
+                                &[&tenant],
+                            )
+                            .await?;
+                        let old_version =
+                            old.as_ref().map(|row| row.get::<_, i64>(1)).unwrap_or(0);
+                        let digest = fenced_digest(tenant, old_version, value);
+                        let raw = sql
+                            .query_opt(
+                                "SELECT current_setting($1, true)",
+                                &[&FENCED_REVIEW_GUC],
+                            )
+                            .await?
+                            .and_then(|row| row.get::<_, Option<String>>(0));
+                        let mut fences = parse_review_fences(raw);
+                        let Some(pos) = fences.iter().position(|entry| entry == &digest) else {
+                            return Err(DbError::Conflict);
+                        };
+                        fences.remove(pos);
+                        let encoded =
+                            serde_json::to_string(&fences).map_err(|_| DbError::Invalid)?;
+                        sql.query_opt(
+                            "SELECT set_config($1, $2, true)",
+                            &[&FENCED_REVIEW_GUC, &encoded],
+                        )
+                        .await?;
+                        if let Some(expected) = expected {
+                            if old_version != expected {
+                                return Err(DbError::stale(old_version));
+                            }
+                        }
+                        let before = old
+                            .map(|row| {
+                                json!({"value":row.get::<_,i64>(0),"version":row.get::<_,i64>(1)})
+                            })
+                            .unwrap_or(Value::Null);
+                        sql.execute(
+                            "INSERT INTO base_agent_api_reference(tenant_id,value,version) VALUES($1,$2,1) ON CONFLICT(tenant_id) DO UPDATE SET value=excluded.value,version=base_agent_api_reference.version+1",
+                            &[&tenant, &value],
+                        )
+                        .await?;
+                        let after = json!({"value":value,"version":old_version + 1});
+                        Ok((
+                            after.clone(),
+                            vec![Change {
+                                kind: "base/agent_api.reference".into(),
+                                id: tenant,
+                                old: before,
+                                new: after,
+                            }],
+                        ))
+                    })
+                })
+                .await?;
+            Ok(result.into())
+        })
+    }
+}
+
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        "agent-api.walkthrough-fenced-reference",
+        Provenance {
+            module: "base/agent_api",
+            source: file!(),
+            line: line!(),
+        },
+        &Definitions {
+            operations: &[Operation {
+                key: "base.agent_api.reference.fenced_write",
+                title: "Set fenced reference value",
+                summary: "Walkthrough-only reference write fenced by a transaction-local review GUC",
+                keywords: &["reference", "fenced", "walkthrough"],
+                capability: "base.agent-api.reference.update",
+                input: fenced_write_schema,
+                output: || json!({"type":"object"}),
+                handler: Handler::SafeWrite(&FencedReference),
+                channels: Channels::Every,
+                step_up: &[],
+            }],
+            guides: &[],
+        },
+    )
+}
+
+fn fenced_operation(value: i64, version: Option<i64>) -> PlannedOperation {
+    let input = match version {
+        Some(expected_version) => json!({"value":value,"expected_version":expected_version}),
+        None => json!({"value":value}),
+    };
+    PlannedOperation {
+        key: "base.agent_api.reference.fenced_write".into(),
+        input,
+    }
+}
 
 struct Browser<'a> {
     app: &'a bilibi_web::App,
@@ -266,6 +452,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!(
             "chained commit did not advance version by 2: expected {}, got {version}",
             after_preview_version + 2
+        )
+        .into());
+    }
+
+    println!(
+        "fenced Path 1 single-step and upfront-preview drift fence, plus Path 2 dependent chain:"
+    );
+    let fenced_single = [fenced_operation(81, Some(version))];
+    let fenced_single_review = preview(db, &plans, &browser, &fenced_single).await?;
+    if fenced_single_review["valid"] != true {
+        return Err(
+            format!("expected valid single-step fenced preview: {fenced_single_review}").into(),
+        );
+    }
+    let fenced_single_commit = plans.commit(db, &admin, &browser, &fenced_single).await?;
+    println!("fenced single-step write: {fenced_single_commit}");
+    let after_fenced_single = state(db).await?;
+    if after_fenced_single != version + 1 {
+        return Err(format!(
+            "fenced single-step commit did not advance version by 1: expected {}, got {after_fenced_single}",
+            version + 1
+        )
+        .into());
+    }
+    let version = after_fenced_single;
+
+    let fenced_drift = [fenced_operation(82, None), fenced_operation(83, None)];
+    let fenced_drift_commit = plans.commit(db, &admin, &browser, &fenced_drift).await;
+    println!("fenced Path 1 drift refusal: {fenced_drift_commit:?}");
+    assert!(
+        matches!(
+            fenced_drift_commit,
+            Err(ref error) if error.is_conflict() && error.current_revision().is_none()
+        ),
+        "expected Path 1 upfront-preview GUC drift conflict without current_revision, got {fenced_drift_commit:?}"
+    );
+    if state(db).await? != version {
+        return Err("fenced Path 1 drift conflict must roll back step 1".into());
+    }
+
+    let fenced_dependent = [
+        fenced_operation(84, Some(version)),
+        fenced_operation(85, Some(version + 1)),
+    ];
+    let fenced_dependent_review = preview(db, &plans, &browser, &fenced_dependent).await?;
+    if fenced_dependent_review["valid"] != true
+        || fenced_dependent_review["results"][0]["preview"]["result"]["after"]
+            != json!({"value":84,"version":version + 1})
+        || fenced_dependent_review["results"][1]["preview"]["result"]["before"]
+            != json!({"value":84,"version":version + 1})
+        || fenced_dependent_review["results"][1]["preview"]["result"]["after"]
+            != json!({"value":85,"version":version + 2})
+    {
+        return Err(format!(
+            "expected carried state across fenced dependent preview: {fenced_dependent_review}"
+        )
+        .into());
+    }
+    if state(db).await? != version {
+        return Err("fenced dependent preview must not persist state".into());
+    }
+    let fenced_dependent_commit = plans
+        .commit(db, &admin, &browser, &fenced_dependent)
+        .await?;
+    println!("fenced dependent Path 2 write: {fenced_dependent_commit}");
+    let version = state(db).await?;
+    if version != after_fenced_single + 2 {
+        return Err(format!(
+            "fenced dependent Path 2 commit did not advance version by 2: expected {}, got {version}",
+            after_fenced_single + 2
         )
         .into());
     }
