@@ -216,10 +216,13 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 
 {#- Flat, borderless surface card; inner_class "p-0" is the full-bleed table frame.
     role/labelledby name a card as a landmark region: role="region" aria-labelledby="<heading id>".
+    The title is an h2, right for a card directly under the page title. Pass
+    in_section=true when an h2 already heads the part of the page the card is
+    in, so its title becomes an h3.
     Askama refuses a macro nested in its own body, so a card inside a card
     renders the inner one through the typed `bilibi_ui::Card` model as Html. -#}
-{% macro card(id="", title="", card_actions="", class="", inner_class="", role="", labelledby="") %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="bg-surface{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
+{% macro card(id="", title="", card_actions="", class="", inner_class="", role="", labelledby="", in_section=false) %}
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="bg-surface{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}{% if in_section %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% else %}<h2 class="text-sm font-semibold text-ink">{{ title }}</h2>{% endif %}{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
 {% endmacro %}
 
 {#- Numbered steps of a process (bilibi_ui::StepList, ADR 44): an ordered

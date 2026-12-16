@@ -986,6 +986,7 @@ impl State {
         })?;
         render(Card {
             title: "New selling price",
+            in_section: true,
             body: render(Form {
                 id: "product-price-form",
                 event: "add_price",
