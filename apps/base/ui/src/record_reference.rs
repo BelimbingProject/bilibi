@@ -26,7 +26,7 @@ pub enum RecordState {
 {%- match state -%}
 {%- when RecordState::Named with { label, href } -%}
 {%- let record_kind = kind -%}{%- let record_href = href -%}
-<span id="{{ id }}" data-related-record title="{{ label }}" class="inline-flex min-w-0 max-w-[min(16rem,60vw)] align-middle">{% call ui::badge(kind=crate::BadgeKind::Neutral, dot=false, class="min-w-0 max-w-full normal-case") %}{% match record_href %}{% when Some with (target) %}{% call lists::record_link(workspace=workspace, kind=record_kind, record_id=record_id, href=target, class="min-w-0 truncate hover:underline") %}{{ label }}{% endcall %}{% when None %}<span class="min-w-0 truncate">{{ label }}</span>{% endmatch %}{% endcall %}</span>
+<span id="{{ id }}" data-related-record title="{{ label }}" class="inline-flex min-w-0 max-w-[min(16rem,60vw)] align-middle">{% call ui::badge(kind=crate::BadgeKind::Neutral, dot=false, class="min-w-0 max-w-full normal-case", capitalise=false) %}{% match record_href %}{% when Some with (target) %}{% call lists::record_link(workspace=workspace, kind=record_kind, record_id=record_id, href=target, class="min-w-0 truncate hover:underline") %}{{ label }}{% endcall %}{% when None %}<span class="min-w-0 truncate">{{ label }}</span>{% endmatch %}{% endcall %}</span>
 {%- when RecordState::Unavailable -%}
 <span id="{{ id }}" data-related-record>{{ unavailable }}</span>
 {%- endmatch -%}"#,
