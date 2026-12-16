@@ -190,7 +190,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Classic label above** stays for a field with no visible label (toolbars, `sr-only`), a field with its own `class` or `label_class`, checkboxes and radio groups. Multi-selects keep their canonical inset label.
 - Placeholder text shows only once the person is in the field, as an example, never as the label.
 - **No enable step.** A choice from a standard list (currencies) offers every current entry, the ones this tenant has already used first under their own heading, so the order explains itself; using one is what marks it. Never a table of on/off switches to curate before a first use.
-- Help and error lines sit under the box. An error is a sentence that names its field (`error_sentence`): "Parse confidence must be a number from 0 to 1…". In an error summary, `summary_sentence` puts the field first: "Name: Use 1 to 80 characters."
+- Help and error lines sit under the box. An error is a sentence that names its field (`error_sentence`): "Parse confidence must be a number from 0 to 1…". In an error summary, `summary_sentence` puts the field first: "Name: Use 1 to 80 characters." Changing a field drops its lines from the summary until the next save, so it never lists a fixed problem.
 - After a refused save, `ErrorSummary` lists the problems above the form, each linking to its field. Inline errors stay.
 - Keep rarely used parts out of the way: `Fold` folds a part under a one-line summary of what it holds and opens itself on an error; `AddMore` ("+ Add address line 2") reveals one more optional field.
 - A greyed field says why, in one line near the field that unlocks it.

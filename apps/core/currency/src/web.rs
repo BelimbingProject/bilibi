@@ -342,7 +342,8 @@ impl BaseTab {
     }
 
     /// The base currency as a fact: read first, chosen in place from every
-    /// current currency, the used ones first.
+    /// current currency, the used ones first. Unset, it reads "—" like any
+    /// empty fact, with a help line under it saying what it is for.
     fn base_fact(
         &self,
         base: Option<&Currency>,
@@ -352,13 +353,14 @@ impl BaseTab {
         let value = base.map_or("", |base| base.code.as_str());
         let display = match base {
             Some(base) => Html::text(&base.label()),
-            None => render(MutedText {
-                text: "Required for currency conversions.",
-            })?,
+            None => Html::text("—"),
         };
         let mut field = InlineField::new("currency-base", "base", "Edit base currency", value)
             .status(self.statuses.get("base"))
             .allow_empty();
+        if base.is_none() {
+            field = field.hint("Choose one to convert amounts between currencies.");
+        }
         field.save_event = "save_base".into();
         field.editable = manage;
         let editor = render(currency_editor(

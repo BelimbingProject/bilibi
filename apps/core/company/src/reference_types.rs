@@ -241,7 +241,7 @@ fn validate_code(errors: &mut Vec<FieldError>, code: &str) -> String {
     {
         errors.push(FieldError::new(
             "code",
-            "may contain only letters, digits, '_', '-' and '.'",
+            "Use only letters, digits, '_', '-' and '.' with no spaces.",
         ));
     }
     code

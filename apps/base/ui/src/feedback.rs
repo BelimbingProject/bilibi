@@ -223,8 +223,10 @@ pub struct Alert<'a> {
 /// The problems that stopped a save, listed above the form once the person
 /// presses its submit button (the pattern is
 /// GOV.UK's error summary). Each item links to its field and repeats the
-/// field's own error sentence; the inline errors stay. An empty summary
-/// renders nothing, so the owner can always render it.
+/// field's own error sentence; the inline errors stay. Changing a field drops
+/// its lines in the browser until the server answers again, as its inline
+/// errors are hidden. An empty summary renders nothing, so the owner can
+/// always render it.
 #[derive(Template, Clone, Debug, Default)]
 #[template(
     source = r#"{% import "feedback.html" as ui %}{% call ui::error_summary(summary=self) %}{% endcall %}"#,
@@ -272,12 +274,27 @@ impl ErrorSummary {
     }
 
     pub fn heading(&self) -> String {
+        self.heading_for(&self.items.len().to_string())
+    }
+
+    /// The heading for one problem and, with `{count}` for the number, for
+    /// several: `live.js` recounts with them when a changed field drops its
+    /// lines, so the summary never lists a problem the person already fixed.
+    pub fn heading_one(&self) -> String {
+        self.heading_for("1")
+    }
+
+    pub fn heading_many(&self) -> String {
+        self.heading_for("{count}")
+    }
+
+    fn heading_for(&self, count: &str) -> String {
         let action = match self.before {
             "" => "saving",
             action => action,
         };
-        match self.items.len() {
-            1 => format!("1 thing to fix before {action}"),
+        match count {
+            "1" => format!("1 thing to fix before {action}"),
             count => format!("{count} things to fix before {action}"),
         }
     }
