@@ -66,6 +66,10 @@ impl Detail {
             revealed: BTreeMap::new(),
         }
     }
+    fn set_status(&mut self, field: impl Into<String>, status: CommitStatus) {
+        self.statuses = CommitStates::default();
+        self.statuses.put(field, status);
+    }
     fn inline(
         &self,
         person: &Person,
@@ -529,7 +533,7 @@ impl Detail {
             Err(_) => CommitStatus::failure(),
         };
         let saved = status == CommitStatus::Saved;
-        self.statuses.put(field, status);
+        self.set_status(field, status);
         Ok(saved)
     }
     pub async fn handle(
@@ -633,7 +637,7 @@ impl Detail {
                     }
                     Err(_) => CommitStatus::failure(),
                 };
-                self.statuses.put(field, status);
+                self.set_status(field, status);
             }
             // One custom field (`cf_<key>`): the identity is sent as it is, so
             // only that value changes; the owner checks it against the
@@ -880,9 +884,24 @@ impl Detail {
 impl LiveState<Scope, Error> for Detail {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            if let LiveInput::Event(value) = request.input {
-                self.handle(request.db, request.scope, request.credential, value)
-                    .await?;
+            match request.input {
+                LiveInput::Refresh => {
+                    if self
+                        .pages
+                        .persons
+                        .read(request.db, request.scope, self.id)
+                        .await?
+                        .retired_at
+                        .is_some()
+                    {
+                        self.statuses.clear();
+                    }
+                }
+                LiveInput::Event(value) => {
+                    self.handle(request.db, request.scope, request.credential, value)
+                        .await?;
+                }
+                LiveInput::Params(_) => {}
             }
             self.view(request.db, request.scope).await
         })

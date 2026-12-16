@@ -88,7 +88,7 @@ reply so its baseline can advance on confirmed success.
 
 ## Draft recovery
 
-A validation refusal or an unconfirmed commit in `InlineEdit`, `InlineLongText` or `InlineChoice` keeps its draft and original value. Opening the fact again restores that draft so the person can correct it. Escape discards it. A field conflict shows the stored winning value and clears the refused draft so the next edit starts from that value.
+A validation refusal or an unconfirmed commit in `InlineEdit`, `InlineLongText` or `InlineChoice` keeps its draft and original value; `InlineLongText` reopens with the refused draft visible so multi-line text never appears lost, while single-line and choice facts restore the draft when opened again. Escape discards the draft and hides the refusal without swallowing a second Escape. A field conflict shows the stored winning value and clears the refused draft so the next edit starts from that value.
 
 For server-searched facts, see [`InlinePicker`](../apps/base/ui/README.md#inline-form-cells); the owner handles its search and save outcomes.
 

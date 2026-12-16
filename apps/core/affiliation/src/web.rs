@@ -1492,6 +1492,7 @@ impl Panel {
                         }
                     }
                 };
+                self.statuses.clear();
                 self.statuses.put(status_key, status);
             }
             "request_end" => {
@@ -1540,6 +1541,7 @@ impl Panel {
                 {
                     Ok(_) => {
                         self.pending_end = None;
+                        self.statuses.clear();
                         self.notice = Some((
                             bilibi_ui::StatusKind::Success,
                             "Affiliation ended. The dated record is kept.".into(),
@@ -1593,10 +1595,13 @@ impl Panel {
                         .submit(db, &call("unlink", "core.affiliation.unlink"), input)
                         .await
                     {
-                        Ok(_) => (
-                            bilibi_ui::StatusKind::Success,
-                            "Affiliation unlinked. The dated record is kept.".into(),
-                        ),
+                        Ok(_) => {
+                            self.statuses.clear();
+                            (
+                                bilibi_ui::StatusKind::Success,
+                                "Affiliation unlinked. The dated record is kept.".into(),
+                            )
+                        }
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
                         Err(error) if changed(&error) => (
                             bilibi_ui::StatusKind::Error,
