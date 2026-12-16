@@ -712,6 +712,13 @@ pub trait WriteHandler: Send + Sync {
     ) -> OperationFuture<'a> {
         self.preview(client, scope, input)
     }
+    /// Preview called inside the write transaction before commit (including
+    /// queued jobs). On a plain commit pass it runs upfront for every step
+    /// without references; on a dependent multi-step commit that retried
+    /// through a rolled-back simulation preview, the fresh write transaction
+    /// runs `preview_for_commit` right before each non-simulated step's
+    /// `commit_prepared` (after resolving `$ref` inputs) so transaction-local
+    /// review fences see prior steps' writes and survive into `commit_prepared`.
     fn preview_for_commit<'a>(
         &'a self,
         client: &'a dyn OperationClient,
