@@ -10,9 +10,9 @@ use crate::{
     Holiday, HolidaySet, MANAGE,
 };
 use bilibi_ui::{
-    params, ActionLink, BackLink, BuiltinColumn, Button, Card, Choice, ColumnsOutcome, Combobox,
-    CommitStates, ConfirmDialog, Fact, Facts, Field, FlexRow, FlexTable, Header, IconButton,
-    InlineChoice, InlineEdit, InlineField, InputKind, ListColumns, Modal, RecordLink,
+    params, ActionLink, BackLink, BuiltinColumn, Card, Choice, ColumnsOutcome, Combobox,
+    CommitStates, ConfirmDialog, CreateButton, Fact, Facts, Field, FlexRow, FlexTable, Header,
+    IconButton, InlineChoice, InlineEdit, InlineField, InputKind, ListColumns, Modal, RecordLink,
     SectionHeading, TableEmpty,
 };
 use serde_json::json;
@@ -59,9 +59,8 @@ pub(super) struct Record {
     statuses: CommitStates,
     notice: Option<(bilibi_ui::StatusKind, String)>,
     flash: Flash,
-    /// The add form's values and refusals, kept after a refused add.
-    draft: HashMap<String, String>,
-    errors: BTreeMap<String, Vec<String>>,
+    /// The open add-holiday dialog's values and refusals.
+    add: Option<Draft>,
     confirm: Option<Removal>,
     copy: Option<Draft>,
     redirect: Option<String>,
@@ -83,8 +82,7 @@ impl Record {
             statuses: CommitStates::default(),
             notice: None,
             flash: Flash::default(),
-            draft: HashMap::new(),
-            errors: BTreeMap::new(),
+            add: None,
             confirm: None,
             copy: None,
             redirect: None,
@@ -180,10 +178,15 @@ impl Record {
                 self.copy = None;
                 return Ok(());
             }
+            "close_add" => {
+                self.add = None;
+                return Ok(());
+            }
             _ => {}
         }
         if !self.pages.allowed(db, scope, MANAGE).await? {
             self.confirm = None;
+            self.add = None;
             self.statuses.clear_saved();
             self.notice = Some((bilibi_ui::StatusKind::Error, DENIED.into()));
             self.flash.put(StatusKind::Error, DENIED);
@@ -191,6 +194,7 @@ impl Record {
         }
         let code = self.code.clone();
         if name == "open_copy" {
+            self.add = None;
             self.copy = Some(Draft::default());
             return Ok(());
         }
@@ -234,12 +238,19 @@ impl Record {
         }
         if !self.writable(db, scope).await? {
             self.confirm = None;
+            self.add = None;
             self.notice = Some((bilibi_ui::StatusKind::Error, SHARED_READONLY.into()));
             self.flash.put(StatusKind::Error, SHARED_READONLY);
             return Ok(());
         }
         let contract = "core.work_calendar.holiday_set.holidays";
         match name {
+            "open_add" => {
+                self.confirm = None;
+                self.copy = None;
+                self.flash.clear();
+                self.add = Some(Draft::default());
+            }
             "save_holiday_set" | "save_place" => {
                 let field = text(value, "field");
                 if text(value, "id") != code
@@ -345,8 +356,7 @@ impl Record {
                             ),
                         };
                         self.flash.put(StatusKind::Success, message);
-                        self.errors.clear();
-                        self.draft.clear();
+                        self.add = None;
                     }
                     Err(refusal @ Refusal::Invalid(_)) => {
                         let (errors, rest) = refusal.fields(|key| key == "date" || key == "name");
@@ -355,12 +365,17 @@ impl Record {
                         } else {
                             self.flash.put(StatusKind::Error, rest);
                         }
-                        self.errors = errors;
-                        self.draft = posted;
+                        self.add = Some(Draft {
+                            values: posted,
+                            errors,
+                        });
                     }
                     Err(refusal) => {
                         self.flash.put(StatusKind::Error, refusal.sentence(NOUN));
-                        self.draft = posted;
+                        self.add = Some(Draft {
+                            values: posted,
+                            errors: BTreeMap::new(),
+                        });
                     }
                 }
             }
@@ -412,6 +427,7 @@ impl Record {
                 {
                     Ok(()) => {
                         self.flash.clear();
+                        self.add = None;
                         self.confirm = Some(Removal { version, holiday });
                     }
                     Err(refusal) => self.flash.put(StatusKind::Error, refusal.sentence(NOUN)),
@@ -636,65 +652,31 @@ impl Record {
         if YEARS.contains(&(year + 1)) {
             parts.push(link("holiday-set-year-next", year + 1)?);
         }
-        let years = render(Cluster { parts })?;
-        let mut cards = Vec::new();
         if manage {
-            let value = |key: &str| self.draft.get(key).cloned().unwrap_or_default();
-            let errors = |key: &str| self.errors.get(key).cloned().unwrap_or_default();
-            let form = render(DialogForm {
-                id: "holiday-set-add-form",
-                event: "add_holiday",
-                rows: vec![vec![
-                    render(
-                        Field::in_form("holiday", "date")
-                            .id("holiday-set-add-date")
-                            .label("Date")
-                            .kind(InputKind::Date)
-                            .value(value("date"))
-                            .errors(errors("date"))
-                            .required(),
-                    )?,
-                    render(
-                        Field::in_form("holiday", "name")
-                            .id("holiday-set-add-name")
-                            .label("Holiday")
-                            .value(value("name"))
-                            .attr("maxlength", "120")
-                            .hint("A date the set already holds is renamed.")
-                            .errors(errors("name"))
-                            .required(),
-                    )?,
-                ]],
-                actions: render(Button {
-                    id: "holiday-set-add",
-                    button_type: "submit",
-                    working: "Adding…",
-                    body: Html::text("Add holiday"),
-                    ..Button::default()
-                })?,
-                ..DialogForm::default()
-            })?;
-            cards.push(render(Card {
-                id: "holiday-set-add-card",
-                body: form,
-                ..Card::default()
+            parts.push(render(CreateButton {
+                noun: "Holiday",
+                id: "holiday-set-open-add",
+                event: "open_add",
+                button_type: "button",
+                ..CreateButton::default()
             })?);
         }
-        cards.push(render(Card {
+        let actions = render(Cluster { parts })?;
+        let cards = vec![render(Card {
             id: "holiday-set-holidays-card",
             inner_class: "p-0",
             role: "region",
             labelledby: "holiday-set-holidays-heading",
             body: render(table)?,
             ..Card::default()
-        })?);
+        })?];
         section(
             SectionHeading {
                 id: "holiday-set-holidays-heading",
                 title: &format!("Holidays in {year}"),
                 count: Some(set.holidays.total as usize),
                 description: "Whole days. Calendars that include this set close on them.",
-                actions: years,
+                actions,
                 ..SectionHeading::default()
             },
             cards,
@@ -745,7 +727,10 @@ impl Record {
             }.destructive())?,
             None => match &self.copy {
                 Some(draft) => self.copy_dialog(draft)?,
-                None => Html::EMPTY,
+                None => match &self.add {
+                    Some(draft) if manage => self.add_dialog(draft)?,
+                    _ => Html::EMPTY,
+                },
             },
         };
         View {
@@ -761,6 +746,46 @@ impl Record {
         }
         .render()
         .map_err(|_| Error::Internal)
+    }
+
+    fn add_dialog(&self, draft: &Draft) -> Result<Html> {
+        let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
+        let errors = |key: &str| draft.errors.get(key).cloned().unwrap_or_default();
+        let mut date = Field::in_form("holiday", "date")
+            .id("holiday-set-add-date")
+            .label("Date")
+            .kind(InputKind::Date)
+            .value(value("date"))
+            .errors(errors("date"))
+            .required();
+        date.attrs.autofocus = true;
+        render(Modal {
+            id: "holiday-set-add-dialog",
+            title: "Add holiday",
+            description: "A date the set already holds is renamed.",
+            cancel_event: "close_add",
+            close_icon: true,
+            flash: Some(self.flash.map()),
+            body: render(DialogForm {
+                id: "holiday-set-add-form",
+                event: "add_holiday",
+                rows: vec![vec![
+                    render(date)?,
+                    render(
+                        Field::in_form("holiday", "name")
+                            .id("holiday-set-add-name")
+                            .label("Holiday")
+                            .value(value("name"))
+                            .attr("maxlength", "120")
+                            .errors(errors("name"))
+                            .required(),
+                    )?,
+                ]],
+                actions: dialog_actions("Add holiday", "Adding…", "close_add")?,
+                ..DialogForm::default()
+            })?,
+            ..Modal::default()
+        })
     }
 
     fn copy_dialog(&self, draft: &Draft) -> Result<Html> {
