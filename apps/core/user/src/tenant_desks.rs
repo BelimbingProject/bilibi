@@ -18,7 +18,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
     params, Alert, Attrs, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
     Choice, ColumnsOutcome, Combobox, ConfirmDialog, EmptyState, FilterToolbar, FlexRow, FlexTable,
-    Form, Header, Html, IconButton, IconKind, ListColumns, ListSpec, ListState, Modal, NoticeKind,
+    Form, Header, Html, IconButton, ListColumns, ListSpec, ListState, Modal, NoticeKind,
     PageVariant, Pagination, PanelNotice, RecordLink, SectionHeading, SortDir, StatusKind,
     TableEmpty, ToolbarControl,
 };
@@ -527,14 +527,13 @@ impl TenantDesks {
                             || archived_removable.contains(&company_id)
                         {
                             row.actions = render(&IconButton {
-                                kind: IconKind::Danger,
                                 event: "tenant_request_remove",
                                 name: "id",
                                 value: &key,
-                                ..IconButton::new(
-                                    "trash",
-                                    &format!("Remove {}'s desk", entry.display_name),
-                                )
+                                ..IconButton::delete(&format!(
+                                    "Remove {}'s desk",
+                                    entry.display_name
+                                ))
                             })?;
                         }
                     } else if let Some(user_id) = entry.user {

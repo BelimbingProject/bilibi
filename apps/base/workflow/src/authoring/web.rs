@@ -379,7 +379,7 @@ impl Index {
                     event: "copy",
                     name: "key",
                     value: &row.key,
-                    ..IconButton::new("duplicate", &format!("Copy default of {name} to a draft"))
+                    ..IconButton::duplicate(&format!("Copy default of {name} to a draft"))
                 })?;
             }
             table_rows.push(table_row);

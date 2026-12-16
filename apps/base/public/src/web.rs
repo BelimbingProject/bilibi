@@ -368,7 +368,7 @@ impl SitePage {
                         event: "remove",
                         name: "hostname",
                         value: &row.name,
-                        ..IconButton::new("trash", "Remove hostname")
+                        ..IconButton::delete("Remove hostname")
                     })?);
                 }
             }

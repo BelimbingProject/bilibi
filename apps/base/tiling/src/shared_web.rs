@@ -18,8 +18,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     lists::EmptyState,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Choice, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, IconContext, IconKind,
-    ListColumns, MultiSelect, RadioGroup, StatusKind, TableEmpty, NO_FLASH,
+    Choice, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, ListColumns, MultiSelect,
+    RadioGroup, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -323,10 +323,8 @@ impl SharedPage {
                     event: "delete_layout",
                     name: "slug",
                     value: slug,
-                    kind: IconKind::Danger,
-                    context: IconContext::Table,
                     title: "Delete layout",
-                    ..IconButton::new("delete", "Delete layout")
+                    ..IconButton::delete("Delete layout")
                 })
                 .map_err(internal)?,
             })

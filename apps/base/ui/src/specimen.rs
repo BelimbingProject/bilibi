@@ -523,21 +523,18 @@ impl ComponentsSpecimen {
             body: Html::text("Save changes"),
             ..Button::default()
         })?;
-        header_actions.push(&Html::render(&IconButton::new(
-            "archive",
-            "Archive company",
-        ))?);
+        header_actions.push(&Html::render(&IconButton::archive("Archive company"))?);
         header_actions.push(&Html::render(&IconButton {
             disabled: true,
-            ..IconButton::new("delete", "Delete company")
+            ..IconButton::delete("Delete company")
         })?);
         let header_title_actions = Html::render(&IconButton {
             context: IconContext::Inline,
-            ..IconButton::new("edit", "Edit company")
+            ..IconButton::edit("Edit company")
         })?;
         let section_title_actions = Html::render(&IconButton {
             context: IconContext::Inline,
-            ..IconButton::new("edit", "Edit location")
+            ..IconButton::edit("Edit location")
         })?;
         let section_actions = Html::render(&ActionLink {
             id: "specimen-section-heading-manage",
@@ -551,12 +548,11 @@ impl ComponentsSpecimen {
         // actions that take it to another module in the Non-local actions menu.
         let mut row_actions = Html::render(&IconButton {
             id: "specimen-row-actions-delete",
-            kind: IconKind::Danger,
             title: "Delete rate",
             event: "delete",
             name: "id",
             value: "example",
-            ..IconButton::new("delete", "Delete the example rate")
+            ..IconButton::delete("Delete the example rate")
         })?;
         row_actions.push(&Html::render(&crate::AddToMenu::new(
             "specimen-row-actions-menu",

@@ -3,8 +3,8 @@ use crate::state::{self, State};
 use askama::Template;
 use bilibi_datetime::{Format, Precision};
 use bilibi_ui::{
-    Badge, BadgeKind, Column, EmptyState, FlexRow, FlexTable, Html, IconButton, IconKind,
-    PageCounts, Pagination, Row, Table, TableEmpty,
+    Badge, BadgeKind, Column, EmptyState, FlexRow, FlexTable, Html, IconButton, PageCounts,
+    Pagination, Row, Table, TableEmpty,
 };
 
 #[derive(Template)]
@@ -314,9 +314,8 @@ impl View<'_> {
                     };
                     let button_id = format!("design-library-confirm-delete-{key}");
                     let label = format!("Delete {name}");
-                    let mut button = IconButton::new("delete", &label);
+                    let mut button = IconButton::delete(&label);
                     button.id = &button_id;
-                    button.kind = IconKind::Danger;
                     button.event = "confirm-request";
                     button.name = "id";
                     button.value = key;

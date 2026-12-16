@@ -291,8 +291,7 @@ impl Editor {
             let card = format!("{id}-{}", step.key);
             let mut actions = Html::EMPTY;
             if editing {
-                let icon = |icon: &str,
-                            label: String,
+                let icon = |base: IconButton<'_>,
                             event: &str,
                             name: &str,
                             disabled: bool|
@@ -304,42 +303,37 @@ impl Editor {
                         value: &step.key,
                         button_type: "button",
                         disabled,
-                        ..IconButton::new(icon, &label)
+                        ..base
                     })
                 };
                 if kind.is_some_and(|k| self.held.contains(k.capability)) {
                     actions.push(&icon(
-                        "pencil",
-                        format!("Edit step {number}"),
+                        IconButton::edit(&format!("Edit step {number}")),
                         "edit_step",
                         "key",
                         false,
                     )?);
                 }
                 actions.push(&icon(
-                    "arrow-up",
-                    format!("Move step {number} up"),
+                    IconButton::new("arrow-up", &format!("Move step {number} up")),
                     "move_up",
                     "key",
                     at == 0,
                 )?);
                 actions.push(&icon(
-                    "arrow-down",
-                    format!("Move step {number} down"),
+                    IconButton::new("arrow-down", &format!("Move step {number} down")),
                     "move_down",
                     "key",
                     number == total,
                 )?);
                 actions.push(&icon(
-                    "plus",
-                    format!("Add a step after step {number}"),
+                    IconButton::new("plus", &format!("Add a step after step {number}")),
                     "add_open",
                     "after",
                     false,
                 )?);
                 actions.push(&icon(
-                    "trash",
-                    format!("Remove step {number}"),
+                    IconButton::delete(&format!("Remove step {number}")),
                     "remove",
                     "key",
                     false,

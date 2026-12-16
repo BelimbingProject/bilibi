@@ -33,9 +33,9 @@ use bilibi_ui::{
     },
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     ColumnsOutcome, Combobox, CommitStates, CommitStatus, ConfirmDialog, CreateButton, Field,
-    FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton, IconKind,
-    InlineChoice, InlineEdit, InlineField, ListColumns, ListSpec, ListState, Modal, MultiSelect,
-    Pagination, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    FilterToolbar, FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton, InlineChoice,
+    InlineEdit, InlineField, ListColumns, ListSpec, ListState, Modal, MultiSelect, Pagination,
+    StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
 use index::Index;
 use serde_json::{json, Value};
@@ -743,7 +743,7 @@ impl Values {
                 event: "rename",
                 button_type: "button",
                 context: bilibi_ui::IconContext::Inline,
-                ..IconButton::new("pencil", "Rename this pick-list")
+                ..IconButton::edit("Rename this pick-list")
             })?
         } else {
             Html::EMPTY
@@ -964,48 +964,49 @@ impl Values {
     fn actions(&self, value: &PickValue, position: usize, last: usize) -> Result<Html> {
         let id = |action: &str| format!("picklist-{}-{action}", value.id);
         let mut html = Html::EMPTY;
-        let mut button = |icon: &str, label: &str, event: &str, action: &str| -> Result<()> {
+        let mut button = |base: IconButton<'_>, event: &str, action: &str| -> Result<()> {
             let id = id(action);
             html.push(&render(IconButton {
                 id: &id,
-                kind: if action == "retire" {
-                    IconKind::Danger
-                } else {
-                    IconKind::Neutral
-                },
                 event,
                 name: "key",
                 value: &value.code,
-                ..IconButton::new(icon, label)
+                ..base
             })?);
             Ok(())
         };
         if position > 0 {
-            button("sort-asc", "Move up", "move_up", "up")?;
+            button(IconButton::new("sort-asc", "Move up"), "move_up", "up")?;
         }
         if position < last {
-            button("sort-desc", "Move down", "move_down", "down")?;
+            button(
+                IconButton::new("sort-desc", "Move down"),
+                "move_down",
+                "down",
+            )?;
         }
         if value.retired() {
-            button("unarchive", "Restore", "request_restore", "restore")?;
+            button(
+                IconButton::new("unarchive", "Restore"),
+                "request_restore",
+                "restore",
+            )?;
         } else {
             if value.default {
                 button(
-                    "close",
-                    "Stop pre-filling this value",
+                    IconButton::new("close", "Stop pre-filling this value"),
                     "clear_default",
                     "clear-default",
                 )?;
             } else {
                 button(
-                    "confirm",
-                    "Pre-fill new records with this value",
+                    IconButton::new("confirm", "Pre-fill new records with this value"),
                     "make_default",
                     "default",
                 )?;
             }
             if !value.locked {
-                button("archive", "Retire", "request_retire", "retire")?;
+                button(IconButton::archive("Retire"), "request_retire", "retire")?;
             }
         }
         Ok(html)

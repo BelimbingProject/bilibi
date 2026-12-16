@@ -24,7 +24,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, summary_sentence, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
     Card, Choice, ConfirmDialog, CreateButton, EmptyState, Field, FlashMap, FlexRow, FlexTable,
-    Header, Html, IconButton, IconKind, InputKind, ListColumns, Modal, Restricted, RestrictedField,
+    Header, Html, IconButton, InputKind, ListColumns, Modal, Restricted, RestrictedField,
     StatusKind, TableEmpty,
 };
 use serde_json::Value;
@@ -919,7 +919,7 @@ impl ReferenceTypes {
                     event: "edit",
                     name: "id",
                     value: &id,
-                    ..IconButton::new("edit", &label)
+                    ..IconButton::edit(&label)
                 })?);
             }
             if can_delete {
@@ -927,11 +927,10 @@ impl ReferenceTypes {
                 let label = format!("Delete {}", row.name);
                 actions.push(&render(&IconButton {
                     id: &button_id,
-                    kind: IconKind::Danger,
                     event: "request_delete",
                     name: "id",
                     value: &id,
-                    ..IconButton::new("delete", &label)
+                    ..IconButton::delete(&label)
                 })?);
             }
             flex.actions = Html::raw(format!(

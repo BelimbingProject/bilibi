@@ -17,8 +17,8 @@ use bilibi_ui::{
     page::*,
     params, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
     ConfirmDialog, EmptyState, Fact, Facts, FilterToolbar, FlashGroup, FlexRow, FlexTable, Form,
-    Header, Html, IconButton, IconKind, ListColumns, ListSpec, ListState, PageCounts, Pagination,
-    ProofInput, SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    Header, Html, IconButton, ListColumns, ListSpec, ListState, PageCounts, Pagination, ProofInput,
+    SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
@@ -629,9 +629,8 @@ impl Feed {
                 event: "request_revoke_user",
                 name: "user",
                 value: &id,
-                kind: IconKind::Danger,
                 title: "Revoke link",
-                ..IconButton::new("delete", "Revoke link")
+                ..IconButton::delete("Revoke link")
             })?);
             row.dom_id = Some(format!("feed-key-{id}"));
             rows.push(row);

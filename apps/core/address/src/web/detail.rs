@@ -561,7 +561,7 @@ impl Detail {
                 context: IconContext::Inline,
                 id: "address-edit-location-button",
                 event: "edit_location",
-                ..IconButton::new("edit", "Edit location")
+                ..IconButton::edit("Edit location")
             })?
         } else {
             Html::EMPTY

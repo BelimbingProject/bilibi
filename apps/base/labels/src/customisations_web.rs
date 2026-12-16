@@ -459,7 +459,7 @@ impl Index {
                     event: "request_undo",
                     name: "key",
                     value: &item.action_key(),
-                    ..IconButton::new("delete", action.label)
+                    ..IconButton::delete(action.label)
                 })?);
             }
             rows.push(row);

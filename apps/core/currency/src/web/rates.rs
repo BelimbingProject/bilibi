@@ -19,9 +19,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     error_sentence, params, Attrs, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     ColumnsOutcome, Combobox, CommitStates, ConfirmDialog, CreateButton, ErrorSummary, Field,
-    FlexRow, FlexTable, Form, Html, IconButton, IconKind, InlineEdit, InlineField, InputKind,
-    ListColumns, ListSpec, ListState, Modal, PageCounts, Pagination, SectionHeading, StatusKind,
-    TableEmpty,
+    FlexRow, FlexTable, Form, Html, IconButton, InlineEdit, InlineField, InputKind, ListColumns,
+    ListSpec, ListState, Modal, PageCounts, Pagination, SectionHeading, StatusKind, TableEmpty,
 };
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -652,20 +651,16 @@ impl Rates {
             if edits {
                 row.actions = render(IconButton {
                     id: &format!("currency-rate-{}-delete", rate.id),
-                    kind: IconKind::Danger,
                     title: "Delete rate",
                     event: "confirm_delete",
                     name: "id",
                     value: &rate.id.to_string(),
-                    ..IconButton::new(
-                        "delete",
-                        &format!(
-                            "Delete the {} to {} rate from {}",
-                            rate.from,
-                            rate.to,
-                            day(rate.effective_on)
-                        ),
-                    )
+                    ..IconButton::delete(&format!(
+                        "Delete the {} to {} rate from {}",
+                        rate.from,
+                        rate.to,
+                        day(rate.effective_on)
+                    ))
                 })?;
             }
             row.dom_id = Some(format!("currency-rate-{}", rate.id));

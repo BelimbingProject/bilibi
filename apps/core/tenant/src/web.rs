@@ -661,7 +661,7 @@ impl TenantsPage {
                     id: &format!("tenants-open-{}", row.id),
                     title: &label,
                     href: &format!("/tenancy/tenants/{}", row.id),
-                    ..IconButton::new("pencil", &label)
+                    ..IconButton::edit(&label)
                 })?);
             } else if !row.is_platform_operator {
                 // An operator may hold a lifecycle capability without setup.
