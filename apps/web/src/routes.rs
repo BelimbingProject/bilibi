@@ -1055,8 +1055,9 @@ async fn dispatch(
 
 /// A download: access is proven for this request, then the owner reads the
 /// bytes through its facade, then the file's own headers go out. Nothing is
-/// rendered into the shell and no missing-record redirect applies: a refused
-/// or missing file is a bare 403 or 404.
+/// rendered into the shell and no missing-record redirect applies: a forbidden
+/// or missing file is a bare 403 or 404. An owner's refusal with a reason
+/// (`Error::Refused`) shows its sentence on the error card in the shell.
 async fn download(
     app: App,
     bound: BoundDownload,
@@ -1117,6 +1118,18 @@ async fn download(
                 true,
                 uri.path_and_query().map(|value| value.as_str()),
             ));
+        }
+        Err(Error::Refused(message)) => {
+            return Ok(crate::page_outcome::refused_download(
+                db,
+                &app,
+                &scope,
+                &credential,
+                &headers,
+                &uri,
+                message,
+            )
+            .await?)
         }
         Err(error) => return Err(error.into()),
     };

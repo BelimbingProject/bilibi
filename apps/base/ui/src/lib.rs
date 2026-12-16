@@ -117,8 +117,9 @@ pub use components::{
     NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
-    copy_for, debug_document, desk_required_copy, error_card, error_document, portal_copy_for,
-    portal_error_document, staff_portal_copy, DebugFrame, DebugReport, ErrorCopy,
+    copy_for, debug_document, desk_required_copy, download_refused_copy, error_card,
+    error_document, portal_copy_for, portal_error_document, staff_portal_copy, DebugFrame,
+    DebugReport, ErrorCopy,
 };
 pub use feedback::{
     Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm, ErrorSummary, Flash,
