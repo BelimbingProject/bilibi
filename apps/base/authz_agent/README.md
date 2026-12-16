@@ -50,7 +50,7 @@ An agent can review and change automation consent and system-principal rules wit
 
 ## Installed system principals
 
-The same Automation access page lists every installed system principal/capability pair, its stored rule, effective access and standing grant. This administration door grants nothing when a module is installed or a tenant is provisioned.
+The same Automation access page lists every installed system principal/capability pair, its stored rule, effective access and standing grant. The page names modules, subscriptions, principals and capabilities in plain words and the stored rule as "No saved rule", "Granted" or "Denied"; the keys stay the contract for agents and search. This administration door grants nothing when a module is installed or a tenant is provisioned.
 
 Read `base.authz_agent.system_principal.list`, then review `base.authz_agent.system_principal.set` with `principal`, `capability`, `rule` and `expected_rule` (the stored rule returned by the read). Both rule fields use `allow`, `deny` or `clear`. The browser previews and confirms the same operation with unchanged input.
 
