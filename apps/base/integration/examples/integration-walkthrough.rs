@@ -20,6 +20,7 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, Plans},
     Registry, Reviews,
 };
+use bilibi_authz::SystemScope;
 use bilibi_base::step_up::StepUp;
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error as DbError, Result as DbResult};
@@ -395,6 +396,60 @@ async fn main() -> DbResult<()> {
     );
 
     println!("== incoming");
+    let principal = SystemScope::rehydrate(&**client, 2, None).await?;
+    let principal_id = integration
+        .record_incoming_principal(
+            &principal,
+            &Incoming {
+                operation: Some("webhook.deliver".into()),
+                response_status: Some(200),
+                retain_payload: true,
+                request_body: Some(json!({"quantity": 3})),
+                ..Incoming::default()
+            },
+        )
+        .await?;
+    let principal_row = integration.get(&**client, &other, &principal_id).await?;
+    if principal_row.tenant_id != Some(2) || principal_row.user_id.is_some() {
+        return Err(DbError::Internal);
+    }
+    let principal_list = integration
+        .list(
+            &**client,
+            &other,
+            &Filter {
+                direction: Direction::Incoming,
+                ..Filter::default()
+            },
+            1,
+            25,
+        )
+        .await?;
+    if !principal_list
+        .entries
+        .iter()
+        .any(|row| row.id == principal_id)
+    {
+        return Err(DbError::Internal);
+    }
+    let payload = integration
+        .payload(&**client, &admin, &principal_id)
+        .await?;
+    if payload.request_body.is_none()
+        || integration
+            .record_incoming_principal(
+                &principal,
+                &Incoming {
+                    response_status: Some(999),
+                    ..Incoming::default()
+                },
+            )
+            .await
+            .is_ok()
+    {
+        return Err(DbError::Internal);
+    }
+    println!("tenant principal incoming row visible without a user");
     show(
         "tenant 2 refused PATCH",
         integration
