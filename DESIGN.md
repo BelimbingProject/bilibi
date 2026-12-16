@@ -79,6 +79,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 | Page, card, section, stack, cluster, narrowing, removable, button, badge, icon, progress bar (`ProgressBar`) | `templates/components.html` and `src/components.rs` | `apps/base/ui` |
 | The brand at the top of the sidebar and on credential pages: the installation's own logo and name, or the Bilibi name beside its mark | `wordmark` over the host's `Brand`, sized by `WordmarkSize` | `apps/base/ui`, `apps/base/branding` |
 | The installation accent as a choice | `AccentPicker` (`accent_picker` in `templates/components.html`, `src/accent.rs`) | `apps/base/ui` |
+| A secondary or rarely used part of a page as a card whose whole header row opens and closes it ("Move to a new phone?") | `ExpandableCard` and `expandable_card` in `templates/components.html`; contract in `apps/base/ui/README.md` | `apps/base/ui` |
 | Company mark or account picture with a fixed-size fallback | `IdentityImage` and `identity_image` | `apps/base/ui` |
 | Form control | `templates/forms.html` and `src/forms.rs` | `apps/base/ui` |
 | Form layout (`form`, `section`, `fields`, `field_row`, `control_group`) | `templates/forms.html` | `apps/base/ui` |
@@ -97,6 +98,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 | Message thread and `@handle` mention composer (chronological messages with status badges, failure reasons, earlier/latest history links, handle chips, and ARIA listbox autocomplete) | `templates/message_thread.html`, `templates/mention_input.html`, and `src/chat.rs` (`MessageThread`, `ThreadMessage`, `MentionInput`, `MentionChoice`); owner contract in `apps/base/ui/README.md` | `apps/base/ui` |
 
 - Name variants through the enums (`ButtonVariant`, `BadgeKind`, `PageVariant`), not class strings.
+- **A collapsible card is an `ExpandableCard`,** never a `Fold` inside a `Card`: the nesting doubles the padding and puts the toggle in the body. Its header row (chevron, title, quiet summary), at least 44 px high for touch, is the toggle; header actions sit beside it and never toggle it. Keep `Fold` for a rarely used part inside a form or card.
 - Icons use bare names from `base/ui` (`edit`, `pencil`, `bookmark-solid`), rendered as inline SVG. Use the Belimbing equivalent for a familiar action; see `apps/base/ui/README.md` for names and missing-icon behaviour.
 - Dismiss controls use the X icon, never a “Close” text button.
 - **Copy, cut and paste are icons, never words.** A clipboard action uses the shared `copy_button` (`CopyButton` in Rust, inside `data-hook="ClipboardCopy"`); making a copy of a record uses `IconButton` with the `duplicate` icon. No button reads “Copy”, “Cut” or “Paste”; the accessible name and tooltip carry the words.

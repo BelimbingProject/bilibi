@@ -272,3 +272,10 @@ card!(
     "example-company-profile",
     "Company profile"
 );
+card!(
+    COMPONENT_EXPANDABLE_CARD,
+    "component-expandable-card",
+    "Expandable card",
+    "collapsible card",
+    "disclosure"
+);

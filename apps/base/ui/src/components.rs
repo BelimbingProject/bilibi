@@ -920,6 +920,27 @@ pub struct Fold<'a> {
     pub body: Html,
 }
 
+/// A card whose whole header row opens and closes its body, for a secondary
+/// or rarely used part of a page ("Move to a new phone?"). Use it instead of a
+/// `Fold` inside a `Card`. `title` names it, `summary` says what it holds now,
+/// and `card_actions` float at the right of the header without toggling it.
+/// `id` names the `<details>`, so the `Fold` hook (`assets/hooks.js`) keeps the
+/// person's open state across patches and opens it whenever `open` turns true,
+/// which is how an error inside it is never hidden; the surface is `{id}-card`.
+#[derive(Template, Debug, Default)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::expandable_card(id=id, title=title, summary=summary, card_actions=card_actions, open=open) %}{{ body|safe }}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct ExpandableCard<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub summary: &'a str,
+    pub card_actions: Html,
+    pub open: bool,
+    pub body: Html,
+}
+
 /// One row of a record's facts; `id` names the value cell.
 #[derive(Clone, Debug, Default)]
 pub struct Fact<'a> {

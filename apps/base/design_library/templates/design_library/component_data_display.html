@@ -34,6 +34,7 @@
               {% call ui::card(id=crate::sections::COMPONENT_CARD.anchor, title=crate::sections::COMPONENT_CARD.title, inner_class="ui-surface") %}{{ self.card_component_card()? }}{% endcall %}
               {% call ui::card(id=crate::sections::COMPONENT_LIST.anchor, title=crate::sections::COMPONENT_LIST.title, inner_class="ui-surface px-3") %}{{ self.card_component_list()? }}{% endcall %}
             </div>
+            {% call ui::card(id=crate::sections::COMPONENT_EXPANDABLE_CARD.anchor, title=crate::sections::COMPONENT_EXPANDABLE_CARD.title, inner_class="ui-surface") %}{{ self.card_component_expandable_card()? }}{% endcall %}
             {% call ui::card(id=crate::sections::COMPONENT_MARKDOWN.anchor, title=crate::sections::COMPONENT_MARKDOWN.title, inner_class="ui-surface") %}{{ self.markdown()? }}{% endcall %}
             {% call ui::card(id=crate::sections::COMPONENT_STAT_STRIP.anchor, title=crate::sections::COMPONENT_STAT_STRIP.title, inner_class="ui-surface") %}{{ self.card_component_stat_strip()? }}{% endcall %}
             <div class="grid items-start gap-3 lg:grid-cols-2">

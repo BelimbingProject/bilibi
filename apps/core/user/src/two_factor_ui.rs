@@ -294,6 +294,8 @@ struct TwoFactorView<'a> {
     account: &'a str,
     code: Html,
     move_code: Html,
+    /// A refused move keeps its card open, so the error is never hidden.
+    move_open: bool,
 }
 
 impl TwoFactorPage {
@@ -488,6 +490,7 @@ impl TwoFactorPage {
             account: pending.map_or("", |e| e.account.as_str()),
             code,
             move_code,
+            move_open: stage == "on" && !self.move_errors.is_empty(),
         };
         view.render().map_err(|_| Error::Internal)
     }
