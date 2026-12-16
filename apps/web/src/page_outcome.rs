@@ -118,7 +118,7 @@ pub(crate) async fn active_unauthorized_copy(db: &Db, app: &App, scope: &Scope) 
 
 /// A download its owner refused with a sentence for the person
 /// (`Error::Refused`): a browser gets that sentence on the error card inside
-/// the shell; anything else, or a card that cannot be drawn, the bare refusal.
+/// the shell, with the owner's way back when it names one; anything else, or a card that cannot be drawn, the bare refusal.
 pub(crate) async fn refused_download(
     db: &mut Db,
     app: &App,
@@ -127,6 +127,7 @@ pub(crate) async fn refused_download(
     headers: &HeaderMap,
     uri: &Uri,
     message: String,
+    way_back: Option<(&'static str, &'static str)>,
 ) -> Result<Response> {
     if !errors::accepts_html(headers) {
         return Err(Error::Refused(message));
@@ -135,7 +136,10 @@ pub(crate) async fn refused_download(
         headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
         Some("iframe" | "frame")
     );
-    let copy = bilibi_ui::download_refused_copy(message.clone());
+    let copy = match way_back {
+        Some((action, href)) => bilibi_ui::download_refused_copy_to(message.clone(), action, href),
+        None => bilibi_ui::download_refused_copy(message.clone()),
+    };
     card(
         db,
         app,

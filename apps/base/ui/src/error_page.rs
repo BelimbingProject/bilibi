@@ -185,12 +185,22 @@ pub fn staff_portal_copy(signed_in: bool) -> ErrorCopy {
 /// person can act on (`Error::Refused`): the owner's own sentence, which says
 /// what is wrong and what to do, never a status's generic words.
 pub fn download_refused_copy(message: impl Into<Cow<'static, str>>) -> ErrorCopy {
+    download_refused_copy_to(message, HOME, "/")
+}
+
+/// [`download_refused_copy`] with the owner's way back (`action`, `href`),
+/// such as the settings page that offers the download.
+pub fn download_refused_copy_to(
+    message: impl Into<Cow<'static, str>>,
+    action: &'static str,
+    href: &'static str,
+) -> ErrorCopy {
     ErrorCopy {
         slug: "download-refused",
         heading: "Download not available",
         message: message.into(),
-        action: HOME,
-        href: Cow::Borrowed("/"),
+        action,
+        href: Cow::Borrowed(href),
     }
 }
 

@@ -1128,6 +1128,7 @@ async fn download(
                 &headers,
                 &uri,
                 message,
+                bound.service.0.refusal_way_back(bound.download.operation),
             )
             .await?)
         }
