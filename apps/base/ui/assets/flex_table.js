@@ -33,6 +33,10 @@
       this.onDrop = (event) => this.drop(event)
       this.onDragEnd = () => this.dragEnd()
       this.onClick = (event) => this.press(event)
+      this.onChange = (event) => this.change(event)
+      this.onDialogClose = () => this.saveOpenButton()?.focus({preventScroll: true})
+      this.boundDialog = null
+      this.lastSavedSeq = this.saveDialog()?.dataset.savedSeq ?? null
 
       this.el.addEventListener('dragstart', this.onDragStart)
       this.el.addEventListener('dragover', this.onDragOver)
@@ -40,13 +44,28 @@
       this.el.addEventListener('drop', this.onDrop)
       this.el.addEventListener('dragend', this.onDragEnd)
       this.el.addEventListener('click', this.onClick)
+      this.el.addEventListener('change', this.onChange)
 
+      this.bindSaveDialog()
+      this.syncSaveViewAudience(false)
       this.orderColumns()
       this.applyBars()
       this.applyReturnAddress()
     },
 
     updated() {
+      this.bindSaveDialog()
+      const dialog = this.saveDialog()
+      if (dialog) {
+        const seq = dialog.dataset.savedSeq ?? null
+        if (this.lastSavedSeq !== null && seq !== this.lastSavedSeq) {
+          this.lastSavedSeq = seq
+          if (dialog.open) dialog.close()
+        } else if (this.lastSavedSeq === null) {
+          this.lastSavedSeq = seq
+        }
+        this.syncSaveViewAudience(false)
+      }
       this.orderColumns()
       this.applyBars()
       this.applyReturnAddress()
@@ -55,12 +74,86 @@
     destroyed() {
       this.widths.disconnect()
       window.removeEventListener('bilibi:location', this.onLocation)
+      if (this.boundDialog) this.boundDialog.removeEventListener('close', this.onDialogClose)
       this.el.removeEventListener('dragstart', this.onDragStart)
       this.el.removeEventListener('dragover', this.onDragOver)
       this.el.removeEventListener('dragleave', this.onDragLeave)
       this.el.removeEventListener('drop', this.onDrop)
       this.el.removeEventListener('dragend', this.onDragEnd)
       this.el.removeEventListener('click', this.onClick)
+      this.el.removeEventListener('change', this.onChange)
+    },
+
+    // --- save view modal -------------------------------------------------
+
+    saveDialog() {
+      return this.el.querySelector(':scope > [data-save-view-dialog]')
+    },
+
+    saveOpenButton() {
+      return document.getElementById(`${this.el.id}-save-view-open`)
+    },
+
+    bindSaveDialog() {
+      const dialog = this.saveDialog()
+      if (this.boundDialog === dialog) return
+      if (this.boundDialog) this.boundDialog.removeEventListener('close', this.onDialogClose)
+      this.boundDialog = dialog
+      if (dialog) dialog.addEventListener('close', this.onDialogClose)
+    },
+
+    syncSaveViewAudience(focusRole = false) {
+      const dialog = this.saveDialog()
+      if (!dialog) return
+      const roleWrap = dialog.querySelector('[data-save-view-role]')
+      if (!roleWrap) return
+      const checked = dialog.querySelector('input[name="audience"]:checked')
+      const showRole = checked?.value === 'role'
+      if (roleWrap.hidden !== !showRole) roleWrap.hidden = !showRole
+      if (showRole && focusRole) {
+        roleWrap.querySelector('[role="combobox"]')?.focus({preventScroll: true})
+      }
+    },
+
+    resetSaveViewDialog() {
+      const dialog = this.saveDialog()
+      if (!dialog) return
+      const nameInput = dialog.querySelector('input[name="name"]')
+      if (nameInput) nameInput.value = ''
+      const onlyMe = dialog.querySelector('input[name="audience"][value="only_me"]')
+      if (onlyMe) onlyMe.checked = true
+      const roleHidden = dialog.querySelector('input[name="role_id"]')
+      if (roleHidden) roleHidden.value = ''
+      const roleCombo = dialog.querySelector('[data-save-view-role] [role="combobox"]')
+      if (roleCombo) roleCombo.value = ''
+      const error = dialog.querySelector('[data-save-view-error]')
+      if (error) {
+        error.classList.add('hidden')
+        const text = error.querySelector('[data-save-view-error-text]')
+        if (text) text.textContent = ''
+      }
+      this.syncSaveViewAudience(false)
+    },
+
+    openSaveView() {
+      const dialog = this.saveDialog()
+      if (!dialog || dialog.open) return
+      this.resetSaveViewDialog()
+      dialog.showModal()
+      dialog.querySelector('input[name="name"]')?.focus({preventScroll: true})
+    },
+
+    closeSaveView() {
+      const dialog = this.saveDialog()
+      if (!dialog || !dialog.open) return
+      dialog.close()
+    },
+
+    change(event) {
+      const target = event.target
+      if (target instanceof HTMLInputElement && target.name === 'audience' && target.closest('[data-save-view-dialog]')) {
+        this.syncSaveViewAudience(target.value === 'role')
+      }
     },
 
     applyReturnAddress() {
@@ -130,6 +223,15 @@
     // A step carries its direction and a preset its name, as data attributes
     // the server rendered. A disabled step is the end of the range.
     press(event) {
+      if (event.target.closest('[data-save-view-open]')) {
+        this.openSaveView()
+        return
+      }
+      const button = event.target.closest('button')
+      if (event.target.closest('[data-role="save-view-cancel"], [data-save-view-cancel]') || button?.id === `${this.el.id}-save-view-cancel`) {
+        this.closeSaveView()
+        return
+      }
       const control = event.target.closest('[data-zoom-op]')
       if (control && !control.disabled) {
         const {zoomOp: op, dir, preset} = control.dataset

@@ -15,6 +15,7 @@ pub mod roles;
 mod roles_web;
 mod setup;
 mod staff;
+mod staff_roles;
 mod step_up;
 mod step_up_web;
 pub mod vocabulary;
@@ -30,6 +31,7 @@ pub use effective::{
 };
 pub use reach::{reach_admits, reach_proof, Reach, TEAM_SOURCE};
 pub use setup::{BUSINESS_DATA, OPERATOR_SETUP};
+pub use staff_roles::{filter_staff_role_ids, staff_roles};
 use std::{
     collections::HashSet,
     sync::{Arc, OnceLock},

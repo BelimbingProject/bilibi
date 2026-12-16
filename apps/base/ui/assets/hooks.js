@@ -576,6 +576,7 @@
       }
 
       this.openList = selectQuery => {
+        if (!this.serverSearch && this.valueInput) this.selectedValue = this.valueInput.value
         if (!this.open) {
           this.setOpen(true)
           this.activeIndex = -1
@@ -776,6 +777,7 @@
         } else if (event.key === "Escape") {
           if (this.open) {
             event.preventDefault()
+            event.stopPropagation()
             this.cancel()
           }
         }
@@ -1039,6 +1041,9 @@
       // it keeps its draft and closes on the next Escape.
       this.onKeyDown = e => {
         if (e.key !== "Escape") return
+
+        // A modal dialog in the top layer owns Escape before any disclosure behind it.
+        if (document.querySelector("dialog:modal") && !this.el.closest("dialog:modal")) return
 
         // Escape belongs to the open column picker before its enclosing bar.
         if (this.el.hasAttribute("data-table-customize") &&
