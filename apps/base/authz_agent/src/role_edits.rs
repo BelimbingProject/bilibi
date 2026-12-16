@@ -74,8 +74,8 @@ pub(super) async fn review_update(
                 client,
                 scope,
                 details.role.id,
-                name.as_deref().unwrap_or(&details.role.name),
-                description.as_deref().unwrap_or(&details.role.description),
+                name.as_deref(),
+                description.as_deref(),
             )
             .await?;
         if !errors.is_empty() {
@@ -154,14 +154,10 @@ pub(super) async fn commit_update(
 ) -> bilibi_agent_api::Result<()> {
     let role = facts["role"]["id"].as_i64().ok_or(Error::Internal)?;
     if facts["name"].is_string() || facts["description"].is_string() {
-        let text = |field: &str, current: &str| facts[field].as_str().unwrap_or(current).to_owned();
-        let name = text("name", facts["current_name"].as_str().unwrap_or_default());
-        let description = text(
-            "description",
-            facts["current_description"].as_str().unwrap_or_default(),
-        );
+        let name = facts["name"].as_str();
+        let description = facts["description"].as_str();
         let errors = grants
-            .update_role_in(tx, scope, role, &name, &description)
+            .update_role_in(tx, scope, role, name, description)
             .await?;
         if !errors.is_empty() {
             return Err(role_errors(errors));

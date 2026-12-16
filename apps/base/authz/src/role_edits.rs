@@ -30,10 +30,14 @@ impl CapabilityChanges {
 
 /// The stored role an edit acts on, refused as missing when another tenant
 /// owns it and as forbidden when it is a system role.
-async fn custom_role(client: &impl GenericClient, actor: &Scope, role: i64) -> Result<()> {
+async fn custom_role(
+    client: &impl GenericClient,
+    actor: &Scope,
+    role: i64,
+) -> Result<(String, String)> {
     let row = client
         .query_opt(
-            "SELECT is_system FROM roles WHERE tenant_id=$1 AND id=$2",
+            "SELECT is_system,name,description FROM roles WHERE tenant_id=$1 AND id=$2",
             &[&actor.tenant(), &role],
         )
         .await?
@@ -41,24 +45,27 @@ async fn custom_role(client: &impl GenericClient, actor: &Scope, role: i64) -> R
     if row.get::<_, bool>(0) {
         return Err(Error::Forbidden);
     }
-    Ok(())
+    Ok((row.get(1), row.get(2)))
 }
 
 impl Grants {
     /// Whether [`Grants::update_role_in`] would accept `name` and
-    /// `description` for `role`, read without writing: the same field errors
+    /// `description` (`None` keeps the stored one) for `role`, read without
+    /// writing: the same field errors
     /// (blank or long label, long description, a label another role uses).
     pub async fn check_role_update(
         &self,
         client: &(impl GenericClient + Sync),
         actor: &Scope,
         role: i64,
-        name: &str,
-        description: &str,
+        name: Option<&str>,
+        description: Option<&str>,
     ) -> Result<RoleErrors> {
         self.verify_actor(client, actor).await?;
         authorize_key(client, actor, UPDATE).await?;
-        custom_role(client, actor, role).await?;
+        let (current_name, current_description) = custom_role(client, actor, role).await?;
+        let name = name.unwrap_or(&current_name);
+        let description = description.unwrap_or(&current_description);
         let mut errors = roles::validate_edit(name, description);
         if errors.is_empty()
             && client
@@ -74,15 +81,16 @@ impl Grants {
         Ok(errors)
     }
 
-    /// Rename a custom role or change its description, inside the caller's
-    /// audited transaction. Field errors write nothing; the caller commits.
+    /// Rename a custom role or change its description (`None` keeps the
+    /// stored one, read under the row lock), inside the caller's audited
+    /// transaction. Field errors write nothing; the caller commits.
     pub async fn update_role_in(
         &self,
         tx: &mut MutationTransaction<'_>,
         actor: &Scope,
         role: i64,
-        name: &str,
-        description: &str,
+        name: Option<&str>,
+        description: Option<&str>,
     ) -> Result<RoleErrors> {
         // The create lock: a label checked free stays free until the write.
         lock_tenant_grants(tx, actor.tenant()).await?;
@@ -93,10 +101,12 @@ impl Grants {
             return Ok(errors);
         }
         let tenant = actor.tenant();
-        let (name, description) = (name.to_owned(), description.to_owned());
+        let (name, description) = (name.map(str::to_owned), description.map(str::to_owned));
         tx.mutate(|sql| Box::pin(async move {
             let old = sql.query_one("SELECT name,description FROM roles WHERE tenant_id=$1 AND id=$2 AND NOT is_system FOR UPDATE", &[&tenant, &role]).await?;
             let (old_name, old_description): (String, String) = (old.get(0), old.get(1));
+            let name = name.unwrap_or_else(|| old_name.clone());
+            let description = description.unwrap_or_else(|| old_description.clone());
             if old_name == name && old_description == description {
                 return Ok(((), Vec::new()));
             }
@@ -210,7 +220,8 @@ impl Grants {
 
     /// Whether [`Grants::delete_role_in`] would delete `role`, read without
     /// writing: a custom role that no account, team or sign-in provider gives
-    /// anyone. A held role is refused with the step that frees it.
+    /// anyone and no shared list view, shared report or report subscription
+    /// names. A role in use is refused with the step that frees it.
     pub async fn check_role_delete(
         &self,
         client: &(impl GenericClient + Sync),
@@ -225,6 +236,9 @@ impl Grants {
                 "Someone still holds this role. Remove the role from every user and team first."
                     .into(),
             ));
+        }
+        if let Some(message) = roles::shared_use(client, actor, role).await? {
+            return Err(Error::Refused(message.into()));
         }
         Ok(())
     }

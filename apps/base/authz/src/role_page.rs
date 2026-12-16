@@ -171,7 +171,10 @@ impl RoleShow {
                 && crate::decide(&**client, scope, roles::DELETE)
                     .await?
                     .allowed
-                && !roles::held(&**client, scope, self.id).await?,
+                && !roles::held(&**client, scope, self.id).await?
+                && roles::shared_use(&**client, scope, self.id)
+                    .await?
+                    .is_none(),
         };
         let permissions = if allowed.update {
             Some(self.permissions(db, scope, &details).await?)
