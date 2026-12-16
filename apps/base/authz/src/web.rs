@@ -9,7 +9,8 @@
 //! The screen people reach for when someone says "it says I can't": the
 //! result filter narrows to denials and every row shows its reason. The route
 //! guard checks `admin.authz.decision-log.list` on every request and live event.
-//! The shared FlexTable provides the columns and customization.
+//! The shared FlexTable provides the columns and customization. Actors show by
+//! name through `base/principal_directory`; one it cannot name keeps "User 7".
 //! Bilibi records every
 //! decision against a tenant, so no row here is beyond the tenant's reach.
 use crate::decision_logs::{self, DecisionLogSummary, Query, Sort};
@@ -18,6 +19,7 @@ use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
+use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices,
@@ -111,6 +113,8 @@ pub struct Pages {
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub step_up: Arc<bilibi_step_up::StepUp>,
     pub writer: Arc<crate::PageWriterBinding>,
+    /// Names the people behind decision-log rows.
+    pub directory: Arc<PrincipalDirectory>,
 }
 impl Pages {
     async fn view(
@@ -142,8 +146,73 @@ impl Pages {
         if state.clamp_to_last_page(pages, true) {
             page = decision_logs::list(&**client, scope, &query(state), reach).await?;
         }
-        render_page(state, columns, &display, &page.entries, page.total_entries)
+        let names = names(&self.directory, &**client, scope, &page.entries).await;
+        render_page(
+            state,
+            columns,
+            &display,
+            &names,
+            &page.entries,
+            page.total_entries,
+        )
     }
+}
+
+/// The principal a row's actor id means; a system principal has none.
+fn principal(actor_type: &str, id: i64) -> Option<PrincipalRef> {
+    let kind = match actor_type {
+        "user" => PrincipalKind::User,
+        "agent" => PrincipalKind::Agent,
+        _ => return None,
+    };
+    PrincipalRef::new(kind, id).ok()
+}
+
+/// Names for the actors on one page, read once. A directory failure leaves
+/// every actor with its durable label rather than failing the page.
+async fn names(
+    directory: &PrincipalDirectory,
+    client: &dyn bilibi_principal_directory::DirectoryClient,
+    scope: &Scope,
+    entries: &[DecisionLogSummary],
+) -> HashMap<PrincipalRef, String> {
+    let candidates: Vec<PrincipalRef> = entries
+        .iter()
+        .flat_map(|log| {
+            [
+                principal(&log.actor_type, log.actor_id),
+                log.acting_for_user_id.and_then(|id| principal("user", id)),
+            ]
+        })
+        .flatten()
+        .collect();
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+    directory
+        .rank(
+            client,
+            scope,
+            &candidates,
+            &bilibi_principal_directory::Query::default(),
+        )
+        .await
+        .map(|ranked| {
+            ranked
+                .named
+                .into_iter()
+                .map(|named| (named.principal, named.name))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A principal's name, or its durable label ("User 7") when none is known.
+fn name_of(names: &HashMap<PrincipalRef, String>, principal: PrincipalRef) -> String {
+    names
+        .get(&principal)
+        .cloned()
+        .unwrap_or_else(|| principal.durable_label())
 }
 
 fn query(state: &ListState) -> Query {
@@ -192,14 +261,14 @@ pub(crate) struct WhenCell {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}<span class="whitespace-nowrap text-ink-muted">{% call ui::badge() %}{{ label }}{% endcall %}{% if let Some(principal) = principal %}<span class="ml-1">{{ principal }}</span>{% else %}<span class="ml-1 tabular-nums">{{ actor_id }}</span>{% endif %}{% if let Some(user) = acting_for %}<span class="ml-1 text-xs text-ink-muted tabular-nums">(as #{{ user }})</span>{% endif %}</span>"#,
+    source = r#"{% import "components.html" as ui %}<span class="whitespace-nowrap text-ink">{% if let Some(badge) = badge %}{% call ui::badge() %}{{ badge }}{% endcall %}<span class="ml-1">{{ name }}</span>{% else %}{{ name }}{% endif %}{% if let Some(user) = acting_for %}<span class="ml-1 text-xs text-ink-muted">(as {{ user }})</span>{% endif %}</span>"#,
     ext = "html"
 )]
 struct ActorCell<'a> {
-    label: &'a str,
-    principal: Option<&'a str>,
-    actor_id: i64,
-    acting_for: Option<i64>,
+    /// The kind badge, left out for a user: the name says who acted.
+    badge: Option<&'a str>,
+    name: String,
+    acting_for: Option<String>,
 }
 
 #[derive(Template)]
@@ -222,12 +291,38 @@ pub(crate) struct TextCell<'a> {
     pub(crate) text: &'a str,
 }
 
-fn actor_label(actor_type: &str) -> &str {
-    match actor_type {
-        "agent" => "Employee",
-        "user" => "User",
-        "system" => "System",
-        other => other,
+fn actor_cell<'a>(
+    names: &HashMap<PrincipalRef, String>,
+    log: &'a DecisionLogSummary,
+) -> ActorCell<'a> {
+    let acting_for = log
+        .acting_for_user_id
+        .and_then(|id| principal("user", id))
+        .map(|user| name_of(names, user));
+    match (
+        log.actor_type.as_str(),
+        principal(&log.actor_type, log.actor_id),
+    ) {
+        ("user", Some(user)) => ActorCell {
+            badge: None,
+            name: name_of(names, user),
+            acting_for,
+        },
+        ("agent", Some(agent)) => ActorCell {
+            badge: Some("Employee"),
+            name: name_of(names, agent),
+            acting_for,
+        },
+        ("system", _) => ActorCell {
+            badge: Some("System"),
+            name: log.system_principal.clone().unwrap_or_default(),
+            acting_for,
+        },
+        (other, _) => ActorCell {
+            badge: Some(other),
+            name: log.actor_id.to_string(),
+            acting_for,
+        },
     }
 }
 
@@ -252,17 +347,16 @@ fn when(display: &DisplayContext, id: i64, at: SystemTime) -> Result<Html> {
     })
 }
 
-fn row(display: &DisplayContext, log: &DecisionLogSummary) -> Result<FlexRow> {
+fn row(
+    display: &DisplayContext,
+    names: &HashMap<PrincipalRef, String>,
+    log: &DecisionLogSummary,
+) -> Result<FlexRow> {
     let mut row = FlexRow::new(log.id.to_string());
     row.dom_id = Some(format!("logs-{}", log.id));
     let cells = vec![
         when(display, log.id, log.occurred_at)?,
-        render(ActorCell {
-            label: actor_label(&log.actor_type),
-            principal: log.system_principal.as_deref(),
-            actor_id: log.actor_id,
-            acting_for: log.acting_for_user_id,
-        })?,
+        render(actor_cell(names, log))?,
         render(TextCell {
             class: "font-mono text-xs text-ink",
             text: &log.capability,
@@ -279,12 +373,8 @@ fn row(display: &DisplayContext, log: &DecisionLogSummary) -> Result<FlexRow> {
             }
         })?,
         render(TextCell {
-            class: "font-mono text-xs text-ink-muted",
-            text: &match (log.reason.as_str(), &log.via) {
-                ("", _) => "—".to_owned(),
-                (reason, Some(via)) => format!("{reason} (via {via})"),
-                (reason, None) => reason.to_owned(),
-            },
+            class: "text-ink-muted",
+            text: &decision_logs::reason_text(&log.reason, log.via.as_deref()),
         })?,
         render(TextCell {
             class: "text-ink-muted",
@@ -311,6 +401,7 @@ fn render_page(
     state: &ListState,
     columns: &ListColumns,
     display: &DisplayContext,
+    names: &HashMap<PrincipalRef, String>,
     entries: &[DecisionLogSummary],
     total: u64,
 ) -> Result<String> {
@@ -349,7 +440,7 @@ fn render_page(
         columns.flex_columns(),
         entries
             .iter()
-            .map(|log| row(display, log))
+            .map(|log| row(display, names, log))
             .collect::<Result<Vec<_>>>()?,
     )
     .sorted(state.sort_by.as_deref(), state.sort_dir)
