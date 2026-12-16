@@ -4,8 +4,8 @@
 //!   roles, searchable, sortable and paged in SQL.
 //! - `/authz/roles/create` (`role-create`, `admin.authz.role.create`): a new
 //!   custom role with no capabilities, landing on its detail page.
-//! - `/authz/roles/{id}` (`role`, `admin.authz.role.view`): one role, the
-//!   capabilities it grants and the principals holding it.
+//! - `/authz/roles/{id}` (`role`, `admin.authz.role.view`): one role, read
+//!   and edited in place (`role_page.rs`).
 //!
 //! The route guard checks each capability on every request and live event.
 //! Create asks for an owning company from Tenancy's organisation directory
@@ -28,10 +28,10 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
-    ColumnsOutcome, CreateButton, Fact, Facts, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, IconButton, InputKind, ListColumns, ListSpec, ListState, NamedKind,
-    PageCounts, PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading,
-    SortDir, StatusKind, TableEmpty, ToolbarControl,
+    ColumnsOutcome, CreateButton, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable,
+    Header, Html, InputKind, ListColumns, ListSpec, ListState, NamedKind, PageCounts, PageVariant,
+    Pagination, RecordLink, RecordPicker, RowMode, SectionHeading, SortDir, StatusKind, TableEmpty,
+    ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -130,7 +130,7 @@ fn query(state: &ListState) -> Query {
 }
 
 /// System roles ship with the platform; every other role is the tenant's own.
-fn scope_badge(role: &RoleSummary) -> Badge<'static> {
+pub(crate) fn scope_badge(role: &RoleSummary) -> Badge<'static> {
     if role.is_system {
         Badge::status(BadgeKind::Neutral, "System")
     } else if role.company_id.is_none() {
@@ -229,7 +229,7 @@ fn role_row(
     Ok(row)
 }
 
-fn owner_name(role: &RoleSummary, owner: Option<&NamedOrganisation>) -> String {
+pub(crate) fn owner_name(role: &RoleSummary, owner: Option<&NamedOrganisation>) -> String {
     match (owner, role.company_id) {
         (Some(owner), _) => owner.name.clone(),
         (None, Some(id)) => format!("Company {id}"),
@@ -344,36 +344,6 @@ impl Pages {
         .to_owned())
     }
 
-    pub(crate) async fn role_view(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        id: i64,
-        columns: &ListColumns,
-    ) -> Result<(String, String)> {
-        let client = db.get().await?;
-        let companies = self.visible_companies(client, scope).await?;
-        // Another tenant's id and a missing id are the same answer.
-        let details = roles::get(&**client, scope, &companies, id)
-            .await?
-            .ok_or(Error::NotFound)?;
-        let owner = match details
-            .role
-            .company_id
-            .and_then(|id| OrganisationId::new(id).ok())
-        {
-            Some(id) => self.parties.organisation_name(&**client, scope, id).await?,
-            None => None,
-        };
-        let can_copy = copyable(&details)?
-            && crate::decide(&**client, scope, roles::CREATE)
-                .await?
-                .allowed;
-        Ok((
-            render_role(&details, owner.as_ref(), columns, can_copy)?,
-            details.role.name,
-        ))
-    }
     async fn visible_companies(
         &self,
         client: &tokio_postgres::Client,
@@ -383,38 +353,11 @@ impl Pages {
     }
 }
 
-#[derive(Template)]
-#[template(
-    source = r#"{% if grant_all %}<p id="role-grant-all" class="mt-1 text-xs text-ink-subtle">This role can do everything, including anything added later.</p>{% endif %}{% if !capabilities.is_empty() %}<ul id="role-capabilities" class="mt-2 flex flex-wrap gap-1.5">{% for capability in capabilities %}<li class="rounded-md bg-surface-sunken px-2 py-1 font-mono text-xs text-ink-muted">{{ capability.key }}{% if capability.reach != Reach::All %}<span class="ml-1.5 font-sans text-ink-subtle">· {{ capability.reach.label() }}</span>{% endif %}</li>{% endfor %}</ul>{% elif !grant_all %}<p class="ui-inset mt-2 bg-surface px-4 text-center text-sm text-ink-muted">This role grants no permissions.</p>{% endif %}"#,
-    ext = "html"
-)]
-struct CapabilityList<'a> {
-    grant_all: bool,
-    capabilities: &'a [crate::roles::Granted],
-}
-
-fn section(id: &str, card: &str, title: &str, body: Html) -> Result<Html> {
-    let mut inner = render(SectionHeading {
-        id,
-        title,
-        ..SectionHeading::default()
-    })?;
-    inner.push(&body);
-    render(Card {
-        id: card,
-        class: "ui-before",
-        role: "region",
-        labelledby: id,
-        body: inner,
-        ..Card::default()
-    })
-}
-
 /// Whether Create role can start from this role. A grant-all role has
 /// nothing to copy: its copy would be a new full-access role, which Create
 /// role never makes. A role holding a portal permission is for customer
 /// accounts, and Create role makes staff roles only.
-fn copyable(details: &RoleDetails) -> Result<bool> {
+pub(crate) fn copyable(details: &RoleDetails) -> Result<bool> {
     let vocabulary = crate::vocabulary()?;
     Ok(!details.role.grant_all
         && !details.capabilities.iter().any(|granted| {
@@ -423,130 +366,6 @@ fn copyable(details: &RoleDetails) -> Result<bool> {
                 .get(granted.key.as_str())
                 .is_some_and(|owned| owned.definition.audience == crate::Audience::Portal)
         }))
-}
-
-fn render_role(
-    details: &RoleDetails,
-    owner: Option<&NamedOrganisation>,
-    columns: &ListColumns,
-    can_copy: bool,
-) -> Result<String> {
-    let role = &details.role;
-    let owner_name = owner_name(role, owner);
-    let mut back = Html::EMPTY;
-    if can_copy {
-        let href = format!("/authz/roles/create?copy={}", role.id);
-        back.push(&render(IconButton {
-            id: "role-copy",
-            href: &href,
-            title: "Copy this role into a new one",
-            ..IconButton::duplicate("Copy role")
-        })?);
-    }
-    back.push(&render(BackLink {
-        href: "/authz/roles",
-        id: "role-back",
-        title: "Back to roles",
-        ..BackLink::default()
-    })?);
-    let mut html = render(Header {
-        title: Html::text(&role.name),
-        subtitle: role.code.as_deref().unwrap_or_default(),
-        actions: back,
-        ..Header::default()
-    })?;
-    let description = if role.description.is_empty() {
-        "—"
-    } else {
-        &role.description
-    };
-    let facts = render(Facts {
-        items: vec![
-            Fact {
-                title: fields::get("is_system").label,
-                value: render(scope_badge(role))?,
-                ..Fact::default()
-            },
-            Fact {
-                title: fields::get("description").label,
-                value: Html::text(description),
-                ..Fact::default()
-            },
-            Fact {
-                title: fields::get("company_id").label,
-                value: Html::text(&owner_name),
-                ..Fact::default()
-            },
-            Fact {
-                title: fields::get("grant_all").label,
-                value: Html::text(if role.grant_all { "Yes" } else { "No" }),
-                ..Fact::default()
-            },
-        ],
-        ..Facts::default()
-    })?;
-    html.push(&section(
-        "role-details-heading",
-        "role-summary",
-        "Role Details",
-        facts,
-    )?);
-    html.push(&section(
-        "role-capabilities-heading",
-        "role-capabilities-card",
-        "Capabilities",
-        render(CapabilityList {
-            grant_all: role.grant_all,
-            capabilities: &details.capabilities,
-        })?,
-    )?);
-    let rows = details
-        .principals
-        .iter()
-        .map(|user| {
-            let mut row = FlexRow::new(user.to_string())
-                .slot(
-                    "principal_type",
-                    render(Badge::status(BadgeKind::Neutral, "User"))?,
-                )
-                .slot(
-                    "principal_id",
-                    render(TextCell {
-                        class: "tabular-nums text-ink-muted",
-                        text: &user.to_string(),
-                    })?,
-                )
-                .slot(
-                    "company_id",
-                    render(TextCell {
-                        class: "tabular-nums text-ink-muted",
-                        text: "—",
-                    })?,
-                );
-            row.dom_id = Some(format!("principal-role-{user}"));
-            Ok(row)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let mut principals = FlexTable::new("role-principals", columns.flex_columns(), rows);
-    principals.zoom = columns.zoom;
-    principals.suggestions = columns.flex_suggestions();
-    principals.caption = "Principals";
-    if details.principals.is_empty() {
-        principals.empty = Some(TableEmpty::Content(Html::text("Nobody has this role yet.")));
-    }
-    html.push(&section(
-        "role-principals-heading",
-        "role-principals-card",
-        "Principals",
-        render(principals)?,
-    )?);
-    Ok(render(bilibi_ui::Page {
-        variant: PageVariant::Detail,
-        body: html,
-        ..bilibi_ui::Page::default()
-    })?
-    .as_str()
-    .to_owned())
 }
 
 #[derive(Template)]
@@ -699,6 +518,53 @@ pub(crate) async fn create_view(
     )
 }
 
+/// The permissions a role picker offers this actor: the staff keys they hold
+/// on all records (and an impersonating operator too) that `search` matches,
+/// each ticked when `selected` lists it. An actor who may not change roles'
+/// permissions is offered none.
+pub(crate) async fn permission_options(
+    db: &Db,
+    scope: &Scope,
+    search: &str,
+    selected: &[String],
+) -> Result<Vec<bilibi_ui::PermissionChoice>> {
+    let client = db.get().await?;
+    if !crate::decide(&**client, scope, "admin.authz.role.update")
+        .await?
+        .allowed
+    {
+        return Ok(Vec::new());
+    }
+    let effective =
+        crate::effective_capabilities_in_company(&**client, scope, scope.user(), None).await?;
+    let operator = match scope.impersonator() {
+        Some(operator) => Some(
+            crate::effective_capabilities_in_company(&**client, scope, operator.user(), None)
+                .await?,
+        ),
+        None => None,
+    };
+    let query = search.trim().to_lowercase();
+    Ok(crate::vocabulary()?
+        .capabilities
+        .iter()
+        .filter(|(key, cap)| {
+            cap.definition.audience != crate::Audience::Portal
+                && cap.definition.audience != crate::Audience::Owner
+                && effective.reaches(key, Reach::All)
+                && operator
+                    .as_ref()
+                    .is_none_or(|held| held.reaches(key, Reach::All))
+                && key.to_lowercase().contains(&query)
+        })
+        .map(|(key, _)| bilibi_ui::PermissionChoice {
+            key: (*key).to_owned(),
+            dom_id: key.replace('.', "-"),
+            checked: selected.iter().any(|selected| selected == key),
+        })
+        .collect())
+}
+
 /// Filters, sorting and paging stay in the URL for links and Back; column
 /// arrangement and density stay in the mounted screen.
 pub(crate) struct Roles {
@@ -753,46 +619,6 @@ impl LiveState<Scope, Error> for Roles {
             Ok(LiveBody {
                 html,
                 query: self.state.to_params(),
-                ..LiveBody::default()
-            })
-        })
-    }
-}
-
-/// Mounted detail state; a refresh re-reads the role, so a grant change made
-/// elsewhere shows on the next update.
-pub(crate) struct RoleShow {
-    pub(crate) pages: Pages,
-    pub(crate) id: i64,
-    pub(crate) columns: ListColumns,
-}
-
-impl LiveState<Scope, Error> for RoleShow {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
-        let db = request.db;
-        Box::pin(async move {
-            match request.input {
-                LiveInput::Refresh => {}
-                LiveInput::Params(_) => return Err(Error::Invalid),
-                LiveInput::Event(value) => {
-                    if value.get("type").and_then(|value| value.as_str()) != Some("grid") {
-                        return Err(Error::Invalid);
-                    }
-                    let values = value
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
-                        .collect();
-                    self.columns.handle(&values);
-                }
-            }
-            let (html, _name) = self
-                .pages
-                .role_view(db, request.scope, self.id, &self.columns)
-                .await?;
-            Ok(LiveBody {
-                html,
                 ..LiveBody::default()
             })
         })
@@ -959,44 +785,13 @@ impl RoleCreate {
         db: &Db,
         scope: &Scope,
     ) -> Result<Vec<bilibi_ui::PermissionChoice>> {
-        let client = db.get().await?;
-        if !crate::decide(&**client, scope, "admin.authz.role.update")
-            .await?
-            .allowed
-        {
-            return Ok(Vec::new());
-        }
-        let effective =
-            crate::effective_capabilities_in_company(&**client, scope, scope.user(), None).await?;
-        let operator = match scope.impersonator() {
-            Some(operator) => Some(
-                crate::effective_capabilities_in_company(&**client, scope, operator.user(), None)
-                    .await?,
-            ),
-            None => None,
-        };
-        let query = self.permission_search.trim().to_lowercase();
-        Ok(crate::vocabulary()?
-            .capabilities
-            .iter()
-            .filter(|(key, cap)| {
-                cap.definition.audience != crate::Audience::Portal
-                    && cap.definition.audience != crate::Audience::Owner
-                    && effective.reaches(key, Reach::All)
-                    && operator
-                        .as_ref()
-                        .is_none_or(|held| held.reaches(key, Reach::All))
-                    && key.to_lowercase().contains(&query)
-            })
-            .map(|(key, _)| bilibi_ui::PermissionChoice {
-                key: (*key).to_owned(),
-                dom_id: key.replace('.', "-"),
-                checked: self
-                    .selected_capabilities
-                    .iter()
-                    .any(|selected| selected == key),
-            })
-            .collect())
+        permission_options(
+            db,
+            scope,
+            &self.permission_search,
+            &self.selected_capabilities,
+        )
+        .await
     }
 
     /// The tenant's unarchived companies `search` finds: an archived one is

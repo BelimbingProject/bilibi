@@ -5,6 +5,8 @@ mod group_roles;
 mod identity_roles;
 #[path = "portal_roles.rs"]
 mod portal_roles;
+#[path = "role_edits.rs"]
+mod role_edits;
 use crate::step_up;
 use crate::{
     authorize_key,
@@ -18,6 +20,7 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{PartyProofs, Scope};
 pub use group_roles::{group_roles, Group};
 pub use portal_roles::PortalRoleInfo;
+pub use role_edits::CapabilityChanges;
 use serde_json::json;
 use std::sync::Arc;
 use tokio_postgres::{GenericClient, Transaction};
