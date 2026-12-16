@@ -5,10 +5,10 @@
 use crate::{
     form::{Field, Step},
     operator_schemas::{
-        authorize_image, check_image_asset, image_set_schema, key_schema, list_schema,
-        object_output, parse_decision, parse_restore_keys, parse_target, plan_for_target,
-        require_non_image_field, require_setting_step_up, restore_schema, scope_label, set_schema,
-        setting_json, Bound, ImageOwner,
+        authorize_image, check_image_asset, claim_image_asset, image_set_schema, image_target_key,
+        key_schema, list_schema, object_output, parse_decision, parse_restore_keys, parse_target,
+        plan_for_target, require_non_image_field, require_setting_step_up, restore_schema,
+        scope_label, set_schema, setting_image_claim, setting_json, Bound, ImageOwner,
     },
     ImagePanel, ImageSetting, GLOBAL_MANAGE,
 };
@@ -346,7 +346,15 @@ async fn preview(
                 .filter(|id| *id > 0)
                 .ok_or_else(|| invalid("asset_id", "must be a positive asset ID"))?;
             let owner = authorize_image(bound, client, scope, target, &key).await?;
-            check_image_asset(bound, client, scope, owner.max_bytes(), asset_id).await?;
+            let target_key = image_target_key(target, owner.key());
+            check_image_asset(
+                bound,
+                client,
+                scope,
+                setting_image_claim(&target_key, &owner),
+                asset_id,
+            )
+            .await?;
             let before_asset_id = match &owner {
                 ImageOwner::Panel { key, .. } => {
                     bound.settings.get_global(client, key).await?.as_i64()
@@ -498,10 +506,13 @@ async fn commit(
                 .filter(|id| *id > 0)
                 .ok_or_else(|| invalid("asset_id", "must be a positive asset ID"))?;
             let owner = authorize_image(bound, tx.sql(), scope, target, &key).await?;
-            check_image_asset(bound, tx.sql(), scope, owner.max_bytes(), asset_id).await?;
+            let target_key = image_target_key(target, owner.key());
+            let claim = setting_image_claim(&target_key, &owner);
+            check_image_asset(bound, tx.sql(), scope, claim, asset_id).await?;
             if let ImageOwner::Setting { field, .. } = &owner {
                 require_setting_step_up(bound, scope, field.key).await?;
             }
+            claim_image_asset(bound, tx, scope, claim, asset_id).await?;
             bound
                 .settings
                 .put(tx, scope, target, owner.key(), json!(asset_id))
@@ -639,6 +650,11 @@ impl bilibi_media::ImageOwner for SettingImage {
             properties.remove("asset_id");
         }
         properties
+    }
+    fn target_key(&self, target: &Value) -> bilibi_agent_api::Result<String> {
+        let settings_target = parse_target(target)?;
+        let key = text_field(target, "key");
+        Ok(image_target_key(settings_target, &key))
     }
     fn rules<'a>(
         &'a self,

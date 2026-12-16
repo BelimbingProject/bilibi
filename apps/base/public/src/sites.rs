@@ -219,6 +219,17 @@ impl Public {
             .await?
             .is_some())
     }
+    fn logo_claim() -> bilibi_media::ImageClaim<'static> {
+        bilibi_media::ImageClaim {
+            kind: "public_site_logo",
+            target_key: "",
+            rules: bilibi_media::ImageRules {
+                directory: LOGO_DIRECTORY,
+                max_bytes: LOGO_MAX_BYTES,
+                types: bilibi_media::ImageTypes::RasterOrGif,
+            },
+        }
+    }
     /// The logo a save leaves the site with, after checking a new image is the
     /// tenant's own raster image (an agent may name any asset id).
     async fn checked_logo(
@@ -240,26 +251,15 @@ impl Public {
                 "must be a PNG, JPEG, GIF or WebP image of this workspace",
             )]
         };
-        let asset = match self.media.get_asset(client, scope, id).await {
-            Ok(asset) => asset,
-            Err(bilibi_media::Error::Database(error)) => return Err(error),
-            Err(_) => return Ok(Err(refused())),
-        };
-        let image = asset.mime_type.as_deref().is_some_and(|mime| {
-            ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&mime)
-        });
-        // A private attachment is refused by the stream check, as is a file
-        // that is not readable (quarantined or still being scanned).
-        let servable = self
+        match self
             .media
-            .tenant_stream_url(client, scope.tenant(), id)
+            .check_image(client, scope, id, Self::logo_claim())
             .await
-            .is_ok();
-        Ok(if image && servable {
-            Ok(Some(id))
-        } else {
-            Err(refused())
-        })
+        {
+            Ok(()) => Ok(Ok(Some(id))),
+            Err(bilibi_media::Error::Database(error)) => Err(error),
+            Err(_) => Ok(Err(refused())),
+        }
     }
 
     /// The site as it would be saved: `MANAGE`, the same checks, no write.
@@ -378,6 +378,22 @@ impl Public {
             }
             Err(error) => return Err(error),
         };
+        if let LogoChange::Set(id) = input.logo {
+            match self
+                .media
+                .claim_image(tx, scope, id, Self::logo_claim())
+                .await
+            {
+                Ok(()) => {}
+                Err(bilibi_media::Error::Database(error)) => return Err(error),
+                Err(_) => {
+                    return Ok(Err(vec![field(
+                        "logo",
+                        "must be a PNG, JPEG, GIF or WebP image of this workspace",
+                    )]));
+                }
+            }
+        }
         site.hostnames = hostnames(tx.sql(), tenant).await?;
         self.forget();
         Ok(Ok(site))

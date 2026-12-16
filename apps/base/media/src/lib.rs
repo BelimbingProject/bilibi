@@ -32,7 +32,8 @@ pub use attachments::{
     Removal, Uploader, ASSET_KIND, ATTACHMENT_KIND,
 };
 pub use images::{
-    ImageDestination, ImageOwner, ImageRules, ImageTypes, RulesFuture, IMAGE_DESTINATIONS,
+    ImageClaim, ImageDestination, ImageOwner, ImageRules, ImageTypes, RulesFuture,
+    IMAGE_DESTINATIONS, MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER, STAGED_IMAGE_TTL,
 };
 pub use owner::{Subject, SubjectAction, SubjectOwner, Subjects, SUBJECTS};
 pub use quarantine::{
@@ -60,7 +61,7 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 use tokio_postgres::{Client, GenericClient};
 
-fn public_image_rules(max_bytes: u64, allowed_mime_types: &[&str]) -> Rules {
+pub(crate) fn public_image_rules(max_bytes: u64, allowed_mime_types: &[&str]) -> Rules {
     Rules {
         max_bytes: Some(max_bytes),
         allowed_mime_types: Some(
@@ -160,6 +161,12 @@ pub enum Error {
     Busy,
     #[error("Too many unsubmitted files; submit or remove some first")]
     TooManyDrafts,
+    #[error(
+        "Too many pending image uploads; save an existing upload or wait for older ones to expire"
+    )]
+    TooManyStagedImages,
+    #[error("This request key was already used for a different pending upload")]
+    RequestKeyConflict,
     #[error("A legal hold keeps this file")]
     Held,
     #[error(transparent)]
@@ -215,7 +222,7 @@ pub struct Derivative<'a> {
     pub kind: &'a str,
 }
 
-struct Stored {
+pub(crate) struct Stored {
     asset: Asset,
     tenant: i64,
     disk: String,
@@ -234,9 +241,9 @@ struct Stored {
     /// Raised by each rescan; a scan job records its verdict only for its own.
     generation: i64,
 }
-const COLUMNS: &str = "id,tenant_id,parent_id,disk,storage_key,original_filename,mime_type,file_size,kind,private,metadata,scan_state,scan_generation,scanner,scanner_version,scan_signature,scan_reason,purge_requested_at IS NOT NULL AS purge_requested,bytes_purged_at IS NOT NULL AS purged,created_by_id,floor(extract(epoch FROM created_at))::bigint AS created_at,floor(extract(epoch FROM updated_at))::bigint AS updated_at";
+pub(crate) const COLUMNS: &str = "id,tenant_id,parent_id,disk,storage_key,original_filename,mime_type,file_size,kind,private,metadata,scan_state,scan_generation,scanner,scanner_version,scan_signature,scan_reason,purge_requested_at IS NOT NULL AS purge_requested,bytes_purged_at IS NOT NULL AS purged,created_by_id,floor(extract(epoch FROM created_at))::bigint AS created_at,floor(extract(epoch FROM updated_at))::bigint AS updated_at";
 const ASSET_BY_ID: &str = "FROM base_media_assets WHERE id=$1 AND tenant_id=$2";
-fn stored(row: &tokio_postgres::Row) -> Stored {
+pub(crate) fn stored(row: &tokio_postgres::Row) -> Stored {
     Stored {
         asset: Asset {
             id: row.get("id"),
@@ -265,7 +272,7 @@ fn stored(row: &tokio_postgres::Row) -> Stored {
     }
 }
 /// Audit facts name the asset, never its bytes, key or free-form metadata.
-fn audit(row: &Stored) -> Value {
+pub(crate) fn audit(row: &Stored) -> Value {
     json!({"kind":row.asset.kind,"parent_id":row.asset.parent_id,"disk":row.disk,"original_filename":row.asset.original_filename,"mime_type":row.asset.mime_type,"file_size":row.asset.file_size,"private":row.private,"scan_state":row.asset.scan_state.as_str()})
 }
 
@@ -285,13 +292,20 @@ pub struct Media {
     settlements: Arc<Semaphore>,
 }
 impl Media {
-    async fn setting(&self, client: &(impl GenericClient + Sync), key: &str) -> Result<Value> {
+    pub(crate) async fn setting(
+        &self,
+        client: &(impl GenericClient + Sync),
+        key: &str,
+    ) -> Result<Value> {
         Ok(self.settings.get_global(client, key).await?)
     }
-    async fn disks(&self, client: &(impl GenericClient + Sync)) -> Result<Value> {
+    pub(crate) async fn disks(&self, client: &(impl GenericClient + Sync)) -> Result<Value> {
         self.setting(client, "media.disks").await
     }
-    async fn limits(&self, client: &(impl GenericClient + Sync)) -> Result<(u64, Vec<String>)> {
+    pub(crate) async fn limits(
+        &self,
+        client: &(impl GenericClient + Sync),
+    ) -> Result<(u64, Vec<String>)> {
         let max = self
             .setting(client, "media.max_bytes")
             .await?
@@ -322,7 +336,7 @@ impl Media {
     }
 
     /// Row lookup scoped to the tenant: another tenant's id is simply absent.
-    async fn fetch(
+    pub(crate) async fn fetch(
         &self,
         client: &(impl GenericClient + Sync),
         tenant: i64,
@@ -334,10 +348,30 @@ impl Media {
             .map(|row| stored(&row))
             .ok_or(Error::NotFound)
     }
+    /// True while `id` is a staged AI Connect image awaiting claim by its
+    /// destination save. Staged images are never served.
+    pub(crate) async fn is_staged_image(
+        &self,
+        client: &(impl GenericClient + Sync),
+        tenant: i64,
+        id: i64,
+    ) -> Result<bool> {
+        Ok(client
+            .query_opt(
+                "SELECT 1 FROM base_media_staged_images WHERE media_asset_id=$1 AND tenant_id=$2",
+                &[&id, &tenant],
+            )
+            .await?
+            .is_some())
+    }
     /// True when this asset, any ancestor or any descendant is private. A scoped
     /// miss would expose attachment bytes, so the walk never filters by tenant;
     /// composite foreign keys keep a tree inside one tenant.
-    async fn private_tree(&self, client: &(impl GenericClient + Sync), id: i64) -> Result<bool> {
+    pub(crate) async fn private_tree(
+        &self,
+        client: &(impl GenericClient + Sync),
+        id: i64,
+    ) -> Result<bool> {
         let row = client
             .query_one(
                 "WITH RECURSIVE down AS (SELECT id,private FROM base_media_assets WHERE id=$1 UNION ALL SELECT a.id,a.private FROM base_media_assets a JOIN down d ON a.parent_id=d.id), up AS (SELECT id,parent_id,private FROM base_media_assets WHERE id=$1 UNION ALL SELECT a.id,a.parent_id,a.private FROM base_media_assets a JOIN up u ON a.id=u.parent_id) SELECT coalesce((SELECT bool_or(private) FROM down),false) OR coalesce((SELECT bool_or(private) FROM up),false)",
@@ -353,6 +387,9 @@ impl Media {
         id: i64,
     ) -> Result<Stored> {
         let row = self.fetch(client, scope.tenant(), id).await?;
+        if self.is_staged_image(client, scope.tenant(), id).await? {
+            return Err(Error::NotFound);
+        }
         if self.private_tree(client, id).await? {
             return Err(Error::PrivateAsset);
         }
@@ -448,7 +485,7 @@ impl Media {
             None => Err(forbidden()),
         }
     }
-    fn acting(tx: &MutationTransaction<'_>, scope: &Scope) -> Result<Uploader> {
+    pub(crate) fn acting(tx: &MutationTransaction<'_>, scope: &Scope) -> Result<Uploader> {
         Self::uploader(tx.context(), scope)
     }
 
@@ -639,50 +676,6 @@ impl Media {
     ) -> Result<Asset> {
         self.put_public_image_with_types(db, scope, directory, file, max_bytes, RASTER_IMAGES)
             .await
-    }
-    /// Stores an image for a destination as its page does.
-    pub(crate) async fn put_public_image_as(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        file: Upload,
-        rules: &ImageRules,
-    ) -> Result<Asset> {
-        self.put_public_image_with_types(
-            db,
-            scope,
-            rules.directory,
-            file,
-            rules.max_bytes,
-            rules.types.mime_types(),
-        )
-        .await
-    }
-    /// Checks an image as [`Media::put_public_image_as`] would, storing
-    /// nothing, and answers its detected type.
-    pub(crate) async fn inspect_public_image(
-        &self,
-        db: &mut Db,
-        file: &Upload,
-        rules: &ImageRules,
-    ) -> Result<String> {
-        storage::validate_key(rules.directory)?;
-        let (limit, types) = {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            self.limits(&**client).await?
-        };
-        release_if_idle(db);
-        let inspected = upload::inspect(
-            file,
-            false,
-            &public_image_rules(rules.max_bytes, rules.types.mime_types()),
-            upload::Limits {
-                max_bytes: limit,
-                attachment_types: &types,
-            },
-        )
-        .await?;
-        Ok(inspected.mime_type)
     }
     async fn put_public_image_with_types(
         &self,
@@ -1039,6 +1032,7 @@ inventory::submit! {
             ("base-media-008-scan-listing-index", include_str!("../migrations/008-scan-listing-index.sql")),
             ("base-media-009-filename-trigram", include_str!("../migrations/009-filename-trigram.sql")),
             ("base-media-010-playback-window", include_str!("../migrations/010-playback-window.sql")),
+            ("base-media-011-staged-images", include_str!("../migrations/011-staged-images.sql")),
         ],
         services: &[
             Service { id: "base/media.install-policy", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(install::InstallPolicy)))) },

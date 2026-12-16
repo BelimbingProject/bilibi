@@ -67,15 +67,19 @@ impl Handler for CleanupJob {
         args: Value,
     ) -> HandlerFuture<'a> {
         Box::pin(self.schedule.run(db, execution, args, async |db, _| {
-            match self
+            let drafts = self
                 .media
                 .cleanup_drafts(db, execution.tenant(), DRAFT_AGE)
-                .await
-            {
+                .await;
+            let staged = self
+                .media
+                .cleanup_staged_images(db, execution.tenant())
+                .await;
+            match (drafts, staged) {
                 // Files that would not go are counted for the operator; the
                 // rows are gone, so a retry would find nothing.
-                Ok(_) => Outcome::Completed,
-                Err(_) => Outcome::Retry("draft_cleanup_unavailable"),
+                (Ok(_), Ok(_)) => Outcome::Completed,
+                _ => Outcome::Retry("draft_cleanup_unavailable"),
             }
         }))
     }

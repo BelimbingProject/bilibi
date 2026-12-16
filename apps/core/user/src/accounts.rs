@@ -662,6 +662,18 @@ impl UserService {
         Ok(())
     }
 
+    fn profile_image_claim() -> bilibi_media::ImageClaim<'static> {
+        bilibi_media::ImageClaim {
+            kind: "profile_image",
+            target_key: "",
+            rules: bilibi_media::ImageRules {
+                directory: crate::PROFILE_IMAGE_DIRECTORY,
+                max_bytes: crate::PROFILE_IMAGE_MAX_BYTES,
+                types: bilibi_media::ImageTypes::Raster,
+            },
+        }
+    }
+
     /// Refuses an asset that is not a readable PNG, JPEG or WebP image of
     /// this tenant within the profile picture's size limit: the checks the
     /// page's upload makes, for an asset id an agent names.
@@ -671,34 +683,19 @@ impl UserService {
         scope: &Scope,
         asset_id: i64,
     ) -> Result<bool> {
-        let asset = match self.media.get_asset(client, scope, asset_id).await {
-            Ok(asset) => asset,
-            Err(bilibi_media::Error::Database(error)) => return Err(error),
-            Err(_) => return Ok(false),
-        };
-        let raster = asset
-            .mime_type
-            .as_deref()
-            .is_some_and(|mime| ["image/png", "image/jpeg", "image/webp"].contains(&mime));
-        let size = asset.file_size.is_some_and(|bytes| {
-            (1..=crate::PROFILE_IMAGE_MAX_BYTES).contains(&u64::try_from(bytes).unwrap_or_default())
-        });
-        if !raster || !size {
-            return Ok(false);
-        }
         match self
             .media
-            .tenant_stream_url(client, scope.tenant(), asset_id)
+            .check_image(client, scope, asset_id, Self::profile_image_claim())
             .await
         {
-            Ok(_) => Ok(true),
+            Ok(()) => Ok(true),
             Err(bilibi_media::Error::Database(error)) => Err(error),
             Err(_) => Ok(false),
         }
     }
 
-    /// Saves `asset_id` as the signed-in account's picture, after the same
-    /// checks as [`Self::check_profile_image`] inside the transaction.
+    /// Saves `asset_id` as the signed-in account's picture, claiming a staged
+    /// upload inside the transaction before writing the setting.
     pub(crate) async fn set_profile_image_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -706,8 +703,14 @@ impl UserService {
         asset_id: i64,
     ) -> Result<bool> {
         let scope = self.fresh(tx.sql(), scope).await?;
-        if !self.check_profile_image(tx.sql(), &scope, asset_id).await? {
-            return Ok(false);
+        match self
+            .media
+            .claim_image(tx, &scope, asset_id, Self::profile_image_claim())
+            .await
+        {
+            Ok(()) => {}
+            Err(bilibi_media::Error::Database(error)) => return Err(error),
+            Err(_) => return Ok(false),
         }
         self.settings
             .put(

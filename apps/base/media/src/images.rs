@@ -1,15 +1,22 @@
-//! Public image destinations and the AI Connect upload that stores an image
+//! Public image destinations and the AI Connect upload that stages an image
 //! for one of them (`base.media.image.upload`). A module whose save takes a
 //! Media asset id for an image (a profile picture, a public site logo, an
 //! image setting) contributes an `ImageDestination` under the name an agent
 //! gives as `for.kind`. Its owner checks the caller may change that image
 //! and says how the page stores it (directory, size limit, types), so the
 //! upload keeps the page's limits without Media depending on the owner.
+//! Staged uploads stay private and unservable until the destination's own save
+//! claims them inside its transaction (`Media::claim_image`).
+mod cleanup;
+mod staged;
+
+pub use staged::{ImageClaim, MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER, STAGED_IMAGE_TTL};
+
 use crate::{Error, Media, Upload};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_agent_api::{
     json::Output, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
-    PrepareFuture, WriteHandler, DEFINITIONS, INLINE_FILE_BYTES, SIGNED_IN,
+    PrepareFuture, WriteHandler, DEFINITIONS, INLINE_FILE_BASE64, INLINE_FILE_BYTES, SIGNED_IN,
 };
 use bilibi_database::{Db, MutationTransaction};
 use bilibi_module_registry::{
@@ -17,6 +24,7 @@ use bilibi_module_registry::{
 };
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use staged::{sha256_hex, InspectRequest, StageRequest};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -73,6 +81,12 @@ pub trait ImageOwner: Send + Sync {
     /// JSON Schema properties `for` takes besides `kind`; none by default.
     fn target_properties(&self) -> Value {
         json!({})
+    }
+    /// Canonical destination target key (for example a setting's scope,
+    /// company and key) that scopes staged uploads and idempotency; empty by
+    /// default.
+    fn target_key(&self, _target: &Value) -> bilibi_agent_api::Result<String> {
+        Ok(String::new())
     }
     /// Checks, as the save does, that the caller may change this image now,
     /// and says how it is stored. `target` is the operation's `for` object.
@@ -147,19 +161,28 @@ fn bound() -> bilibi_agent_api::Result<&'static Bound> {
     BOUND.get().ok_or(bilibi_database::Error::Internal.into())
 }
 
-/// The destination `for.kind` names, with its `for` object.
-fn destination(input: &Value) -> bilibi_agent_api::Result<(&'static dyn ImageOwner, &Value)> {
+/// The destination `for.kind` names, with its canonical kind and `for` object.
+fn destination(
+    input: &Value,
+) -> bilibi_agent_api::Result<(&'static dyn ImageOwner, &'static str, &Value)> {
     let target = &input["for"];
     let kind = target["kind"].as_str().unwrap_or_default();
     let owners = &bound()?.owners;
-    let owner = owners.get(kind).copied().ok_or_else(|| {
+    let (&canonical_kind, &owner) = owners.get_key_value(kind).ok_or_else(|| {
         let kinds = owners.keys().copied().collect::<Vec<_>>().join(", ");
         bilibi_agent_api::invalid("for.kind", format!("must be one of: {kinds}"))
     })?;
-    Ok((owner, target))
+    Ok((owner, canonical_kind, target))
 }
 
-/// The decoded file the input carries.
+fn too_large() -> bilibi_agent_api::Error {
+    bilibi_agent_api::invalid(
+        "content",
+        format!("must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"),
+    )
+}
+
+/// The decoded file the input carries, bounded before base64 decoding.
 fn file(input: &Value) -> bilibi_agent_api::Result<Upload> {
     let filename = input["file_name"]
         .as_str()
@@ -168,14 +191,21 @@ fn file(input: &Value) -> bilibi_agent_api::Result<Upload> {
     let content = input["content"]
         .as_str()
         .ok_or_else(|| bilibi_agent_api::invalid("content", "is needed: the image as base64"))?;
+    let padding = content
+        .as_bytes()
+        .iter()
+        .rev()
+        .take(2)
+        .take_while(|&&b| b == b'=')
+        .count();
+    if content.len() > INLINE_FILE_BASE64 || (content.len() == INLINE_FILE_BASE64 && padding == 0) {
+        return Err(too_large());
+    }
     let bytes = STANDARD
         .decode(content)
         .map_err(|_| bilibi_agent_api::invalid("content", "is not valid base64"))?;
     if bytes.len() > INLINE_FILE_BYTES {
-        return Err(bilibi_agent_api::invalid(
-            "content",
-            format!("must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"),
-        ));
+        return Err(too_large());
     }
     Ok(Upload {
         filename: filename.to_owned(),
@@ -183,9 +213,39 @@ fn file(input: &Value) -> bilibi_agent_api::Result<Upload> {
     })
 }
 
+fn request_key(input: &Value) -> bilibi_agent_api::Result<Option<String>> {
+    let Some(raw) = input.get("request_key") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let Some(text) = raw.as_str() else {
+        return Err(bilibi_agent_api::invalid(
+            "request_key",
+            "must be a string of 1 to 128 characters",
+        ));
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        return Err(bilibi_agent_api::invalid(
+            "request_key",
+            "must be 1 to 128 printable characters",
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn stored_request_key(explicit: Option<&str>, content_sha256: &str) -> String {
+    match explicit {
+        Some(key) => format!("key:{key}"),
+        None => format!("sha:{content_sha256}"),
+    }
+}
+
 /// A refusal of the file in the words the agent can act on; other failures
 /// keep their shared meaning.
-fn refusal(error: Error, rules: &ImageRules) -> bilibi_agent_api::Error {
+pub(super) fn refusal(error: Error, rules: &ImageRules) -> bilibi_agent_api::Error {
     match error {
         Error::InvalidSize => bilibi_agent_api::invalid(
             "content",
@@ -198,6 +258,18 @@ fn refusal(error: Error, rules: &ImageRules) -> bilibi_agent_api::Error {
         Error::DisallowedType | Error::InvalidUpload => {
             bilibi_agent_api::invalid("content", format!("must be {}", rules.types.words()))
         }
+        Error::RequestKeyConflict => bilibi_agent_api::invalid(
+            "request_key",
+            "was already used for a different pending upload; use a new request_key or wait for it to expire",
+        ),
+        Error::TooManyStagedImages => bilibi_agent_api::invalid(
+            "content",
+            "too many pending image uploads; save an existing upload or wait for older ones to expire",
+        ),
+        Error::Held => bilibi_agent_api::invalid(
+            "request_key",
+            "a previous upload with this request_key is under a legal hold; use a new request_key",
+        ),
         Error::Database(error) => error.into(),
         Error::ScanningRequired => bilibi_agent_api::invalid("content", error.to_string()),
         _ => bilibi_agent_api::invalid(
@@ -234,9 +306,9 @@ fn answered(prepared: Option<&Value>) -> bilibi_agent_api::Result<&Value> {
 async fn rules_on(
     db: &mut Db,
     scope: &Scope,
-    input: &Value,
+    owner: &'static dyn ImageOwner,
+    target: &Value,
 ) -> bilibi_agent_api::Result<ImageRules> {
-    let (owner, target) = destination(input)?;
     let client = db.get().await.map_err(bilibi_database::Error::from)?;
     owner.rules(&**client, scope, target).await
 }
@@ -267,7 +339,8 @@ impl WriteHandler for ImageUpload {
         true
     }
     /// Checks the file as the page would (size, then type from its bytes),
-    /// with no connection held while libmagic reads it. Stores nothing.
+    /// plus request-key conflicts and pending caps, with no connection held
+    /// while libmagic reads it. Stores nothing.
     fn prepare_preview<'a>(
         &'a self,
         db: &'a mut Db,
@@ -279,17 +352,46 @@ impl WriteHandler for ImageUpload {
                 Ok(upload) => upload,
                 Err(error) => return kept(error),
             };
-            let rules = match rules_on(db, scope, input).await {
+            let explicit_key = match request_key(input) {
+                Ok(key) => key,
+                Err(error) => return kept(error),
+            };
+            let (owner, kind, target) = match destination(input) {
+                Ok(dest) => dest,
+                Err(error) => return kept(error),
+            };
+            let target_key = match owner.target_key(target) {
+                Ok(key) => key,
+                Err(error) => return kept(error),
+            };
+            let rules = match rules_on(db, scope, owner, target).await {
                 Ok(rules) => rules,
                 Err(error) => return kept(error),
             };
+            let content_sha256 = sha256_hex(&upload.bytes);
+            let stored_key = stored_request_key(explicit_key.as_deref(), &content_sha256);
             let media = &bound()?.media;
-            match media.inspect_public_image(db, &upload, &rules).await {
-                Ok(mime_type) => Ok(Some(json!({
+            match media
+                .inspect_staged_image(
+                    db,
+                    scope,
+                    &upload,
+                    InspectRequest {
+                        rules,
+                        kind,
+                        target_key: &target_key,
+                        request_key: &stored_key,
+                        content_sha256: &content_sha256,
+                    },
+                )
+                .await
+            {
+                Ok(checked) => Ok(Some(json!({
                     "file_name": upload.filename,
-                    "type": mime_type,
+                    "type": checked.mime_type,
                     "byte_size": upload.bytes.len(),
                     "max_bytes": rules.max_bytes,
+                    "reused_asset_id": checked.reused_asset_id,
                 }))),
                 Err(error) => kept(refusal(error, &rules)),
             }
@@ -311,14 +413,14 @@ impl WriteHandler for ImageUpload {
         prepared: Option<&'a Value>,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (owner, target) = destination(input)?;
+            let (owner, kind, target) = destination(input)?;
+            owner.target_key(target)?;
             owner.rules(client, scope, target).await?;
             let checked = answered(prepared)?;
-            let kind = target["kind"].as_str().unwrap_or_default();
             let name = checked["file_name"].as_str().unwrap_or("the image");
             let mut facts = checked.clone();
             facts["summary"] = json!(format!(
-                "Store {name} as a {kind} image; then give the returned asset_id to the save"
+                "Stage {name} as a {kind} image; then give the returned asset_id to the save"
             ));
             Ok(facts.into())
         })
@@ -326,35 +428,61 @@ impl WriteHandler for ImageUpload {
     fn prepares(&self) -> bool {
         true
     }
-    /// Stores the image the way its page does, on Media's own transaction,
-    /// so the malware scan and the audit row are the page's too.
+    /// Stages the image privately on Media's audited path, idempotent by
+    /// `request_key` and bounded per uploader and tenant. The asset stays
+    /// unservable until the destination's save claims it.
     fn prepare<'a>(
         &'a self,
         db: &'a mut Db,
         scope: &'a Scope,
         input: &'a Value,
-        _authority: &'a dyn bilibi_agent_api::plans::PlanAuthority,
+        authority: &'a dyn bilibi_agent_api::plans::PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async move {
             let upload = match file(input) {
                 Ok(upload) => upload,
                 Err(error) => return kept(error),
             };
-            let rules = match rules_on(db, scope, input).await {
+            let explicit_key = match request_key(input) {
+                Ok(key) => key,
+                Err(error) => return kept(error),
+            };
+            let (owner, kind, target) = match destination(input) {
+                Ok(dest) => dest,
+                Err(error) => return kept(error),
+            };
+            let target_key = match owner.target_key(target) {
+                Ok(key) => key,
+                Err(error) => return kept(error),
+            };
+            let rules = match rules_on(db, scope, owner, target).await {
                 Ok(rules) => rules,
                 Err(error) => return kept(error),
             };
+            let content_sha256 = sha256_hex(&upload.bytes);
+            let stored_key = stored_request_key(explicit_key.as_deref(), &content_sha256);
             let media = &bound()?.media;
             let name = upload.filename.clone();
-            match media.put_public_image_as(db, scope, upload, &rules).await {
-                Ok(asset) => Ok(Some(json!({
-                    "asset_id": asset.id,
+            let req = StageRequest {
+                authority,
+                owner,
+                target,
+                kind,
+                target_key: &target_key,
+                request_key: &stored_key,
+                content_sha256: &content_sha256,
+                rules,
+            };
+            match media.stage_image(db, scope, req, upload).await {
+                Ok(staged) => Ok(Some(json!({
+                    "asset_id": staged.asset.id,
                     "file_name": name,
-                    "type": asset.mime_type,
-                    "byte_size": asset.file_size,
-                    "scan_state": asset.scan_state.as_str(),
+                    "type": staged.asset.mime_type,
+                    "byte_size": staged.asset.file_size,
+                    "scan_state": staged.asset.scan_state.as_str(),
+                    "expires_at": staged.expires_at,
                 }))),
-                Err(error) => kept(refusal(error, &rules)),
+                Err(error) => kept(error),
             }
         })
     }
@@ -374,16 +502,34 @@ impl WriteHandler for ImageUpload {
         prepared: Option<&'a Value>,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (owner, target) = destination(input)?;
+            let (owner, kind, target) = destination(input)?;
+            let target_key = owner.target_key(target)?;
             owner.rules(tx.sql(), scope, target).await?;
             let stored = answered(prepared)?;
-            if stored.get("asset_id").is_none() {
-                return Err(bilibi_agent_api::invalid(
-                    "content",
-                    "was not stored; send it through plan and commit",
-                ));
-            }
-            Ok(Output::from(stored.clone()))
+            let asset_id = stored
+                .get("asset_id")
+                .and_then(Value::as_i64)
+                .filter(|id| *id > 0)
+                .ok_or_else(|| {
+                    bilibi_agent_api::invalid(
+                        "content",
+                        "was not stored; send it through plan and commit",
+                    )
+                })?;
+            let expires_at = bound()?
+                .media
+                .confirm_staged_image(tx.sql(), scope, asset_id, kind, &target_key)
+                .await
+                .map_err(|error| match error {
+                    Error::Database(error) => error.into(),
+                    _ => bilibi_agent_api::invalid(
+                        "content",
+                        "was no longer pending; upload the image again",
+                    ),
+                })?;
+            let mut result = stored.clone();
+            result["expires_at"] = json!(expires_at);
+            Ok(Output::from(result))
         })
     }
 }
@@ -414,17 +560,18 @@ fn upload_schema() -> Value {
     json!({"type":"object","required":["file_name","content","for"],"properties":{
         "file_name":{"type":"string","maxLength":255,"description":"The image's file name, such as logo.png"},
         "content":{"type":"string","description":"The image itself as base64, at most 8 MiB decoded; the destination's own limit is usually smaller. Its type is read from the bytes, not the name"},
-        "for":{"type":"object","required":["kind"],"description":format!("Where the image will be used; its limits are that page's. {described}"),"properties":target}
+        "for":{"type":"object","required":["kind"],"description":format!("Where the image will be used; its limits are that page's. {described}"),"properties":target},
+        "request_key":{"type":"string","maxLength":128,"description":"Optional idempotency key (1 to 128 characters) for safe retries of the same image for the same destination; reusing the key with different bytes is refused"}
     }})
 }
 fn upload_output() -> Value {
-    json!({"type":"object","x-plan-only":true,"description":"Never opened in a review card: use plan and commit. asset_id: give it to the destination's save (core.user.profile.update image_asset_id, base.public.site.set logo_asset_id, base.settings_editor.image.set asset_id). Also file_name, type, byte_size and scan_state: a file still pending its malware scan is accepted by a save once it is scanned clean."})
+    json!({"type":"object","x-plan-only":true,"description":"Never opened in a review card: use plan and commit. asset_id: staged privately and unservable until claimed by the destination's save (core.user.profile.update image_asset_id, base.public.site.set logo_asset_id, base.settings_editor.image.set asset_id) before expires_at. Also file_name, type, byte_size, scan_state and expires_at."})
 }
 
 static IMAGE_UPLOAD: ImageUpload = ImageUpload;
 inventory::submit! { Contribution::new(DEFINITIONS, "base/media.images", Provenance { module: "base/media", source: file!(), line: line!() }, &Definitions {
     operations: &[
-        Operation { key: UPLOAD, title: "Upload an image", summary: "Store a profile picture, public site logo or image setting from base64 content, checked against that page's type and size limits, and get the asset_id its save takes.", keywords: &["image","upload","logo","picture","photo","avatar","media"], capability: SIGNED_IN, input: upload_schema, output: upload_output, handler: Handler::SafeWrite(&IMAGE_UPLOAD), channels: Channels::Every, step_up: &[] },
+        Operation { key: UPLOAD, title: "Upload an image", summary: "Stage a profile picture, public site logo or image setting from base64 content, checked against that page's type and size limits, and get the asset_id its save claims.", keywords: &["image","upload","logo","picture","photo","avatar","media"], capability: SIGNED_IN, input: upload_schema, output: upload_output, handler: Handler::SafeWrite(&IMAGE_UPLOAD), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[],
 }) }

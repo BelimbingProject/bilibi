@@ -231,42 +231,62 @@ pub(crate) async fn authorize_image(
     Ok(ImageOwner::Setting { image, field })
 }
 
+pub(crate) fn image_target_key(target: Target, key: &str) -> String {
+    let (scope_name, company_id) = scope_label(target);
+    format!("{scope_name}:{}:{key}", company_id.unwrap_or(0))
+}
+
+pub(crate) fn setting_image_claim<'a>(
+    target_key: &'a str,
+    owner: &ImageOwner,
+) -> bilibi_media::ImageClaim<'a> {
+    bilibi_media::ImageClaim {
+        kind: "setting",
+        target_key,
+        rules: bilibi_media::ImageRules {
+            directory: owner.directory(),
+            max_bytes: owner.max_bytes(),
+            types: bilibi_media::ImageTypes::Raster,
+        },
+    }
+}
+
+fn image_asset_refused() -> bilibi_agent_api::Error {
+    invalid(
+        "asset_id",
+        "must be a PNG, JPEG or WebP image within the allowed size limit",
+    )
+}
+
 pub(crate) async fn check_image_asset(
     bound: &Bound,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
-    max_bytes: u64,
+    claim: bilibi_media::ImageClaim<'_>,
     asset_id: i64,
 ) -> bilibi_agent_api::Result<()> {
-    let refused = || {
-        invalid(
-            "asset_id",
-            "must be a PNG, JPEG or WebP image within the allowed size limit",
-        )
-    };
-    let asset = match bound.media.get_asset(client, scope, asset_id).await {
-        Ok(asset) => asset,
-        Err(bilibi_media::Error::Database(error)) => return Err(error.into()),
-        Err(_) => return Err(refused()),
-    };
-    let image = asset
-        .mime_type
-        .as_deref()
-        .is_some_and(|mime| ["image/png", "image/jpeg", "image/webp"].contains(&mime));
-    let allowed_size = asset
-        .file_size
-        .is_some_and(|bytes| (1..=max_bytes).contains(&u64::try_from(bytes).unwrap_or_default()));
-    if !image || !allowed_size {
-        return Err(refused());
-    }
     match bound
         .media
-        .tenant_stream_url(client, scope.tenant(), asset_id)
+        .check_image(client, scope, asset_id, claim)
         .await
     {
-        Ok(_) => Ok(()),
+        Ok(()) => Ok(()),
         Err(bilibi_media::Error::Database(error)) => Err(error.into()),
-        Err(_) => Err(refused()),
+        Err(_) => Err(image_asset_refused()),
+    }
+}
+
+pub(crate) async fn claim_image_asset(
+    bound: &Bound,
+    tx: &mut bilibi_database::MutationTransaction<'_>,
+    scope: &Scope,
+    claim: bilibi_media::ImageClaim<'_>,
+    asset_id: i64,
+) -> bilibi_agent_api::Result<()> {
+    match bound.media.claim_image(tx, scope, asset_id, claim).await {
+        Ok(()) => Ok(()),
+        Err(bilibi_media::Error::Database(error)) => Err(error.into()),
+        Err(_) => Err(image_asset_refused()),
     }
 }
 

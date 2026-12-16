@@ -277,9 +277,9 @@ fn services(
     Ok(services)
 }
 
-/// `media-cleanup`: remove one tenant's abandoned attachment drafts now. The
-/// `base/media-draft-cleanup` schedule does the same hourly in every tenant
-/// that allows it, once an operator enables it.
+/// `media-cleanup`: remove one tenant's abandoned attachment drafts and expired
+/// staged image uploads now. The `base/media-draft-cleanup` schedule does the
+/// same hourly in every tenant that allows it, once an operator enables it.
 pub async fn cleanup(
     pool: &bilibi_database_pool::Pool,
     tenant: i64,
@@ -289,16 +289,25 @@ pub async fn cleanup(
     // This command's unit of work (ADR 38).
     let mut db = pool.open();
     let media = services.get::<Media>("base/media.store")?;
-    let report = media
+    let drafts = media
         .cleanup_drafts(&mut db, tenant, Duration::from_secs(hours * 3600))
         .await
         .map_err(|error| {
             bilibi_module_registry::server_log!(Error, "Attachment cleanup failed: {error}");
             bilibi_database::Error::Invalid
         })?;
+    let staged = media
+        .cleanup_staged_images(&mut db, tenant)
+        .await
+        .map_err(|error| {
+            bilibi_module_registry::server_log!(Error, "Staged image cleanup failed: {error}");
+            bilibi_database::Error::Invalid
+        })?;
     println!(
-        "Removed {} abandoned attachment draft(s); {} file(s) need disk reconciliation.",
-        report.removed, report.file_failures
+        "Removed {} abandoned attachment draft(s) and {} expired staged image(s); {} file(s) need disk reconciliation.",
+        drafts.removed,
+        staged.removed,
+        drafts.file_failures + staged.file_failures
     );
     Ok(())
 }

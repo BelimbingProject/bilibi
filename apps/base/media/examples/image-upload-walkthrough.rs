@@ -1,20 +1,34 @@
 //! Disposable-database walkthrough for `base.media.image.upload` through AI
-//! Connect (MCP plan and commit): an image stored for each destination is
-//! accepted by that destination's save (`core.user.profile.update`,
-//! `base.public.site.set`, `base.settings_editor.image.set`); a file of the
-//! wrong type, one over the page's size limit and a caller who may not change
-//! the image are refused before anything is stored. Never prints credentials.
+//! Connect (MCP plan and commit): staged images stay private and unservable
+//! until claimed by their destination's save (`core.user.profile.update`,
+//! `base.public.site.set`, `base.settings_editor.image.set`), retry reuse and
+//! request-key conflicts hold, cross-destination/cross-uploader/stale-save
+//! refusals leave no permanent public file, expired stages clean up rows and
+//! files, and per-uploader and per-tenant caps hold with opportunistic sweeps.
+//! Never prints credentials.
 use bilibi_agent_api::{
     mcp::{self, Outcome, Session},
     plans::{PlanAuthority, PlanIdentity, Plans},
-    Registry, Reviews,
+    Registry, Reviews, INLINE_FILE_BYTES,
 };
-use bilibi_base::{authz::grants::Grants, step_up::StepUp};
+use bilibi_base::{
+    authz::grants::Grants,
+    media::{
+        Error as MediaError, Media, Signer, MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER,
+        SERVICE as MEDIA_SERVICE,
+    },
+    step_up::StepUp,
+};
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error};
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
-use std::{os::unix::fs::PermissionsExt, sync::Arc};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -68,7 +82,7 @@ struct Connector<'a> {
     reviews: &'a Reviews,
 }
 impl Connector<'_> {
-    async fn call(&self, db: &mut Db, name: &str, arguments: Value) -> Result<Value> {
+    async fn call_raw(&self, db: &mut Db, name: &str, arguments: Value) -> Result<(bool, Value)> {
         let message = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": name, "arguments": arguments }
@@ -85,10 +99,17 @@ impl Connector<'_> {
         else {
             return Err(format!("{name} did not return an MCP reply").into());
         };
-        if reply["result"]["isError"] != false {
-            return Err(format!("{name} refused: {}", reply["result"]["structuredContent"]).into());
+        Ok((
+            reply["result"]["isError"] == false,
+            reply["result"]["structuredContent"].clone(),
+        ))
+    }
+    async fn call(&self, db: &mut Db, name: &str, arguments: Value) -> Result<Value> {
+        let (ok, body) = self.call_raw(db, name, arguments).await?;
+        if !ok {
+            return Err(format!("{name} refused: {body}").into());
         }
-        Ok(reply["result"]["structuredContent"].clone())
+        Ok(body)
     }
     async fn read(&self, db: &mut Db, key: &str, input: Value) -> Result<Value> {
         let answer = self
@@ -113,7 +134,18 @@ impl Connector<'_> {
             .await?;
         Ok(done["results"][0]["result"]["result"].clone())
     }
-    /// Plans an upload the walkthrough expects refused, and answers why.
+    /// Sends a commit expected to fail and returns its error body.
+    async fn commit_refused(&self, db: &mut Db, key: &str, input: &Value) -> Result<String> {
+        let operations = json!([{ "key": key, "input": input }]);
+        let (ok, body) = self
+            .call_raw(db, "commit", json!({ "operations": operations }))
+            .await?;
+        if ok {
+            return Err(format!("expected {key} commit refusal, got {body}").into());
+        }
+        Ok(body.to_string())
+    }
+    /// Plans an upload expected refused, and answers why.
     async fn refused(&self, db: &mut Db, input: &Value) -> Result<String> {
         let preview = self.plan(db, UPLOAD, input).await?;
         if preview["valid"] != false {
@@ -124,12 +156,128 @@ impl Connector<'_> {
 }
 
 fn upload(name: &str, bytes: &[u8], target: Value) -> Value {
+    upload_with_key(name, bytes, target, None)
+}
+
+fn upload_with_key(name: &str, bytes: &[u8], target: Value, request_key: Option<&str>) -> Value {
     use base64::Engine as _;
-    json!({
+    let mut payload = json!({
         "file_name": name,
         "content": base64::engine::general_purpose::STANDARD.encode(bytes),
         "for": target,
-    })
+    });
+    if let Some(key) = request_key {
+        payload["request_key"] = json!(key);
+    }
+    payload
+}
+
+fn distinct_png(tag: u32) -> Vec<u8> {
+    let mut bytes = PNG.to_vec();
+    bytes.extend_from_slice(&tag.to_be_bytes());
+    bytes
+}
+
+fn count_files(root: &Path) -> Result<i64> {
+    let mut count = 0_i64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let stat = std::fs::symlink_metadata(entry.path())?;
+            if stat.is_dir() {
+                stack.push(entry.path());
+            } else if stat.is_file() {
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
+}
+
+async fn assert_counts(
+    db: &Db,
+    root: &str,
+    expected_assets: i64,
+    expected_staged: i64,
+    expected_files: i64,
+    label: &str,
+) -> Result<()> {
+    let client = db.get().await?;
+    let assets: i64 = client
+        .query_one("SELECT count(*) FROM base_media_assets", &[])
+        .await?
+        .get(0);
+    let staged: i64 = client
+        .query_one("SELECT count(*) FROM base_media_staged_images", &[])
+        .await?
+        .get(0);
+    let files = count_files(Path::new(root))?;
+    assert_eq!(
+        (assets, staged, files),
+        (expected_assets, expected_staged, expected_files),
+        "{label}: expected (assets={expected_assets}, staged={expected_staged}, files={expected_files}), got ({assets}, {staged}, {files})"
+    );
+    Ok(())
+}
+
+async fn is_private(db: &Db, asset_id: i64) -> Result<bool> {
+    let row = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT private FROM base_media_assets WHERE id=$1",
+            &[&asset_id],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
+async fn assert_unservable(
+    db: &mut Db,
+    media: &Media,
+    signer: &Signer,
+    scope: &Scope,
+    asset_id: i64,
+) -> Result<()> {
+    {
+        let client = db.get().await?;
+        assert!(matches!(
+            media.stream_url(&**client, scope, asset_id).await,
+            Err(MediaError::NotFound)
+        ));
+        assert!(matches!(
+            media
+                .tenant_stream_url(&**client, scope.tenant(), asset_id)
+                .await,
+            Err(MediaError::NotFound)
+        ));
+        assert!(matches!(
+            media.display_url(&**client, scope, asset_id).await,
+            Err(MediaError::NotFound)
+        ));
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let minted = signer.sign(asset_id, scope.tenant(), now + 300)?;
+    assert!(matches!(
+        media.open_signed_asset(db, asset_id, &minted).await,
+        Err(MediaError::NotFound)
+    ));
+    Ok(())
+}
+
+async fn assert_servable(db: &mut Db, media: &Media, scope: &Scope, asset_id: i64) -> Result<()> {
+    let url = {
+        let client = db.get().await?;
+        media.stream_url(&**client, scope, asset_id).await?
+    };
+    let token = url
+        .split("token=")
+        .nth(1)
+        .ok_or("missing token in stream_url")?;
+    let stream = media.open_signed_asset(db, asset_id, token).await?;
+    assert!(stream.len > 0);
+    Ok(())
 }
 
 async fn connect(
@@ -169,6 +317,12 @@ async fn main() -> Result<()> {
     let root = std::env::var("BILIBI_MEDIA_DEMO_ROOT")?;
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+    let signing_key = std::env::var("BILIBI_MEDIA_SIGNING_KEY")
+        .ok()
+        .filter(|key| key.len() == 64)
+        .ok_or("set BILIBI_MEDIA_SIGNING_KEY to 64 hex characters")?;
+    let signer = Signer::from_hex(Some(&signing_key));
+
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
     let mut unit = pool.open();
     let db = &mut unit;
@@ -188,6 +342,7 @@ async fn main() -> Result<()> {
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
+    let media = app.services.get::<Media>(MEDIA_SERVICE)?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let step_up = app.services.get::<StepUp>(bilibi_base::step_up::SERVICE)?;
@@ -207,23 +362,100 @@ async fn main() -> Result<()> {
         reviews: &reviews,
     };
 
-    println!("== 1. profile_image: a PNG is stored and the profile save takes its id");
-    let stored = ai
-        .write(
-            db,
-            UPLOAD,
-            upload("me.png", PNG, json!({ "kind": "profile_image" })),
-        )
-        .await?;
+    assert_counts(db, &root, 0, 0, 0, "initial").await?;
+
+    println!("== 1. staged profile_image: unservable while staged, retry reuse/conflict, stale-save refusal, then claimed & servable");
+    let profile_input = upload_with_key(
+        "me.png",
+        PNG,
+        json!({ "kind": "profile_image" }),
+        Some("req-profile-1"),
+    );
+    let preview = ai.plan(db, UPLOAD, &profile_input).await?;
+    assert_eq!(preview["valid"], true, "{preview}");
+    assert_counts(db, &root, 0, 0, 0, "after profile dry run").await?;
+
+    let stored = ai.write(db, UPLOAD, profile_input.clone()).await?;
     let profile_asset = stored["asset_id"].as_i64().ok_or("no asset_id")?;
     assert_eq!(stored["type"], "image/png");
+    assert!(stored["expires_at"].as_str().is_some(), "{stored}");
+    assert!(is_private(db, profile_asset).await?);
+    assert_counts(db, &root, 1, 1, 1, "after staging profile_image").await?;
+    assert_unservable(db, &media, &signer, &scope, profile_asset).await?;
+
+    // Retry with same explicit request_key & same bytes reuses staged asset.
+    let retry_explicit = ai.write(db, UPLOAD, profile_input).await?;
+    assert_eq!(retry_explicit["asset_id"], profile_asset);
+    assert_counts(db, &root, 1, 1, 1, "after explicit request_key retry").await?;
+
+    // Same request_key with different bytes is refused.
+    let conflict_input = upload_with_key(
+        "other.png",
+        &distinct_png(2),
+        json!({ "kind": "profile_image" }),
+        Some("req-profile-1"),
+    );
+    let conflict = ai.refused(db, &conflict_input).await?;
+    assert!(conflict.contains("request_key"), "{conflict}");
+    ai.commit_refused(db, UPLOAD, &conflict_input).await?;
+    assert_counts(db, &root, 1, 1, 1, "after request_key conflict").await?;
+
+    // Omitted request_key deduplicates by content hash.
+    let unclaimed_input = upload(
+        "unclaimed.png",
+        &distinct_png(3),
+        json!({ "kind": "profile_image" }),
+    );
+    let unclaimed = ai.write(db, UPLOAD, unclaimed_input.clone()).await?;
+    let unclaimed_asset = unclaimed["asset_id"].as_i64().ok_or("no asset_id")?;
+    assert_ne!(unclaimed_asset, profile_asset);
+    assert_counts(db, &root, 2, 2, 2, "after staging unclaimed image").await?;
+    let retry_implicit = ai.write(db, UPLOAD, unclaimed_input).await?;
+    assert_eq!(retry_implicit["asset_id"], unclaimed_asset);
+    assert_counts(db, &root, 2, 2, 2, "after omitted request_key retry").await?;
+
+    // Cross-destination refusal: profile_image staged asset refused by site.set & image.set.
+    let cross_site_input =
+        json!({ "address": "cross-site", "title": "Cross Site", "logo_asset_id": profile_asset });
+    let cross_site_plan = ai
+        .plan(db, "base.public.site.set", &cross_site_input)
+        .await?;
+    assert_eq!(cross_site_plan["valid"], false, "{cross_site_plan}");
+    ai.commit_refused(db, "base.public.site.set", &cross_site_input)
+        .await?;
+    let cross_setting_input = json!({ "key": "branding.logo", "asset_id": profile_asset });
+    let cross_setting_plan = ai
+        .plan(db, "base.settings_editor.image.set", &cross_setting_input)
+        .await?;
+    assert_eq!(cross_setting_plan["valid"], false, "{cross_setting_plan}");
+    ai.commit_refused(db, "base.settings_editor.image.set", &cross_setting_input)
+        .await?;
+    assert_counts(db, &root, 2, 2, 2, "after cross-destination refusals").await?;
+
+    // Failed destination save (stale version) leaves asset private, staged & unservable.
     let profile = ai.read(db, "core.user.profile.read", json!({})).await?;
+    let stale_update = json!({
+        "version": "stale-version",
+        "name": profile["name"],
+        "email": profile["email"],
+        "image_asset_id": profile_asset,
+    });
+    ai.commit_refused(db, "core.user.profile.update", &stale_update)
+        .await?;
+    assert!(is_private(db, profile_asset).await?);
+    assert_counts(db, &root, 2, 2, 2, "after stale profile update").await?;
+    assert_unservable(db, &media, &signer, &scope, profile_asset).await?;
+
+    // Valid destination save claims the staged image and makes it servable.
     ai.write(
         db,
         "core.user.profile.update",
         json!({ "version": profile["version"], "name": profile["name"], "email": profile["email"], "image_asset_id": profile_asset }),
     )
     .await?;
+    assert!(!is_private(db, profile_asset).await?);
+    assert_counts(db, &root, 2, 1, 2, "after claiming profile_image").await?;
+    assert_servable(db, &media, &scope, profile_asset).await?;
     let saved: Value = db
         .get()
         .await?
@@ -234,9 +466,9 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     assert_eq!(saved, json!(profile_asset));
-    println!("profile picture saved as asset {profile_asset}");
+    println!("profile picture staged (404), retried, claimed (200) as asset {profile_asset}");
 
-    println!("== 2. refusals: wrong type, over the page's size, a GIF the profile page refuses");
+    println!("== 2. refusals: wrong type, 1 MiB + 1 byte, 8 MiB + 1 byte pre-decode, GIF, unknown kind, unknown asset");
     let text = ai
         .refused(
             db,
@@ -248,6 +480,8 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert!(text.contains("must be a PNG, JPEG or WebP image"), "{text}");
+    assert_counts(db, &root, 2, 1, 2, "after text refusal").await?;
+
     let mut large = PNG.to_vec();
     large.resize(bilibi_core::user::PROFILE_IMAGE_MAX_BYTES as usize + 1, 0);
     let over = ai
@@ -257,6 +491,21 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert!(over.contains("of at most 1048576 bytes"), "{over}");
+    assert_counts(db, &root, 2, 1, 2, "after 1 MiB + 1 refusal").await?;
+
+    let over_8m = upload(
+        "huge.png",
+        &vec![b'A'; INLINE_FILE_BYTES + 1],
+        json!({ "kind": "profile_image" }),
+    );
+    let over_8m_refusal = ai.refused(db, &over_8m).await?;
+    assert!(
+        over_8m_refusal.contains("8 MiB") || over_8m_refusal.contains("too large"),
+        "{over_8m_refusal}"
+    );
+    ai.commit_refused(db, UPLOAD, &over_8m).await?;
+    assert_counts(db, &root, 2, 1, 2, "after 8 MiB + 1 pre-decode refusal").await?;
+
     let gif = ai
         .refused(
             db,
@@ -268,19 +517,19 @@ async fn main() -> Result<()> {
         .refused(db, &upload("x.png", PNG, json!({ "kind": "banner" })))
         .await?;
     assert!(unknown.contains("for.kind"), "{unknown}");
+    let profile_now = ai.read(db, "core.user.profile.read", json!({})).await?;
     let profile_save = ai
         .plan(
             db,
             "core.user.profile.update",
-            &json!({ "version": profile["version"], "name": profile["name"], "email": profile["email"], "image_asset_id": i64::MAX }),
+            &json!({ "version": profile_now["version"], "name": profile_now["name"], "email": profile_now["email"], "image_asset_id": i64::MAX }),
         )
         .await?;
     assert_eq!(profile_save["valid"], false, "{profile_save}");
-    println!(
-        "refused: text as PNG, 1 MiB + 1 byte, GIF for a profile, unknown kind, unknown asset"
-    );
+    assert_counts(db, &root, 2, 1, 2, "after step 2 refusals").await?;
+    println!("refused with zero leftover files/rows: text, 1 MiB + 1, 8 MiB + 1, GIF, unknown kind, unknown asset");
 
-    println!("== 3. public_site_logo: a GIF is stored and the site save takes its id");
+    println!("== 3. public_site_logo: GIF staged (unservable), claimed by site.set (servable)");
     let logo = ai
         .write(
             db,
@@ -290,6 +539,9 @@ async fn main() -> Result<()> {
         .await?;
     let logo_asset = logo["asset_id"].as_i64().ok_or("no asset_id")?;
     assert_eq!(logo["type"], "image/gif");
+    assert!(is_private(db, logo_asset).await?);
+    assert_counts(db, &root, 3, 2, 3, "after staging logo").await?;
+    assert_unservable(db, &media, &signer, &scope, logo_asset).await?;
     let site = ai
         .write(
             db,
@@ -298,9 +550,12 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert!(site.to_string().contains(&logo_asset.to_string()), "{site}");
-    println!("public site logo saved as asset {logo_asset}");
+    assert!(!is_private(db, logo_asset).await?);
+    assert_counts(db, &root, 3, 1, 3, "after claiming logo").await?;
+    assert_servable(db, &media, &scope, logo_asset).await?;
+    println!("public site logo claimed as asset {logo_asset}");
 
-    println!("== 4. setting: branding.logo is stored and image.set takes its id");
+    println!("== 4. setting: branding.logo staged (unservable), claimed by image.set (servable)");
     let brand = ai
         .write(
             db,
@@ -313,6 +568,9 @@ async fn main() -> Result<()> {
         )
         .await?;
     let brand_asset = brand["asset_id"].as_i64().ok_or("no asset_id")?;
+    assert!(is_private(db, brand_asset).await?);
+    assert_counts(db, &root, 4, 2, 4, "after staging branding.logo").await?;
+    assert_unservable(db, &media, &signer, &scope, brand_asset).await?;
     let set = ai
         .write(
             db,
@@ -321,6 +579,9 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert_eq!(set["asset_id"], brand_asset);
+    assert!(!is_private(db, brand_asset).await?);
+    assert_counts(db, &root, 4, 1, 4, "after claiming branding.logo").await?;
+    assert_servable(db, &media, &scope, brand_asset).await?;
     let brand_gif = ai
         .refused(
             db,
@@ -335,9 +596,10 @@ async fn main() -> Result<()> {
         brand_gif.contains("must be a PNG, JPEG or WebP image"),
         "{brand_gif}"
     );
-    println!("branding.logo saved as asset {brand_asset}; a GIF refused");
+    assert_counts(db, &root, 4, 1, 4, "after branding.logo GIF refusal").await?;
+    println!("branding.logo claimed as asset {brand_asset}; GIF refused");
 
-    println!("== 5. a viewer may store their own picture, not the site's logo or brand");
+    println!("== 5. viewer authorization & cross-uploader claim refusal");
     let (viewer_scope, viewer_access, viewer_claims) =
         connect(db, &app, "viewer@example.test", "Viewer images").await?;
     let viewer_authority = AgentAuthority {
@@ -357,6 +619,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     assert_eq!(own["valid"], true, "{own}");
+    assert_counts(db, &root, 4, 1, 4, "after viewer dry run").await?;
     viewer
         .refused(
             db,
@@ -373,7 +636,229 @@ async fn main() -> Result<()> {
             ),
         )
         .await?;
-    println!("viewer: own picture ok; logo and brand refused");
+    assert_counts(db, &root, 4, 1, 4, "after viewer forbidden refusals").await?;
+
+    let viewer_staged = viewer
+        .write(
+            db,
+            UPLOAD,
+            upload(
+                "viewer.png",
+                &distinct_png(50),
+                json!({ "kind": "profile_image" }),
+            ),
+        )
+        .await?;
+    let viewer_asset = viewer_staged["asset_id"].as_i64().ok_or("no asset_id")?;
+    assert_counts(db, &root, 5, 2, 5, "after viewer stages profile_image").await?;
+
+    // ai cannot claim viewer's staged image.
+    let cross_user = json!({
+        "version": profile_now["version"],
+        "name": profile_now["name"],
+        "email": profile_now["email"],
+        "image_asset_id": viewer_asset,
+    });
+    let cross_user_plan = ai.plan(db, "core.user.profile.update", &cross_user).await?;
+    assert_eq!(cross_user_plan["valid"], false, "{cross_user_plan}");
+    ai.commit_refused(db, "core.user.profile.update", &cross_user)
+        .await?;
+    assert!(is_private(db, viewer_asset).await?);
+    assert_counts(db, &root, 5, 2, 5, "after cross-uploader claim refusal").await?;
+    println!("viewer: own picture ok, logo/brand refused, cross-uploader claim refused");
+
+    println!("== 6. expiry refusal & cleanup_staged_images removes row + disk file");
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_staged_images SET expires_at = now() - interval '1 second' WHERE media_asset_id = $1",
+            &[&unclaimed_asset],
+        )
+        .await?;
+    let expired_claim = json!({
+        "version": profile_now["version"],
+        "name": profile_now["name"],
+        "email": profile_now["email"],
+        "image_asset_id": unclaimed_asset,
+    });
+    let expired_plan = ai
+        .plan(db, "core.user.profile.update", &expired_claim)
+        .await?;
+    assert_eq!(expired_plan["valid"], false, "{expired_plan}");
+    ai.commit_refused(db, "core.user.profile.update", &expired_claim)
+        .await?;
+    let cleaned = media.cleanup_staged_images(db, 1).await?;
+    assert_eq!(cleaned.removed, 1);
+    assert_eq!(cleaned.file_failures, 0);
+    assert_counts(db, &root, 4, 1, 4, "after expired cleanup").await?;
+
+    // Clean viewer's staged upload before quota checks.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_staged_images SET expires_at = now() - interval '1 second' WHERE media_asset_id = $1",
+            &[&viewer_asset],
+        )
+        .await?;
+    let cleaned_viewer = media.cleanup_staged_images(db, 1).await?;
+    assert_eq!(cleaned_viewer.removed, 1);
+    assert_eq!(cleaned_viewer.file_failures, 0);
+    assert_counts(db, &root, 3, 0, 3, "after cleaning viewer stage").await?;
+    println!("expired staged image refused by save and removed (DB + disk)");
+
+    println!(
+        "== 7. per-uploader (10) and per-tenant (30) caps, opportunistic sweep & tenant isolation"
+    );
+    let mut ai_staged_ids = Vec::new();
+    for idx in 0..MAX_STAGED_PER_UPLOADER {
+        let res = ai
+            .write(
+                db,
+                UPLOAD,
+                upload(
+                    &format!("ai-{idx}.png"),
+                    &distinct_png(100 + idx as u32),
+                    json!({ "kind": "profile_image" }),
+                ),
+            )
+            .await?;
+        ai_staged_ids.push(res["asset_id"].as_i64().ok_or("no asset_id")?);
+    }
+    assert_counts(db, &root, 13, 10, 13, "at uploader cap (10)").await?;
+
+    let eleventh = upload(
+        "ai-11.png",
+        &distinct_png(199),
+        json!({ "kind": "profile_image" }),
+    );
+    let cap_err = ai.refused(db, &eleventh).await?;
+    assert!(cap_err.contains("too many pending"), "{cap_err}");
+    ai.commit_refused(db, UPLOAD, &eleventh).await?;
+    assert_counts(db, &root, 13, 10, 13, "after 11th uploader refusal").await?;
+
+    // Expire one of ai's staged rows -> 11th sweeps it opportunistically and succeeds.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_staged_images SET expires_at = now() - interval '1 second' WHERE media_asset_id = $1",
+            &[&ai_staged_ids[0]],
+        )
+        .await?;
+    ai.write(db, UPLOAD, eleventh).await?;
+    assert_counts(db, &root, 13, 10, 13, "after opportunistic sweep + 11th").await?;
+
+    // Fill tenant 1 up to MAX_STAGED_PER_TENANT (30) across viewer + manager.
+    let (mgr_scope, mgr_access, mgr_claims) =
+        connect(db, &app, "manager@example.test", "Manager images").await?;
+    let mgr_authority = AgentAuthority {
+        access: &mgr_access,
+        claims: mgr_claims,
+    };
+    let manager = Connector {
+        scope: &mgr_scope,
+        authority: &mgr_authority,
+        ..ai
+    };
+    for idx in 0..MAX_STAGED_PER_UPLOADER {
+        viewer
+            .write(
+                db,
+                UPLOAD,
+                upload(
+                    &format!("v-{idx}.png"),
+                    &distinct_png(200 + idx as u32),
+                    json!({ "kind": "profile_image" }),
+                ),
+            )
+            .await?;
+    }
+    for idx in 0..MAX_STAGED_PER_UPLOADER {
+        manager
+            .write(
+                db,
+                UPLOAD,
+                upload(
+                    &format!("m-{idx}.png"),
+                    &distinct_png(300 + idx as u32),
+                    json!({ "kind": "profile_image" }),
+                ),
+            )
+            .await?;
+    }
+    assert_counts(
+        db,
+        &root,
+        3 + MAX_STAGED_PER_TENANT,
+        MAX_STAGED_PER_TENANT,
+        3 + MAX_STAGED_PER_TENANT,
+        "at tenant cap (30)",
+    )
+    .await?;
+
+    // 4th tenant-1 account (staff) is refused by tenant cap before writing row/file.
+    let (staff_scope, staff_access, staff_claims) =
+        connect(db, &app, "staff@example.test", "Staff images").await?;
+    let staff_authority = AgentAuthority {
+        access: &staff_access,
+        claims: staff_claims,
+    };
+    let staff = Connector {
+        scope: &staff_scope,
+        authority: &staff_authority,
+        ..ai
+    };
+    let staff_input = upload(
+        "staff.png",
+        &distinct_png(400),
+        json!({ "kind": "profile_image" }),
+    );
+    let tenant_cap_err = staff.refused(db, &staff_input).await?;
+    assert!(
+        tenant_cap_err.contains("too many pending"),
+        "{tenant_cap_err}"
+    );
+    staff.commit_refused(db, UPLOAD, &staff_input).await?;
+    assert_counts(db, &root, 33, 30, 33, "after tenant-1 cap refusal").await?;
+
+    // Tenant 2 is unaffected by tenant 1's cap.
+    let (t2_scope, t2_access, t2_claims) =
+        connect(db, &app, "manager@other.example.test", "Tenant 2 images").await?;
+    let t2_authority = AgentAuthority {
+        access: &t2_access,
+        claims: t2_claims,
+    };
+    let tenant2 = Connector {
+        scope: &t2_scope,
+        authority: &t2_authority,
+        ..ai
+    };
+    tenant2
+        .write(
+            db,
+            UPLOAD,
+            upload(
+                "t2.png",
+                &distinct_png(500),
+                json!({ "kind": "profile_image" }),
+            ),
+        )
+        .await?;
+    assert_counts(db, &root, 34, 31, 34, "after tenant-2 upload").await?;
+
+    // Tidy up all remaining staged rows so kept-DB inspection only sees the 3 claimed assets.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_media_staged_images SET expires_at = now() - interval '1 second'",
+            &[],
+        )
+        .await?;
+    let final_t1 = media.cleanup_staged_images(db, 1).await?;
+    let final_t2 = media.cleanup_staged_images(db, 2).await?;
+    assert_eq!((final_t1.removed, final_t1.file_failures), (30, 0));
+    assert_eq!((final_t2.removed, final_t2.file_failures), (1, 0));
+    assert_counts(db, &root, 3, 0, 3, "final tidy state").await?;
+    println!("quotas (10/uploader, 30/tenant), opportunistic sweep, tenant isolation & cleanup ok");
 
     println!("image-upload-walkthrough ok");
     Ok(())
