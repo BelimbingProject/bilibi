@@ -1408,6 +1408,13 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     position: absolute;
     inset: 0;
   }
+
+  /* A record pill's link already taps as the whole card (the ::after above),
+   * so the 44 px touch minimum below would only stretch the pill. */
+  .flex-table [data-viewport] > table > tbody > tr > td [data-related-record] a[data-record-link] {
+    min-height: 0;
+    min-width: 0;
+  }
 }
 
 /* A record fact (`fact` in components.html, marked `data-fact`) is a

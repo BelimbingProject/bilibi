@@ -6,6 +6,7 @@ use crate::{Outcome, UpdateRun, UpdateState, WriteError};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_records::{Reference, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices,
@@ -95,6 +96,7 @@ pub(super) struct UpdatePage {
     rows_changed: bool,
     confirm: bool,
     flash: Option<(StatusKind, String)>,
+    framed: bool,
 }
 
 impl UpdatePage {
@@ -102,6 +104,7 @@ impl UpdatePage {
         pages: Pages,
         path: &HashMap<String, String>,
         query: &HashMap<String, String>,
+        framed: bool,
     ) -> Result<Self> {
         let id = path
             .get("id")
@@ -117,32 +120,53 @@ impl UpdatePage {
             rows_changed: true,
             confirm: false,
             flash: None,
+            framed,
         })
     }
 
-    pub(super) async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let object = db.get().await?;
-        let client: &tokio_postgres::Client = object;
-        let run = pages.bulk.update(client, scope, self.id).await?;
-        let may_stop = pages
-            .bulk
-            .may_update(client, scope, &run.record_type)
-            .await?;
-        let display = pages.display(client, scope).await?;
-        let outcome = Outcome::parse(&self.state.filters["outcome"]);
-        let size = self.state.page_size as i64;
-        let (results, total) = pages
-            .bulk
-            .update_rows(
-                client,
-                scope,
-                run.id,
-                outcome,
-                self.state.offset() as i64,
-                size,
-            )
-            .await?;
+        let (run, may_stop, display, results, total) = {
+            let object = db.get().await?;
+            let client: &tokio_postgres::Client = object;
+            let run = pages.bulk.update(client, scope, self.id).await?;
+            let may_stop = pages
+                .bulk
+                .may_update(client, scope, &run.record_type)
+                .await?;
+            let display = pages.display(client, scope).await?;
+            let outcome = Outcome::parse(&self.state.filters["outcome"]);
+            let size = self.state.page_size as i64;
+            let (results, total) = pages
+                .bulk
+                .update_rows(
+                    client,
+                    scope,
+                    run.id,
+                    outcome,
+                    self.state.offset() as i64,
+                    size,
+                )
+                .await?;
+            (run, may_stop, display, results, total)
+        };
+        // Each record by its name, linked, as the reader may see it.
+        let names: HashMap<String, Resolved> = match pages.bulk.record_kind(&run.record_type) {
+            Some(kind) => {
+                let references: Vec<Reference> = results
+                    .iter()
+                    .map(|result| Reference::new(kind, result.record_id.as_str()))
+                    .collect();
+                pages
+                    .records
+                    .resolve(db, scope, &references)
+                    .await?
+                    .into_iter()
+                    .map(|resolved| (resolved.reference.id.clone(), resolved))
+                    .collect()
+            }
+            None => HashMap::new(),
+        };
         let label = pages.bulk.label(&run.record_type).to_owned();
         let mut parts = vec![render(Header {
             title: Html::text(&format!("Bulk update of {label}")),
@@ -256,7 +280,7 @@ impl UpdatePage {
                 ..Card::default()
             })?);
         }
-        parts.push(self.results(&run, &results, total)?);
+        parts.push(self.results(&run, &results, &names, total)?);
         if self.confirm && run.state.working() {
             parts.push(render(Confirmation {
                 id: "bulk-update-cancel-confirm",
@@ -278,6 +302,7 @@ impl UpdatePage {
         &mut self,
         run: &UpdateRun,
         results: &[crate::UpdateRow],
+        names: &HashMap<String, Resolved>,
         total: i64,
     ) -> Result<Html> {
         if self.rows_changed {
@@ -341,8 +366,11 @@ impl UpdatePage {
                 Outcome::Action => return Err(Error::Internal),
                 Outcome::Error => Badge::status(BadgeKind::Danger, "Not updated"),
             };
-            let record = match path {
-                Some(path) => render(ActionLink {
+            let record = match (names.get(&result.record_id), path) {
+                (Some(resolved), _) => {
+                    render(resolved.pill(format!("bulk-update-row-record-{key}"), self.framed))?
+                }
+                (None, Some(path)) => render(ActionLink {
                     id: &format!("bulk-update-row-record-{key}"),
                     icon: "",
                     title: "Open the record",
@@ -350,7 +378,7 @@ impl UpdatePage {
                     method: "",
                     body: Html::text(&result.record_id),
                 })?,
-                None => Html::text(&result.record_id),
+                (None, None) => Html::text(&result.record_id),
             };
             let mut row = FlexRow::new(key.clone())
                 .slot("row", Html::text(&key))

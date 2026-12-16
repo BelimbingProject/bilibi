@@ -48,6 +48,7 @@ pub(crate) struct Pages {
     contracts: Arc<PageContracts>,
     display: Arc<DisplayPolicy>,
     locales: Arc<Locales>,
+    records: Arc<bilibi_records::Records>,
 }
 
 impl Pages {
@@ -57,6 +58,7 @@ impl Pages {
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             display: services.get("base/datetime.display")?,
             locales: services.get("base/locale.locales")?,
+            records: services.get(bilibi_records::SERVICE)?,
         })
     }
     async fn display(
@@ -230,9 +232,14 @@ impl Page<Scope, Error> for Pages {
                     None,
                 ),
                 "update" => (
-                    update::UpdatePage::new(self.clone(), request.path, request.query)?
-                        .render(request.db, scope)
-                        .await?,
+                    update::UpdatePage::new(
+                        self.clone(),
+                        request.path,
+                        request.query,
+                        request.framed,
+                    )?
+                    .render(request.db, scope)
+                    .await?,
                     None,
                 ),
                 _ => return Err(Error::NotFound),
@@ -265,6 +272,7 @@ impl Page<Scope, Error> for Pages {
                     self.clone(),
                     request.path,
                     request.query,
+                    request.framed,
                 )?),
                 _ => return Ok(None),
             }))

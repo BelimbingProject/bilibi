@@ -353,6 +353,13 @@ impl BulkData {
     pub fn record_path(&self, key: &str) -> Option<&'static str> {
         self.types.get(key).and_then(|registered| registered.path)
     }
+    /// A record type's Base Records kind, when it registers one: how its
+    /// records are named and linked.
+    pub(crate) fn record_kind(&self, key: &str) -> Option<&'static str> {
+        self.types
+            .get(key)
+            .and_then(|registered| registered.record_kind)
+    }
     /// The list declared by the record's Grid owner.
     pub(crate) fn record_list(&self, key: &str) -> Option<(&'static str, &'static str)> {
         let registered = self.types.get(key)?;
