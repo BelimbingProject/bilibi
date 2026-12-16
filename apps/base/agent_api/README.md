@@ -378,7 +378,7 @@ For reviews after AI switches workspace, see [browser review access](#editable-w
 |---|---|
 | Switch workspace | `core.agent.tenant.switch` changes the calling connection’s workspace. Core User records `user.tenant.switched` for both surfaces. |
 | Switch company | `core.agent.company.switch` changes the calling connection’s company. |
-| Create role | `base.authz_agent.role.create` is the shared browser and AI Connect operation. Both use the same Authz grants and step-up checks. |
+| Create, update or delete a role | `base.authz_agent.role.create`, `.update` and `.delete` are the shared browser and AI Connect operations. Both use the same Authz grants and step-up checks. |
 | Approve OAuth access or submit an AI review | The person supplies consent through their browser or review card. |
 | Enter a sign-in or step-up code | The account holder supplies proof directly. |
 | Enter or leave impersonation | ADR 01 reserves impersonation for the browser. |
