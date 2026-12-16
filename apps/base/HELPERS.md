@@ -19,4 +19,4 @@ Before writing a small helper, use one of these. To add one, give a public Base 
 | `bilibi_search::terms` | Read what a person typed into a safe `tsquery` and plain-lookup text. | `let terms = bilibi_search::terms(&query.search);` | [search/src/query.rs](search/src/query.rs) |
 | `bilibi_ui::active_badge` | Render the Active (success) or Inactive (neutral) status badge. | `.slot("status", bilibi_ui::active_badge(account.active))` | [ui/src/components.rs](ui/src/components.rs) |
 | `bilibi_ui::params::blank_to_none` | Trim text; `None` when it is absent or only whitespace. | `let note = bilibi_ui::params::blank_to_none(Some(&draft.note));` | [ui/src/params.rs](ui/src/params.rs) |
-| `bilibi_ui::status_badge` | Render a dotted status badge of `kind` showing `text`. | `.slot("status", bilibi_ui::status_badge(BadgeKind::Success, "Posted"))` | [ui/src/components.rs](ui/src/components.rs) |
+| `bilibi_ui::status_badge` | Render a status badge of `kind` showing `text`. | `.slot("status", bilibi_ui::status_badge(BadgeKind::Success, "Posted"))` | [ui/src/components.rs](ui/src/components.rs) |
