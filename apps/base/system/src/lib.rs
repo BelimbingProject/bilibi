@@ -61,6 +61,7 @@ pub trait SystemWriter: Send + Sync {
 #[derive(Clone)]
 pub struct SystemPages {
     locales: Arc<Locales>,
+    display: Arc<bilibi_datetime::DisplayPolicy>,
     perf: Arc<Recorder>,
     menu: Arc<bilibi_menu::Menu>,
     routes: Arc<Vec<&'static Route>>,
@@ -75,6 +76,7 @@ impl SystemPages {
         instances: Arc<Instances>,
         mailer: Arc<bilibi_mail::Mailer>,
         locales: Arc<Locales>,
+        display: Arc<bilibi_datetime::DisplayPolicy>,
         perf: Arc<Recorder>,
         catalog: &Catalog,
         modules: &[&'static Module],
@@ -86,6 +88,7 @@ impl SystemPages {
             instances,
             mailer,
             locales,
+            display,
             perf,
             menu: Arc::new(bilibi_menu::Menu::from_catalog(catalog)?),
             routes: Arc::new(
@@ -355,7 +358,7 @@ bilibi_menu::contribute!(
 );
 inventory::submit! {
     Module { id: "base/system", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/authz", "base/locale", "base/mail", "base/menu", "base/perf", "base/settings", "base/tenancy", "base/ui", "base/audit", "base/step_up", "base/queue", "base/residents"],
+        dependencies: &["base/module_registry", "base/database", "base/authz", "base/datetime", "base/locale", "base/mail", "base/menu", "base/perf", "base/settings", "base/tenancy", "base/ui", "base/audit", "base/step_up", "base/queue", "base/residents"],
         migrations: &[("base-system-001-feedback", include_str!("../migrations/001-feedback.sql"))], services: &[
         Service { id: "base/system.install-role", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(instance::InstallRole)))) },
         Service { id: SERVICE, factory: |services| {

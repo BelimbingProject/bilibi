@@ -541,6 +541,8 @@ struct Connection {
     /// The company this connection works in, if it chose one.
     acting_company: Option<i64>,
     permission: bilibi_tenancy::AgentPermission,
+    /// The chat `@handle` without the `@`, when one is allocated.
+    handle: Option<String>,
 }
 
 pub(crate) fn permission_from_code(
@@ -635,7 +637,7 @@ const ACTING_TENANT: &str =
     "(CASE WHEN switched_at >= now() THEN previous_tenant_id ELSE acting_tenant_id END)";
 const ACTING_USER: &str =
     "(CASE WHEN switched_at >= now() THEN previous_user_id ELSE acting_user_id END)";
-const CONNECTION_COLUMNS: &str = "id,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,seen_agent_ids,self_reported_agents,observed_clients,revoked_at IS NULL AS live,enabled_session_id,(CASE WHEN switched_at >= now() THEN previous_tenant_id ELSE acting_tenant_id END) AS acting_tenant_id,(CASE WHEN switched_at >= now() THEN previous_user_id ELSE acting_user_id END) AS acting_user_id,(CASE WHEN switched_at >= now() THEN previous_company_id ELSE acting_company_id END) AS acting_company_id,permission_level";
+const CONNECTION_COLUMNS: &str = "id,tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,seen_agent_ids,self_reported_agents,observed_clients,revoked_at IS NULL AS live,enabled_session_id,(CASE WHEN switched_at >= now() THEN previous_tenant_id ELSE acting_tenant_id END) AS acting_tenant_id,(CASE WHEN switched_at >= now() THEN previous_user_id ELSE acting_user_id END) AS acting_user_id,(CASE WHEN switched_at >= now() THEN previous_company_id ELSE acting_company_id END) AS acting_company_id,permission_level,handle";
 impl Connection {
     fn from_row(row: &Row) -> Self {
         Self {
@@ -660,6 +662,7 @@ impl Connection {
             acting_company: row.get("acting_company_id"),
             permission: permission_from_code(row.get("permission_level"))
                 .unwrap_or(bilibi_tenancy::AgentPermission::Review),
+            handle: row.get("handle"),
         }
     }
     /// Token requests have no session: the account acts through its grant.
@@ -1971,6 +1974,7 @@ impl AgentAccess {
                 trace.to_owned(),
                 self_report.cloned(),
             )
+            .with_agent_handle(connection.handle.clone())
             .with_agent_permission(permission)
             .with_agent_permission_cap(cap))
     }

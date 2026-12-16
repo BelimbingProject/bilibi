@@ -31,7 +31,7 @@ pub struct FeedbackEntry {
     pub details: String,
     pub app_version: String,
     pub status: String,
-    pub created_at: String,
+    pub created_at: std::time::SystemTime,
 }
 
 pub async fn submit(
@@ -141,8 +141,7 @@ pub async fn list(
         .get(0);
     let rows = client
         .query(
-            "SELECT id, source, actor_name, kind, area, summary, details, app_version, status, \
-                    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') \
+            "SELECT id, source, actor_name, kind, area, summary, details, app_version, status, created_at \
              FROM base_feedback \
              WHERE ($1 = '' OR status = $1) \
                AND ($2 = '' OR source = $2) \

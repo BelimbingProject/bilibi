@@ -357,6 +357,7 @@ impl std::fmt::Debug for PresentedCode {
 #[derive(Clone, Debug)]
 pub struct AgentFacet {
     connection: i64,
+    handle: Option<String>,
     trace: String,
     channel: Channel,
     self_report: Option<SelfReport>,
@@ -400,6 +401,11 @@ impl AgentPermission {
 impl AgentFacet {
     pub fn connection(&self) -> i64 {
         self.connection
+    }
+    /// The connection's chat `@handle` without the `@`, when it has one.
+    /// A display name only; never used for authorization.
+    pub fn handle(&self) -> Option<&str> {
+        self.handle.as_deref()
     }
     /// One request's correlation ID: audit trace and exchange log share it.
     pub fn trace(&self) -> &str {
@@ -603,6 +609,7 @@ impl Scope {
         Self {
             agent: Some(AgentFacet {
                 connection,
+                handle: None,
                 trace,
                 channel: Channel::Api,
                 self_report,
@@ -616,6 +623,16 @@ impl Scope {
             csrf: uuid::Uuid::new_v4().simple().to_string(),
             ..self
         }
+    }
+    /// Seals the connection's `@handle` (without the `@`) onto an agent scope.
+    pub fn with_agent_handle(mut self, handle: Option<String>) -> Self {
+        if let Some(operator) = self.setup.take() {
+            self.setup = Some(Box::new(operator.with_agent_handle(handle.clone())));
+        }
+        if let Some(agent) = &mut self.agent {
+            agent.handle = handle.filter(|handle| !handle.is_empty());
+        }
+        self
     }
     /// Seals the connection's live permission onto an agent scope.
     pub fn with_agent_permission(mut self, permission: AgentPermission) -> Self {

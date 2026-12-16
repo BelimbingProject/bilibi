@@ -5,13 +5,15 @@
 use super::{feedback, render, SystemPages, INFO_VIEW};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
+use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    flex_table::{Cell, Instant},
     forms::Choice,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BadgeKind, BuiltinColumn, Button, Card, CopyButton, EmptyState, Filter, FilterToolbar,
-    FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, ListColumns, ListSpec, ListState,
-    PageCounts, Pagination, StatusKind, TableEmpty, ToolbarControl,
+    params, BadgeKind, BuiltinColumn, Card, CopyButton, EmptyState, Filter, FilterToolbar,
+    FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, ListColumns, ListSpec,
+    ListState, PageCounts, Pagination, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -57,13 +59,41 @@ struct AreaCell<'a> {
     area: &'a str,
 }
 
-#[derive(Template)]
-#[template(
-    source = r#"<div class="flex flex-wrap items-center justify-end gap-1">{{ actions }}</div>"#,
-    ext = "html"
-)]
-struct ActionCell {
-    actions: Html,
+/// The row's own status commands as icon buttons on one line: event, the
+/// status it sets, icon, the name shown on a phone, and the tooltip.
+const ACTIONS: [(&str, &str, &str, &str, &str); 3] = [
+    ("triage", "triaged", "confirm", "Triage", "Mark as triaged"),
+    (
+        "promote",
+        "promoted",
+        "link",
+        "GitHub",
+        "Mark as filed on GitHub",
+    ),
+    ("dismiss", "dismissed", "archive", "Dismiss", "Dismiss"),
+];
+
+fn instant(display: &DisplayContext, at: std::time::SystemTime) -> Result<Instant> {
+    let at = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
+    let r = display.render(at, Format::DateTime, Precision::Minute);
+    Ok(Instant::new(
+        &r.iso,
+        &r.text,
+        &r.company,
+        &r.utc,
+        r.mode.as_str(),
+    ))
+}
+
+/// What the Source column names: the AI connection's `@handle` (older
+/// entries stored the account's name, which is not the AI's), else the person.
+fn source_label(source: &str, actor_name: &str) -> String {
+    match source {
+        "agent" if actor_name.starts_with('@') => actor_name.to_owned(),
+        "agent" => "AI".to_owned(),
+        _ if actor_name.is_empty() => "Human".to_owned(),
+        _ => actor_name.to_owned(),
+    }
 }
 
 pub(super) struct Inbox {
@@ -97,7 +127,20 @@ impl Inbox {
         })
     }
 
-    pub(super) async fn body(&mut self, db: &mut Db, _scope: &Scope) -> Result<String> {
+    pub(super) async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let display = {
+            let client = db.get().await?;
+            let locale = self
+                .pages
+                .locales
+                .resolve(&**client, scope, None)
+                .await?
+                .locale;
+            self.pages
+                .display
+                .display(&**client, scope, None, locale)
+                .await?
+        };
         let status_filter = self.list.filters.get("status").map_or("", String::as_str);
         let source_filter = self.list.filters.get("source").map_or("", String::as_str);
         let (entries, total) = feedback::list(
@@ -113,17 +156,7 @@ impl Inbox {
 
         let mut rows = Vec::with_capacity(entries.len());
         for entry in entries {
-            let source_label = if entry.source == "agent" {
-                if entry.actor_name.is_empty() {
-                    "AI".to_owned()
-                } else {
-                    format!("AI · {}", entry.actor_name)
-                }
-            } else if entry.actor_name.is_empty() {
-                "Human".to_owned()
-            } else {
-                entry.actor_name.clone()
-            };
+            let source_label = source_label(&entry.source, &entry.actor_name);
             let kind_badge = match entry.kind.as_str() {
                 "bug" => bilibi_ui::status_badge(BadgeKind::Danger, "Bug"),
                 "friction" => bilibi_ui::status_badge(BadgeKind::Warning, "Friction"),
@@ -150,32 +183,19 @@ impl Inbox {
                 text: &issue_md,
                 label: "Copy as GitHub issue markdown",
             })?);
-            if entry.status != "triaged" {
-                action_html.push(&render(&Button {
-                    id: &format!("feedback-triage-{}", entry.id),
-                    event: "triage",
-                    value: &entry.id.to_string(),
-                    body: Html::text("Triage"),
-                    ..Button::default()
-                })?);
-            }
-            if entry.status != "promoted" {
-                action_html.push(&render(&Button {
-                    id: &format!("feedback-promote-{}", entry.id),
-                    event: "promote",
-                    value: &entry.id.to_string(),
-                    body: Html::text("GitHub"),
-                    ..Button::default()
-                })?);
-            }
-            if entry.status != "dismissed" {
-                action_html.push(&render(&Button {
-                    id: &format!("feedback-dismiss-{}", entry.id),
-                    event: "dismiss",
-                    value: &entry.id.to_string(),
-                    body: Html::text("Dismiss"),
-                    ..Button::default()
-                })?);
+            let id = entry.id.to_string();
+            for (event, status, icon, label, title) in ACTIONS {
+                if entry.status != status {
+                    action_html.push(&render(&IconButton {
+                        id: &format!("feedback-{event}-{id}"),
+                        event,
+                        name: "value",
+                        value: &id,
+                        title,
+                        class: "ui-named-action",
+                        ..IconButton::new(icon, label)
+                    })?);
+                }
             }
             let mut row = FlexRow::new(entry.id.to_string())
                 .slot("source", Html::text(&source_label))
@@ -189,10 +209,11 @@ impl Inbox {
                 )
                 .slot("area", render(&AreaCell { area: &entry.area })?)
                 .slot("status", status_badge)
-                .slot("created_at", Html::text(&entry.created_at));
-            row.actions = render(&ActionCell {
-                actions: action_html,
-            })?;
+                .cell(
+                    "created_at",
+                    Cell::instant(instant(&display, entry.created_at)?),
+                );
+            row.actions = action_html;
             rows.push(row);
         }
 
@@ -294,7 +315,7 @@ impl LiveState<Scope, Error> for Inbox {
                     self.list = ListState::parse(q, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(v) => {
-                    let event = v.get("event").and_then(Value::as_str).unwrap_or("");
+                    let event = v.get("type").and_then(Value::as_str).unwrap_or("");
                     match event {
                         "clear-flash" => self.flash = None,
                         "feedback_grid" => {

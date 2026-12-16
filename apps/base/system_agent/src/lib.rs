@@ -338,7 +338,10 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
         ("save_instance", INSTANCE_SAVE),
         ("save_installation_mode", INSTALLATION_MODE_SET),
     ],
-    pending: Pending::None,
+    pending: Pending::HumanOnly {
+        events: &["triage", "promote", "dismiss"],
+        reason: "Triaging the feedback inbox is the operator's review of what people and AI connections submitted.",
+    },
 }) }
 inventory::submit! { Contribution::new(PAGE_WRITES, DIAGNOSTICS_PAGES, provenance!(), &PageWrites {
     service: DIAGNOSTICS_PAGES,
@@ -378,6 +381,7 @@ inventory::submit! {
                             services.get(INSTANCES_SERVICE)?,
                             services.get(bilibi_mail::SERVICE)?,
                             services.get("base/locale.locales")?,
+                            services.get("base/datetime.display")?,
                             services.get("base/perf.recorder")?,
                             &catalog,
                             &modules,
