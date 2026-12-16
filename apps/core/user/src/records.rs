@@ -47,21 +47,9 @@ impl RecordOwner for UserRecords {
             if by_id.is_empty() {
                 return Ok(BTreeSet::new());
             }
-            match authorize_proof(client, scope, crate::contributions::VIEW).await {
-                Ok(()) => {}
-                Err(Error::Forbidden) => return Ok(BTreeSet::new()),
-                Err(error) => return Err(error),
-            }
             let wanted: Vec<i64> = by_id.keys().copied().collect();
             let mut readable = BTreeSet::new();
-            for row in client
-                .query(
-                    "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND kind='staff' AND deleted_at IS NULL",
-                    &[&scope.tenant(), &wanted],
-                )
-                .await?
-            {
-                let id: i64 = row.get(0);
+            for id in readable_ids(client, scope, &wanted).await? {
                 if let Some(raws) = by_id.get(&id) {
                     readable.extend(raws.iter().map(|raw| (*raw).to_owned()));
                 }
@@ -78,6 +66,29 @@ impl RecordOwner for UserRecords {
     ) -> ProofFuture<'a, BTreeSet<String>> {
         self.authorize_many(client, scope, ids)
     }
+}
+
+/// The staff accounts of `ids` the reader may open: the reader's user VIEW
+/// capability, and the account is staff, live and in the reader's tenant.
+pub(crate) async fn readable_ids(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    ids: &[i64],
+) -> Result<Vec<i64>, Error> {
+    match authorize_proof(client, scope, crate::contributions::VIEW).await {
+        Ok(()) => {}
+        Err(Error::Forbidden) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    Ok(client
+        .query(
+            "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND kind='staff' AND deleted_at IS NULL",
+            &[&scope.tenant(), &ids],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 
 bilibi_records::declare!(

@@ -85,7 +85,7 @@ edge; the sealed scope is identity for one unit of work, not a permanent login.
 Decisions record reason and principal kind using the caller's connection; decisions
 inside an owner transaction follow that transaction's commit/rollback.
 
-**Decision Logs** (`/authz/decision-logs`) names each actor through `base/principal_directory` (one it cannot name keeps "User 7") and shows each reason code as a plain sentence (`decision_logs::reason_text`). Search and the Reason sort follow those sentences. A new reason code adds its sentence there.
+**Decision Logs** (`/authz/decision-logs`) names each actor through `base/principal_directory` (one it cannot name keeps "User 7"), links a name to the person's page only when the reader may open it and shows each reason code as a plain sentence (`decision_logs::reason_text`). Search and the Reason sort follow those sentences. A new reason code adds its sentence there.
 
 On **Create role**, select the **Company** the role is for and enter a **Label**, such as Sales Manager. The **Code** follows the label, for example `sales_manager`, until you edit it. Use lowercase letters, digits and underscores for the code. Both the label and the code must be unique across companies in the tenant. You can add a description and select permissions before saving. Search filters the permission list and keeps your selections.
 

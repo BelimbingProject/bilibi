@@ -29,8 +29,8 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     params, BadgeKind, BuiltinColumn, Card, ColumnType, ColumnsOutcome, FilterToolbar, FlexRow,
-    FlexTable, Header, Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, SortDir,
-    TableEmpty, ToolbarControl,
+    FlexTable, Header, Html, ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordState,
+    RelatedRecord, SortDir, TableEmpty, ToolbarControl,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -146,12 +146,12 @@ impl Pages {
         if state.clamp_to_last_page(pages, true) {
             page = decision_logs::list(&**client, scope, &query(state), reach).await?;
         }
-        let names = names(&self.directory, &**client, scope, &page.entries).await;
+        let known = names(&self.directory, &**client, scope, &page.entries).await;
         render_page(
             state,
             columns,
             &display,
-            &names,
+            &known,
             &page.entries,
             page.total_entries,
         )
@@ -168,14 +168,23 @@ fn principal(actor_type: &str, id: i64) -> Option<PrincipalRef> {
     PrincipalRef::new(kind, id).ok()
 }
 
-/// Names for the actors on one page, read once. A directory failure leaves
-/// every actor with its durable label rather than failing the page.
-async fn names(
+/// What the directory knows about the actors on one page.
+#[derive(Default)]
+struct Known {
+    names: HashMap<PrincipalRef, String>,
+    /// The page of each actor this reader may open.
+    pages: HashMap<PrincipalRef, String>,
+}
+
+/// Names and pages for the actors on one page, read once. A directory failure
+/// leaves every actor with its durable label and no link rather than failing
+/// the page.
+async fn names<C: bilibi_principal_directory::DirectoryClient + bilibi_tenancy::ReadClient>(
     directory: &PrincipalDirectory,
-    client: &dyn bilibi_principal_directory::DirectoryClient,
+    client: &C,
     scope: &Scope,
     entries: &[DecisionLogSummary],
-) -> HashMap<PrincipalRef, String> {
+) -> Known {
     let candidates: Vec<PrincipalRef> = entries
         .iter()
         .flat_map(|log| {
@@ -187,9 +196,9 @@ async fn names(
         .flatten()
         .collect();
     if candidates.is_empty() {
-        return HashMap::new();
+        return Known::default();
     }
-    directory
+    let names = directory
         .rank(
             client,
             scope,
@@ -204,15 +213,32 @@ async fn names(
                 .map(|named| (named.principal, named.name))
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let pages = directory
+        .pages(client, scope, &candidates)
+        .await
+        .unwrap_or_default();
+    Known { names, pages }
 }
 
-/// A principal's name, or its durable label ("User 7") when none is known.
-fn name_of(names: &HashMap<PrincipalRef, String>, principal: PrincipalRef) -> String {
-    names
-        .get(&principal)
-        .cloned()
-        .unwrap_or_else(|| principal.durable_label())
+/// A principal's name, linked when the reader may open its page, or its
+/// durable label ("User 7") without a link when none is known.
+fn person(known: &Known, log_id: i64, role: &str, principal: PrincipalRef) -> Result<Html> {
+    let Some(name) = known.names.get(&principal) else {
+        return Ok(Html::text(&principal.durable_label()));
+    };
+    match known.pages.get(&principal) {
+        Some(href) => render(RelatedRecord::new(
+            format!("logs-{log_id}-{role}"),
+            principal.kind().key(),
+            principal.id().to_string(),
+            RecordState::Named {
+                label: name.clone(),
+                href: Some(href.clone()),
+            },
+        )),
+        None => Ok(Html::text(name)),
+    }
 }
 
 fn query(state: &ListState) -> Query {
@@ -267,8 +293,8 @@ pub(crate) struct WhenCell {
 struct ActorCell<'a> {
     /// The kind badge, left out for a user: the name says who acted.
     badge: Option<&'a str>,
-    name: String,
-    acting_for: Option<String>,
+    name: Html,
+    acting_for: Option<Html>,
 }
 
 #[derive(Template)]
@@ -291,39 +317,39 @@ pub(crate) struct TextCell<'a> {
     pub(crate) text: &'a str,
 }
 
-fn actor_cell<'a>(
-    names: &HashMap<PrincipalRef, String>,
-    log: &'a DecisionLogSummary,
-) -> ActorCell<'a> {
+fn actor_cell<'a>(known: &Known, log: &'a DecisionLogSummary) -> Result<ActorCell<'a>> {
     let acting_for = log
         .acting_for_user_id
         .and_then(|id| principal("user", id))
-        .map(|user| name_of(names, user));
-    match (
-        log.actor_type.as_str(),
-        principal(&log.actor_type, log.actor_id),
-    ) {
-        ("user", Some(user)) => ActorCell {
-            badge: None,
-            name: name_of(names, user),
-            acting_for,
+        .map(|user| person(known, log.id, "for", user))
+        .transpose()?;
+    Ok(
+        match (
+            log.actor_type.as_str(),
+            principal(&log.actor_type, log.actor_id),
+        ) {
+            ("user", Some(user)) => ActorCell {
+                badge: None,
+                name: person(known, log.id, "actor", user)?,
+                acting_for,
+            },
+            ("agent", Some(agent)) => ActorCell {
+                badge: Some("Employee"),
+                name: person(known, log.id, "actor", agent)?,
+                acting_for,
+            },
+            ("system", _) => ActorCell {
+                badge: Some("System"),
+                name: Html::text(log.system_principal.as_deref().unwrap_or_default()),
+                acting_for,
+            },
+            (other, _) => ActorCell {
+                badge: Some(other),
+                name: Html::text(&log.actor_id.to_string()),
+                acting_for,
+            },
         },
-        ("agent", Some(agent)) => ActorCell {
-            badge: Some("Employee"),
-            name: name_of(names, agent),
-            acting_for,
-        },
-        ("system", _) => ActorCell {
-            badge: Some("System"),
-            name: log.system_principal.clone().unwrap_or_default(),
-            acting_for,
-        },
-        (other, _) => ActorCell {
-            badge: Some(other),
-            name: log.actor_id.to_string(),
-            acting_for,
-        },
-    }
+    )
 }
 
 fn resource_label(log: &DecisionLogSummary) -> String {
@@ -347,16 +373,12 @@ fn when(display: &DisplayContext, id: i64, at: SystemTime) -> Result<Html> {
     })
 }
 
-fn row(
-    display: &DisplayContext,
-    names: &HashMap<PrincipalRef, String>,
-    log: &DecisionLogSummary,
-) -> Result<FlexRow> {
+fn row(display: &DisplayContext, known: &Known, log: &DecisionLogSummary) -> Result<FlexRow> {
     let mut row = FlexRow::new(log.id.to_string());
     row.dom_id = Some(format!("logs-{}", log.id));
     let cells = vec![
         when(display, log.id, log.occurred_at)?,
-        render(actor_cell(names, log))?,
+        render(actor_cell(known, log)?)?,
         render(TextCell {
             class: "font-mono text-xs text-ink",
             text: &log.capability,
@@ -401,7 +423,7 @@ fn render_page(
     state: &ListState,
     columns: &ListColumns,
     display: &DisplayContext,
-    names: &HashMap<PrincipalRef, String>,
+    known: &Known,
     entries: &[DecisionLogSummary],
     total: u64,
 ) -> Result<String> {
@@ -440,7 +462,7 @@ fn render_page(
         columns.flex_columns(),
         entries
             .iter()
-            .map(|log| row(display, names, log))
+            .map(|log| row(display, known, log))
             .collect::<Result<Vec<_>>>()?,
     )
     .sorted(state.sort_by.as_deref(), state.sort_dir)

@@ -25,5 +25,9 @@ from Base and do not import Core.
   A second provider for a kind, or any bind after boot, is refused. Providers scope
   by `scope.tenant()` in the query itself and may add provider-owned search
   attributes (account email) without Base learning them.
+- A name can link to the person's page. `pages(client, scope, &candidates)` returns
+  a path only for principals the reader may open, and only a provider's own access
+  rule decides (`PrincipalProvider::pages`, none by default). Show a principal
+  without a page as plain text; Base never builds the path.
 
 `PrincipalKind::Person` is the approved party model's Person. `apps/web/examples/p1-seams.rs` demonstrates the behavior.
