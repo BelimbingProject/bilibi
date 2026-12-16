@@ -584,11 +584,40 @@ impl UserService {
         current: &str,
         new: &str,
     ) -> Result<(), CredentialError> {
+        self.change_password_of(db, token, csrf, current, new, false)
+            .await
+    }
+    /// [`Self::change_password`] for a customer, whose `token` is the
+    /// portal session; a staff session never resolves here.
+    pub async fn change_portal_password(
+        &self,
+        db: &mut Db,
+        token: &str,
+        csrf: &str,
+        current: &str,
+        new: &str,
+    ) -> Result<(), CredentialError> {
+        self.change_password_of(db, token, csrf, current, new, true)
+            .await
+    }
+    async fn change_password_of(
+        &self,
+        db: &mut Db,
+        token: &str,
+        csrf: &str,
+        current: &str,
+        new: &str,
+        portal: bool,
+    ) -> Result<(), CredentialError> {
         if current.len() > password::MAX_LENGTH {
             return Err(CredentialError::IncorrectPassword);
         }
         let client = db.get_mut().await.map_err(Error::from)?;
-        let scope = self.sessions.activity(&**client, token).await?;
+        let scope = if portal {
+            self.sessions.activity_portal(&**client, token).await?
+        } else {
+            self.sessions.activity(&**client, token).await?
+        };
         if scope.csrf != csrf {
             return Err(Error::Forbidden.into());
         }
