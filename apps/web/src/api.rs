@@ -1122,7 +1122,8 @@ impl Agent {
         note_chat: bool,
     ) -> Response {
         // A busy bot learns of waiting chat from any other call (ADR 40): a
-        // count only, never message text.
+        // count only, never message text. The answer also names the tenant it
+        // ran in, unless it already does.
         if note_chat {
             if let Ok(Value::Object(body)) = &mut result {
                 let waiting = self.access.chat_waiting(db, &self.scope).await;
@@ -1131,6 +1132,10 @@ impl Agent {
                         bilibi_base::agent_api::mcp::CHAT_WAITING_FIELD.into(),
                         json!(waiting),
                     );
+                }
+                if !body.contains_key("tenant_id") && !body.contains_key("tenant_name") {
+                    body.insert("tenant_id".into(), json!(self.scope.tenant()));
+                    body.insert("tenant_name".into(), json!(self.scope.tenant_name));
                 }
             }
         }
@@ -1508,13 +1513,15 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
         Err(refusal) => return refusal.into_response(),
     };
     let mut targets = Vec::new();
+    let mut setup = None;
     let result = async {
         let mut fields = fields?;
         let input = match fields.remove("input") {
             Some(input @ Value::Object(_)) => input,
             _ => return Err(invalid_request()),
         };
-        let answer = match setup_tenant(&mut fields)? {
+        setup = setup_tenant(&mut fields)?;
+        let answer = match setup {
             Some(tenant) => match app
                 .api
                 .plans
@@ -1547,10 +1554,24 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
         answer.map_err(door_error)
     }
     .await;
-    let result = with_record_urls(&app, result);
+    let result = with_record_urls(&app, named_setup_tenant(result, setup));
     agent
         .answer(db, &[&key], Some(key.clone()), targets, result)
         .await
+}
+
+/// A platform operator's call on another tenant's setup answers that
+/// tenant's id, so the answer never names the operator's own tenant instead.
+fn named_setup_tenant(
+    result: Result<Value, Refusal>,
+    setup: Option<i64>,
+) -> Result<Value, Refusal> {
+    result.map(|mut answer| {
+        if let (Some(tenant), Value::Object(body)) = (setup, &mut answer) {
+            body.insert("tenant_id".into(), json!(tenant));
+        }
+        answer
+    })
 }
 
 /// The optional `tenant_id` a platform operator sends to run a call on
@@ -1595,10 +1616,12 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
     };
     let mut targets = Vec::new();
     let mut named = vec!["plan".to_owned()];
+    let mut setup = None;
     let result = async {
         let mut fields = fields?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
         let tenant = setup_tenant(&mut fields)?;
+        setup = tenant;
         targets = planned_targets(&app, &operations, None);
         named = keys(&operations);
         let authority = Grant {
@@ -1633,7 +1656,7 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
         })
     }
     .await;
-    let result = with_record_urls(&app, result);
+    let result = with_record_urls(&app, named_setup_tenant(result, setup));
     let named: Vec<&str> = named.iter().map(String::as_str).collect();
     agent
         .answer(db, &named, Some("agent_api.plan".into()), targets, result)
@@ -1653,6 +1676,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
     };
     let mut targets = Vec::new();
     let mut named = vec!["commit".to_owned()];
+    let mut setup = None;
     let result = async {
         let mut fields = fields?;
         let operations = operations(fields.remove("operations").ok_or_else(invalid_request)?)?;
@@ -1664,6 +1688,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             Some(_) => return Err(invalid_request()),
         };
         let tenant = setup_tenant(&mut fields)?;
+        setup = tenant;
         let review = match fields.remove("without_review") {
             None | Some(Value::Bool(false)) => {
                 bilibi_base::agent_api::plans::CommitReview::Standard
@@ -1718,7 +1743,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         }
     }
     .await;
-    let result = with_record_urls(&app, result);
+    let result = with_record_urls(&app, named_setup_tenant(result, setup));
     let named: Vec<&str> = named.iter().map(String::as_str).collect();
     agent
         .answer(db, &named, Some("agent_api.commit".into()), targets, result)

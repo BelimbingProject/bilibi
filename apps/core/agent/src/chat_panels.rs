@@ -1,5 +1,5 @@
 //! The chat page's bot status card, connect prompt, open review cards, Show
-//! links, and one-click bot actions (`work_here`, `switch_on`).
+//! links, and the one-click **Turn on** for a paused bot (`switch_on`).
 //!
 //! Review cards use the same App frame as `/ai/reviews/{id}`. That route is
 //! not a tile, so the card stays on the chat page instead of navigating it.
@@ -120,70 +120,40 @@ pub(crate) async fn aside(
     Ok(html)
 }
 
-/// Handles one-click bot recovery actions (`work_here`, `switch_on`) from
-/// `/ai/chat` and `/ai/chat/{id}`. Returns `Some(flash)` when the event was
-/// handled, or `None` for any other event type.
-pub(crate) async fn handle_bot_action(
+/// Handles the one-click **Turn on** (`switch_on`) from `/ai/chat` and
+/// `/ai/chat/{id}`. A bot working in another tenant needs no action: sending
+/// it a message brings it here.
+pub(crate) async fn turn_on(
     pages: &Pages,
     db: &mut Db,
     scope: &Scope,
-    event_type: &str,
     payload: &Value,
-) -> Result<Option<LocalFlash>> {
-    if !matches!(event_type, "work_here" | "switch_on") {
-        return Ok(None);
-    }
+) -> Result<LocalFlash> {
     let Some(id) = payload
         .get("id")
         .and_then(Value::as_str)
         .and_then(|raw| raw.parse::<i64>().ok())
         .filter(|id| *id > 0)
     else {
-        return Ok(Some(LocalFlash {
+        return Ok(LocalFlash {
             kind: StatusKind::Error,
             message: "Invalid AI connection.",
-        }));
+        });
     };
-    match event_type {
-        "work_here" => match pages.access.work_in_current_tenant(db, scope, id).await {
-            Ok(true) => Ok(Some(LocalFlash {
-                kind: StatusKind::Success,
-                message: "AI bot switched to this tenant.",
-            })),
-            Ok(false) => Ok(Some(LocalFlash {
-                kind: StatusKind::Info,
-                message: "That AI bot already works in this tenant.",
-            })),
-            Err(OAuthError::NotFound | OAuthError::Other(Error::NotFound)) => {
-                Ok(Some(LocalFlash {
-                    kind: StatusKind::Error,
-                    message: "That connection is no longer active.",
-                }))
-            }
-            Err(OAuthError::Other(error)) => Err(error),
-            Err(_) => Ok(Some(LocalFlash {
-                kind: StatusKind::Error,
-                message: "That AI bot could not be switched to this tenant.",
-            })),
-        },
-        "switch_on" => match pages.access.set_enabled(db, scope, id, true).await {
-            Ok(()) => Ok(Some(LocalFlash {
-                kind: StatusKind::Success,
-                message: "AI bot turned on.",
-            })),
-            Err(OAuthError::NotFound | OAuthError::Other(Error::NotFound)) => {
-                Ok(Some(LocalFlash {
-                    kind: StatusKind::Error,
-                    message: "That connection is no longer active.",
-                }))
-            }
-            Err(OAuthError::Other(error)) => Err(error),
-            Err(_) => Ok(Some(LocalFlash {
-                kind: StatusKind::Error,
-                message: "That AI bot could not be turned on.",
-            })),
-        },
-        _ => Ok(None),
+    match pages.access.set_enabled(db, scope, id, true).await {
+        Ok(()) => Ok(LocalFlash {
+            kind: StatusKind::Success,
+            message: "AI bot turned on.",
+        }),
+        Err(OAuthError::NotFound | OAuthError::Other(Error::NotFound)) => Ok(LocalFlash {
+            kind: StatusKind::Error,
+            message: "That connection is no longer active.",
+        }),
+        Err(OAuthError::Other(error)) => Err(error),
+        Err(_) => Ok(LocalFlash {
+            kind: StatusKind::Error,
+            message: "That AI bot could not be turned on.",
+        }),
     }
 }
 
@@ -214,7 +184,6 @@ struct OtherTenantRow {
     row_key: String,
     label: String,
     status: String,
-    action: Html,
 }
 
 struct PausedRow {
@@ -246,17 +215,12 @@ fn bot_status_card(states: &BotStates) -> Result<Html> {
     let has_other = !states.other_tenant.is_empty();
     let has_paused = !states.paused.is_empty();
     let has_disconnected = !states.disconnected.is_empty();
-    let any_switchable = states.other_tenant.iter().any(|bot| bot.can_switch);
     let any_turn_on = states.paused.iter().any(|bot| bot.can_turn_on);
 
     let (heading, intro) = match (has_active_other, has_other, has_paused, has_disconnected) {
         (true, true, false, false) => (
-            "Your AI is working in another tenant",
-            if any_switchable {
-                "Switch a bot to this tenant to chat with it here."
-            } else {
-                "Your existing bots are limited to another tenant. Connect a bot here or open AI Connect."
-            },
+            "Your AI is connected in another tenant only",
+            "Connect a bot here to chat with it in this tenant.",
         ),
         (false, false, true, false) => (
             "Your AI is paused",
@@ -272,8 +236,8 @@ fn bot_status_card(states: &BotStates) -> Result<Html> {
         ),
         _ => (
             "No AI bot is active in this tenant",
-            if any_switchable || any_turn_on {
-                "Switch a bot here or turn one on to start chatting."
+            if any_turn_on {
+                "Turn a bot on to start chatting."
             } else {
                 "Open AI Connect or connect another AI below to chat in this tenant."
             },
@@ -282,46 +246,15 @@ fn bot_status_card(states: &BotStates) -> Result<Html> {
 
     let mut other_tenant = Vec::with_capacity(states.other_tenant.len());
     for bot in &states.other_tenant {
-        let status = if bot.can_switch {
-            match bot.tenant.as_deref() {
-                Some(tenant) if !bot.working_tenant_ai_enabled => {
-                    format!("AI Connect is off in {tenant}")
-                }
-                Some(tenant) => format!("Working in {tenant}"),
-                None => "In another tenant (no longer available)".to_owned(),
-            }
+        let status = if bot.working_tenant_ai_enabled {
+            format!("Connected in {} only", bot.tenant)
         } else {
-            match bot.tenant.as_deref() {
-                Some(tenant) if !bot.working_tenant_ai_enabled => {
-                    format!("AI Connect is off in {tenant}")
-                }
-                Some(tenant) => format!("Connected in {tenant} only"),
-                None => "Connected in another tenant only".to_owned(),
-            }
-        };
-        let action = if bot.can_switch {
-            let id_str = bot.id.to_string();
-            let btn_id = format!("ai-chat-work-here-{}", bot.id);
-            Html::render(&Button {
-                id: &btn_id,
-                button_type: "button",
-                variant: ButtonVariant::Primary,
-                event: "work_here",
-                name: "id",
-                value: &id_str,
-                working: "Switching…",
-                body: Html::text("Work in this tenant"),
-                ..Button::default()
-            })
-            .map_err(|_| Error::Internal)?
-        } else {
-            Html::EMPTY
+            format!("AI Connect is off in {}", bot.tenant)
         };
         other_tenant.push(OtherTenantRow {
             row_key: bot.row_key.clone(),
             label: bot.label.clone(),
             status,
-            action,
         });
     }
 

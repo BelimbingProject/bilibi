@@ -524,7 +524,9 @@ async fn check_connections_ui(
         )
         .await?
         .get(0);
-    let after_revoked = page
+    // Ended connections stay out of the table until the person asks for them.
+    let row_handle = format!("id=\"agent-connections-cell-{revoked_id}-handle\"");
+    let hidden = page
         .update(LiveRequest {
             scope,
             credential: "walkthrough-1-1",
@@ -533,11 +535,20 @@ async fn check_connections_ui(
         })
         .await?
         .html;
-    let revoked_handle = cell(
-        &after_revoked,
-        &format!("id=\"agent-connections-cell-{revoked_id}-handle\""),
-    )
-    .ok_or(Error::Internal)?;
+    if cell(&hidden, &row_handle).is_some() {
+        return Err(Error::Internal);
+    }
+    let show_earlier = json!({"type": "show_earlier"});
+    let after_revoked = page
+        .update(LiveRequest {
+            scope,
+            credential: "walkthrough-1-1",
+            input: LiveInput::Event(&show_earlier),
+            db,
+        })
+        .await?
+        .html;
+    let revoked_handle = cell(&after_revoked, &row_handle).ok_or(Error::Internal)?;
     let revoked_refusal = cell(
         &after_revoked,
         &format!("id=\"agent-connections-cell-{revoked_id}-latest_refusal\""),

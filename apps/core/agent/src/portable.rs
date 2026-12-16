@@ -574,73 +574,57 @@ impl AgentAccess {
         Ok(())
     }
 
-    /// Moves one owned live connection from another working tenant back to the
-    /// viewer's current tenant (clearing `acting_tenant_id` when returning to
-    /// its home tenant). If the connection is currently switched on, rebinds
-    /// its live session switch to this browser session so a connection approved
-    /// under a single-tenant sign-in is not left unavailable. Keeps the stored
-    /// permission (subject to the target tenant's role cap) and cancels
-    /// pending confirmations so a connection stranded in a switched-off or
-    /// unavailable tenant can recover from the browser without bypassing the
-    /// agent tenant gate. Returns `false`, changing and recording nothing,
-    /// when the connection already works in the current tenant: a stale page,
-    /// a second tab or the AI app switching back first can send the request.
-    pub async fn work_in_current_tenant(
+    /// Brings one of the viewer's own switched-on portable connections into
+    /// `scope.tenant()` inside the caller's chat send transaction, so a
+    /// message sent from AI Chat reaches the bot in the tenant the person is
+    /// working in, with no manual switch. The viewer's browser session in
+    /// this tenant becomes the connection's holder, the stored permission is
+    /// kept (the role cap here applies on the next request), pending
+    /// confirmations are cancelled, and messages still waiting in the old
+    /// tenant end as moved. Returns `None`, changing nothing, when it already
+    /// works here, and `Error::NotFound` when it is no longer a live,
+    /// switched-on connection of `identity` (only a portable connection of the
+    /// same identity can move: every request re-proves that membership).
+    pub(crate) async fn move_here_in(
         &self,
-        db: &mut Db,
+        tx: &mut MutationTransaction<'_>,
         scope: &Scope,
+        identity: i64,
         id: i64,
-    ) -> std::result::Result<bool, OAuthError> {
-        self_service(scope)?;
-        if id <= 0 {
-            return Err(OAuthError::InvalidRequest);
-        }
-        let client = db.get_mut().await?;
-        let owner = self.viewer_connections_owner(&**client, scope).await?;
-        let current_session = self.sessions.client(&**client, scope).await?.id;
-        let mut tx = self
-            .mutations
-            .begin(
-                &mut *client,
-                scope.mutation_context("agent_access.connection.work_here"),
-            )
-            .await?;
+        session: &str,
+    ) -> Result<Option<TenantMove>> {
         let (scope_tenant, scope_user) = (scope.tenant(), scope.user());
         // `mutate` refuses a write that reports no change, so the move is
         // decided on the locked row first.
         let row = tx
             .sql()
             .query_opt(
-                "SELECT tenant_id,user_id,identity_id,enabled_session_id,permission_level,acting_tenant_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
-                &[&id, &owner.tenant(), &owner.user(), &owner.portable_identity()],
+                "SELECT tenant_id,user_id,enabled_session_id,permission_level,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND identity_id=$2 AND revoked_at IS NULL AND enabled_session_id IS NOT NULL FOR UPDATE",
+                &[&id, &identity],
             )
             .await?
-            .ok_or(OAuthError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         let conn_tenant: i64 = row.get(0);
         let conn_user: i64 = row.get(1);
-        let conn_identity: Option<i64> = row.get(2);
-        let previous_session: Option<String> = row.get(3);
-        let permission: String = row.get(4);
-        let old_working = row.get::<_, Option<i64>>(5).unwrap_or(conn_tenant);
-        if conn_identity.is_none() && conn_tenant != scope_tenant {
-            return Err(OAuthError::AccessDenied);
-        }
-        if old_working == scope_tenant {
-            tx.rollback().await?;
-            return Ok(false);
+        let previous_session: String = row.get(2);
+        let permission: String = row.get(3);
+        let old_working = row.get::<_, Option<i64>>(4).unwrap_or(conn_tenant);
+        let old_user = row.get::<_, Option<i64>>(5).unwrap_or(conn_user);
+        if old_working == scope_tenant && old_user == scope_user {
+            return Ok(None);
         }
         let (next_acting_t, next_acting_u) = if conn_tenant == scope_tenant {
             (None, None)
         } else {
             (Some(scope_tenant), Some(scope_user))
         };
-        let updated_session = previous_session.as_ref().map(|_| current_session.clone());
+        let holder = session.to_owned();
         let cancelled = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     sql.execute(
                         "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
-                        &[&id, &updated_session, &next_acting_t, &next_acting_u],
+                        &[&id, &holder, &next_acting_t, &next_acting_u],
                     )
                     .await?;
                     let cancelled = confirmations::cancel_pending_in(sql, &[id]).await?;
@@ -648,7 +632,7 @@ impl AgentAccess {
                         "agent_connection",
                         id,
                         json!({"working_tenant_id": old_working, "permission": permission}),
-                        json!({"working_tenant_id": scope_tenant, "permission": permission}),
+                        json!({"working_tenant_id": scope_tenant, "permission": permission, "moved_by": "chat_message"}),
                     )];
                     let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
                         sql,
@@ -663,27 +647,44 @@ impl AgentAccess {
             })
             .await?;
         let recipients = self
-            .connection_owner_recipients(tx.sql(), conn_tenant, conn_user, conn_identity)
+            .connection_owner_recipients(tx.sql(), conn_tenant, conn_user, Some(identity))
             .await?;
-        tx.commit().await?;
-        self.notify_confirmations(cancelled);
-        if let Some(previous_session) =
-            previous_session.filter(|previous| previous != &current_session)
-        {
+        Ok(Some(TenantMove {
+            id,
+            previous_session: (previous_session != session).then_some(previous_session),
+            cancelled,
+            recipients,
+        }))
+    }
+
+    /// Announces a committed [`TenantMove`]: cancelled confirmations, reviews
+    /// held by the previous browser session, and the owner's open pages.
+    pub(crate) async fn finish_move(&self, db: &Db, moved: TenantMove) {
+        self.notify_confirmations(moved.cancelled);
+        if let Some(previous_session) = moved.previous_session {
             let _ = self
                 .reviews
                 .cancel_connection_session(
                     db,
-                    id,
+                    moved.id,
                     &previous_session,
                     None,
                     "The AI connection moved to another tenant.",
                 )
                 .await;
         }
-        self.notify_recipients(recipients);
-        Ok(true)
+        self.notify_recipients(moved.recipients);
     }
+}
+
+/// A connection [`AgentAccess::move_here_in`] moved; announced with
+/// [`AgentAccess::finish_move`] once the send commits.
+pub(crate) struct TenantMove {
+    id: i64,
+    /// The holder session it left, when that was another browser session.
+    previous_session: Option<String>,
+    cancelled: Vec<String>,
+    recipients: Vec<(i64, i64)>,
 }
 
 impl TenantSessionSwitch for AgentAccess {
