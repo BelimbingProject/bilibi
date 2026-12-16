@@ -523,9 +523,14 @@ pub async fn shared_use(
         ),
     ];
     for (table, message) in USES {
-        let sql = format!(
-            "SELECT to_regclass('{table}') IS NOT NULL AND EXISTS(SELECT 1 FROM {table} WHERE tenant_id=$1 AND role_id=$2)"
-        );
+        let installed: bool = client
+            .query_one("SELECT to_regclass($1) IS NOT NULL", &[&table])
+            .await?
+            .get(0);
+        if !installed {
+            continue;
+        }
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE tenant_id=$1 AND role_id=$2)");
         let used: bool = client
             .query_one(&sql, &[&scope.tenant(), &role])
             .await?
