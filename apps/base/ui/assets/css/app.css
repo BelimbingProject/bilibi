@@ -1301,7 +1301,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   }
 
   /* Keep connection status toggles aligned in the right header column while
-   * secondary tenant metadata ("Working in …", "Work in this tenant") flows
+   * secondary metadata (such as "Working in …") flows
    * calmly onto its own full-width subtitle row beneath the card header. */
   .flex-table [data-viewport] td[data-phone-role="status"]:has(> .ui-connection-status),
   .flex-table [data-viewport] td[data-phone-role="status"] > .ui-connection-status {

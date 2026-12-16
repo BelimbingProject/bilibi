@@ -630,9 +630,8 @@ inventory::submit! {
                     "tenant_ai_off",
                     "cancel_tenant_ai_off",
                     "tenant_ai_on",
-                    "work_here",
                 ],
-                reason: "Approving, switching, or moving connections, turning tenant AI on, 2FA, reviewed writes, handle edits, and AI chat (ADR 40) are human-only.",
+                reason: "Approving or switching connections, turning tenant AI on, 2FA, reviewed writes, handle edits, and AI chat (ADR 40) are human-only.",
             },
         },
     )

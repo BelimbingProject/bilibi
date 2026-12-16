@@ -245,6 +245,13 @@ fn tenant_off() -> ChatError {
     ChatError::Refusal(ChatRefusal::new(403, "ai_tenant_off", REASON_TENANT_OFF))
 }
 
+fn no_longer_on(handle: &str) -> ChatError {
+    ChatError::Invalid {
+        field: "message".into(),
+        message: format!("@{handle} is no longer switched on."),
+    }
+}
+
 /// The trimmed text of a staff message and the handles it mentions.
 fn staff_message(body: &str) -> std::result::Result<(&str, Vec<String>), ChatError> {
     let trimmed = body.trim();
@@ -275,6 +282,9 @@ pub struct AddressableApp {
     pub waiting: i64,
     /// How the page offers to wake this app when it is not listening.
     pub(crate) wake: crate::chat_wake::Wake,
+    /// The portable identity of an app working in another of the person's
+    /// tenants: sending to it moves it here first. `None` when it works here.
+    pub(crate) moves_from_elsewhere: Option<i64>,
 }
 
 /// Summary row for `/ai/chat` (FlexTable).
@@ -438,9 +448,11 @@ impl AgentAccess {
         Ok(None)
     }
 
-    /// Returns the signed-in person's own switched-on AI apps currently working
-    /// in `scope.tenant()`, verified through the `Sessions` facade, for `@`
-    /// autocomplete in the Chat composer.
+    /// Returns the signed-in person's own switched-on AI apps they can chat
+    /// with in `scope.tenant()`, verified through the `Sessions` facade, for
+    /// `@` autocomplete in the Chat composer: every app working here, and
+    /// every portable app of the same sign-in working in another of their
+    /// tenants (sending moves it here, see [`AgentAccess::move_here_in`]).
     pub async fn addressable_chat_apps(
         &self,
         db: &Db,
@@ -452,49 +464,31 @@ impl AgentAccess {
             return Ok(Vec::new());
         }
         let owner = self.viewer_connections_owner(&**client, scope).await?;
-        let rows = if let Some(identity) = owner.portable_identity() {
-            client
-                .query(
-                    "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
-                            c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id, \
-                            c.chat_heard_at, c.agent_id, \
-                            (SELECT count(*) FROM core_agent_chat_messages m \
-                              WHERE m.connection_id = c.id AND m.tenant_id = $1 \
-                                AND m.user_id = $2 AND m.direction = 'staff' \
-                                AND m.status = 'queued' AND m.erased_at IS NULL) \
-                     FROM core_agent_connections c \
-                     WHERE c.revoked_at IS NULL \
-                       AND c.handle IS NOT NULL \
-                       AND c.enabled_session_id IS NOT NULL \
-                       AND COALESCE(c.acting_tenant_id, c.tenant_id) = $1 \
-                       AND COALESCE(c.acting_user_id, c.user_id) = $2 \
-                       AND ((c.tenant_id = $1 AND c.user_id = $2) OR c.identity_id = $3) \
-                     ORDER BY lower(c.handle), c.id",
-                    &[&scope.tenant(), &scope.user(), &identity],
-                )
-                .await?
-        } else {
-            client
-                .query(
-                    "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
-                            c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id, \
-                            c.chat_heard_at, c.agent_id, \
-                            (SELECT count(*) FROM core_agent_chat_messages m \
-                              WHERE m.connection_id = c.id AND m.tenant_id = $1 \
-                                AND m.user_id = $2 AND m.direction = 'staff' \
-                                AND m.status = 'queued' AND m.erased_at IS NULL) \
-                     FROM core_agent_connections c \
-                     WHERE c.revoked_at IS NULL \
-                       AND c.handle IS NOT NULL \
-                       AND c.enabled_session_id IS NOT NULL \
-                       AND COALESCE(c.acting_tenant_id, c.tenant_id) = $1 \
-                       AND COALESCE(c.acting_user_id, c.user_id) = $2 \
-                       AND c.tenant_id = $1 AND c.user_id = $2 \
-                     ORDER BY lower(c.handle), c.id",
-                    &[&scope.tenant(), &scope.user()],
-                )
-                .await?
-        };
+        // `$3` is NULL for a company sign-in, which reaches only the apps
+        // of this account working here.
+        let rows = client
+            .query(
+                "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
+                        c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id, \
+                        c.chat_heard_at, c.agent_id, \
+                        (SELECT count(*) FROM core_agent_chat_messages m \
+                          WHERE m.connection_id = c.id AND m.tenant_id = $1 \
+                            AND m.user_id = $2 AND m.direction = 'staff' \
+                            AND m.status = 'queued' AND m.erased_at IS NULL), \
+                        COALESCE(c.acting_tenant_id, c.tenant_id) = $1 \
+                          AND COALESCE(c.acting_user_id, c.user_id) = $2 \
+                 FROM core_agent_connections c \
+                 WHERE c.revoked_at IS NULL \
+                   AND c.handle IS NOT NULL \
+                   AND c.enabled_session_id IS NOT NULL \
+                   AND ((c.tenant_id = $1 AND c.user_id = $2 \
+                         AND COALESCE(c.acting_tenant_id, c.tenant_id) = $1 \
+                         AND COALESCE(c.acting_user_id, c.user_id) = $2) \
+                        OR ($3::bigint IS NOT NULL AND c.identity_id = $3)) \
+                 ORDER BY lower(c.handle), c.id",
+                &[&scope.tenant(), &scope.user(), &owner.portable_identity()],
+            )
+            .await?;
         let mut apps = Vec::with_capacity(rows.len());
         for row in rows {
             let id: i64 = row.get(0);
@@ -507,6 +501,7 @@ impl AgentAccess {
             let heard_at: Option<SystemTime> = row.get(7);
             let agent_id: String = row.get(8);
             let waiting: i64 = row.get(9);
+            let here: bool = row.get(10);
             if !self
                 .holder_live(
                     &**client,
@@ -528,6 +523,7 @@ impl AgentAccess {
                 heard_at,
                 waiting,
                 wake: crate::chat_wake::Wake::of(&agent_id),
+                moves_from_elsewhere: if here { None } else { conn_identity },
             });
         }
         Ok(apps)
@@ -619,6 +615,7 @@ impl AgentAccess {
                     OAuthError::Other(err) => ChatError::Backend(err),
                     _ => ChatError::Forbidden,
                 })?;
+        let session = self.move_session(db, scope, &addressable).await?;
         let client = db.get_mut().await.map_err(db_err)?;
         let mut tx = self
             .begin_send(client, scope, "agent_chat.conversation.start")
@@ -627,6 +624,9 @@ impl AgentAccess {
         let tenant = scope.tenant();
         let user = scope.user();
         self.reserve_conversation_slot(tx.sql(), tenant, user)
+            .await?;
+        let moved = self
+            .bring_here(&mut tx, scope, target, session.as_deref())
             .await?;
         let conv_id = random_hex_id();
         let title = conversation_title_from_message(trimmed);
@@ -656,6 +656,9 @@ impl AgentAccess {
         self.insert_staff_message(&mut tx, scope, &conv_id, target, trimmed)
             .await?;
         tx.commit().await?;
+        if let Some(moved) = moved {
+            self.finish_move(db, moved).await;
+        }
         Ok(conv_id)
     }
 
@@ -776,6 +779,7 @@ impl AgentAccess {
                     OAuthError::Other(err) => ChatError::Backend(err),
                     _ => ChatError::Forbidden,
                 })?;
+        let session = self.move_session(db, scope, &addressable).await?;
         let client = db.get_mut().await.map_err(db_err)?;
         let mut tx = self
             .begin_send(client, scope, "agent_chat.message.send")
@@ -809,11 +813,60 @@ impl AgentAccess {
                 message: "Address one of your switched-on AI bots with @handle.".into(),
             });
         };
+        let moved = self
+            .bring_here(&mut tx, scope, target, session.as_deref())
+            .await?;
         let message = self
             .insert_staff_message(&mut tx, scope, conversation_id, target, trimmed)
             .await?;
         tx.commit().await?;
+        if let Some(moved) = moved {
+            self.finish_move(db, moved).await;
+        }
         Ok(message)
+    }
+
+    /// The browser session that becomes the holder of an app this send moves
+    /// here; `None` when every addressable app already works here.
+    async fn move_session(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        apps: &[AddressableApp],
+    ) -> std::result::Result<Option<String>, ChatError> {
+        if apps.iter().all(|app| app.moves_from_elsewhere.is_none()) {
+            return Ok(None);
+        }
+        let client = db.get().await.map_err(db_err)?;
+        let session = self
+            .sessions
+            .client(&**client, scope)
+            .await
+            .map_err(ChatError::Backend)?;
+        Ok(Some(session.id))
+    }
+
+    /// Moves `target` into this tenant inside the send transaction when it
+    /// works in another of the person's tenants, so the message reaches it
+    /// here (the bot's next `chat_next` answer names this tenant).
+    async fn bring_here(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        target: &AddressableApp,
+        session: Option<&str>,
+    ) -> std::result::Result<Option<crate::portable::TenantMove>, ChatError> {
+        let (Some(identity), Some(session)) = (target.moves_from_elsewhere, session) else {
+            return Ok(None);
+        };
+        match self
+            .move_here_in(tx, scope, identity, target.connection_id, session)
+            .await
+        {
+            Ok(moved) => Ok(moved),
+            Err(Error::NotFound) => Err(no_longer_on(&target.handle)),
+            Err(error) => Err(ChatError::Backend(error)),
+        }
     }
 
     /// Opens a send transaction: capability, then the tenant switch under the
@@ -932,13 +985,7 @@ impl AgentAccess {
             None => false,
         };
         if !conn_ok {
-            return Err(ChatError::Invalid {
-                field: "message".into(),
-                message: format!(
-                    "@{} is no longer switched on in this tenant.",
-                    target.handle
-                ),
-            });
+            return Err(no_longer_on(&target.handle));
         }
         let max_queued = self
             .settings

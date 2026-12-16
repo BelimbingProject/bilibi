@@ -413,14 +413,60 @@ impl AgentAccess {
     }
 }
 
-impl ChatTransport for AgentAccess {
-    fn next<'a>(
-        &'a self,
-        db: &'a mut Db,
-        scope: &'a Scope,
+/// One `chat_next` answer. It names the tenant the connection works in, so
+/// the bot knows where each message comes from and where it acts.
+fn chat_answer(scope: &Scope, messages: Vec<Value>, acked: &[String], timed_out: bool) -> Value {
+    json!({
+        "messages": messages,
+        "acked": acked,
+        "timed_out": timed_out,
+        "tenant_id": scope.tenant(),
+        "tenant_name": scope.tenant_name,
+    })
+}
+
+impl AgentAccess {
+    /// The calm answer for a `chat_next` call whose connection moved to
+    /// another tenant while it waited (a chat message sent from there, or a
+    /// tenant switch): no messages, the new tenant, and what to do next.
+    /// `None` when the connection still works in `scope.tenant()` or is no
+    /// longer switched on, so the original refusal stands.
+    async fn moved_answer(&self, db: &Db, scope: &Scope, acked: &[String]) -> Option<Value> {
+        let connection = scope.agent()?.connection();
+        let client = db.get().await.ok()?;
+        let row = client
+            .query_opt(
+                "SELECT t.id, t.name FROM core_agent_connections c \
+                 JOIN tenants t ON t.id = COALESCE(c.acting_tenant_id, c.tenant_id) \
+                 WHERE c.id = $1 AND c.revoked_at IS NULL AND c.enabled_session_id IS NOT NULL",
+                &[&connection],
+            )
+            .await
+            .ok()??;
+        let tenant: i64 = row.get(0);
+        if tenant == scope.tenant() {
+            return None;
+        }
+        let name: String = row.get(1);
+        Some(json!({
+            "messages": [],
+            "acked": acked,
+            "timed_out": false,
+            "tenant_changed": true,
+            "tenant_id": tenant,
+            "tenant_name": name,
+            "note": format!("This connection now works in {name}. Call chat_next again to collect messages there, and act in {name} from now on. Tell the person if this changes work in progress."),
+        }))
+    }
+
+    async fn next_in(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
         input: ChatNextInput,
-    ) -> ChatFuture<'a, Value> {
-        Box::pin(async move {
+        acked: &mut Vec<String>,
+    ) -> std::result::Result<Value, ChatError> {
+        {
             if input.wait_seconds > 25 {
                 return Err(ChatError::Invalid {
                     field: "wait_seconds".into(),
@@ -438,15 +484,15 @@ impl ChatTransport for AgentAccess {
                 }
             };
             let conn_id = scope.agent().ok_or(ChatError::Forbidden)?.connection();
-            let acked = if input.ack.is_empty() {
+            if input.ack.is_empty() {
                 let client = db.get().await.map_err(db_err)?;
                 self.check_agent_chat_ready(&**client, scope).await?;
-                Vec::new()
             } else {
-                self.ack_messages(db, scope, conn_id, &input.ack).await?
-            };
-            let first = if self.peek_open_staff(db, scope, conn_id, &acked).await? {
-                self.try_deliver_batch(db, scope, conn_id, &acked, limit)
+                *acked = self.ack_messages(db, scope, conn_id, &input.ack).await?;
+            }
+            let acked: &[String] = acked;
+            let first = if self.peek_open_staff(db, scope, conn_id, acked).await? {
+                self.try_deliver_batch(db, scope, conn_id, acked, limit)
                     .await?
             } else {
                 Vec::new()
@@ -456,11 +502,7 @@ impl ChatTransport for AgentAccess {
             // interaction log does) and does not add an audit row per wait.
             self.note_chat_heard(db, scope, conn_id).await?;
             if !first.is_empty() || !acked.is_empty() || input.wait_seconds == 0 {
-                return Ok(json!({
-                    "messages": first,
-                    "acked": acked,
-                    "timed_out": false,
-                }));
+                return Ok(chat_answer(scope, first, acked, false));
             }
             // Ensure the session-end listener is running so ending a browser
             // session immediately wakes waiting chat_next calls.
@@ -469,11 +511,7 @@ impl ChatTransport for AgentAccess {
             // commit between the check and the wait is missed, then release the
             // pooled DB connection while waiting (ADR 38).
             let Some(notifications) = self.notifications.as_ref() else {
-                return Ok(json!({
-                    "messages": [],
-                    "acked": acked,
-                    "timed_out": true,
-                }));
+                return Ok(chat_answer(scope, Vec::new(), acked, true));
             };
             let mut sub = notifications
                 .subscribe(CHAT_NOTIFY_CHANNEL)
@@ -483,18 +521,14 @@ impl ChatTransport for AgentAccess {
                 let client = db.get().await.map_err(db_err)?;
                 let _ = self.check_agent_chat_ready(&**client, scope).await?;
             }
-            let second = if self.peek_open_staff(db, scope, conn_id, &acked).await? {
-                self.try_deliver_batch(db, scope, conn_id, &acked, limit)
+            let second = if self.peek_open_staff(db, scope, conn_id, acked).await? {
+                self.try_deliver_batch(db, scope, conn_id, acked, limit)
                     .await?
             } else {
                 Vec::new()
             };
             if !second.is_empty() {
-                return Ok(json!({
-                    "messages": second,
-                    "acked": acked,
-                    "timed_out": false,
-                }));
+                return Ok(chat_answer(scope, second, acked, false));
             }
             db.release();
             let conn_tag = format!("conn:{conn_id}");
@@ -503,27 +537,15 @@ impl ChatTransport for AgentAccess {
             loop {
                 let now = Instant::now();
                 if now >= deadline {
-                    return Ok(json!({
-                        "messages": [],
-                        "acked": acked,
-                        "timed_out": true,
-                    }));
+                    return Ok(chat_answer(scope, Vec::new(), acked, true));
                 }
                 let remaining = deadline.saturating_duration_since(now);
                 match tokio::time::timeout(remaining, sub.next()).await {
                     Err(_) => {
-                        return Ok(json!({
-                            "messages": [],
-                            "acked": acked,
-                            "timed_out": true,
-                        }));
+                        return Ok(chat_answer(scope, Vec::new(), acked, true));
                     }
                     Ok(None) => {
-                        return Ok(json!({
-                            "messages": [],
-                            "acked": acked,
-                            "timed_out": true,
-                        }));
+                        return Ok(chat_answer(scope, Vec::new(), acked, true));
                     }
                     Ok(Some(Notice::Payload(payload)))
                         if payload != conn_tag && payload != tenant_tag =>
@@ -535,22 +557,46 @@ impl ChatTransport for AgentAccess {
                             let client = db.get().await.map_err(db_err)?;
                             let _ = self.check_agent_chat_ready(&**client, scope).await?;
                         }
-                        let delivered = if self.peek_open_staff(db, scope, conn_id, &acked).await? {
-                            self.try_deliver_batch(db, scope, conn_id, &acked, limit)
+                        let delivered = if self.peek_open_staff(db, scope, conn_id, acked).await? {
+                            self.try_deliver_batch(db, scope, conn_id, acked, limit)
                                 .await?
                         } else {
                             Vec::new()
                         };
                         if !delivered.is_empty() {
-                            return Ok(json!({
-                                "messages": delivered,
-                                "acked": acked,
-                                "timed_out": false,
-                            }));
+                            return Ok(chat_answer(scope, delivered, acked, false));
                         }
                         db.release();
                     }
                 }
+            }
+        }
+    }
+}
+
+impl ChatTransport for AgentAccess {
+    fn next<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: ChatNextInput,
+    ) -> ChatFuture<'a, Value> {
+        Box::pin(async move {
+            let mut acked = Vec::new();
+            match self.next_in(db, scope, input, &mut acked).await {
+                Err(ChatError::Refusal(refusal)) if refusal.code == "tenant_moved" => {
+                    match self.moved_answer(db, scope, &acked).await {
+                        Some(answer) => Ok(answer),
+                        None => Err(ChatError::Refusal(refusal)),
+                    }
+                }
+                // A wait that ends empty may have outlived a move (not every
+                // move wakes a waiting chat_next), so it names the tenant the
+                // connection works in now, never the one it started in.
+                Ok(answer) if answer["messages"].as_array().is_some_and(Vec::is_empty) => {
+                    Ok(self.moved_answer(db, scope, &acked).await.unwrap_or(answer))
+                }
+                other => other,
             }
         })
     }
@@ -779,6 +825,8 @@ impl ChatTransport for AgentAccess {
                 "conversation_id": conv_id,
                 "in_reply_to_id": input.message_id,
                 "status": "replied",
+                "tenant_id": scope.tenant(),
+                "tenant_name": scope.tenant_name,
             }))
         })
     }

@@ -253,22 +253,16 @@ impl LiveState<Scope, Error> for ChatListPage {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
                     }
-                    "work_here" | "switch_on" => {
-                        let event_type = payload
-                            .get("type")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default();
-                        if let Some(flash) = crate::chat_panels::handle_bot_action(
-                            &self.pages,
-                            request.db,
-                            request.scope,
-                            event_type,
-                            payload,
-                        )
-                        .await?
-                        {
-                            self.flash = Some(flash);
-                        }
+                    "switch_on" => {
+                        self.flash = Some(
+                            crate::chat_panels::turn_on(
+                                &self.pages,
+                                request.db,
+                                request.scope,
+                                payload,
+                            )
+                            .await?,
+                        );
                     }
                     "app-frame" => {
                         events = crate::chat_panels::review_bridge(
@@ -550,22 +544,16 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
                     }
-                    "work_here" | "switch_on" => {
-                        let event_type = payload
-                            .get("type")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default();
-                        if let Some(flash) = crate::chat_panels::handle_bot_action(
-                            &self.pages,
-                            request.db,
-                            request.scope,
-                            event_type,
-                            payload,
-                        )
-                        .await?
-                        {
-                            self.flash = Some(flash);
-                        }
+                    "switch_on" => {
+                        self.flash = Some(
+                            crate::chat_panels::turn_on(
+                                &self.pages,
+                                request.db,
+                                request.scope,
+                                payload,
+                            )
+                            .await?,
+                        );
                     }
                     "send_chat_message" => {
                         let values = params::string_values_checked(payload, 4_200)
