@@ -85,15 +85,27 @@ pub(crate) async fn set_chat_push_from_page(
 }
 
 fn parse_target_id(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<i64> {
+    if let Some(agent) = scope.agent() {
+        return match input.get("id") {
+            Some(Value::Null) | None => Ok(agent.connection()),
+            Some(value) => {
+                let id = value
+                    .as_i64()
+                    .filter(|id| *id >= 1)
+                    .ok_or_else(|| invalid("id", "Must be a positive connection id."))?;
+                if id != agent.connection() {
+                    return Err(AgentError::Forbidden);
+                }
+                Ok(id)
+            }
+        };
+    }
     match input.get("id") {
-        Some(Value::Null) | None => scope
-            .agent()
-            .map(|agent| agent.connection())
-            .ok_or_else(|| invalid("id", "Choose a connection id.")),
         Some(value) => value
             .as_i64()
             .filter(|id| *id >= 1)
             .ok_or_else(|| invalid("id", "Must be a positive connection id.")),
+        None => Err(invalid("id", "Choose a connection id.")),
     }
 }
 
@@ -239,7 +251,7 @@ fn input_schema() -> Value {
             "id": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "Numeric AI connection identifier. Optional on API/MCP calls, where it defaults to the calling AI connection."
+                "description": "Numeric AI connection identifier. On API/MCP calls this defaults to the calling connection and cannot target another connection."
             },
             "push_url": {
                 "type": "string",
@@ -264,6 +276,7 @@ fn input_schema() -> Value {
 fn output_schema() -> Value {
     json!({
         "type": "object",
+        "x-one-time-secret": true,
         "additionalProperties": false,
         "required": [
             "id",

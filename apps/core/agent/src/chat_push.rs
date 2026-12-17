@@ -272,9 +272,16 @@ impl AgentAccess {
             Some(_) => (None, None, false),
             None => (None, Some(None), false),
         };
-        let new_push_url = input.push_url.clone();
-        let new_push_display = new_push_url.as_deref().map(sanitize_push_url_display);
         let old_push_display = old_push_url.as_deref().map(sanitize_push_url_display);
+        let new_push_url = match (input.push_url, &old_push_url, &old_push_display) {
+            (Some(submitted), Some(existing), Some(existing_display))
+                if submitted == *existing_display =>
+            {
+                Some(existing.clone())
+            }
+            (other, _, _) => other,
+        };
+        let new_push_display = new_push_url.as_deref().map(sanitize_push_url_display);
         let new_app_for_mut = next_app_url.clone();
         let old_app_for_audit = old_app_url.clone();
         let new_push_display_audit = new_push_display.clone();
@@ -769,6 +776,91 @@ impl ChatPushHandler {
                 .await;
         }
     }
+
+    async fn complete_delivered(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        target: &PushTarget,
+        status: u16,
+    ) -> Outcome {
+        let status_i16 = i16::try_from(status).unwrap_or(200);
+        let client = match db.get_mut().await {
+            Ok(c) => c,
+            Err(_) => return Outcome::Retry("push_db_unavailable"),
+        };
+        let mut tx = match execution.begin(client, "agent_chat.push.deliver").await {
+            Ok(tx) => tx,
+            Err(Error::Conflict) => return Outcome::Retry("push_lease_lost"),
+            Err(_) => return Outcome::Retry("push_db_unavailable"),
+        };
+        let seq = target.seq;
+        let tenant = target.tenant_id;
+        let conn_id = target.conn_id;
+        let msg_id = target.message_id.clone();
+        let res = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let row = sql
+                        .query_opt(
+                            "UPDATE core_agent_chat_messages \
+                             SET status = CASE WHEN status='queued' THEN 'delivered' ELSE status END, \
+                                 delivery_count = delivery_count + 1, \
+                                 delivered_at = COALESCE(delivered_at, now()) \
+                             WHERE seq=$1 AND tenant_id=$2 \
+                             RETURNING status, delivery_count",
+                            &[&seq, &tenant],
+                        )
+                        .await?;
+                    sql.execute(
+                        "UPDATE core_agent_connections \
+                         SET chat_push_last_status=$2, chat_push_last_error=NULL, chat_push_last_at=now() \
+                         WHERE id=$1",
+                        &[&conn_id, &status_i16],
+                    )
+                    .await?;
+                    let changes = match row {
+                        Some(r) => vec![Change {
+                            kind: "agent_chat_message".into(),
+                            id: seq,
+                            old: json!({"status": "queued"}),
+                            new: json!({
+                                "message_id": msg_id,
+                                "status": r.get::<_, String>(0),
+                                "delivery_count": r.get::<_, i32>(1),
+                            }),
+                        }],
+                        None => vec![Change {
+                            kind: "agent_connection".into(),
+                            id: conn_id,
+                            old: Value::Null,
+                            new: json!({"chat_push_last_status": status_i16}),
+                        }],
+                    };
+                    Ok(((), changes))
+                })
+            })
+            .await;
+        if res.is_err() {
+            let _ = tx.rollback().await;
+            return Outcome::Retry("push_deliver_update_failed");
+        }
+        let chat_changes = self.access.chat_changes.clone();
+        let connections = self.access.connections.clone();
+        let user_id = target.user_id;
+        tx.after_commit(move || {
+            let change = bilibi_ui::page::Change {
+                tenant,
+                user: Some(user_id),
+            };
+            let _ = chat_changes.send(change.clone());
+            let _ = connections.send(change);
+        });
+        if tx.commit().await.is_err() {
+            return Outcome::Retry("push_deliver_commit_failed");
+        }
+        Outcome::Completed
+    }
 }
 
 impl QueueHandler for ChatPushHandler {
@@ -980,81 +1072,8 @@ impl QueueHandler for ChatPushHandler {
                 .await
             {
                 Ok(reply) if (200..=299).contains(&reply.status) => {
-                    let status_i16 = i16::try_from(reply.status).unwrap_or(200);
-                    let client = match db.get_mut().await {
-                        Ok(c) => c,
-                        Err(_) => return Outcome::Retry("push_db_unavailable"),
-                    };
-                    let mut tx = match execution.begin(client, "agent_chat.push.deliver").await {
-                        Ok(tx) => tx,
-                        Err(Error::Conflict) => return Outcome::Retry("push_lease_lost"),
-                        Err(_) => return Outcome::Retry("push_db_unavailable"),
-                    };
-                    let tenant = target.tenant_id;
-                    let conn_id = target.conn_id;
-                    let msg_id = target.message_id.clone();
-                    let res = tx
-                        .mutate(move |sql| {
-                            Box::pin(async move {
-                                let row = sql
-                                    .query_opt(
-                                        "UPDATE core_agent_chat_messages \
-                                         SET status = CASE WHEN status='queued' THEN 'delivered' ELSE status END, \
-                                             delivery_count = delivery_count + 1, \
-                                             delivered_at = COALESCE(delivered_at, now()) \
-                                         WHERE seq=$1 AND tenant_id=$2 \
-                                         RETURNING status, delivery_count",
-                                        &[&seq, &tenant],
-                                    )
-                                    .await?;
-                                sql.execute(
-                                    "UPDATE core_agent_connections \
-                                     SET chat_push_last_status=$2, chat_push_last_error=NULL, chat_push_last_at=now() \
-                                     WHERE id=$1",
-                                    &[&conn_id, &status_i16],
-                                )
-                                .await?;
-                                let changes = match row {
-                                    Some(r) => vec![Change {
-                                        kind: "agent_chat_message".into(),
-                                        id: seq,
-                                        old: json!({"status": "queued"}),
-                                        new: json!({
-                                            "message_id": msg_id,
-                                            "status": r.get::<_, String>(0),
-                                            "delivery_count": r.get::<_, i32>(1),
-                                        }),
-                                    }],
-                                    None => vec![Change {
-                                        kind: "agent_connection".into(),
-                                        id: conn_id,
-                                        old: Value::Null,
-                                        new: json!({"chat_push_last_status": status_i16}),
-                                    }],
-                                };
-                                Ok(((), changes))
-                            })
-                        })
-                        .await;
-                    if res.is_err() {
-                        let _ = tx.rollback().await;
-                        return Outcome::Retry("push_deliver_update_failed");
-                    }
-                    let chat_changes = self.access.chat_changes.clone();
-                    let connections = self.access.connections.clone();
-                    let user_id = target.user_id;
-                    tx.after_commit(move || {
-                        let change = bilibi_ui::page::Change {
-                            tenant,
-                            user: Some(user_id),
-                        };
-                        let _ = chat_changes.send(change.clone());
-                        let _ = connections.send(change);
-                    });
-                    if tx.commit().await.is_err() {
-                        return Outcome::Retry("push_deliver_commit_failed");
-                    }
-                    Outcome::Completed
+                    self.complete_delivered(db, execution, &target, reply.status)
+                        .await
                 }
                 Ok(reply) if reply.status == 408 || reply.status == 429 || reply.status >= 500 => {
                     let code = i16::try_from(reply.status).ok();
@@ -1087,6 +1106,13 @@ impl QueueHandler for ChatPushHandler {
                         )
                         .await;
                     Outcome::Cancel("push_http_rejected")
+                }
+                Err(Failure::Transport {
+                    status: Some(status),
+                    ..
+                }) if (200..=299).contains(&status) => {
+                    self.complete_delivered(db, execution, &target, status)
+                        .await
                 }
                 Err(Failure::Transport { class, status, .. }) => {
                     let code = status.and_then(|s| i16::try_from(s).ok());

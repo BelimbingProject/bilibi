@@ -154,7 +154,7 @@ pub(crate) fn render_modal(pending: &PendingChatPush) -> Result<Html> {
         .label("Push address")
         .value(&pending.push_url)
         .placeholder("https://bot.example/bilibi/chat")
-        .hint("HTTPS address that receives signed chat.message events. Leave blank to clear.");
+        .hint("HTTPS address that receives signed chat.message events. Do not put secrets in the address — verify the signing secret instead. Leave blank to clear.");
     body.push(&Html::render(&push_field).map_err(|_| Error::Internal)?);
 
     let app_field = Field::named("app_url")

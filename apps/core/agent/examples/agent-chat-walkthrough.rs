@@ -2943,11 +2943,12 @@ async fn main() {
 
         ensure(
             settings.encryption_available(),
-            "Set BILIBI_SETTINGS_KEY (32-byte base64 key) to verify sealed chat push delivery.",
+            "Set BILIBI_SETTINGS_KEY (64-hex-char 32-byte key) to verify sealed chat push delivery.",
         );
 
         #[derive(Clone, Debug)]
         struct HookHit {
+            uri: String,
             event: String,
             delivery: String,
             timestamp: String,
@@ -2958,6 +2959,7 @@ async fn main() {
         #[derive(Clone)]
         enum HookBehavior {
             Ok200,
+            LargeOk200,
             SyncReplyThen200 {
                 origin: String,
                 bearer: String,
@@ -2978,7 +2980,9 @@ async fn main() {
         let hook_router = axum::Router::new().route(
             "/hook/chat",
             axum::routing::post(
-                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                move |uri: axum::http::Uri,
+                      headers: axum::http::HeaderMap,
+                      body: axum::body::Bytes| {
                     let st = hook_state_srv.clone();
                     async move {
                         let hdr = |name: &str| {
@@ -2994,11 +2998,17 @@ async fn main() {
                             .unwrap()
                             .pop_front()
                             .unwrap_or(HookBehavior::Ok200);
-                        let (status, sync_reply_status) = match behavior {
-                            HookBehavior::Ok200 => (axum::http::StatusCode::OK, None),
+                        let (status, reply_body, sync_reply_status) = match behavior {
+                            HookBehavior::Ok200 => {
+                                (axum::http::StatusCode::OK, "ok".to_owned(), None)
+                            }
+                            HookBehavior::LargeOk200 => {
+                                (axum::http::StatusCode::OK, "x".repeat(6_144), None)
+                            }
                             HookBehavior::Status(code) => (
                                 axum::http::StatusCode::from_u16(code)
                                     .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+                                "err".to_owned(),
                                 None,
                             ),
                             HookBehavior::SyncReplyThen200 {
@@ -3022,10 +3032,11 @@ async fn main() {
                                     &[],
                                 )
                                 .await;
-                                (axum::http::StatusCode::OK, Some(rst))
+                                (axum::http::StatusCode::OK, "ok".to_owned(), Some(rst))
                             }
                         };
                         st.hits.lock().unwrap().push(HookHit {
+                            uri: uri.to_string(),
                             event: hdr("bilibi-event"),
                             delivery: hdr("bilibi-delivery"),
                             timestamp: hdr("bilibi-timestamp"),
@@ -3033,7 +3044,7 @@ async fn main() {
                             raw_body: body.to_vec(),
                             sync_reply_status,
                         });
-                        (status, "ok")
+                        (status, reply_body)
                     }
                 },
             ),
@@ -3111,7 +3122,7 @@ async fn main() {
             &mcp_resource,
         )
         .await;
-        let (_poll_conn, poll_token) = connect_device_app(
+        let (poll_conn, poll_token) = connect_device_app(
             &access,
             &mut db,
             &scope_push,
@@ -3120,11 +3131,117 @@ async fn main() {
             &mcp_resource,
         )
         .await;
+        let (_other_co_conn, other_co_token) = connect_device_app(
+            &access,
+            &mut db,
+            &scope_push,
+            "Demo Other Company Bot",
+            Some(&mcp_resource),
+            &mcp_resource,
+        )
+        .await;
+        // Grant user_a a second desk in company 2 and switch other_co_bot to company 2
+        // for two-company page_context isolation verification.
+        db.get()
+            .await
+            .expect("db")
+            .execute(
+                "INSERT INTO user_desks(tenant_id, person_id, company_id) \
+                 SELECT $1, u.person_id, 2 FROM users u \
+                 WHERE u.tenant_id=$1 AND u.id=$2 AND u.person_id IS NOT NULL \
+                 ON CONFLICT DO NOTHING",
+                &[&tenant_a, &user_a],
+            )
+            .await
+            .expect("insert second desk for company 2");
+        let (st, sw_co) = mcp_call(
+            &origin,
+            &other_co_token,
+            "commit",
+            json!({
+                "operations": [{
+                    "key": "core.agent.company.switch",
+                    "input": { "company_id": 2 }
+                }],
+                "without_review": true
+            }),
+        )
+        .await;
+        ensure(
+            st == 200 && sw_co["result"]["isError"] != true,
+            &format!("switch other_co_bot to company 2: {st} {sw_co}"),
+        );
 
         let hook_url_with_query = format!("http://{hook_addr}/hook/chat?internal_tag=do-not-leak");
         let hook_url_sanitized = format!("http://{hook_addr}/hook/chat");
 
-        // 12a. Reject invalid URLs (unlisted http:// and javascript: app_url).
+        // 12a. Reject invalid URLs, cross-connection agent targeting, and review_entries cards.
+        let (st, desc_push) = mcp_call(
+            &origin,
+            &push_token,
+            "describe",
+            json!({ "key": bilibi_agent::SET_CHAT_PUSH }),
+        )
+        .await;
+        ensure(
+            st == 200
+                && desc_push["result"]["structuredContent"]["output"]["x-one-time-secret"] == true,
+            &format!("set_chat_push output schema must carry x-one-time-secret=true: {desc_push}"),
+        );
+        let (st, review_refused) = mcp_call(
+            &origin,
+            &push_token,
+            "review_entries",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": { "push_url": hook_url_with_query }
+                }]
+            }),
+        )
+        .await;
+        ensure(
+            st == 200 && review_refused["result"]["isError"] == true,
+            &format!("review_entries on set_chat_push must be refused: {review_refused}"),
+        );
+        let (st, cross_plan) = mcp_call(
+            &origin,
+            &poll_token,
+            "plan",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": { "id": push_conn, "push_url": hook_url_with_query }
+                }]
+            }),
+        )
+        .await;
+        ensure(
+            st == 200
+                && cross_plan["result"]["structuredContent"]["valid"] == false
+                && cross_plan["result"]["structuredContent"]["results"][0]["valid"] == false,
+            &format!("agent targeting another connection in plan must be refused: {cross_plan}"),
+        );
+        let (st, cross_commit) = mcp_call(
+            &origin,
+            &poll_token,
+            "commit",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": { "id": push_conn, "push_url": hook_url_with_query }
+                }],
+                "without_review": true
+            }),
+        )
+        .await;
+        ensure(
+            st == 200 && cross_commit["result"]["isError"] == true,
+            &format!(
+                "agent targeting another connection in commit must be refused: {cross_commit}"
+            ),
+        );
+        let _ = poll_conn;
         let (st, bad_http) = mcp_call(
             &origin,
             &push_token,
@@ -3235,32 +3352,66 @@ async fn main() {
             &format!("list must expose sanitized push URL without secret or query: {push_entry}"),
         );
 
-        // Saving again without rotate_secret returns signing_secret: null.
-        let (st, keep_res) = mcp_call(
-            &origin,
-            &push_token,
-            "commit",
-            json!({
-                "operations": [{
-                    "key": bilibi_agent::SET_CHAT_PUSH,
-                    "input": { "push_url": hook_url_sanitized }
-                }],
-                "without_review": true
-            }),
+        // Browser session (not an agent scope) can still explicitly target any of the user's
+        // own connections and saving the sanitized display URL preserves the stored query string.
+        let browser_save = page_write::during(
+            PageWriteEvent {
+                service: "core/agent.pages",
+                name: "save_chat_push".into(),
+                permit: PageWritePermit::Contracts(vec![bilibi_agent::SET_CHAT_PUSH]),
+            },
+            page_contracts.submit(
+                &mut db,
+                &Call {
+                    scope: &scope_push,
+                    credential: push_session_token,
+                    service: "core/agent.pages",
+                    event: "save_chat_push",
+                    contract: bilibi_agent::SET_CHAT_PUSH,
+                },
+                json!({
+                    "id": push_conn,
+                    "push_url": hook_url_sanitized,
+                    "app_url": "https://chat.example/demo-push-v2"
+                }),
+            ),
         )
-        .await;
+        .await
+        .expect("browser set_chat_push submit");
         ensure(
-            st == 200
-                && keep_res["result"]["structuredContent"]["results"][0]["result"]["result"]
-                    ["signing_secret"]
-                    .is_null(),
-            &format!("saving without rotate_secret must not re-issue secret: {keep_res}"),
+            browser_save["result"]["signing_secret"].is_null()
+                && browser_save["result"]["chat_push_url"] == hook_url_sanitized
+                && browser_save["result"]["chat_app_url"] == "https://chat.example/demo-push-v2",
+            &format!("browser save must keep secret unrotated: {browser_save}"),
+        );
+        let stored_push_url: Option<String> = db
+            .get()
+            .await
+            .expect("db")
+            .query_one(
+                "SELECT chat_push_url FROM core_agent_connections WHERE id=$1",
+                &[&push_conn],
+            )
+            .await
+            .expect("read chat_push_url")
+            .get(0);
+        ensure(
+            stored_push_url.as_deref() == Some(hook_url_with_query.as_str()),
+            &format!(
+                "saving sanitized display URL must preserve stored query string: got={stored_push_url:?} expected={hook_url_with_query}"
+            ),
         );
 
-        // 12c. core.agent.chat.current_page (standalone + workspace + authz/tenant boundary).
+        // 12c. core.agent.chat.current_page (standalone + workspace + two-company isolation).
+        let company_a = scope_push.current_company().map(|id| id.get());
+        ensure(
+            company_a == Some(1),
+            &format!("expected walkthrough scope_push in company 1, got {company_a:?}"),
+        );
         bilibi_tiling::note_page(
             tenant_a,
             scope_a.user(),
+            company_a,
             "/companies/1?status=active&return_to=/secret&t=layout123",
         );
         let (st, cur_standalone) = mcp_call(
@@ -3274,6 +3425,7 @@ async fn main() {
         ensure(
             st == 200
                 && cp["available"] == true
+                && cp["company_id"] == 1
                 && cp["pathname"] == "/companies/1"
                 && cp["record_kind"] == "company"
                 && cp["record_id"] == "1"
@@ -3283,11 +3435,25 @@ async fn main() {
                 && cp["in_workspace"] == false,
             &format!("standalone current_page mismatch: {cur_standalone}"),
         );
+        // Bot working in company 2 must NOT see company 1's standalone page.
+        let (st, cur_other_co) = mcp_call(
+            &origin,
+            &other_co_token,
+            "read",
+            json!({ "key": bilibi_agent::CURRENT_PAGE, "input": {} }),
+        )
+        .await;
+        let cp_other = &cur_other_co["result"]["structuredContent"]["result"];
+        ensure(
+            st == 200 && cp_other["available"] == false && cp_other["pathname"].is_null(),
+            &format!("other-company bot must not see company 1 standalone page: {cur_other_co}"),
+        );
 
         // Workspace tiles override standalone; /ai/chat is excluded from open_tiles.
         let desk = bilibi_tiling::Desk::attach_tiles(
             tenant_a,
             scope_a.user(),
+            company_a,
             vec![
                 bilibi_tiling::TileRef {
                     id: "t-chat".into(),
@@ -3314,6 +3480,7 @@ async fn main() {
         ensure(
             st == 200
                 && cp_ws["available"] == true
+                && cp_ws["company_id"] == 1
                 && cp_ws["in_workspace"] == true
                 && cp_ws["pathname"] == "/companies/1"
                 && cp_ws["record_kind"] == "company"
@@ -3322,6 +3489,19 @@ async fn main() {
                 && cp_ws["filters"].get("focus").is_none()
                 && cp_ws["open_tiles"].as_array().is_some_and(|a| a.len() == 1),
             &format!("workspace current_page mismatch: {cur_ws}"),
+        );
+        // Bot working in company 2 must NOT see company 1's workspace page either.
+        let (st, cur_ws_other) = mcp_call(
+            &origin,
+            &other_co_token,
+            "read",
+            json!({ "key": bilibi_agent::CURRENT_PAGE, "input": {} }),
+        )
+        .await;
+        let cp_ws_other = &cur_ws_other["result"]["structuredContent"]["result"];
+        ensure(
+            st == 200 && cp_ws_other["available"] == false && cp_ws_other["pathname"].is_null(),
+            &format!("other-company bot must not see company 1 workspace page: {cur_ws_other}"),
         );
 
         // Start fast queue executor to process core/agent-chat-push jobs.
@@ -3389,8 +3569,12 @@ async fn main() {
         }
         let hit_sync = hit_sync.expect("signed push webhook hit + sync reply completion");
         ensure(
-            hit_sync.event == "chat.message" && hit_sync.sync_reply_status == Some(200),
-            &format!("sync chat_reply during push must succeed with 200: {hit_sync:?}"),
+            hit_sync.event == "chat.message"
+                && hit_sync.sync_reply_status == Some(200)
+                && hit_sync.uri == "/hook/chat?internal_tag=do-not-leak",
+            &format!(
+                "sync chat_reply during push must succeed with 200 and preserved query string: {hit_sync:?}"
+            ),
         );
         // Verify HMAC-SHA256 signature over "{ts}.{delivery_id}." + raw_body.
         let mut mac =
@@ -3429,12 +3613,13 @@ async fn main() {
             &format!("pushed JSON payload mismatch: {pushed_json}"),
         );
 
-        // 12e. Transient 503 retries with identical message_id and then delivers (queued -> delivered).
+        // 12e. Transient 503 retries with identical message_id and then delivers (queued -> delivered),
+        //      even when the 2xx reply body exceeds the 4 KB read cap.
         hook_state.hits.lock().unwrap().clear();
         {
             let mut plan = hook_state.plan.lock().unwrap();
             plan.push_back(HookBehavior::Status(503));
-            plan.push_back(HookBehavior::Ok200);
+            plan.push_back(HookBehavior::LargeOk200);
         }
         let retry_msg = access
             .send_chat_message(
@@ -3639,10 +3824,93 @@ async fn main() {
             .expect("poll_msg in chat_next");
         ensure(
             st == 200
+                && found_poll["page_context"]["company_id"] == 1
                 && found_poll["page_context"]["pathname"] == "/companies/1"
                 && found_poll["page_context"]["record_kind"] == "company"
                 && found_poll["page_context"]["record_id"] == "1",
             &format!("chat_next fallback must deliver page_context: {next_res}"),
+        );
+
+        // Message sent while viewing company 1 to a bot working in company 2 must drop page_context.
+        let other_co_msg = access
+            .send_chat_message(
+                &mut db,
+                &scope_push,
+                &push_conv_id,
+                "@demo-other-company-bot cross-company isolation check",
+            )
+            .await
+            .expect("send other_co_msg");
+        let (st, other_next) = post_json(
+            &format!("{origin}/api/v1/chat/next"),
+            &other_co_token,
+            &json!({ "wait_seconds": 0 }),
+            &[],
+        )
+        .await;
+        let other_msgs = other_next["messages"].as_array().expect("other messages");
+        let found_other = other_msgs
+            .iter()
+            .find(|m| m["message_id"] == other_co_msg.id)
+            .expect("other_co_msg in chat_next");
+        ensure(
+            st == 200 && found_other["page_context"].is_null(),
+            &format!("bot in company 2 must NOT receive company 1 page_context: {other_next}"),
+        );
+        // Also verify push delivery to other_co_bot (working in company 2) drops company 1 page_context.
+        let (st, other_push_set) = mcp_call(
+            &origin,
+            &other_co_token,
+            "commit",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": { "push_url": hook_url_sanitized }
+                }],
+                "without_review": true
+            }),
+        )
+        .await;
+        ensure(
+            st == 200 && other_push_set["result"]["isError"] != true,
+            &format!("enable push on other_co_bot: {st} {other_push_set}"),
+        );
+        hook_state.hits.lock().unwrap().clear();
+        hook_state
+            .plan
+            .lock()
+            .unwrap()
+            .push_back(HookBehavior::Ok200);
+        let other_push_msg = access
+            .send_chat_message(
+                &mut db,
+                &scope_push,
+                &push_conv_id,
+                "@demo-other-company-bot cross-company push check",
+            )
+            .await
+            .expect("send other_push_msg");
+        let mut other_push_hit = None;
+        for _ in 0..60 {
+            let hit = hook_state
+                .hits
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|h| h.delivery == other_push_msg.id)
+                .cloned();
+            if let Some(hit) = hit {
+                other_push_hit = Some(hit);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        let other_push_hit = other_push_hit.expect("other_co_bot push webhook hit");
+        let other_pushed_json: Value =
+            serde_json::from_slice(&other_push_hit.raw_body).expect("parse other_co push json");
+        ensure(
+            other_pushed_json["page_context"].is_null(),
+            &format!("push delivery to company 2 bot must drop company 1 page_context: {other_pushed_json}"),
         );
 
         drop(desk);

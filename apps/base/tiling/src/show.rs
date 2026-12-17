@@ -84,12 +84,14 @@ pub struct TileRef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CurrentView {
     pub path: String,
+    pub company: Option<i64>,
     pub in_workspace: bool,
     pub open_tiles: Vec<TileRef>,
 }
 
 struct Window {
     generation: u64,
+    company: Option<i64>,
     paths: Vec<String>,
     tiles: Vec<TileRef>,
     commands: VecDeque<Command>,
@@ -99,6 +101,7 @@ struct Window {
 
 struct StandalonePage {
     path: String,
+    company: Option<i64>,
     at: Instant,
 }
 
@@ -155,10 +158,10 @@ fn ignored_context_page(path: &str) -> bool {
     .any(|prefix| under_anchor(pathname, prefix))
 }
 
-/// Records the standalone page `(tenant, user)` is currently viewing.
+/// Records the standalone page `(tenant, user, company)` is currently viewing.
 /// Workspace, chat, OAuth, review and confirmation pages are ignored so the
 /// last real work page stays known.
-pub fn note_page(tenant: i64, user: i64, path_with_query: &str) {
+pub fn note_page(tenant: i64, user: i64, company: Option<i64>, path_with_query: &str) {
     if !page_target(path_with_query) || ignored_context_page(path_with_query) {
         return;
     }
@@ -180,6 +183,7 @@ pub fn note_page(tenant: i64, user: i64, path_with_query: &str) {
         (tenant, user),
         StandalonePage {
             path: path_with_query.to_owned(),
+            company,
             at: now,
         },
     );
@@ -209,6 +213,7 @@ pub fn current_view(tenant: i64, user: i64, anchor: &str) -> Option<CurrentView>
             {
                 return Some(CurrentView {
                     path: chosen.path.clone(),
+                    company: window.company,
                     in_workspace: true,
                     open_tiles,
                 });
@@ -222,6 +227,7 @@ pub fn current_view(tenant: i64, user: i64, anchor: &str) -> Option<CurrentView>
     }
     Some(CurrentView {
         path: entry.path.clone(),
+        company: entry.company,
         in_workspace: false,
         open_tiles: Vec::new(),
     })
@@ -282,17 +288,19 @@ impl Desk {
                 focused: idx == 0,
             })
             .collect();
-        Self::attach_tiles(tenant, user, tiles)
+        Self::attach_tiles(tenant, user, None, tiles)
     }
 
-    /// Registers this tab with full tile metadata (ids, paths, titles and focus).
-    pub fn attach_tiles(tenant: i64, user: i64, tiles: Vec<TileRef>) -> Self {
+    /// Registers this tab with full tile metadata (ids, paths, titles and focus)
+    /// and the active company scope.
+    pub fn attach_tiles(tenant: i64, user: i64, company: Option<i64>, tiles: Vec<TileRef>) -> Self {
         let generation = NEXT.fetch_add(1, Ordering::Relaxed);
         let paths = tiles.iter().map(|tile| tile.path.clone()).collect();
         lock().insert(
             (tenant, user),
             Window {
                 generation,
+                company,
                 paths,
                 tiles,
                 commands: VecDeque::new(),
@@ -306,10 +314,11 @@ impl Desk {
         }
     }
 
-    pub(crate) fn sync_tiles(&self, tiles: Vec<TileRef>) {
+    pub(crate) fn sync_tiles(&self, company: Option<i64>, tiles: Vec<TileRef>) {
         let mut guard = lock();
         if let Some(window) = guard.get_mut(&self.key) {
             if window.generation == self.generation {
+                window.company = company;
                 window.paths = tiles.iter().map(|tile| tile.path.clone()).collect();
                 window.tiles = tiles;
             }

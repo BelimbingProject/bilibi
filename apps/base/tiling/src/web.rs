@@ -1359,6 +1359,7 @@ impl Page<Scope, Error> for Pages {
                     let desk = crate::show::Desk::attach_tiles(
                         scope.tenant(),
                         scope.user(),
+                        scope.current_company().map(|id| id.get()),
                         workspace.tile_refs(),
                     );
                     Box::new(Mounted {
@@ -1442,7 +1443,10 @@ impl LiveState<Scope, Error> for Mounted {
                 }
             }
             let redirect = self.workspace.leave.take();
-            self.desk.sync_tiles(self.workspace.tile_refs());
+            self.desk.sync_tiles(
+                request.scope.current_company().map(|id| id.get()),
+                self.workspace.tile_refs(),
+            );
             let mut events = std::mem::take(&mut self.workspace.pushes);
             if matches!(request.input, LiveInput::Refresh) {
                 if let Some(command) = self.desk.take() {

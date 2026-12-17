@@ -63,6 +63,8 @@ fn access() -> bilibi_agent_api::Result<&'static Arc<AgentAccess>> {
 /// Never carries untrusted DOM text or record body content.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PageContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<i64>,
     pub path: String,
     pub pathname: String,
     pub record_kind: Option<String>,
@@ -186,6 +188,10 @@ impl AgentAccess {
         let Some(view) = current_view(scope.tenant(), scope.user(), ANCHOR) else {
             return Ok(None);
         };
+        let expected_company = scope.current_company().map(|id| id.get());
+        if view.company != expected_company {
+            return Ok(None);
+        }
         let admitter = LiveAdmitter::load(client, scope).await?;
         let Some((clean_path, pathname, filters)) = sanitize_path(&view.path) else {
             return Ok(None);
@@ -218,6 +224,7 @@ impl AgentAccess {
             });
         }
         Ok(Some(PageContext {
+            company_id: view.company,
             path: clean_path,
             pathname,
             record_kind,
@@ -243,6 +250,10 @@ impl AgentAccess {
         let Ok(mut ctx) = serde_json::from_value::<PageContext>(raw) else {
             return Ok(None);
         };
+        let expected_company = scope.current_company().map(|id| id.get());
+        if ctx.company_id != expected_company {
+            return Ok(None);
+        }
         let admitter = LiveAdmitter::load(client, scope).await?;
         if !page_target(&ctx.pathname) || !admitter.admits(&ctx.pathname) {
             return Ok(None);
@@ -269,6 +280,7 @@ fn output_schema() -> Value {
             "available",
             "tenant_id",
             "tenant_name",
+            "company_id",
             "path",
             "pathname",
             "record_kind",
@@ -281,6 +293,7 @@ fn output_schema() -> Value {
             "available": { "type": "boolean" },
             "tenant_id": { "type": "integer" },
             "tenant_name": { "type": "string" },
+            "company_id": { "type": ["integer", "null"] },
             "path": { "type": ["string", "null"] },
             "pathname": { "type": ["string", "null"] },
             "record_kind": { "type": ["string", "null"] },
@@ -351,6 +364,7 @@ impl ReadHandler for CurrentPage {
                     "available": true,
                     "tenant_id": scope.tenant(),
                     "tenant_name": scope.tenant_name,
+                    "company_id": ctx.company_id,
                     "path": ctx.path,
                     "pathname": ctx.pathname,
                     "record_kind": ctx.record_kind,
@@ -363,6 +377,7 @@ impl ReadHandler for CurrentPage {
                     "available": false,
                     "tenant_id": scope.tenant(),
                     "tenant_name": scope.tenant_name,
+                    "company_id": scope.current_company().map(|id| id.get()),
                     "path": Value::Null,
                     "pathname": Value::Null,
                     "record_kind": Value::Null,

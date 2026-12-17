@@ -24,12 +24,13 @@ pub fn note_page(scope: &Scope, path: &str, query: Option<&str>) {
     {
         return;
     }
+    let company = scope.current_company().map(|id| id.get());
     match query.filter(|q| !q.is_empty()) {
         Some(q) => {
             let full = format!("{path}?{q}");
-            bilibi_base::tiling::note_page(scope.tenant(), scope.user(), &full);
+            bilibi_base::tiling::note_page(scope.tenant(), scope.user(), company, &full);
         }
-        None => bilibi_base::tiling::note_page(scope.tenant(), scope.user(), path),
+        None => bilibi_base::tiling::note_page(scope.tenant(), scope.user(), company, path),
     }
 }
 
