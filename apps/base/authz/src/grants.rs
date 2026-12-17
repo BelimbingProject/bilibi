@@ -7,6 +7,8 @@ mod identity_roles;
 mod portal_roles;
 #[path = "reconciliation.rs"]
 mod reconciliation;
+#[path = "role_edits.rs"]
+mod role_edits;
 use crate::step_up;
 use crate::{
     authorize_key,
@@ -19,6 +21,7 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{PartyProofs, Scope};
 pub use group_roles::{group_roles, Group};
 pub use portal_roles::PortalRoleInfo;
+pub use role_edits::CapabilityChanges;
 use serde_json::json;
 use std::sync::Arc;
 use tokio_postgres::GenericClient;

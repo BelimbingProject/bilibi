@@ -18,6 +18,9 @@ pub const VIEW: &str = "admin.authz.role.view";
 pub const CREATE: &str = "admin.authz.role.create";
 pub const CREATED_EVENT: &str = "authz.role.create";
 pub const UPDATE: &str = "admin.authz.role.update";
+pub const UPDATED_EVENT: &str = "authz.role.update";
+pub const DELETE: &str = "admin.authz.role.delete";
+pub const DELETED_EVENT: &str = "authz.role.delete";
 pub const MAX_SEARCH: usize = 200;
 pub const MAX_PAGE_SIZE: u64 = 300;
 
@@ -440,13 +443,9 @@ pub fn validate(role: &NewRole) -> RoleErrors {
     if role.company_id.is_none_or(|id| id <= 0) {
         errors.company_id.push("can't be blank".into());
     }
-    if role.name.is_empty() {
-        errors.name.push("can't be blank".into());
-    } else if role.name.chars().count() > 255 {
-        errors
-            .name
-            .push("should be at most 255 character(s)".into());
-    }
+    let edit = validate_edit(&role.name, &role.description);
+    errors.name = edit.name;
+    errors.description = edit.description;
     if role.code.is_empty() {
         errors.code.push("can't be blank".into());
     } else if role.code.chars().count() > 255 {
@@ -462,12 +461,85 @@ pub fn validate(role: &NewRole) -> RoleErrors {
             .code
             .push("may use only lowercase letters, digits and underscores".into());
     }
-    if role.description.chars().count() > 1_000 {
+    errors
+}
+
+/// The label and description bounds of [`validate`], for an edit of a role
+/// that already exists. Uniqueness is the write's to decide.
+pub fn validate_edit(name: &str, description: &str) -> RoleErrors {
+    let mut errors = RoleErrors::default();
+    if name.is_empty() {
+        errors.name.push("can't be blank".into());
+    } else if name.chars().count() > 255 {
+        errors
+            .name
+            .push("should be at most 255 character(s)".into());
+    }
+    if description.chars().count() > 1_000 {
         errors
             .description
             .push("should be at most 1000 character(s)".into());
     }
     errors
+}
+
+/// Whether anyone holds `role` or may be given it without another step: a
+/// user (direct, invited or by a sign-in provider), a team, or a sign-in
+/// provider's policy that gives it on the next sign-in.
+pub async fn held(client: &impl GenericClient, scope: &Scope, role: i64) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM principal_roles WHERE tenant_id=$1 AND role_id=$2) \
+             OR EXISTS(SELECT 1 FROM authz_identity_roles WHERE tenant_id=$1 AND role_id=$2) \
+             OR EXISTS(SELECT 1 FROM authz_group_roles WHERE tenant_id=$1 AND role_id=$2) \
+             OR EXISTS(SELECT 1 FROM authz_identity_policies WHERE tenant_id=$1 AND $2 = ANY(role_ids))",
+            &[&scope.tenant(), &role],
+        )
+        .await?
+        .get(0))
+}
+
+/// What other than people names `role`: a shared list view, a shared report or
+/// a report subscription. Those tables belong to other modules and reference
+/// roles, so they are read by name and skipped when not installed. The refusal
+/// that says what to stop first, or `None`.
+pub async fn shared_use(
+    client: &impl GenericClient,
+    scope: &Scope,
+    role: i64,
+) -> Result<Option<&'static str>> {
+    const USES: [(&str, &str); 3] = [
+        (
+            "base_grid_shared_view_roles",
+            "A shared list view still uses this role. Stop sharing it with this role first.",
+        ),
+        (
+            "base_report_shares",
+            "A shared report still uses this role. Stop sharing it with this role first.",
+        ),
+        (
+            "base_report_subscription_roles",
+            "A report subscription still uses this role. Remove the role from it first.",
+        ),
+    ];
+    for (table, message) in USES {
+        let installed: bool = client
+            .query_one("SELECT to_regclass($1) IS NOT NULL", &[&table])
+            .await?
+            .get(0);
+        if !installed {
+            continue;
+        }
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE tenant_id=$1 AND role_id=$2)");
+        let used: bool = client
+            .query_one(&sql, &[&scope.tenant(), &role])
+            .await?
+            .get(0);
+        if used {
+            return Ok(Some(message));
+        }
+    }
+    Ok(None)
 }
 
 /// One tenant role with a stable code, for tenant policy settings keyed by role code.

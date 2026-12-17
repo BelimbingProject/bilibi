@@ -11,6 +11,7 @@ mod reach;
 pub use page_writer::{PageWrite, PageWriteError, PageWriter, PageWriterBinding};
 pub mod restrictions;
 mod restrictions_web;
+mod role_page;
 pub mod roles;
 mod roles_web;
 mod setup;
@@ -944,6 +945,6 @@ bilibi_menu::contribute!(
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/authz.pages", bilibi_module_registry::Provenance { module: "base/authz", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/authz.pages",
-    contracts: &[("create-role", "base.authz_agent.role.create"), ("restrict", "base.authz_agent.field_restriction.set"), ("save_roles", "base.authz_agent.field_restriction.set"), ("remove", "base.authz_agent.field_restriction.remove"), ("confirm", "base.authz_agent.step_up_policy.set"), ("save_field", "base.authz_agent.step_up_policy.set")],
+    contracts: &[("create-role", "base.authz_agent.role.create"), ("save-role-field", "base.authz_agent.role.update"), ("save-role-permissions", "base.authz_agent.role.update"), ("delete-role", "base.authz_agent.role.delete"), ("restrict", "base.authz_agent.field_restriction.set"), ("save_roles", "base.authz_agent.field_restriction.set"), ("remove", "base.authz_agent.field_restriction.remove"), ("confirm", "base.authz_agent.step_up_policy.set"), ("save_field", "base.authz_agent.step_up_policy.set")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

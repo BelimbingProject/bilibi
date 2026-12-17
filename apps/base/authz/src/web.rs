@@ -565,14 +565,13 @@ impl Page<Scope, Error> for Pages {
                     crate::roles_web::create_view(db, self, scope, request.query).await?
                 }
                 "role" => {
-                    let (html, name) = self
-                        .role_view(
-                            db,
-                            scope,
-                            role_id(request.path)?,
-                            &crate::roles_web::principal_columns(),
-                        )
-                        .await?;
+                    let (html, name) = crate::role_page::RoleShow::new(
+                        self.clone(),
+                        role_id(request.path)?,
+                        crate::roles_web::principal_columns(),
+                    )
+                    .view(db, scope)
+                    .await?;
                     title = Some(name);
                     html
                 }
@@ -619,11 +618,11 @@ impl Page<Scope, Error> for Pages {
                             .await?,
                     )
                 }
-                "role" => Box::new(crate::roles_web::RoleShow {
-                    pages: self.clone(),
-                    id: role_id(request.path)?,
-                    columns: crate::roles_web::principal_columns(),
-                }),
+                "role" => Box::new(crate::role_page::RoleShow::new(
+                    self.clone(),
+                    role_id(request.path)?,
+                    crate::roles_web::principal_columns(),
+                )),
                 restrictions_web::OPERATION => {
                     let scope = request.scope.ok_or(Error::Unauthorized)?;
                     Box::new(restrictions_web::Screen::mount(db, self, scope).await?)
