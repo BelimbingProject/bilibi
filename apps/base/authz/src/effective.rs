@@ -147,6 +147,9 @@ pub async fn holds_any_in_companies(
     )
 }
 
+/// `role_ranks` reads the actor's role grants once. The shell asks this for
+/// every menu key in every operating company on each page, so a lookup per key
+/// and company would repeat that read thousands of times.
 const COMPANIES_HOLDING_ANY_SQL: &str = "\
 WITH live AS ( \
     SELECT 1 FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL \
@@ -189,16 +192,16 @@ role_caps AS ( \
     JOIN role_capabilities rc ON rc.tenant_id=$1 AND rc.role_id=ur.role_id \
     WHERE rc.capability = ANY($5::text[]) \
 ), \
+role_ranks AS ( \
+    SELECT user_id, company_id, capability, max(rank) AS rank \
+    FROM role_caps \
+    GROUP BY user_id, company_id, capability \
+), \
 held AS ( \
     SELECT a.uid, a.is_impersonator, t.company_id, k.cap, \
            da.reach AS direct_reach, \
            (ga.user_id IS NOT NULL AND NOT k.portal) AS has_grant_all, \
-           (SELECT max(rc.rank) \
-            FROM role_caps rc \
-            WHERE rc.user_id = a.uid \
-              AND rc.capability = k.cap \
-              AND (rc.company_id IS NULL OR (k.company_scoped AND rc.company_id = t.company_id)) \
-           ) AS role_rank, \
+           GREATEST(wide.rank, local.rank) AS role_rank, \
            k.ranged, \
            k.owner_granted \
     FROM live \
@@ -208,6 +211,10 @@ held AS ( \
     LEFT JOIN direct dd ON dd.user_id=a.uid AND dd.capability=k.cap AND NOT dd.is_allowed \
     LEFT JOIN direct da ON da.user_id=a.uid AND da.capability=k.cap AND da.is_allowed \
     LEFT JOIN grant_all ga ON ga.user_id=a.uid \
+    LEFT JOIN role_ranks wide ON wide.user_id=a.uid AND wide.capability=k.cap \
+        AND wide.company_id IS NULL \
+    LEFT JOIN role_ranks local ON local.user_id=a.uid AND local.capability=k.cap \
+        AND local.company_id=t.company_id AND k.company_scoped \
     WHERE dd.user_id IS NULL \
 ), \
 allowed AS ( \

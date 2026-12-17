@@ -1672,6 +1672,7 @@ inventory::submit! { Module {
         ("core-document-017-related-revision", include_str!("../migrations/017-related-revision.sql")),
         ("core-document-018-search-normalize", include_str!("../migrations/018-search-normalize.sql")),
         ("core-document-019-upload-links", include_str!("../migrations/019-upload-links.sql")),
+        ("core-document-020-duplicate-lookups", include_str!("../migrations/020-duplicate-lookups.sql")),
         ("core-document-021-system-filer", include_str!("../migrations/021-system-filer.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {

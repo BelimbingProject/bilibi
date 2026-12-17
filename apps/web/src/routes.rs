@@ -387,18 +387,29 @@ pub fn install_public(
         );
     }
     for bound in &routes.portal {
+        let methods = portal_page_methods(bound.route, &routes.portal);
         let bound = bound.clone();
         router = router.route(
             bound.route.path,
             on(
-                method_filter(bound.route.method),
+                methods,
                 move |State(app): State<App>,
+                      method: axum::http::Method,
                       uri: Uri,
                       headers: HeaderMap,
                       Path(path): Path<HashMap<String, String>>,
                       Query(query): Query<HashMap<String, String>>,
                       body: Bytes| {
-                    crate::portal::dispatch(app, bound, uri, headers, path, query, body)
+                    crate::portal::dispatch(
+                        app,
+                        bound,
+                        uri,
+                        headers,
+                        path,
+                        query,
+                        body,
+                        method == axum::http::Method::POST,
+                    )
                 },
             ),
         );
@@ -466,12 +477,25 @@ pub(crate) fn method_filter(method: Method) -> MethodFilter {
     }
 }
 
-/// A browser page also accepts the form post its own markup sends when
-/// JavaScript is off. The portal router stays on [`method_filter`].
+/// A browser page also accepts the form post its own markup sends.
 fn browser_methods(method: Method) -> MethodFilter {
     match method {
         Method::Get => MethodFilter::GET.or(MethodFilter::POST),
         other => method_filter(other),
+    }
+}
+
+/// Portal pages use [`browser_methods`], except a GET page whose path already
+/// has its own POST route: that page stays GET, so the two handlers do not overlap.
+fn portal_page_methods(route: &Route, portal: &[BoundPortalRoute]) -> MethodFilter {
+    if route.method == Method::Get
+        && portal
+            .iter()
+            .any(|bound| bound.route.method == Method::Post && bound.route.path == route.path)
+    {
+        MethodFilter::GET
+    } else {
+        browser_methods(route.method)
     }
 }
 

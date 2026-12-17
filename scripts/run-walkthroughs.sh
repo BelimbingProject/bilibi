@@ -288,6 +288,7 @@ WALKTHROUGHS=(
   'web|portal-gates|apps/web|portal-gates-walkthrough|migrate||-'
   'web|portal-home-embeds|apps/web|portal-reference|migrate||--home-embeds'
   'web|portal-notifications|apps/web|portal-notifications-walkthrough|migrate|BILIBI_PORTAL_NOTIFICATIONS_DEMO=disposable|-'
+  'web|portal-password|apps/web|portal-password-walkthrough|migrate|BILIBI_PORTAL_PASSWORD_DEMO=disposable|-'
   'web|portal-roles|apps/web|portal-roles-walkthrough|migrate|BILIBI_PORTAL_ROLES_DEMO=disposable|-'
   'web|activity-todo|apps/web|activity-todo-walkthrough|fixture-seed|BILIBI_DISPOSABLE_ACTIVITY_TODO=yes|-'
   'web|public-site-refusals|apps/web|public-site-reference|none||--refusals'

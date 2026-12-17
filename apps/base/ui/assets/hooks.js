@@ -775,8 +775,19 @@
         this.applyFilter()
       }
       this.onChange = event => { if (!this.serverSearch) event.stopPropagation() }
-      this.onFocus = () => this.openList(true)
+      // An empty box focused by autofocus (a dialog opening) keeps its list
+      // shut until the person types, presses an arrow key or clicks the box,
+      // so the list never covers the field below it on arrival.
+      this.quiet = this.input.hasAttribute("autofocus") && !this.input.value
+      this.wake = () => { this.quiet = false }
+      this.onFocus = () => { if (!this.quiet) this.openList(true) }
+      this.onInputPointerDown = () => {
+        const wasQuiet = this.quiet
+        this.wake()
+        if (wasQuiet && document.activeElement === this.input) this.openList(true)
+      }
       this.onKeyDown = event => {
+        this.wake()
         const filtered = this.filteredOptions()
 
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -831,6 +842,7 @@
 
       this.onFocusOut = event => {
         if (event.relatedTarget && this.el.contains(event.relatedTarget)) return
+        this.wake()
         requestAnimationFrame(() => {
           if (this.open && !this.el.contains(document.activeElement)) this.leave()
         })
@@ -854,6 +866,7 @@
       this.input.addEventListener("input", this.onInput)
       this.input.addEventListener("change", this.onChange)
       this.input.addEventListener("focus", this.onFocus)
+      this.input.addEventListener("pointerdown", this.onInputPointerDown)
       this.input.addEventListener("keydown", this.onKeyDown)
       this.el.addEventListener("focusout", this.onFocusOut)
       this.el.addEventListener("bilibi:reset-choice", this.onDependentReset)
@@ -863,7 +876,7 @@
 
       if (this.choiceNameField()) this.restore()
       this.applyFilter()
-      if (document.activeElement === this.input) this.openList(true)
+      if (document.activeElement === this.input && !this.quiet) this.openList(true)
     },
 
     updated() {
@@ -879,6 +892,7 @@
       this.input.removeEventListener("input", this.onInput)
       this.input.removeEventListener("change", this.onChange)
       this.input.removeEventListener("focus", this.onFocus)
+      this.input.removeEventListener("pointerdown", this.onInputPointerDown)
       this.input.removeEventListener("keydown", this.onKeyDown)
       this.el.removeEventListener("focusout", this.onFocusOut)
       this.el.removeEventListener("bilibi:reset-choice", this.onDependentReset)

@@ -100,6 +100,9 @@ struct Assign {
     target: Option<StaffTarget>,
     company: Option<i64>,
     error: Option<String>,
+    /// Set when Give the desk is pressed with no staff member chosen; shown
+    /// under the Staff member box, where the person is looking.
+    staff_missing: bool,
 }
 
 struct PendingRemoval {
@@ -711,6 +714,11 @@ impl TenantDesks {
             let search = Combobox::new(format!("{ANCHOR}-person"), "query")
                 .label("Staff member")
                 .placeholder("Search staff by name or email…")
+                .errors(if assign.staff_missing {
+                    vec!["Choose the staff member for the desk.".into()]
+                } else {
+                    Vec::new()
+                })
                 .options(
                     hits.iter()
                         .map(|hit| Choice::new(&hit.name, hit.user.to_string()).detail(&hit.email))
@@ -939,6 +947,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 target: None,
                                 company: None,
                                 error: None,
+                                staff_missing: false,
                             });
                             self.pending = None;
                             self.notice = None;
@@ -956,6 +965,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 target: Some(target),
                                 company: None,
                                 error: None,
+                                staff_missing: false,
                             });
                             self.pending = None;
                             self.notice = None;
@@ -983,6 +993,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 {
                                     assign.target = Some(target);
                                     assign.error = None;
+                                    assign.staff_missing = false;
                                 }
                             }
                         }
@@ -1073,16 +1084,18 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 .map_err(ContractError::Backend);
                             self.finish_write(written, true).await?;
                         }
-                        "tenant_assign" => {
+                        "tenant_assign" => 'assign: {
                             let assign = self.assign.as_mut().ok_or(Error::Invalid)?;
-                            let company = params::positive_id(value["company_id"].as_str())
-                                .ok_or_else(|| {
-                                    Error::Refused("Choose a company for the desk.".into())
-                                })?;
-                            let target = assign.target.clone().ok_or_else(|| {
-                                Error::Refused("Choose the staff member for the desk.".into())
+                            // Keep the chosen company before the staff check: the
+                            // accepted form is reset to what the server renders.
+                            assign.company = params::positive_id(value["company_id"].as_str());
+                            let Some(target) = assign.target.clone() else {
+                                assign.staff_missing = true;
+                                break 'assign;
+                            };
+                            let company = assign.company.ok_or_else(|| {
+                                Error::Refused("Choose a company for the desk.".into())
                             })?;
-                            assign.company = Some(company);
                             let payload = match target.person {
                                 Some(person) => {
                                     json!({"company_id": company, "person_id": person, "assigned": true})
