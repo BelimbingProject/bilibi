@@ -112,6 +112,7 @@ INSERT INTO base_settings (key, tenant_id, scope_type, scope_id, value, is_encry
 VALUES ('installation.mode', 0, 'global', 0, '"isolated"', false);
 CREATE TABLE bilibi_migrations (id text);
 INSERT INTO bilibi_migrations VALUES ('baseline');
+CREATE TABLE base_audit_actions (id bigint, event text);
 INSERT INTO base_software_jobs (tenant_id,kind,request,review,requested_by)
 VALUES (1,'install','{}','{}',1);
 INSERT INTO base_software_steps (tenant_id,job_id,seq,key,label,state,detail) VALUES

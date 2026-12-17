@@ -258,7 +258,7 @@ async fn main() -> Result<(), Error> {
         .get()
         .await?
         .query_one(
-            "SELECT id FROM roles WHERE tenant_id=$1 AND name='manager' AND code IS NULL",
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='manager'",
             &[&CUSTOMER],
         )
         .await?
@@ -356,7 +356,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?
         .get(0);
-    checks.check("the plan assigns the custom manager role by ID", assigned);
+    checks.check("the plan assigns the manager role by ID", assigned);
     let open = registry
         .read(db, &setup, "core.user.invitation.list", &json!({}))
         .await;
