@@ -242,8 +242,10 @@ async fn card(
     copy: ErrorCopy,
     status: StatusCode,
 ) -> Result<Response> {
-    let heading = copy.heading;
-    let card = bilibi_ui::error_card(copy).map_err(|_| Error::Internal)?;
+    // The number in the card and the tab title is the status this response
+    // sends, never a number carried by the copy.
+    let title = format!("{} {}", status.as_u16(), copy.heading);
+    let card = bilibi_ui::error_card(copy, status.as_u16()).map_err(|_| Error::Internal)?;
     let body = Html::render(&Page {
         id: "staff-error",
         variant: PageVariant::Detail,
@@ -258,7 +260,7 @@ async fn card(
         credential,
         path,
         framed,
-        heading,
+        &title,
         body.as_str(),
         status,
     )

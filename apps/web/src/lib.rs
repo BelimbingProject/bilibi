@@ -515,6 +515,17 @@ pub fn public_router(app: App) -> Router {
 
 fn finish_router(router: Router<App>, app: App, perf: Arc<bilibi_base::perf::Recorder>) -> Router {
     let perf_mw = perf::Middleware::new(app.clone(), perf);
+    // The public listener's budget counts every request before any route, so
+    // it runs inside the error layer: over budget, a browser gets the same
+    // error card as anywhere else. It stays inside the door, which resolved
+    // the site its card is branded with.
+    let router = match app.site {
+        Site::Staff => router,
+        Site::Public => router.layer(middleware::from_fn_with_state(
+            app.clone(),
+            public::listener,
+        )),
+    };
     let router = router
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), errors::pages))
@@ -535,19 +546,15 @@ fn finish_router(router: Router<App>, app: App, perf: Arc<bilibi_base::perf::Rec
     // one first finds the client behind a trusted proxy, then looks the
     // hostname up, a database lookup spending the sender's lookup budget so
     // a flood of made-up hostnames is bounded before it reaches the
-    // database, on every path; then the listener budget counts the visitor.
+    // database, on every path.
     let router = match app.site {
         Site::Staff => router
+            .layer(middleware::from_fn_with_state(app.clone(), host_guard))
             .layer(middleware::from_fn_with_state(
                 app.clone(),
                 proxies::resolve,
-            ))
-            .layer(middleware::from_fn_with_state(app.clone(), host_guard)),
+            )),
         Site::Public => router
-            .layer(middleware::from_fn_with_state(
-                app.clone(),
-                public::listener,
-            ))
             .layer(middleware::from_fn_with_state(app.clone(), public::door))
             .layer(middleware::from_fn_with_state(
                 app.clone(),

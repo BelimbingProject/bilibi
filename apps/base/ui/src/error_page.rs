@@ -5,13 +5,18 @@
 //! shell. `error_document` wraps it in the credential layout as a whole
 //! document that links only the stylesheet, so a broken script or live
 //! session cannot break a signed-out or non-page failure.
+//!
+//! Every card shows the HTTP status number beside its heading ("404 Page not
+//! found"). The number is a render argument, never part of [`ErrorCopy`], so a
+//! caller passes the status its response actually sends.
 use crate::{AuthLayout, Brand, Html, NO_FLASH};
 use askama::Template;
 use std::borrow::Cow;
 
 /// What a visitor is told about one status: the heading, the sentence and the
-/// way back. `slug` names the DOM ids (`error-<slug>`, `error-<slug>-home`),
-/// for the two statuses it words (404 and the rest as 500).
+/// way back. `slug` names the DOM ids (`error-<slug>`, `error-<slug>-home`).
+/// The status number is not here: the card takes the status its response
+/// sends, so the number shown is always the number returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorCopy {
     pub slug: &'static str,
@@ -208,6 +213,7 @@ pub fn download_refused_copy_to(
 #[template(path = "error_card.html")]
 struct ErrorCard {
     copy: ErrorCopy,
+    status: u16,
 }
 
 #[derive(Template)]
@@ -221,16 +227,17 @@ struct ErrorDocument<'a> {
 
 /// The error card alone, so a signed-in staff page can draw it inside the
 /// workspace shell. Signed-out visitors and requests that are not pages keep
-/// [`error_document`].
-pub fn error_card(copy: ErrorCopy) -> askama::Result<Html> {
-    Html::render(&ErrorCard { copy })
+/// [`error_document`]. `status` is the status the response is sent with, shown
+/// beside the heading.
+pub fn error_card(copy: ErrorCopy, status: u16) -> askama::Result<Html> {
+    Html::render(&ErrorCard { copy, status })
 }
 
-/// The whole production document for `copy` (usually [`copy_for`]), under
-/// the installation's brand.
-pub fn error_document(copy: ErrorCopy, brand: &Brand) -> askama::Result<String> {
+/// The whole production document for `copy` (usually [`copy_for`]) answered
+/// with `status`, under the installation's brand.
+pub fn error_document(copy: ErrorCopy, status: u16, brand: &Brand) -> askama::Result<String> {
     let heading = copy.heading;
-    let card = Html::render(&ErrorCard { copy })?;
+    let card = Html::render(&ErrorCard { copy, status })?;
     let body = Html::render(&AuthLayout {
         body: card,
         brand,
@@ -238,25 +245,27 @@ pub fn error_document(copy: ErrorCopy, brand: &Brand) -> askama::Result<String> 
         flash: NO_FLASH,
     })?;
     ErrorDocument {
-        title: &format!("{heading} · {}", brand.product()),
+        title: &format!("{status} {heading} · {}", brand.product()),
         brand: Some(brand),
         body,
     }
     .render()
 }
 
-/// The production document for `copy` (usually [`portal_copy_for`]) on a
-/// portal page: the portal card, with no Bilibi branding. `site` is the
-/// title of the portal the hostname names, as on its sign-in card, and
-/// `logo` its logo; with no portal open there, the card names no tenant.
+/// The production document for `copy` (usually [`portal_copy_for`]) answered
+/// with `status` on a portal page: the portal card, with no Bilibi branding.
+/// `site` is the title of the portal the hostname names, as on its sign-in
+/// card, and `logo` its logo; with no portal open there, the card names no
+/// tenant.
 pub fn portal_error_document(
     copy: ErrorCopy,
+    status: u16,
     site: Option<&str>,
     logo: Option<&str>,
 ) -> askama::Result<String> {
     let site = site.unwrap_or("Customer portal");
     let heading = copy.heading;
-    let card = Html::render(&ErrorCard { copy })?;
+    let card = Html::render(&ErrorCard { copy, status })?;
     let body = Html::render(&crate::PortalCard {
         title: site,
         logo,
@@ -264,7 +273,7 @@ pub fn portal_error_document(
         flash: NO_FLASH,
     })?;
     ErrorDocument {
-        title: &format!("{heading} · {site}"),
+        title: &format!("{status} {heading} · {site}"),
         brand: None,
         body,
     }
