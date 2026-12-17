@@ -46,6 +46,12 @@ impl WriteHandler for Send {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/users/{id}",
+            "/user_id",
+        ))
+    }
     fn audit_as_operation(&self) -> bool {
         true
     }

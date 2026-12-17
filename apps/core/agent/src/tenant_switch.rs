@@ -336,6 +336,11 @@ impl WriteHandler for SwitchOffTenantAi {
     fn owner(&self) -> &'static str {
         ID
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/settings/ai-connections",
+        ))
+    }
     fn reduces_agent_permission(&self) -> bool {
         true
     }

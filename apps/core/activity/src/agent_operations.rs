@@ -715,6 +715,12 @@ impl WriteHandler for Create {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/activities/{id}",
+            "/id",
+        ))
+    }
     fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
         NEW_RELATED
     }
@@ -796,6 +802,12 @@ impl WriteHandler for Update {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/activities/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -833,6 +845,12 @@ struct Close;
 impl WriteHandler for Close {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/activities/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -872,6 +890,9 @@ impl WriteHandler for Delete {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/activities"))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -908,6 +929,12 @@ struct UpdateSeries;
 impl WriteHandler for UpdateSeries {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/activities/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -955,6 +982,9 @@ struct DeleteSeries;
 impl WriteHandler for DeleteSeries {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/activities"))
     }
     fn preview<'a>(
         &'a self,
@@ -1013,6 +1043,12 @@ impl WriteHandler for AddGuest {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/activities/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -1049,6 +1085,12 @@ struct RemoveGuest;
 impl WriteHandler for RemoveGuest {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/activities/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -1096,6 +1138,12 @@ impl WriteHandler for Respond {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/activities/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -1140,6 +1188,12 @@ fn invites_record(invites: &crate::Invites) -> Value {
 impl WriteHandler for SendInvites {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/activities/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,

@@ -439,6 +439,14 @@ async function opened(answer) {
   const committedBatches=Array.isArray(data.committed_batches)?data.committed_batches:[];
   delete data.committed_batches;
   state.data=data;state.rows=rows;
+  const committedResult=entry=>{
+    const unwrapped=unwrap(entry?.result)||entry;
+    if(unwrapped&&typeof unwrapped==='object'&&!Array.isArray(unwrapped)){
+      if(typeof entry?.path==='string'&&!unwrapped.path)unwrapped.path=entry.path;
+      if(typeof entry?.url==='string'&&!unwrapped.url)unwrapped.url=entry.url;
+    }
+    return unwrapped;
+  };
   for(const batch of committedBatches) {
     const ops=Array.isArray(batch.operations)?batch.operations:[];
     const results=Array.isArray(batch.results)?batch.results:[];
@@ -448,7 +456,7 @@ async function opened(answer) {
       row.state='done';
       if(ops[i]?.input)row.input=clone(ops[i].input);
       row.committedOp=ops[i]?clone(ops[i]):{key:row.key||state.data.key,input:clone(row.input)};
-      row.result=unwrap(results[i]?.result)||results[i];
+      row.result=committedResult(results[i]);
       row.preview=null;row.error=null;
     });
   }
@@ -1297,7 +1305,7 @@ async function approve(stepUpCode) {
         // Check the unchanged draft again, so Approve says exactly what is still needed.
         state.revision++;scheduleCheck(0);return;
       }
-      for(const [index,row]of batch.rows.entries()) {const op=clone(batch.operations[index]);scrubWriteOnly(schemaFor(row),op.input);row.committedOp=op;row.state='done';row.result=unwrap(answer.body.results?.[index]?.result)||answer.body.results?.[index];row.preview=null;}
+      for(const [index,row]of batch.rows.entries()) {const op=clone(batch.operations[index]);scrubWriteOnly(schemaFor(row),op.input);row.committedOp=op;row.state='done';const entry=answer.body.results?.[index];const unwrapped=unwrap(entry?.result)||entry;if(unwrapped&&typeof unwrapped==='object'&&!Array.isArray(unwrapped)){if(typeof entry?.path==='string'&&!unwrapped.path)unwrapped.path=entry.path;if(typeof entry?.url==='string'&&!unwrapped.url)unwrapped.url=entry.url;}row.result=unwrapped;row.preview=null;}
       scrubRows(batch.rows);batch.operations.length=0;
       savedThisRun+=batch.rows.length;$('progress').value=savedThisRun;
       $('progress-label').textContent=savedThisRun+' / '+total+' saved';

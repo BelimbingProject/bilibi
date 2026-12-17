@@ -159,6 +159,11 @@ impl WriteHandler for SetPermission {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/settings/ai-connections",
+        ))
+    }
     fn reduces_agent_permission(&self) -> bool {
         true
     }
@@ -285,6 +290,11 @@ struct Rename;
 impl WriteHandler for Rename {
     fn owner(&self) -> &'static str {
         "core/agent"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/settings/ai-connections",
+        ))
     }
     fn preview<'a>(
         &'a self,

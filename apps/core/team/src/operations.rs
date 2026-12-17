@@ -204,6 +204,16 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/team"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::Create | Self::Update => {
+                bilibi_agent_api::ResultPage::record("/teams/{id}", "/id")
+            }
+            Self::Add | Self::Remove | Self::Lead | Self::AddRole | Self::RemoveRole => {
+                bilibi_agent_api::ResultPage::record_input("/teams/{id}", "/team_id")
+            }
+        })
+    }
     fn uses_selected_work_company(&self) -> bool {
         false
     }

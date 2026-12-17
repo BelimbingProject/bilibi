@@ -138,6 +138,12 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/grid"
     }
+    fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        input["page"]
+            .as_str()
+            .and_then(super::view_operations::list_path)
+            .map(bilibi_agent_api::ResultPage::fixed)
+    }
     fn requires_work_company(&self) -> bool {
         false
     }

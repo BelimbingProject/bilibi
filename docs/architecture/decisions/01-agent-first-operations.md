@@ -4,7 +4,7 @@
 **Status:** Accepted. The first Platform slice is built (contracts for every caller, page callers, the page-write check, step-up on the contract); the rest is in "Status of each door today".
 **Agents:** claude-cloud/sonnet-5.5-default (author), amp/gpt-6-luna-default (review), oracle amp/gpt-6-astra, grok-build/grok-4.7-medium
 **Scope:** How a business action is defined once and reached from the GUI, a CLI, an HTTP API and MCP, with the same rules for a human and for an agent acting for a human
-**Last Updated:** 2026-12-08
+**Last Updated:** 2026-12-17
 
 > The `Agents` value is self-reporting: what the agent reports about itself.
 >
@@ -32,6 +32,12 @@ What this needs from the platform:
 - A write is previewed before it is committed, and a human approves it in the harness (the operating rule in section 2). Bilibi does not verify that approval.
 - The agent can do whatever the person can do, and never more.
 - Every door gives the same answer for the same action. A rule fixed in one door must not stay broken in another.
+
+### Agent environment, never the loop
+
+Bilibi supplies the environment half of a harness and never runs the agent loop. The agent gets what it needs at the moment it needs it: each module supplies its own contracts, guides, and errors that say what to do next, and every completed write returns where in Bilibi to see the result so the agent offers those links without being asked. If a hint would only help an agent cope with something confusing, fix that thing instead.
+
+**Built now:** `ResultPage` and `WriteHandler::page` / `WriteHandler::resolve_page` in `base/agent_api` attach verified `links` (only mounted staff `GET` routes the caller may open) and unprompted `next` guidance on `/api/v1/plans/commit`, MCP `commit` and `review_status`, and `bilibi-axi commit`, across all Platform write modules and generated guides. **Not built yet:** `WriteHandler::page` declarations in the separate Domain repositories (`bilibi-dom-*`).
 
 ## Decision
 

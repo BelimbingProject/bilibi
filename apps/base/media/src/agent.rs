@@ -117,6 +117,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/media"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(crate::web::PATH))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

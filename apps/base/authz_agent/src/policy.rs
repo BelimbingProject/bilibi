@@ -133,6 +133,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/authz/step-up"))
+    }
     fn audit_event<'a>(&self, _operation: &'a str) -> Option<&'a str> {
         Some(POLICY_UPDATE)
     }

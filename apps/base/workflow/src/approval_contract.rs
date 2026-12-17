@@ -90,6 +90,21 @@ impl WriteHandler for ApprovalContract {
     fn owner(&self) -> &'static str {
         self.owner
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self.kind {
+            ApprovalContractKind::Decision { .. } | ApprovalContractKind::Recall => {
+                bilibi_agent_api::ResultPage::record_input("/workflow/approvals/{id}", "/request")
+            }
+            ApprovalContractKind::Policy => {
+                bilibi_agent_api::ResultPage::fixed("/workflow/approval-rules")
+            }
+            ApprovalContractKind::Delegate
+            | ApprovalContractKind::RevokeDelegation
+            | ApprovalContractKind::Review => {
+                bilibi_agent_api::ResultPage::fixed("/workflow/approvals")
+            }
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

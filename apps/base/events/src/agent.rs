@@ -206,6 +206,9 @@ impl WriteHandler for Replay {
     fn owner(&self) -> &'static str {
         "base/events"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/system/events"))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

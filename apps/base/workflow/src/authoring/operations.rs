@@ -355,6 +355,13 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_either(
+            "/workflow/definitions/{id}",
+            "/definition_id",
+            "/definition_id",
+        ))
+    }
     fn requires_work_company(&self) -> bool {
         false
     }

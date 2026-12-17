@@ -130,6 +130,12 @@ impl WriteHandler for Rename {
     fn owner(&self) -> &'static str {
         OWNER
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(match self {
+            Self::Country => crate::COUNTRIES_PATH,
+            Self::Admin1 => crate::ADMIN1_PATH,
+        }))
+    }
 
     fn preview<'a>(
         &'a self,
@@ -219,6 +225,9 @@ impl PostcodeWrite {
 impl WriteHandler for PostcodeWrite {
     fn owner(&self) -> &'static str {
         OWNER
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(crate::POSTCODES_PATH))
     }
 
     fn preview<'a>(

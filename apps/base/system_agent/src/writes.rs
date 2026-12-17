@@ -23,6 +23,15 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         crate::ID
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(match self {
+            Self::Locale => "/system/localization",
+            Self::Instance => "/system/instance",
+            Self::InstallationMode => "/system/installation",
+            Self::DiagnosticsClear => bilibi_perf::DIAGNOSTICS_PATH,
+            Self::Feedback => "/system/feedback",
+        }))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

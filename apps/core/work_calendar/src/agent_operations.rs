@@ -354,6 +354,21 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/work_calendar"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        const PARAM: &[(&str, bilibi_agent_api::PageParam)] =
+            &[("code", bilibi_agent_api::PageParam::Input("/code"))];
+        Some(match self.0 {
+            Action::Create
+            | Action::Update
+            | Action::Rule
+            | Action::AddException
+            | Action::RemoveException
+            | Action::Include => bilibi_agent_api::ResultPage::new("/work-calendars/{code}", PARAM),
+            Action::CreateSet | Action::CopySet | Action::UpdateSet | Action::Holidays => {
+                bilibi_agent_api::ResultPage::new("/holiday-sets/{code}", PARAM)
+            }
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

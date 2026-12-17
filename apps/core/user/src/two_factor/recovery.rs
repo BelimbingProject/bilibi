@@ -544,6 +544,12 @@ impl WriteHandler for Reset {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/users/{id}",
+            "/user_id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

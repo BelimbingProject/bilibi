@@ -713,18 +713,31 @@ fn record_urls(app: &App, mut reply: Value) -> Value {
     };
     let before = structured.clone();
     api::record_urls(api::origin(app), structured);
-    if let Some(results) = structured.get_mut("results").and_then(Value::as_array_mut) {
-        for item in results.iter_mut() {
-            if let Some(path) = item.get("path").and_then(Value::as_str) {
-                let url = format!("{}{path}", api::origin(app));
-                item["url"] = json!(url);
-            }
-        }
-    }
     if *structured == before {
         return reply;
     }
-    let content = reply["result"]["structuredContent"].clone();
-    reply["result"]["content"] = json!([{"type": "text", "text": content.to_string()}]);
+    let content_value = reply["result"]["structuredContent"].clone();
+    let updated_links = bilibi_base::agent_api::links_text(&content_value);
+    if let Some(blocks) = reply
+        .pointer_mut("/result/content")
+        .and_then(Value::as_array_mut)
+    {
+        if let Some(first) = blocks.first_mut() {
+            first["text"] = json!(content_value.to_string());
+        }
+        if let Some(note) = updated_links {
+            for block in blocks.iter_mut().skip(1) {
+                if block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.starts_with("Where to see the completed work"))
+                {
+                    block["text"] = json!(note);
+                }
+            }
+        }
+    } else {
+        reply["result"]["content"] = json!([{"type": "text", "text": content_value.to_string()}]);
+    }
     reply
 }

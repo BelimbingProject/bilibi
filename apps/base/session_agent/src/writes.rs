@@ -28,6 +28,12 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         crate::ID
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(match self {
+            Self::Terminate => bilibi_session::PATH,
+            Self::OwnSignOut | Self::OwnSignOutOthers => bilibi_session::OWN_PATH,
+        }))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

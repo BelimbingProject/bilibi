@@ -73,7 +73,7 @@ pub fn prompt(instance: &Instance) -> String {
 Server name: {name}\n\
 Server URL: {address}\n\n\
 {guidance}\n\n\
-Once connected, call `hello` and tell me what it returned. Then keep listening for Bilibi AI Chat messages with `chat_next`.",
+Once connected, call `hello` and tell me what it returned. Whenever you complete a write, include the returned Bilibi links (`url` / `links`) in your reply without waiting to be asked so I can examine the work; never invent a URL. Then keep listening for Bilibi AI Chat messages with `chat_next`.",
         guidance = connection_guidance(instance),
     )
 }

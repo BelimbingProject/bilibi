@@ -168,6 +168,17 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/product"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::Create | Self::Update => {
+                bilibi_agent_api::ResultPage::record("/products/{id}", "/id")
+            }
+            Self::Price => bilibi_agent_api::ResultPage::record_input("/products/{id}", "/product"),
+            Self::ImportUndo => {
+                bilibi_agent_api::ResultPage::record_input("/imports/{id}", "/run_id")
+            }
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

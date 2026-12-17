@@ -433,6 +433,9 @@ impl WriteHandler for Change {
     fn owner(&self) -> &'static str {
         "base/settings_editor"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/admin/customisations"))
+    }
 
     fn scrub_input(&self, input: &mut Value) {
         if matches!(self, Self::Set) {

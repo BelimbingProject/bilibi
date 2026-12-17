@@ -59,6 +59,11 @@ impl WriteHandler for CreateFeedKey {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/settings/calendar-feed",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -110,6 +115,11 @@ struct RevokeFeedKey;
 impl WriteHandler for RevokeFeedKey {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/settings/calendar-feed",
+        ))
     }
     fn preview<'a>(
         &'a self,

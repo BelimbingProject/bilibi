@@ -195,6 +195,12 @@ impl WriteHandler for DraftWatcher {
     fn owner(&self) -> &'static str {
         "base/watchers"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/watchers/{id}",
+            "/watcher_id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -267,6 +273,12 @@ struct Approve;
 impl WriteHandler for Approve {
     fn owner(&self) -> &'static str {
         "base/watchers"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/watchers/{id}",
+            "/watcher_id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -342,6 +354,12 @@ struct Restore;
 impl WriteHandler for Restore {
     fn owner(&self) -> &'static str {
         "base/watchers"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/watchers/{id}",
+            "/watcher_id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -462,6 +480,12 @@ impl WriteHandler for RunScript {
     fn owner(&self) -> &'static str {
         "base/watchers"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/watchers/{id}",
+            "/watcher_id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -505,6 +529,12 @@ impl WriteHandler for RunScript {
 impl WriteHandler for Switch {
     fn owner(&self) -> &'static str {
         "base/watchers"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/watchers/{id}",
+            "/watcher_id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -724,6 +754,12 @@ struct Normalised(&'static dyn WriteHandler);
 impl WriteHandler for Normalised {
     fn owner(&self) -> &'static str {
         self.0.owner()
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        self.0.page()
+    }
+    fn resolve_page(&self, input: &Value, output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        self.0.resolve_page(input, output)
     }
     fn preview<'a>(
         &'a self,

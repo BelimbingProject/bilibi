@@ -125,6 +125,16 @@ impl WriteHandler for ReferenceCreate {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/companies/legal-entity-types",
+        ))
+    }
+    fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        ReferenceKind::parse(input)
+            .ok()
+            .map(|kind| bilibi_agent_api::ResultPage::fixed(kind.path()))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -242,6 +252,16 @@ impl WriteHandler for ReferenceUpdate {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/companies/legal-entity-types",
+        ))
+    }
+    fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        ReferenceKind::parse(input)
+            .ok()
+            .map(|kind| bilibi_agent_api::ResultPage::fixed(kind.path()))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -329,6 +349,16 @@ impl WriteHandler for ReferenceToggle {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/companies/legal-entity-types",
+        ))
+    }
+    fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        ReferenceKind::parse(input)
+            .ok()
+            .map(|kind| bilibi_agent_api::ResultPage::fixed(kind.path()))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -415,6 +445,16 @@ impl WriteHandler for ReferenceDelete {
     }
     fn owner(&self) -> &'static str {
         "core/company"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/companies/legal-entity-types",
+        ))
+    }
+    fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        ReferenceKind::parse(input)
+            .ok()
+            .map(|kind| bilibi_agent_api::ResultPage::fixed(kind.path()))
     }
     fn preview<'a>(
         &'a self,

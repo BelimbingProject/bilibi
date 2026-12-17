@@ -49,6 +49,9 @@ impl WriteHandler for Retain {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/audit/actions"))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -124,6 +127,9 @@ impl WriteHandler for Verify {
     }
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(crate::integrity::PATH))
     }
     fn preview<'a>(
         &'a self,

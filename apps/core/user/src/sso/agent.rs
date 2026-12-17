@@ -34,6 +34,12 @@ impl WriteHandler for Configure {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/companies/{id}/sso",
+            "/company_id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -114,6 +120,12 @@ fn link_args(input: &Value) -> bilibi_agent_api::Result<(&str, i64)> {
 impl WriteHandler for Link {
     fn owner(&self) -> &'static str {
         "core/user"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/users/{id}",
+            "/user_id",
+        ))
     }
     fn preview<'a>(
         &'a self,

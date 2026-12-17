@@ -695,6 +695,12 @@ impl WriteHandler for Share {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -736,6 +742,12 @@ struct Unshare;
 impl WriteHandler for Unshare {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -788,6 +800,12 @@ impl WriteHandler for Create {
             kind: crate::RECORD,
             id_pointer: "/id",
         })
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/documents/{id}",
+            "/id",
+        ))
     }
     fn owner(&self) -> &'static str {
         crate::MODULE
@@ -879,6 +897,12 @@ impl WriteHandler for Update {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -915,6 +939,12 @@ struct AddRevision;
 impl WriteHandler for AddRevision {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
     }
     fn inline_file_len(&self, input: &Value) -> usize {
         input["content"].as_str().map_or(0, str::len)
@@ -996,6 +1026,12 @@ impl WriteHandler for LinkRecord {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -1044,6 +1080,12 @@ impl WriteHandler for Unlink {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -1081,6 +1123,9 @@ struct Delete;
 impl WriteHandler for Delete {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/documents"))
     }
     fn preview<'a>(
         &'a self,
@@ -1142,6 +1187,12 @@ struct Mark;
 impl WriteHandler for Mark {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -1225,6 +1276,12 @@ struct Copy;
 impl WriteHandler for Copy {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/documents/{id}",
+            "/id",
+        ))
     }
     fn prepares_preview(&self) -> bool {
         true
@@ -1328,6 +1385,12 @@ struct Merge;
 impl WriteHandler for Merge {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/documents/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,

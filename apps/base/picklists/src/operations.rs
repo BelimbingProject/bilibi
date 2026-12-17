@@ -286,6 +286,12 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/picklists"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::new(
+            crate::web::VALUES,
+            &[("key", bilibi_agent_api::PageParam::Input("/list"))],
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

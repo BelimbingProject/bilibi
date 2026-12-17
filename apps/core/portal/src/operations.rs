@@ -312,6 +312,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/portal"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(crate::STAFF_PATH))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

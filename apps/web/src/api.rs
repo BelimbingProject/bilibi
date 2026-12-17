@@ -430,27 +430,31 @@ pub(crate) fn label(headers: &HeaderMap, name: &str) -> Option<String> {
 /// reference in an answer (an object with `kind`, `id` and a page `path`,
 /// as `base/records` returns them) gains its `url`.
 pub(crate) fn record_urls(origin: &str, value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            let url = (map.contains_key("kind") && map.contains_key("id"))
-                .then(|| map.get("path").and_then(Value::as_str))
-                .flatten()
-                .filter(|path| path.starts_with('/'))
-                .map(|path| format!("{origin}{path}"));
-            if let Some(url) = url {
-                map.insert("url".into(), json!(url));
+    fn visit(origin: &str, value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                let url = (map.contains_key("kind") && map.contains_key("id"))
+                    .then(|| map.get("path").and_then(Value::as_str))
+                    .flatten()
+                    .filter(|path| path.starts_with('/'))
+                    .map(|path| format!("{origin}{path}"));
+                if let Some(url) = url {
+                    map.insert("url".into(), json!(url));
+                }
+                for value in map.values_mut() {
+                    visit(origin, value);
+                }
             }
-            for value in map.values_mut() {
-                record_urls(origin, value);
+            Value::Array(items) => {
+                for value in items {
+                    visit(origin, value);
+                }
             }
+            _ => {}
         }
-        Value::Array(items) => {
-            for value in items {
-                record_urls(origin, value);
-            }
-        }
-        _ => {}
     }
+    visit(origin, value);
+    bilibi_base::agent_api::retarget_origin(origin, value);
 }
 
 /// What a plan or commit operated on: each operation with its input and, for

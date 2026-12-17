@@ -187,6 +187,14 @@ impl WriteHandler for Update {
     fn owner(&self) -> &'static str {
         OWNER
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(match self {
+            Self::Dataset(Dataset::Countries) => crate::COUNTRIES_PATH,
+            Self::Dataset(Dataset::Admin1) => crate::ADMIN1_PATH,
+            Self::Dataset(Dataset::Cities) => return None,
+            Self::Postcodes => crate::POSTCODES_PATH,
+        }))
+    }
 
     fn preview<'a>(
         &'a self,

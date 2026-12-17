@@ -400,6 +400,19 @@ impl WriteHandler for Write {
             id_pointer: "/id",
         })
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::CreateRole | Self::UpdateRole | Self::RetireRole => {
+                bilibi_agent_api::ResultPage::fixed("/companies/relationship-types")
+            }
+            Self::Assign | Self::Update | Self::End | Self::Unlink => {
+                bilibi_agent_api::ResultPage::record(
+                    "/companies/{id}/relationships",
+                    "/source_organisation_id",
+                )
+            }
+        })
+    }
     fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Assign => &[

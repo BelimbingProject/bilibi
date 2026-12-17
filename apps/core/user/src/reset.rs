@@ -53,6 +53,9 @@ impl WriteHandler for SetLifetime {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/system/settings"))
+    }
 
     fn preview<'a>(
         &'a self,

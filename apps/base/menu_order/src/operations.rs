@@ -156,6 +156,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/menu_order"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/admin/customisations"))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
