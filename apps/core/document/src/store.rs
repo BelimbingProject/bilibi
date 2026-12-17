@@ -244,6 +244,10 @@ pub(crate) async fn permission(
     permission: &str,
 ) -> Result<bool> {
     if scope.principal().is_some() {
+        if !matches!(permission, "view" | "download" | "manage" | "share") {
+            return Err(Error::Internal);
+        }
+        authorize_proof(client, scope, VIEW).await?;
         return Ok(principal_grant(client, scope, document).await?.is_some());
     }
     reader(client, scope)
@@ -276,6 +280,7 @@ async fn own_grant(
     document: i64,
 ) -> Result<Option<AccessGrant>> {
     if scope.principal().is_some() {
+        authorize_proof(client, scope, VIEW).await?;
         return principal_grant(client, scope, document).await;
     }
     reader(client, scope).await?;
@@ -1023,6 +1028,9 @@ impl Store<'_> {
     ) -> WriteResult<Document> {
         let client = on.client();
         authorize_proof(client, scope, capability).await?;
+        if scope.principal().is_some() {
+            authorize_proof(client, scope, VIEW).await?;
+        }
         let document = select(client, scope, id, on.locks())
             .await?
             .ok_or(WriteError::NotFound)?;

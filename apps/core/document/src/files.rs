@@ -106,8 +106,7 @@ impl SubjectOwner for DocumentFiles {
                     Err(Error::NotFound)
                 };
             };
-            let own = row.stored_by == scope.user()
-                && scope.current_company().map(|company| company.get()) == Some(row.company_id);
+            let own = owns_storer(client, scope, &row).await;
             // A held upload: attached, its bytes still only in Media.
             let held = row.state == "attached"
                 && row.artifact_id.is_none()
@@ -154,7 +153,7 @@ impl SubjectOwner for DocumentFiles {
     }
 }
 
-pub(crate) const COLUMNS: &str = "id,company_id,subject::text AS subject,artifact_id,media_public_id,file_name,content_type,byte_size,sha256,scan_status,state,stored_by";
+pub(crate) const COLUMNS: &str = "id,company_id,subject::text AS subject,artifact_id,media_public_id,file_name,content_type,byte_size,sha256,scan_status,state,stored_by,stored_by_principal";
 
 /// One ledger row.
 pub(crate) struct Ledger {
@@ -169,7 +168,32 @@ pub(crate) struct Ledger {
     sha256: String,
     scan_status: String,
     pub(crate) state: String,
-    stored_by: i64,
+    stored_by: Option<i64>,
+    stored_by_principal: Option<String>,
+}
+impl Ledger {
+    fn is_own(&self, scope: &Scope) -> bool {
+        match scope.principal() {
+            Some(principal) => self.stored_by_principal.as_deref() == Some(principal),
+            None => self.stored_by == Some(scope.user()),
+        }
+    }
+}
+async fn owns_storer(
+    client: &dyn bilibi_tenancy::ProofClient,
+    scope: &Scope,
+    row: &Ledger,
+) -> bool {
+    if !row.is_own(scope) {
+        return false;
+    }
+    if scope.principal().is_some() {
+        crate::filing::admit_filed(client, scope, row.company_id, false)
+            .await
+            .is_ok()
+    } else {
+        scope.current_company().map(|company| company.get()) == Some(row.company_id)
+    }
 }
 pub(crate) fn from_row(row: &Row) -> Ledger {
     Ledger {
@@ -185,6 +209,7 @@ pub(crate) fn from_row(row: &Row) -> Ledger {
         scan_status: row.get("scan_status"),
         state: row.get("state"),
         stored_by: row.get("stored_by"),
+        stored_by_principal: row.get("stored_by_principal"),
     }
 }
 /// The values audit keeps for a ledger row: no content, no storage path.
@@ -199,6 +224,7 @@ pub(crate) fn audit_values(row: &Ledger) -> Value {
         "scan_status": row.scan_status,
         "state": row.state,
         "stored_by": row.stored_by,
+        "stored_by_principal": row.stored_by_principal,
     })
 }
 
@@ -338,7 +364,11 @@ impl Owner for DocumentFiles {
                 .await?
                 .map(|row| from_row(&row))
                 .ok_or(Error::NotFound)?;
-            let own = row.stored_by == scope.user();
+            let own = row.is_own(scope)
+                && (scope.principal().is_none()
+                    || crate::filing::admit_filed(client, scope, row.company_id, false)
+                        .await
+                        .is_ok());
             let allowed = match operation {
                 Operation::Create => {
                     if scope.principal() == Some(crate::scan::PRINCIPAL)
@@ -601,6 +631,25 @@ pub(crate) async fn upload_limit<C: tokio_postgres::GenericClient + Sync>(
     Ok(tenant.min(operator))
 }
 
+async fn resolve_store_company(
+    client: &Client,
+    scope: &Scope,
+    named: Option<i64>,
+) -> WriteResult<OrganisationId> {
+    if named.is_some() && scope.principal().is_none() {
+        return Err(WriteError::Forbidden);
+    }
+    authorize_proof(client, scope, MANAGE).await?;
+    if let Some(id) = named {
+        let proved = crate::filing::admit_create(client, scope, id, false).await?;
+        Ok(OrganisationId::new(proved).map_err(|_| Error::Internal)?)
+    } else {
+        scope
+            .current_company()
+            .ok_or(WriteError::field("company", model::NO_DESK))
+    }
+}
+
 /// Checks the upload, commits its reserved ledger row, stores the bytes
 /// through `base/artifacts` and marks the row stored. It takes the pool, not
 /// a connection: while the scanner works it holds none between its looks.
@@ -614,12 +663,26 @@ pub(crate) async fn store(
     queue: &bilibi_queue::Queue,
     upload: Upload<'_>,
 ) -> WriteResult<StoredFile> {
+    store_with_company(
+        db, scope, boundary, artifacts, media, settings, queue, None, upload,
+    )
+    .await
+}
+
+pub(crate) async fn store_with_company(
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    boundary: &MutationBoundary,
+    artifacts: &Artifacts,
+    media: &Media,
+    settings: &Settings,
+    queue: &bilibi_queue::Queue,
+    named: Option<i64>,
+    upload: Upload<'_>,
+) -> WriteResult<StoredFile> {
     let (company, file_name, max_bytes, content_type, sha256, byte_size, reserved, subject) = {
         let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
-        authorize_proof(&*client, scope, MANAGE).await?;
-        let company = scope
-            .current_company()
-            .ok_or(WriteError::field("company", model::NO_DESK))?;
+        let company = resolve_store_company(client, scope, named).await?;
         let mut errors = Vec::new();
         let file_name = model::file_name(&mut errors, upload.file_name);
         if upload.bytes.is_empty() {
@@ -732,13 +795,28 @@ pub(crate) async fn store_stream<R: AsyncRead + Unpin + Send>(
     file_name: String,
     reader: R,
 ) -> WriteResult<StoredFile> {
+    store_stream_with_company(
+        db, scope, boundary, artifacts, media, settings, queue, None, file_name, reader,
+    )
+    .await
+}
+
+pub(crate) async fn store_stream_with_company<R: AsyncRead + Unpin + Send>(
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    boundary: &MutationBoundary,
+    artifacts: &Artifacts,
+    media: &Media,
+    settings: &Settings,
+    queue: &bilibi_queue::Queue,
+    named: Option<i64>,
+    file_name: String,
+    reader: R,
+) -> WriteResult<StoredFile> {
     let stream_max = media.stream_limit(db).await.map_err(media_error)?;
     let (company, file_name, max_bytes, content_type, types) = {
         let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
-        authorize_proof(&*client, scope, MANAGE).await?;
-        let company = scope
-            .current_company()
-            .ok_or(WriteError::field("company", model::NO_DESK))?;
+        let company = resolve_store_company(client, scope, named).await?;
         let mut errors = Vec::new();
         let file_name = model::file_name(&mut errors, &file_name);
         if !errors.is_empty() {
@@ -957,9 +1035,9 @@ async fn reserve(
     let mut tx = boundary
         .begin(client, scope.mutation_context("core.document.store_file"))
         .await?;
-    let (tenant, user, name, kind, hash) = (
+    let filer = store::Filer::of(scope);
+    let (tenant, name, kind, hash) = (
         scope.tenant(),
-        scope.user(),
         file_name.to_owned(),
         content_type.to_owned(),
         sha256.to_owned(),
@@ -970,8 +1048,8 @@ async fn reserve(
             Box::pin(async move {
                 let row = sql
                     .query_one(
-                        &format!("INSERT INTO core_document_files(tenant_id,company_id,subject,file_name,content_type,byte_size,sha256,state,stored_by) VALUES($1,$2,$3::text::uuid,$4,$5,$6,$7,'reserved',$8) RETURNING {COLUMNS}"),
-                        &[&tenant, &company.get(), &reserved_subject, &name, &kind, &byte_size, &hash, &user],
+                        &format!("INSERT INTO core_document_files(tenant_id,company_id,subject,file_name,content_type,byte_size,sha256,state,stored_by,stored_by_principal) VALUES($1,$2,$3::text::uuid,$4,$5,$6,$7,'reserved',$8,$9) RETURNING {COLUMNS}"),
+                        &[&tenant, &company.get(), &reserved_subject, &name, &kind, &byte_size, &hash, &filer.user, &filer.principal],
                     )
                     .await?;
                 let row = from_row(&row);
@@ -1381,14 +1459,12 @@ pub(crate) async fn take(
             .await?
     }
     .map(|row| from_row(&row));
+    let owns = match row.as_ref() {
+        Some(row) if row.state == "stored" => owns_storer(client, scope, row).await,
+        _ => false,
+    };
     match row {
-        Some(row)
-            if row.state == "stored"
-                && row.stored_by == scope.user()
-                && scope.current_company().map(|o| o.get()) == Some(row.company_id) =>
-        {
-            Ok(TakenFile(row))
-        }
+        Some(row) if row.state == "stored" && owns => Ok(TakenFile(row)),
         Some(row) if row.state == "attached" => {
             Err(WriteError::field(field, "is already a revision's file"))
         }

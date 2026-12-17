@@ -836,15 +836,6 @@ impl Grants {
         key: &str,
         allowed: Option<bool>,
     ) -> Result<()> {
-        self.known(key)?;
-        let declaration = self
-            .vocabulary
-            .system_principals
-            .get(principal)
-            .ok_or(Error::Invalid)?;
-        if !declaration.capabilities.contains(&key) {
-            return Err(Error::Invalid);
-        }
         self.system_grant(db, actor, principal, key, allowed, None)
             .await
     }
@@ -932,6 +923,9 @@ impl Grants {
         actor: &Scope,
         companies: &[i64],
     ) -> Result<Vec<i64>> {
+        if actor.principal().is_some() {
+            return Err(Error::Forbidden);
+        }
         if companies.iter().any(|id| *id <= 0) || companies.len() > 100 {
             return Err(Error::Invalid);
         }
@@ -965,13 +959,6 @@ impl Grants {
         if allowed != Some(true) && companies.is_some_and(|ids| !ids.is_empty()) {
             return Err(Error::Invalid);
         }
-        let stored = match companies {
-            Some(companies) => Some(
-                self.prove_system_companies(tx.sql(), actor, companies)
-                    .await?,
-            ),
-            None => None,
-        };
         let gate = if allowed.is_some() {
             "admin.authz.system-principal.grant"
         } else {
@@ -988,6 +975,13 @@ impl Grants {
         {
             return Err(Error::Forbidden);
         }
+        let stored = match companies {
+            Some(companies) => Some(
+                self.prove_system_companies(tx.sql(), actor, companies)
+                    .await?,
+            ),
+            None => None,
+        };
         let subject = match &stored {
             None => format!("principal:{principal} capability:{key} {allowed:?}"),
             Some(ids) => {

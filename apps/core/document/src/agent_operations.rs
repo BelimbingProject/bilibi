@@ -247,11 +247,30 @@ async fn store_inline(
     let Some((bytes, file_name)) = inline_file(input)? else {
         return Ok(None);
     };
+    let company = if scope.principal().is_some() {
+        if let Some(company) = filing_company(scope, input)? {
+            Some(company)
+        } else if let Some(id) = input.get("id").and_then(Value::as_i64) {
+            Some(owner()?.get(db, scope, id).await?.company_id)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let upload = crate::Upload {
         bytes: &bytes,
         file_name,
     };
-    match owner()?.store_file(db, scope, upload).await {
+    let stored = match company {
+        Some(company) => {
+            owner()?
+                .store_file_for_company(db, scope, company, upload)
+                .await
+        }
+        None => owner()?.store_file(db, scope, upload).await,
+    };
+    match stored {
         Ok(file) => Ok(Some(json!({
             "artifact_id": file.artifact_id,
             "file": {

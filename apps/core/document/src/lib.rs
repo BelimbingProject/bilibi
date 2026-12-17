@@ -569,6 +569,34 @@ impl Documents {
         .await
     }
 
+    /// [`store_file`](Self::store_file) for a system principal, stored under
+    /// `company`. The principal must hold `core.document.manage`, and that grant
+    /// must name `company`. A person is refused. There is no desk fallback.
+    pub async fn store_file_for_company(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        upload: Upload<'_>,
+    ) -> WriteResult<StoredFile> {
+        let scope = {
+            let client = db.get().await.map_err(Error::from)?;
+            self.fresh(&**client, scope).await?
+        };
+        files::store_with_company(
+            db,
+            &scope,
+            &self.boundary,
+            &self.artifacts,
+            &self.media,
+            &self.settings,
+            &self.queue,
+            Some(company),
+            upload,
+        )
+        .await
+    }
+
     /// [`store_file`](Self::store_file) for a body read from `upload.reader`
     /// as it arrives, so a large AI upload is never held whole in memory.
     /// Media checks and hashes it while writing it to disk; the same type,
@@ -591,6 +619,35 @@ impl Documents {
             &self.media,
             &self.settings,
             &self.queue,
+            upload.file_name,
+            upload.reader,
+        )
+        .await
+    }
+
+    /// [`store_file_stream`](Self::store_file_stream) for a system principal,
+    /// stored under `company`. Refuses a person and requires `company` in the
+    /// principal's `core.document.manage` grant.
+    pub async fn store_file_stream_for_company<R: AsyncRead + Unpin + Send>(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        upload: StreamUpload<R>,
+    ) -> WriteResult<StoredFile> {
+        let scope = {
+            let client = db.get().await.map_err(Error::from)?;
+            self.fresh(&**client, scope).await?
+        };
+        files::store_stream_with_company(
+            db,
+            &scope,
+            &self.boundary,
+            &self.artifacts,
+            &self.media,
+            &self.settings,
+            &self.queue,
+            Some(company),
             upload.file_name,
             upload.reader,
         )

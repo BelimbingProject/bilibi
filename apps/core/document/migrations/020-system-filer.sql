@@ -34,3 +34,9 @@ ALTER TABLE core_document_access
     ADD CONSTRAINT core_document_access_grantor CHECK (
         (granted_by IS NOT NULL AND granted_by_principal IS NULL)
         OR (granted_by IS NULL AND granted_by_principal IS NOT NULL));
+ALTER TABLE core_document_files
+    ALTER COLUMN stored_by DROP NOT NULL,
+    ADD COLUMN stored_by_principal text CHECK (length(stored_by_principal) BETWEEN 1 AND 100),
+    ADD CONSTRAINT core_document_files_storer CHECK (
+        (stored_by IS NOT NULL AND stored_by_principal IS NULL)
+        OR (stored_by IS NULL AND stored_by_principal IS NOT NULL));

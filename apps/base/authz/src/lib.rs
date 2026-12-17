@@ -424,10 +424,51 @@ const LIVE_TENANT_SQL: &str =
 const OPERATOR_SQL: &str = "SELECT o.tenant_id FROM platform_operator o JOIN tenants t ON t.id=o.tenant_id WHERE o.singleton AND o.tenant_id=$1 AND t.status='active' AND t.deleted_at IS NULL";
 const GRANTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND NOT is_allowed), (SELECT CASE reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND is_allowed), EXISTS(SELECT 1 FROM authz_roles_for($1,$2,$4) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.grant_all AND p.company_id IS NULL), EXISTS(SELECT 1 FROM authz_roles_for($1,$2,$4) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.capability=$3 AND p.via IS NULL), (SELECT min(p.via) FROM authz_roles_for($1,$2,$4) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.capability=$3 AND p.via IS NOT NULL), (SELECT max(CASE r.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END) FROM authz_roles_for($1,$2,$4) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.capability=$3)";
 const SYSTEM_GRANT_SQL: &str = "SELECT is_allowed FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3";
+async fn system_grant_admissible(
+    client: &dyn ProofClient,
+    tenant: i64,
+    principal: &str,
+    key: &str,
+) -> Result<bool> {
+    if principal.is_empty() || key.is_empty() || key.len() > 200 {
+        return Ok(false);
+    }
+    let vocab = vocabulary()?;
+    let Some(registered) = vocab.capabilities.get(key) else {
+        return Ok(false);
+    };
+    if !vocab
+        .system_principals
+        .get(principal)
+        .is_some_and(|declared| declared.capabilities.contains(&key))
+    {
+        return Ok(false);
+    }
+    if matches!(
+        registered.definition.audience,
+        Audience::Portal | Audience::Owner
+    ) {
+        return Ok(false);
+    }
+    if client
+        .query_opt(LIVE_TENANT_SQL, &[&tenant])
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    if registered.definition.is_platform()
+        && client.query_opt(OPERATOR_SQL, &[&tenant]).await?.is_none()
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
 /// Whether an allowing grant for `principal` names `company`. An empty list,
-/// a deny, a missing row and a standing grant name no company: the capability
-/// decision is unchanged, and a filing path that requires a named company
-/// refuses. The principal's own tenant only; `company` is an id in that tenant.
+/// a deny, a missing row, an undeclared principal/capability, an inactive
+/// tenant, and a standing grant name no company: the capability decision is
+/// unchanged, and a filing path that requires a named company refuses. The
+/// principal's own tenant only; `company` is an id in that tenant.
 pub async fn system_grant_names_company(
     client: &dyn ProofClient,
     tenant: i64,
@@ -435,7 +476,7 @@ pub async fn system_grant_names_company(
     key: &str,
     company: i64,
 ) -> Result<bool> {
-    if company <= 0 || principal.is_empty() || key.is_empty() {
+    if company <= 0 || !system_grant_admissible(client, tenant, principal, key).await? {
         return Ok(false);
     }
     Ok(client
@@ -447,13 +488,16 @@ pub async fn system_grant_names_company(
         .is_some())
 }
 /// The companies an allowing grant names, or none when the row is missing,
-/// denied, or names no company.
+/// denied, undeclared, in an inactive tenant, or names no company.
 pub async fn system_grant_companies(
     client: &dyn ProofClient,
     tenant: i64,
     principal: &str,
     key: &str,
 ) -> Result<Vec<i64>> {
+    if !system_grant_admissible(client, tenant, principal, key).await? {
+        return Ok(Vec::new());
+    }
     Ok(client
         .query_opt(
             "SELECT company_ids FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3 AND is_allowed",

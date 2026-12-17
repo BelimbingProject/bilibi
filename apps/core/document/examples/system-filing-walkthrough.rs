@@ -11,17 +11,20 @@
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::Grants;
 use bilibi_authz::{
-    StandingGrant, SystemAuthentication, SystemPrincipalDefinition, SystemScope,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    system_grant_companies, system_grant_names_company, StandingGrant, SystemAuthentication,
+    SystemPrincipalDefinition, SystemScope, VocabularyContribution, STANDING_GRANTS, VOCABULARY,
 };
 use bilibi_database::{Db, Error};
 use bilibi_document::{
-    Documents, Draft, Reference, RevisionInput, ShareInput, Source, WriteError, MANAGE, SERVICE,
-    VIEW,
+    Documents, Draft, Reference, RevisionInput, ScanStatus, ShareInput, Source, StreamUpload,
+    Upload, WriteError, MANAGE, SERVICE, VIEW,
 };
+use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_queue::{Config as QueueConfig, Executor};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::json;
+use std::{sync::Arc, time::Duration};
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -47,6 +50,32 @@ inventory::submit! { Contribution::new(STANDING_GRANTS, STANDING_PRINCIPAL, Prov
 }) }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+struct CleanScanner;
+impl Scanner for CleanScanner {
+    fn name(&self) -> &str {
+        "document-system-filing"
+    }
+    fn version(&self) -> String {
+        "1".into()
+    }
+    fn scan<'a>(
+        &'a self,
+        file: &'a mut (dyn tokio::io::AsyncRead + Send + Unpin),
+        _facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
+        Box::pin(async move {
+            let mut bytes = Vec::new();
+            if tokio::io::AsyncReadExt::read_to_end(file, &mut bytes)
+                .await
+                .is_err()
+            {
+                return Verdict::Unavailable;
+            }
+            Verdict::Clean
+        })
+    }
+}
 
 struct Browser<'a> {
     app: &'a bilibi_web::App,
@@ -128,6 +157,22 @@ async fn main() -> Result<()> {
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
 
     let app = bilibi_web::App::new(&pool, "http://localhost:35564")?;
+    app.services
+        .get::<Media>("base/media.store")?
+        .bind_scanner(Arc::new(CleanScanner))?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(
+        Executor::from_services(
+            &app.services,
+            &pool,
+            QueueConfig {
+                concurrency: 2,
+                poll_interval: Duration::from_millis(150),
+                ..QueueConfig::default()
+            },
+        )?
+        .run(stopped),
+    );
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
     let documents = app.services.get::<Documents>(SERVICE)?;
@@ -174,7 +219,42 @@ async fn main() -> Result<()> {
         related.clone(),
     );
 
-    // 1. Refused before any grant.
+    // 1. Pre-authz checks & refused before any grant:
+    //    - Unprivileged actor calling set_system_for_companies with nonexistent/archived
+    //      ids is refused Forbidden (no existence oracle).
+    //    - System principal calling prove_system_companies is refused Forbidden.
+    //    - Undeclared/stale authz_system_grants row is inert.
+    assert!(matches!(
+        grants
+            .set_system_for_companies(db, &viewer, PRINCIPAL, MANAGE, Some(true), &[999_999, 3])
+            .await,
+        Err(Error::Forbidden)
+    ));
+    {
+        let client = db.get().await?;
+        assert!(matches!(
+            grants
+                .prove_system_companies(&**client, &principal, &[1])
+                .await,
+            Err(Error::Forbidden)
+        ));
+    }
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed,company_ids) VALUES(1,'stale-undeclared',$1,true,'{1}')",
+            &[&MANAGE],
+        )
+        .await?;
+    {
+        let client = db.get().await?;
+        assert!(!system_grant_names_company(&**client, 1, "stale-undeclared", MANAGE, 1).await?);
+        assert!(
+            system_grant_companies(&**client, 1, "stale-undeclared", MANAGE)
+                .await?
+                .is_empty()
+        );
+    }
     {
         let client = db.get().await?;
         let preview = documents
@@ -619,6 +699,220 @@ async fn main() -> Result<()> {
     }
     assert_eq!(doc_count(db, 1).await?, 2);
 
+    // 8. Without VIEW, editing a previously filed document is refused Forbidden
+    //    even while MANAGE names that company. Re-allowing VIEW restores access.
+    set_grant(
+        db,
+        &plans,
+        &admin,
+        &browser,
+        json!({
+            "principal": PRINCIPAL,
+            "capability": MANAGE,
+            "rule": "allow",
+            "expected_rule": "allow",
+            "company_ids": [1],
+        }),
+    )
+    .await?;
+    set_grant(
+        db,
+        &plans,
+        &admin,
+        &browser,
+        json!({
+            "principal": PRINCIPAL,
+            "capability": VIEW,
+            "rule": "deny",
+            "expected_rule": "allow",
+        }),
+    )
+    .await?;
+    {
+        let client = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(
+                client,
+                principal.mutation_context("core.document.add_revision"),
+            )
+            .await?;
+        let denied_edit = documents
+            .add_revision(
+                &mut tx,
+                &principal,
+                doc.id,
+                2,
+                &RevisionInput {
+                    change_log: "Needs VIEW as well as MANAGE".into(),
+                    external_url: Some("https://esign.example.test/envelopes/1/rev3.pdf".into()),
+                    ..RevisionInput::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(denied_edit, Err(WriteError::Access(Error::Forbidden))),
+            "expected Forbidden when VIEW is denied, got {denied_edit:?}"
+        );
+        tx.rollback().await?;
+    }
+    set_grant(
+        db,
+        &plans,
+        &admin,
+        &browser,
+        json!({
+            "principal": PRINCIPAL,
+            "capability": VIEW,
+            "rule": "allow",
+            "expected_rule": "deny",
+        }),
+    )
+    .await?;
+
+    // 9. Internal signed PDF upload & filing under named company (no person):
+    //    - store_file without a company refuses the principal,
+    //    - store_file_for_company refuses a human and refuses ungranted company 2,
+    //    - store_file_for_company and store_file_stream_for_company succeed for
+    //      granted company 1 and attach via create_for_company / add_revision,
+    //    - sharing with an active user lets the user read back the PDF bytes.
+    let signed_pdf_v1 = b"%PDF-1.4\n% signed contract revision 1\n%%EOF\n";
+    let signed_pdf_v2 = b"%PDF-1.4\n% countersigned contract revision 2\n%%EOF\n";
+    assert!(matches!(
+        documents
+            .store_file(
+                db,
+                &principal,
+                Upload {
+                    file_name: "signed-v1.pdf",
+                    bytes: signed_pdf_v1,
+                },
+            )
+            .await,
+        Err(WriteError::Invalid(_))
+    ));
+    assert!(matches!(
+        documents
+            .store_file_for_company(
+                db,
+                &admin,
+                1,
+                Upload {
+                    file_name: "signed-v1.pdf",
+                    bytes: signed_pdf_v1,
+                },
+            )
+            .await,
+        Err(WriteError::Forbidden)
+    ));
+    assert!(matches!(
+        documents
+            .store_file_for_company(
+                db,
+                &principal,
+                2,
+                Upload {
+                    file_name: "signed-v1.pdf",
+                    bytes: signed_pdf_v1,
+                },
+            )
+            .await,
+        Err(WriteError::Forbidden)
+    ));
+    let stored_v1 = documents
+        .store_file_for_company(
+            db,
+            &principal,
+            1,
+            Upload {
+                file_name: "signed-v1.pdf",
+                bytes: signed_pdf_v1,
+            },
+        )
+        .await?;
+    assert_eq!(stored_v1.scan_status, ScanStatus::Clean);
+    let stored_v2 = documents
+        .store_file_stream_for_company(
+            db,
+            &principal,
+            1,
+            StreamUpload {
+                file_name: "signed-v2.pdf".into(),
+                reader: tokio::io::BufReader::new(&signed_pdf_v2[..]),
+            },
+        )
+        .await?;
+    assert_eq!(stored_v2.scan_status, ScanStatus::Clean);
+    let pdf_doc = {
+        let client = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(client, principal.mutation_context("cx.contracts.execute"))
+            .await?;
+        let created = documents
+            .create_for_company(
+                &mut tx,
+                &principal,
+                1,
+                &Draft {
+                    name: Some("Executed MSA (Signed PDF)".into()),
+                    source: Source::Internal,
+                    artifact_id: Some(stored_v1.artifact_id.clone()),
+                    change_log: Some("Signed agreement PDF from webhook".into()),
+                    related: vec![Reference::new("company", "1")],
+                    ..Draft::default()
+                },
+            )
+            .await?;
+        assert_eq!(created.company_id, 1);
+        assert_eq!(created.created_by, 0);
+        assert_eq!(created.created_by_principal.as_deref(), Some(PRINCIPAL));
+        documents
+            .protect_revision(
+                &mut tx,
+                &principal,
+                created.id,
+                1,
+                &Reference::new("company", "1"),
+                "Signed PDF executed at callback",
+            )
+            .await?;
+        let rev2 = documents
+            .add_revision(
+                &mut tx,
+                &principal,
+                created.id,
+                created.version,
+                &RevisionInput {
+                    change_log: "Countersigned copy".into(),
+                    artifact_id: Some(stored_v2.artifact_id.clone()),
+                    ..RevisionInput::default()
+                },
+            )
+            .await?;
+        assert_eq!(rev2.revision, 2);
+        assert_eq!(rev2.created_by_principal.as_deref(), Some(PRINCIPAL));
+        documents
+            .share(
+                &mut tx,
+                &principal,
+                created.id,
+                &ShareInput {
+                    user_id: admin.user(),
+                    can_download: true,
+                    ..ShareInput::default()
+                },
+            )
+            .await?;
+        tx.commit().await?;
+        created
+    };
+    let read_back = documents.read_file(db, &admin, pdf_doc.id, 2).await?;
+    assert_eq!(read_back.file_name, "signed-v2.pdf");
+    assert_eq!(read_back.bytes, signed_pdf_v2);
+
+    let _ = stop.send(true);
+    let _ = worker.await;
     println!("system-filing-walkthrough: all checks passed");
     Ok(())
 }
