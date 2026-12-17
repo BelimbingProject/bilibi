@@ -123,9 +123,9 @@ integration.record_incoming(&scope, &Incoming {
     operation: Some("company.update".into()), response_status: Some(403), duration_ms: Some(12),
     connection_id: Some(connection), agent_id: Some(agent), run_id: Some(run), ..Incoming::default()
 }).await?;
-// A verified delivery or job for a tenant, with no person:
+// A job for a tenant, with no person:
 integration.record_incoming_principal(&system_scope, &Incoming {
-    operation: Some("webhook.deliver".into()), response_status: Some(200), ..Incoming::default()
+    operation: Some("job.deliver".into()), response_status: Some(200), ..Incoming::default()
 }).await?;
 // A credential that resolved no tenant (refused, unknown, expired):
 integration.record_incoming_system(&Incoming { method: Some("POST".into()),
@@ -189,8 +189,6 @@ Recording is a machine measurement on an independent connection, outside the cal
 The owner rechecks every capability inside each mutation transaction in its ingest facade or port. The sealed principal can hold only the capabilities in its declared standing grant, and a tenant's direct deny still wins. Do not depend on a schedule to make the owner record. A queue job is an allowed retry only when the handler starts it transactionally with the delivery log or owner row that makes the accepted work durable.
 
 Handlers that support provider subscription requests (such as Meta's `hub.challenge`) also implement `challenge`, receiving `Challenge` (parsed query pairs, headers, sender and resolved public-site tenant) and returning bounded ASCII challenge text (`200 OK` plain text); the default refuses `GET`. A permanent verification or handler refusal gets `403 {"error":"delivery_refused"}`. `DeliveryError::Retryable` (from `verify`, `handle` or `challenge`), a callback panic, a rate limit, an unreadable body, a host failure or an audit failure gets `503 {"error":"delivery_unavailable"}`, so the sender retries. Handlers never see or control the HTTP response, and `DeliveryError` carries no owner message.
-
-After verification establishes the tenant, a handler can record a delivery with `record_incoming_principal` and its trusted `SystemScope`. Unverified refusals remain aggregate counts.
 
 `reference_webhook.rs` is the specimen at `/webhooks/integration-reference`. It declares the `integration-reference` receiving principal with the one standing grant `integration.webhook.ingest`. HMAC-SHA256 covers `"{timestamp}.{nonce}." + body` in `X-Bilibi-Signature` (lowercase hex), `X-Bilibi-Timestamp` is within ±300 seconds and `X-Bilibi-Nonce` is claimed atomically, once across all tenants, in the handler's audited transaction, so a replay is refused while a delivery the host rate-limited after verification can be retried unchanged. A receipt keeps the nonce needed to spot a repeat and an audit ID, never the body, its digest, sender numbers or names. The secret is `BILIBI_REFERENCE_WEBHOOK_SECRET` at boot because Settings releases an encrypted value only to an authorized scope; unset, it refuses everything. Production owners resolve credentials from their own definitions.
 
