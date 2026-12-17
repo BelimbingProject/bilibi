@@ -3,8 +3,8 @@
 {%- match cell -%}
 {%- when Cell::Occurred(time) -%}
 <span class="whitespace-nowrap tabular-nums text-xs text-ink-muted">{{ time|safe }}</span>
-{%- when Cell::Actor { label, sub, permission, ai } -%}
-<div class="whitespace-nowrap text-sm font-medium text-ink">{{ label }}</div><div class="font-mono text-xs text-ink-muted">{{ sub }}</div>{% if let Some(level) = permission %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}AI Connect · {{ level }}{% endcall %}</div>{% else if *ai %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}AI Connect{% endcall %}</div>{% endif %}
+{%- when Cell::Actor(actor) -%}
+<div class="min-w-0"><div class="sm:whitespace-nowrap text-sm font-medium text-ink">{{ actor.label }}</div><div class="{% if actor.sub_mono %}font-mono {% endif %}text-xs text-ink-muted">{{ actor.sub }}</div>{% if let Some(level) = actor.permission %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}AI Connect · {{ level }}{% endcall %}</div>{% else if actor.ai %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}AI Connect{% endcall %}</div>{% endif %}</div>
 {%- when Cell::Event { kind, label } -%}
 {% call ui::badge(kind=kind) %}{{ label }}{% endcall %}
 {%- when Cell::Subject { label, sub, href } -%}

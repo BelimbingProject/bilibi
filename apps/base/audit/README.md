@@ -58,7 +58,7 @@ rehydration contexts.
 and actions) is the agent's self-reported `harness/model-version-effort`,
 taken from `Context::agent_self_report` or the scope's agent facet. It is
 recorded beside the actor, never replaces it, and is shown as "Model (as reported)" on the Actions and Data Mutations lists and in record history.
-The committed action payload records `Context::agent_connection` when an agent acts; its shared trace links every nested mutation to that durable grant. The actor remains the person.
+`agent_connection_id` (migration `base-audit-020-agent-connection`) records the durable AI connection ID directly on `base_audit_mutations` and `base_audit_actions` (immutable under erasure) alongside the committed action payload's `agent_connection`, so Audit Actions, Data Mutations and Record History attribute AI writes to both the AI connection and the person it acted on behalf of without replacing the person as actor. Reads fall back to matching `base_audit_actions.payload->>'agent_connection'` for pre-migration rows.
 The committed action row carries `event = Context::action`, so name actions as
 `owner.operation` (`company.update`).
 
@@ -277,6 +277,8 @@ console outcome recorded, and an HTTP/browser smoke of the running app.
 `client_identity` (migration `base-audit-008-client-identity`) records the transport client separately on actions and mutations, via the sealed scope or trusted `Context`. It is shown as "Client identity", never authorization or a replacement for "Model (as reported)".
 
 `agent_permission` (migration `base-audit-019-agent-permission`) records the effective AI Connect permission on every direct AI write without a review card, on `base_audit_mutations` and `base_audit_actions` (and immutable under erasure). Values are `skip_review` and `full`; reviewed writes keep it null. Audit Actions, Data Mutations and Record History show the plain level as **AI Connect · Save without asking** or **AI Connect · Full access**.
+
+`agent_connection_id` (migration `base-audit-020-agent-connection`) records the durable AI connection ID on `base_audit_mutations` and `base_audit_actions` (immutable under erasure). Reads (`list_actions`, `list_mutations`, `subject_history`, `kinds_history`) fall back to the action payload's `agent_connection` for pre-migration rows, and `list_actions` `actor_type = "ai"` matches `agent_connection_id IS NOT NULL` as well.
 
 ## Record revision attribution
 

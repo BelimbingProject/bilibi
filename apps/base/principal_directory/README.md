@@ -30,4 +30,4 @@ from Base and do not import Core.
   rule decides (`PrincipalProvider::pages`, none by default). Show a principal
   without a page as plain text; Base never builds the path.
 
-`PrincipalKind::Person` is the approved party model's Person. `apps/web/examples/p1-seams.rs` demonstrates the behavior.
+`PrincipalKind::Person` is the approved party model's Person; `PrincipalKind::AgentConnection` is a durable AI Connect connection (`core/agent`). `apps/web/examples/p1-seams.rs` demonstrates the behavior.

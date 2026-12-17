@@ -20,7 +20,7 @@ Newest first, one period at a time. Search (event, URL, actor role, trace, actor
 event family (HTTP, Authentication, Console, SQL console, Queue, Domain),
 result (Failures, Retained), diagnostic traffic (hidden by default; failures
 still show) and actor type narrow the list in SQL. Actor type includes AI Connect
-(`ai`): a row whose action recorded an AI Connect permission, a client identity
+(`ai`): a row whose action recorded an AI connection ID, an AI Connect permission, a client identity
 or a self-report. Actor ID (`actor_id`) with an actor type lists one actor: `actor_type=user&actor_id=2` is User 2's actions and nobody else's. An actor ID with no type, or with AI Connect, lists nothing and says to choose an actor type. A staff path on the action is a link. The URL keeps every filter,
 the period, the order and `page_size`, so Back and reload restore the view. The table is the
 shared FlexTable over `ListColumns` (reorder, remove, row height).
@@ -78,8 +78,7 @@ table is the shared FlexTable over `ListColumns`.
 render, so a change reads the same on both, field labels and named values included. Actor labels are the person's
 directory name, or the durable `User 7` / `Employee 3` / `Customer 3` when
 the directory has none (`System · name`, `… · impersonated by User 5`).
-An AI Connect permission, client identity or self-report adds the existing
-AI Connect badge beside that person. A subject whose record resolves is a
+When a change came through AI Connect, Record History, Data Mutations and Audit Actions resolve the durable AI connection through `PrincipalKind::AgentConnection` (`core/agent`) and show the **AI Connect** badge (with the permission level for direct writes), the AI connection (`Name (@handle) #id`, or `AI connection #id` when unresolved), and `on behalf of <user> (#id)`. Human edits in Record History show `<user> (#id)` (or `User #id` when unresolved, plus any impersonator) with no AI badge. A subject whose record resolves is a
 link to that record. Actor labels are `src/present.rs`, shared with Actions.
 
 ### Withheld fields

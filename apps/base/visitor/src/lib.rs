@@ -398,6 +398,7 @@ fn guest(tenant: i64) -> Attribution {
         client_identity: None,
         actor_tenant: None,
         agent_permission: None,
+        agent_connection: None,
     }
 }
 fn well_formed(token: &str) -> Result<[u8; 32]> {

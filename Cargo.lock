@@ -418,6 +418,7 @@ dependencies = [
  "bilibi-module-registry",
  "bilibi-party-ids",
  "bilibi-personal-data",
+ "bilibi-principal-directory",
  "bilibi-queue",
  "bilibi-records",
  "bilibi-schedule",

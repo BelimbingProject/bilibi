@@ -91,6 +91,7 @@ fn operator(scope: &Scope, operator: i64) -> Attribution {
         client_identity: None,
         actor_tenant: None,
         agent_permission: None,
+        agent_connection: None,
     }
 }
 
