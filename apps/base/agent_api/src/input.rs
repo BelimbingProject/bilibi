@@ -2,6 +2,7 @@
 //! checked the input against the operation's schema, so these readers only
 //! settle absent, blank and padded text; a handler never re-checks types.
 use crate::{schema::FieldErrors, Error};
+use bilibi_tenancy::Scope;
 use serde_json::Value;
 
 /// Refuse one input field with a message the caller can show.
@@ -79,14 +80,43 @@ pub fn found(error: bilibi_database::Error) -> Error {
     }
 }
 
+/// Read `company_id` from `input`, falling back to `scope.current_company()`.
+///
+/// Shared helper: `let company_id = bilibi_agent_api::work_company_id(scope, input)?;`
+pub fn work_company_id(scope: &Scope, input: &Value) -> crate::Result<i64> {
+    match input.get("company_id") {
+        Some(value) if !value.is_null() => value
+            .as_i64()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| invalid("company_id", "must be a positive company ID")),
+        _ => scope.current_company().map(|id| id.get()).ok_or_else(|| {
+            invalid(
+                "company_id",
+                "Pass company_id, or switch to a working company with core.agent.company.switch.",
+            )
+        }),
+    }
+}
+
+pub(crate) fn explicit_company_id(input: Option<&Value>) -> Option<i64> {
+    input
+        .and_then(|value| value.get("company_id"))
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+}
+
+pub(crate) fn resolved_company_id(scope: &Scope, input: Option<&Value>) -> Option<i64> {
+    explicit_company_id(input).or_else(|| scope.current_company().map(|id| id.get()))
+}
+
 /// Read a positive record version from an operation input.
 ///
 /// Shared helper: `let version = bilibi_agent_api::version(input)?;`
 pub fn version(input: &Value) -> crate::Result<i64> {
-    Ok(input["version"]
+    input["version"]
         .as_i64()
         .filter(|v| *v > 0)
-        .ok_or(bilibi_database::Error::Invalid)?)
+        .ok_or_else(|| invalid("version", "must be a positive whole number"))
 }
 
 /// Reads typed operation input, accumulating refusals under an optional prefix.

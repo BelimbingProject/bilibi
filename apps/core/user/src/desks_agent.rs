@@ -22,22 +22,44 @@ enum Target {
     User(i64),
 }
 
-fn args(input: &Value) -> bilibi_agent_api::Result<(i64, Target, bool)> {
-    let company = input["company_id"]
-        .as_i64()
-        .filter(|v| *v > 0)
-        .ok_or(Error::Invalid)?;
-    let assigned = input["assigned"].as_bool().ok_or(Error::Invalid)?;
+fn args(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<(i64, Target, bool)> {
+    let company = bilibi_agent_api::work_company_id(scope, input)?;
+    let assigned = input["assigned"]
+        .as_bool()
+        .ok_or_else(|| bilibi_agent_api::invalid("assigned", "must be true or false"))?;
     let person = input.get("person_id").filter(|v| !v.is_null());
     let user = input.get("user_id").filter(|v| !v.is_null());
     let target = match (person, user) {
-        (Some(value), None) => {
-            Target::Person(value.as_i64().filter(|v| *v > 0).ok_or(Error::Invalid)?)
+        (Some(value), None) => Target::Person(
+            value
+                .as_i64()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| bilibi_agent_api::invalid("person_id", "must be a positive ID"))?,
+        ),
+        (None, Some(value)) if assigned => Target::User(
+            value
+                .as_i64()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| bilibi_agent_api::invalid("user_id", "must be a positive ID"))?,
+        ),
+        (None, Some(_)) => {
+            return Err(bilibi_agent_api::invalid(
+                "user_id",
+                "Pass person_id when removing a desk.",
+            ));
         }
-        (None, Some(value)) if assigned => {
-            Target::User(value.as_i64().filter(|v| *v > 0).ok_or(Error::Invalid)?)
+        (Some(_), Some(_)) => {
+            return Err(bilibi_agent_api::invalid(
+                "person_id",
+                "Pass either person_id or user_id, not both.",
+            ));
         }
-        _ => return Err(Error::Invalid.into()),
+        (None, None) => {
+            return Err(bilibi_agent_api::invalid(
+                "person_id",
+                "Pass person_id (or user_id when assigning a desk).",
+            ));
+        }
     };
     Ok((company, target, assigned))
 }
@@ -51,7 +73,7 @@ impl Set {
         scope: &Scope,
         input: &Value,
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
-        let (company, target, assigned) = args(input)?;
+        let (company, target, assigned) = args(scope, input)?;
         let checked = match target {
             Target::Person(person) => {
                 desks::check(client, scope, company, person, false, assigned).await
@@ -116,7 +138,7 @@ impl WriteHandler for Set {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (company, target, assigned) = args(input)?;
+            let (company, target, assigned) = args(scope, input)?;
             let users = USERS.get().ok_or(Error::Internal)?;
             let result = match target {
                 Target::Person(person) => {
@@ -136,9 +158,9 @@ impl WriteHandler for Set {
 fn schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "assigned"],
+        "required": ["assigned"],
         "properties": {
-            "company_id": {"type": "integer", "minimum": 1},
+            "company_id": {"type": "integer", "minimum": 1, "description": "Company to manage the desk in. Omit to use your current working company."},
             "person_id": crate::record_fields::PERSON_ID.input(json!({"minimum": 1})),
             "user_id": {"type": "integer", "minimum": 1, "description": "Staff account ID when assigning a desk without a pre-linked Person; provisions a fresh Person automatically."},
             "assigned": {"type": "boolean"}

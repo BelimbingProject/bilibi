@@ -41,10 +41,10 @@ fn id(v: &Value, key: &str) -> bilibi_agent_api::Result<i64> {
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
-fn price_input(v: &Value) -> bilibi_agent_api::Result<PriceInput> {
+fn price_input(scope: &Scope, v: &Value) -> bilibi_agent_api::Result<PriceInput> {
     Ok(PriceInput {
         product: id(v, "product")?,
-        selling_company: id(v, "company_id")?,
+        selling_company: bilibi_agent_api::work_company_id(scope, v)?,
         currency: text(v, "currency").into(),
         effective_on: text(v, "effective_on").parse().map_err(|_| {
             bilibi_agent_api::Error::InvalidInput(invalid(
@@ -114,17 +114,20 @@ impl ReadHandler for Read {
                     .await?
                     .to_json(),
                 Self::Price => {
-                    let on = text(input, "on").parse().map_err(|_| Error::Invalid)?;
+                    let company = bilibi_agent_api::work_company_id(scope, input)?;
+                    let currency =
+                        bilibi_currency::normalize(text(input, "currency")).ok_or_else(|| {
+                            bilibi_agent_api::invalid(
+                                "currency",
+                                "Choose a currency code like MYR or USD.",
+                            )
+                        })?;
+                    let on = text(input, "on").parse().map_err(|_| {
+                        bilibi_agent_api::invalid("on", "Use a date like 2026-11-04.")
+                    })?;
                     let price = b
                         .products
-                        .price(
-                            client,
-                            scope,
-                            id(input, "product")?,
-                            id(input, "company_id")?,
-                            text(input, "currency"),
-                            on,
-                        )
+                        .price(client, scope, id(input, "product")?, company, &currency, on)
                         .await?;
                     json!({"missing":price.is_none(),"price":price.map(|p|p.to_json())})
                 }
@@ -204,7 +207,10 @@ impl WriteHandler for Write {
                     json!({"summary":format!("Update product {}",after.name),"after":after})
                 }
                 Self::Price => {
-                    let after = checked(p.preview_price(sql, scope, &price_input(input)?).await?)?;
+                    let after = checked(
+                        p.preview_price(sql, scope, &price_input(scope, input)?)
+                            .await?,
+                    )?;
                     bilibi_company::preview_writable_company(
                         client,
                         after.selling_company,
@@ -273,7 +279,7 @@ impl WriteHandler for Write {
                 )?
                 .to_json(),
                 Self::Price => {
-                    checked(p.add_price(tx, scope, &price_input(input)?).await?)?.to_json()
+                    checked(p.add_price(tx, scope, &price_input(scope, input)?).await?)?.to_json()
                 }
                 Self::ImportUndo => {
                     let run = id(input, "run_id")?;
@@ -310,10 +316,10 @@ fn update_schema() -> Value {
     json!({"type":"object","required":["id","version","patch"],"properties":{"id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},"patch":{"type":"object","properties":{"name":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["goods","service"]},"base_unit":{"type":"string","maxLength":80},"category":{"type":"string","nullable":true,"maxLength":120},"status":{"type":"string","enum":["active","retired"]}}}}})
 }
 fn price_schema() -> Value {
-    json!({"type":"object","required":["product","company_id","currency","effective_on","amount"],"properties":{"product":{"type":"integer","minimum":1},"company_id":{"type":"integer","minimum":1},"currency":{"type":"string","maxLength":3},"effective_on":{"type":"string","format":"date"},"amount":{"type":"string","maxLength":40,"x-bilibi-money":true}}})
+    json!({"type":"object","required":["product","currency","effective_on","amount"],"properties":{"product":{"type":"integer","minimum":1},"company_id":{"type":"integer","minimum":1,"description":"Omit to use the current working company."},"currency":{"type":"string","maxLength":3},"effective_on":{"type":"string","format":"date"},"amount":{"type":"string","maxLength":40,"x-bilibi-money":true}}})
 }
 fn lookup_schema() -> Value {
-    json!({"type":"object","required":["product","company_id","currency","on"],"properties":{"product":{"type":"integer","minimum":1},"company_id":{"type":"integer","minimum":1},"currency":{"type":"string","maxLength":3},"on":{"type":"string","format":"date"}}})
+    json!({"type":"object","required":["product","currency","on"],"properties":{"product":{"type":"integer","minimum":1},"company_id":{"type":"integer","minimum":1,"description":"Omit to use the current working company."},"currency":{"type":"string","maxLength":3},"on":{"type":"string","format":"date"}}})
 }
 fn import_undo_schema() -> Value {
     json!({"type":"object","required":["run_id","product_id","version"],"properties":{"run_id":{"type":"integer","minimum":1},"product_id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1}}})

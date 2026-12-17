@@ -535,10 +535,14 @@ impl<'a> MutationTransaction<'a> {
 
     pub async fn commit_operations(mut self, actions: &[&str]) -> Result<()> {
         if actions.is_empty() {
+            self.rollback().await?;
             return Err(Error::Invalid);
         }
         for action in actions {
-            self.record_operation(action).await?;
+            if let Err(error) = self.record_operation(action).await {
+                let _ = self.rollback().await;
+                return Err(error);
+            }
         }
         self.finish_commit(|| Ok(()), false).await
     }
@@ -558,9 +562,17 @@ impl<'a> MutationTransaction<'a> {
             return Err(Error::Internal);
         }
         if record_context {
-            crate::timing::timed(self.capture.action(&self.tx, &self.context)).await?;
+            if let Err(error) =
+                crate::timing::timed(self.capture.action(&self.tx, &self.context)).await
+            {
+                let _ = self.rollback().await;
+                return Err(error);
+            }
         }
-        before_commit()?;
+        if let Err(error) = before_commit() {
+            let _ = self.rollback().await;
+            return Err(error);
+        }
         crate::timing::timed(self.tx.commit()).await?;
         let callbacks = self
             .callbacks

@@ -202,6 +202,31 @@ impl Error {
         )
     }
 
+    /// Whether a `COMMIT` failure leaves the transaction's outcome unknown
+    /// (for example `08007` or a closed/broken connection).
+    pub fn commit_outcome_unknown(&self) -> bool {
+        use tokio_postgres::error::SqlState;
+        match self {
+            Self::UnrecoveredTransaction(_) => true,
+            Self::Database(traced) => {
+                traced.error.is_closed()
+                    || matches!(
+                        traced.error.code(),
+                        Some(
+                            &SqlState::CONNECTION_EXCEPTION
+                                | &SqlState::CONNECTION_DOES_NOT_EXIST
+                                | &SqlState::CONNECTION_FAILURE
+                                | &SqlState::TRANSACTION_RESOLUTION_UNKNOWN
+                                | &SqlState::ADMIN_SHUTDOWN
+                                | &SqlState::CRASH_SHUTDOWN
+                                | &SqlState::IDLE_SESSION_TIMEOUT
+                        )
+                    )
+            }
+            _ => false,
+        }
+    }
+
     /// Bounded, redacted classification for server diagnostics: never exposes
     /// SQL, arguments, hostnames or raw error text, and appends an allowlisted
     /// PostgreSQL SQLSTATE when available.

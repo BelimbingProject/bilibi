@@ -207,14 +207,22 @@ pub async fn dispatch(
                         result(id, tool_result_text(value, false, text))
                     }
                     Err(Invoke::Protocol(code, message)) => error(id, code, message),
-                    Err(Invoke::Refusal(body)) => result(id, tool_result(body, true)),
+                    Err(Invoke::Refusal(mut body)) => {
+                        attach_commit_outcome(name, &mut body, false);
+                        result(id, tool_result(body, true))
+                    }
                     Err(Invoke::Failed(Error::Backend(bilibi_database::Error::Unauthorized))) => {
                         Outcome::Unauthorized
                     }
-                    Err(Invoke::Failed(Error::Backend(backend))) if storage(&backend) => {
-                        Outcome::Unavailable(backend)
+                    Err(Invoke::Failed(reason)) => {
+                        let unknown_outcome = matches!(
+                            reason,
+                            Error::Backend(bilibi_database::Error::UnrecoveredTransaction(_))
+                        );
+                        let mut body = failure(reason);
+                        attach_commit_outcome(name, &mut body, unknown_outcome);
+                        result(id, tool_result(body, true))
                     }
-                    Err(Invoke::Failed(reason)) => result(id, tool_result(failure(reason), true)),
                 }
             }
             None => error(id, -32_602, "Invalid params"),
@@ -313,7 +321,9 @@ fn storage(error: &bilibi_database::Error) -> bool {
             | E::Conflict
             | E::Stale { .. }
             | E::Invalid
+            | E::Refused(_)
             | E::Unauthorized
+            | E::UnrecoveredTransaction(_)
             | E::StepUpRequired { .. }
     )
 }
@@ -702,9 +712,20 @@ pub async fn card_call(
             json!({"error":"invalid_request","reason":message}),
             true,
         )),
-        Err(Invoke::Refusal(body)) => Ok(tool_result(body, true)),
+        Err(Invoke::Refusal(mut body)) => {
+            attach_commit_outcome(name, &mut body, false);
+            Ok(tool_result(body, true))
+        }
         Err(Invoke::Failed(Error::Backend(backend))) if storage(&backend) => Err(backend),
-        Err(Invoke::Failed(reason)) => Ok(tool_result(failure(reason), true)),
+        Err(Invoke::Failed(reason)) => {
+            let unknown_outcome = matches!(
+                reason,
+                Error::Backend(bilibi_database::Error::UnrecoveredTransaction(_))
+            );
+            let mut body = failure(reason);
+            attach_commit_outcome(name, &mut body, unknown_outcome);
+            Ok(tool_result(body, true))
+        }
     }
 }
 
@@ -719,6 +740,23 @@ fn operations(value: Value) -> Result<Vec<PlannedOperation>, Invoke> {
         );
         Invoke::Failed(Error::InvalidInput(fields))
     })
+}
+
+/// Adds explicit rollback/unknown status to `commit` failures so callers know
+/// whether anything was written before retrying.
+fn attach_commit_outcome(name: &str, body: &mut Value, unknown_outcome: bool) {
+    if name != "commit" {
+        return;
+    }
+    let Some(object) = body.as_object_mut() else {
+        return;
+    };
+    if unknown_outcome {
+        object.insert("write_outcome".into(), json!("unknown"));
+    } else {
+        object.insert("committed".into(), json!(false));
+        object.insert("write_outcome".into(), json!("rolled_back"));
+    }
 }
 
 /// Tool failure bodies; the tool result carries them as `isError`.
@@ -754,14 +792,53 @@ fn failure(error: Error) -> Value {
             body
         }
         Error::Backend(Backend::Refused(why)) => {
-            json!({"error": "rejected", "reason": why})
+            let reason = if why.trim().is_empty() {
+                "Operation was refused."
+            } else {
+                why.as_str()
+            };
+            json!({"error": "rejected", "reason": reason, "message": reason})
         }
-        Error::Backend(Backend::Invalid) => json!({"error": "rejected"}),
+        Error::Backend(Backend::Invalid) => json!({
+            "error": "invalid_input",
+            "reason": "One or more input fields are invalid or missing.",
+            "message": "One or more input fields are invalid or missing."
+        }),
         Error::Backend(Backend::UnrecoveredTransaction(message)) => {
-            json!({"error": "transaction_unrecovered", "message": message})
+            let text = if message.trim().is_empty() {
+                "Transaction outcome could not be confirmed."
+            } else {
+                message.as_str()
+            };
+            json!({"error": "transaction_unrecovered", "message": text})
         }
-        Error::Backend(_) => json!({"error": "not_found"}),
-        other => json!({"error": other.to_string()}),
+        Error::Backend(Backend::NotFound) => json!({
+            "error": "not_found",
+            "message": "The requested record was not found."
+        }),
+        Error::Backend(Backend::Busy) => json!({
+            "error": "busy",
+            "message": "The server is temporarily busy. Please try again shortly."
+        }),
+        Error::Backend(backend) => {
+            bilibi_module_registry::server_log!(
+                Warning,
+                "warning: agent MCP backend error: {backend}"
+            );
+            json!({
+                "error": "temporarily_unavailable",
+                "message": "The server could not complete the request due to a temporary storage or internal error."
+            })
+        }
+        other => {
+            let code = other.to_string();
+            let code = if code.trim().is_empty() {
+                "internal_error".to_owned()
+            } else {
+                code
+            };
+            json!({"error": code, "message": code})
+        }
     }
 }
 
