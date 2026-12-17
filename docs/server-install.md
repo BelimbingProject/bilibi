@@ -233,7 +233,7 @@ Step by step, we:
 
 1. Verify the archive with the one pinned proof policy, unpack only the expected files, and check its SHA-256 list. Record the admitted tag and archive digest in the instance’s trust directory before copying into the next numbered folder, `releases/<n>`. A tag older than the highest admitted one of its channel is refused here, as is a tag from the other channel.
 2. Stop the service. From here Caddy shows the waiting page.
-3. Update the database with the new program's `migrate` and apply its production seeds. Nothing migrates on boot, so this must happen before the new program serves. If it fails, the previous release is started again.
+3. Update the database with the new program's `migrate` and `seed-production`. The second command applies the production seeds and reports any updates to built-in roles. Both commands finish before the new program serves. If it fails, the previous release is started again.
 4. Point `releases/current` at `<n>` and start the service. The instance's `current` is a fixed link to `releases/current`, so the link that moves lives in the folder the instance installer owns, and the installer can move it too; an instance created before this shape is converted the next time you run `create`, `installer`, `release` or `switch`. A job that finds an unconverted instance ends before the pause with "Nothing changed" and says to run `installer` or `create`.
 5. Check that the backend answers within 60 seconds. If it does not, point `current` back at the previous release and start that.
 
