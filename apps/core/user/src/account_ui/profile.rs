@@ -298,12 +298,14 @@ impl Profile {
             image_card: render(&Card {
                 id: crate::contributions::PROFILE_PICTURE.anchor,
                 title: crate::contributions::PROFILE_PICTURE.title,
+                in_section: true,
                 body: image_form,
                 ..Card::default()
             })?,
             profile_card: render(&Card {
                 id: crate::contributions::PROFILE_DETAILS.anchor,
                 title: crate::contributions::PROFILE_DETAILS.title,
+                in_section: true,
                 body: profile_form,
                 ..Card::default()
             })?,

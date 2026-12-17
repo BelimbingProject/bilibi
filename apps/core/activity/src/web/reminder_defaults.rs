@@ -62,6 +62,7 @@ pub(super) async fn settings(db: &Db, pages: &Pages, scope: &Scope) -> Result<Ht
     render(Card {
         id: "activities-defaults",
         title: "Reminders for new activities",
+        in_section: true,
         body: render(Form {
             id: "activities-defaults-form",
             event: "save_reminder_defaults",

@@ -221,6 +221,7 @@ impl Ownership {
         let card = render(&Card {
             id: "ownership-card",
             title: "Installation owner",
+            in_section: true,
             body: self.body(db, scope, &state).await?,
             ..Default::default()
         })?;

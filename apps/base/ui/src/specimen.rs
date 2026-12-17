@@ -571,6 +571,7 @@ impl ComponentsSpecimen {
         ))?);
         let card_titled = Html::render(&Card {
             title: "Company profile",
+            in_section: true,
             inner_class: "p-3",
             body: Html::raw(
                 r#"<p class="text-sm text-ink">A title adds the bordered heading strip.</p>"#,
