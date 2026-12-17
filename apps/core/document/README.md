@@ -279,7 +279,7 @@ BILIBI_DOCUMENT_LATENCY=disposable cargo run -p bilibi-document --example list-l
 ```
 
 - **Output.** One Markdown row per case and reader: rows on the page and in total, median, p95 and maximum in milliseconds, timed around `Documents::list` (authorization and both statements), `Search::suggest` / `Search::find` (the same facade as `base.search.records`), or the audit statement. Search cases fail if the query exceeds the search bounds.
-- **Shape of the reads.** A record or mark filter is a top-level `EXISTS`, so the planner starts from the record's links or the reader's marks; the default order has an index (`core_documents_last_revision_idx`) so a page walks documents newest first and checks each grant. The total still counts every document the reader may see, and name search scans names. The per-document audit queries filter on JSON values and scan the audit tables; the per-actor queries use Base Audit's actor index.
+- **Shape of the reads.** A record or mark filter is a top-level `EXISTS`, so the planner starts from the record's links or the reader's marks; the default order has an index (`core_documents_last_revision_idx`) so a page walks documents newest first and checks each grant. `duplicates` finds the documents with the same file, link or name through an index each and then checks the grant on those few. The total still counts every document the reader may see, and name search scans names. The per-document audit queries filter on JSON values and scan the audit tables; the per-actor queries use Base Audit's actor index.
 
 ## Public facade
 

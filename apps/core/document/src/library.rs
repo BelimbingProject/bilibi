@@ -337,6 +337,9 @@ impl Store<'_> {
 
     // ---- Duplicates -----------------------------------------------------
 
+    /// Starts from the few documents that share the file, the link or the
+    /// name, each found through its index, and only then proves the reader's
+    /// grant: the other way round reads every document the reader may see.
     pub(crate) async fn duplicates(
         &self,
         client: &dyn ReadClient,
@@ -351,16 +354,21 @@ impl Store<'_> {
             .filter(|_| document.source == Source::External);
         client
             .query(
-                &format!("SELECT * FROM (
-                    SELECT {COLUMNS},
-                      EXISTS (SELECT 1 FROM core_document_revisions a JOIN core_document_revisions b ON b.tenant_id=a.tenant_id AND b.sha256=a.sha256
-                              WHERE a.tenant_id=d.tenant_id AND a.document_id=$2 AND b.document_id=d.id) AS same_file,
-                      (d.source='external' AND COALESCE(d.external_url = $4::text, false)) AS same_link,
-                      lower(btrim(d.name)) = lower(btrim($3::text)) AS same_name
-                    FROM core_documents d
-                    WHERE d.tenant_id=$1 AND d.id <> $2 AND d.deleting_at IS NULL
-                      AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()) AND a.user_id=$5)
-                  ) x WHERE x.same_file OR x.same_link OR x.same_name ORDER BY x.id LIMIT {DUPLICATE_ROWS}"),
+                &format!("WITH candidates AS (
+                    SELECT b.document_id AS id FROM core_document_revisions a JOIN core_document_revisions b ON b.tenant_id=a.tenant_id AND b.sha256=a.sha256
+                    WHERE a.tenant_id=$1 AND a.document_id=$2
+                    UNION SELECT l.id FROM core_documents l WHERE l.tenant_id=$1 AND l.external_url = $4::text
+                    UNION SELECT n.id FROM core_documents n WHERE n.tenant_id=$1 AND lower(btrim(n.name)) = lower(btrim($3::text))
+                  )
+                  SELECT {COLUMNS},
+                    EXISTS (SELECT 1 FROM core_document_revisions a JOIN core_document_revisions b ON b.tenant_id=a.tenant_id AND b.sha256=a.sha256
+                            WHERE a.tenant_id=d.tenant_id AND a.document_id=$2 AND b.document_id=d.id) AS same_file,
+                    (d.source='external' AND COALESCE(d.external_url = $4::text, false)) AS same_link,
+                    lower(btrim(d.name)) = lower(btrim($3::text)) AS same_name
+                  FROM candidates c JOIN core_documents d ON d.tenant_id=$1 AND d.id=c.id
+                  WHERE d.id <> $2 AND d.deleting_at IS NULL
+                    AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()) AND a.user_id=$5)
+                  ORDER BY d.id LIMIT {DUPLICATE_ROWS}"),
                 &[&tenant, &id, &document.name, &link, &user],
             )
             .await?
