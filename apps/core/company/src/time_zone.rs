@@ -24,11 +24,8 @@ pub(crate) fn bind(settings: Arc<Settings>) -> bilibi_module_registry::Result<()
     })
 }
 
-fn input(value: &Value) -> bilibi_agent_api::Result<(i64, Option<&str>)> {
-    let company = value["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| bilibi_agent_api::invalid("company_id", "must be a positive ID"))?;
+fn input<'a>(scope: &Scope, value: &'a Value) -> bilibi_agent_api::Result<(i64, Option<&'a str>)> {
+    let company = bilibi_agent_api::work_company_id(scope, value)?;
     let zone = value["time_zone"].as_str();
     if zone.is_some_and(|zone| !bilibi_datetime::valid_timezone(zone)) {
         return Err(bilibi_agent_api::invalid(
@@ -53,7 +50,7 @@ impl WriteHandler for Set {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (company, zone) = input(value)?;
+            let (company, zone) = input(scope, value)?;
             super::agent_operations::authorize_update_target(client, scope, company).await?;
             super::agent_operations::reserve_writable_company(client, company, "company_id")?;
             Ok(json!({"company_id": company, "time_zone": zone, "inherits_tenant": zone.is_none()}).into())
@@ -67,7 +64,7 @@ impl WriteHandler for Set {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (company, zone) = input(value)?;
+            let (company, zone) = input(scope, value)?;
             let settings = SETTINGS.get().ok_or(Error::Internal)?;
             write(settings, tx, scope, company, zone)
                 .await
@@ -82,8 +79,8 @@ impl WriteHandler for Set {
 }
 
 fn input_schema() -> Value {
-    json!({"type":"object","required":["company_id","time_zone"],"properties":{
-        "company_id":{"type":"integer","minimum":1},
+    json!({"type":"object","required":["time_zone"],"properties":{
+        "company_id":{"type":"integer","minimum":1,"description":"Omit to use the current working company."},
         "time_zone":{"type":"string","nullable":true,"description":"IANA zone name, e.g. Asia/Kuala_Lumpur. Null follows the tenant default."}
     }})
 }

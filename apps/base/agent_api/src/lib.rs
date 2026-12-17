@@ -18,7 +18,8 @@ mod input;
 pub mod job;
 pub mod json;
 pub use input::{
-    found, invalid, invalid_fields, optional_text_field, text_field, version, FieldError, Reader,
+    found, invalid, invalid_fields, optional_text_field, text_field, version, work_company_id,
+    FieldError, Reader,
 };
 pub mod mcp;
 mod missing_capability;
@@ -921,10 +922,13 @@ pub struct RegisteredOperation {
     pub provenance: Provenance,
     pub input: Value,
     pub output: Value,
+    pub(crate) contribution: usize,
 }
 pub struct RegisteredGuide {
     pub definition: &'static Guide,
     pub provenance: Provenance,
+    pub(crate) contribution: usize,
+    pub(crate) sole_in_contribution: bool,
 }
 /// What supplies a registered MCP card's first data.
 pub enum AppSource {
@@ -1026,8 +1030,9 @@ fn validate_common(
 impl RegisteredDefinitions {
     fn from_entries(entries: &[Entry]) -> bilibi_module_registry::Result<Self> {
         let mut result = Self::default();
-        for entry in entries {
+        for (contribution, entry) in entries.iter().enumerate() {
             let definitions = entry.get::<Definitions>()?;
+            let sole_in_contribution = definitions.guides.len() == 1;
             for op in definitions.operations {
                 validate_common(
                     op.key,
@@ -1101,6 +1106,7 @@ impl RegisteredDefinitions {
                             provenance: entry.provenance,
                             input,
                             output,
+                            contribution,
                         },
                     )
                     .is_some()
@@ -1134,6 +1140,8 @@ impl RegisteredDefinitions {
                         RegisteredGuide {
                             definition: guide,
                             provenance: entry.provenance,
+                            contribution,
+                            sole_in_contribution,
                         },
                     )
                     .is_some()
@@ -1535,8 +1543,7 @@ impl Registry {
             .guides
             .values()
             .filter(|g| {
-                key.starts_with(&format!("{}.", g.definition.key))
-                    && reach.contains(g.definition.capability)
+                guide_matches_operation(g, registered) && reach.contains(g.definition.capability)
             })
             .map(|g| json!({"key":g.definition.key,"title":g.definition.title}))
             .collect();
@@ -1716,6 +1723,48 @@ impl Registry {
         Ok(op)
     }
 }
+
+fn guide_matches_operation(guide: &RegisteredGuide, op: &RegisteredOperation) -> bool {
+    let key = op.definition.key;
+    let guide_key = guide.definition.key;
+    if key
+        .strip_prefix(guide_key)
+        .is_some_and(|rest| rest.starts_with('.'))
+    {
+        return true;
+    }
+    if guide.contribution == op.contribution && guide.sole_in_contribution {
+        return true;
+    }
+    guide.provenance.module == op.provenance.module
+        && contains_operation_key(guide.definition.body, key)
+}
+
+fn contains_operation_key(body: &str, key: &str) -> bool {
+    fn is_key_byte(byte: u8) -> bool {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+    }
+    let bytes = body.as_bytes();
+    let mut offset = 0;
+    while let Some(found) = body[offset..].find(key) {
+        let start = offset + found;
+        let end = start + key.len();
+        let left_ok = start == 0 || {
+            let prev = bytes[start - 1];
+            !is_key_byte(prev) && prev != b'.'
+        };
+        let right_ok = end == bytes.len() || {
+            let next = bytes[end];
+            !is_key_byte(next)
+                && (next != b'.' || bytes.get(end + 1).is_none_or(|b| !is_key_byte(*b)))
+        };
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
 async fn transactional_read(
     client: &mut (impl GenericClient + Sync),
     handler: &dyn ReadHandler,
@@ -1802,10 +1851,7 @@ pub(crate) async fn authorize_target_detailed(
             ))
         };
     }
-    let company = input
-        .get("company_id")
-        .and_then(Value::as_i64)
-        .or_else(|| scope.current_company().map(|id| id.get()));
+    let company = crate::input::resolved_company_id(scope, Some(input));
     let decision = bilibi_authz::decide_in_company(client, scope, capability, company).await?;
     if decision.allowed {
         Ok(())

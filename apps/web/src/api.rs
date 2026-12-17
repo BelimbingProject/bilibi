@@ -530,9 +530,21 @@ async fn method_not_allowed() -> Refusal {
 }
 pub(crate) fn unavailable(error: &Error) -> Refusal {
     bilibi_module_registry::server_log!(Warning, "warning: agent edge storage failure: {error}");
+    let busy = matches!(error, Error::Busy);
+    let message = if busy {
+        "The server is temporarily busy. Please try again shortly."
+    } else {
+        "The server could not complete the request due to a temporary storage error."
+    };
     Refusal {
-        busy: matches!(error, Error::Busy),
-        ..self::error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+        busy,
+        ..refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": if busy { "busy" } else { "temporarily_unavailable" },
+                "message": message
+            }),
+        )
     }
 }
 
@@ -1332,7 +1344,14 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error":"rejected","reason":why}),
         ),
-        E::Backend(Error::Invalid) => self::error(StatusCode::UNPROCESSABLE_ENTITY, "rejected"),
+        E::Backend(Error::Invalid) => refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({
+                "error": "invalid_input",
+                "reason": "One or more input fields are invalid or missing.",
+                "message": "One or more input fields are invalid or missing."
+            }),
+        ),
         E::Backend(Error::UnrecoveredTransaction(message)) => refusal(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"error":"transaction_unrecovered","message":message}),
@@ -1739,7 +1758,24 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                 attach_step_up_link(db, &app, &scope, &operations, &mut body).await;
                 Err(refusal(StatusCode::FORBIDDEN, body))
             }
-            Err(error) => Err(door_error(error)),
+            Err(error) => {
+                let unknown_outcome = matches!(
+                    error,
+                    bilibi_base::agent_api::DoorError::Other(
+                        bilibi_base::agent_api::Error::Backend(Error::UnrecoveredTransaction(_))
+                    )
+                );
+                let mut refused = door_error(error);
+                if let Some(object) = refused.body.as_object_mut() {
+                    if unknown_outcome {
+                        object.insert("write_outcome".into(), json!("unknown"));
+                    } else {
+                        object.insert("committed".into(), json!(false));
+                        object.insert("write_outcome".into(), json!("rolled_back"));
+                    }
+                }
+                Err(refused)
+            }
         }
     }
     .await;

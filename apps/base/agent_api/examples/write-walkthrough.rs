@@ -345,8 +345,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "expected stale-version conflict carrying current_revision={} from commit, got {two_step:?}",
         version + 1
     );
-    let expected_mcp_error =
-        json!({"error":"rejected","reason":"record_changed","current_revision":version + 1});
+    let expected_mcp_error = json!({
+        "error": "rejected",
+        "reason": "record_changed",
+        "current_revision": version + 1,
+        "committed": false,
+        "write_outcome": "rolled_back"
+    });
     let mcp_args = json!({
         "operations": [
             {"key": "base.agent_api.reference.write", "input": {"value": 22, "expected_version": version}},
@@ -813,6 +818,286 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     attempt(db, &plans, &admin, &browser, &ops).await;
     db.get().await?.batch_execute("DROP TRIGGER e2_refuse_action ON base_audit_actions; DROP FUNCTION e2_refuse_action();").await?;
     state(db).await?;
+
+    println!("AI Connect seams: work_company_id defaulting, clear errors, and describe guides:");
+    for op_key in [
+        "core.product.price",
+        "core.product.price.add",
+        "core.company.time_zone.set",
+        "core.user.desk.set",
+        "core.user.sso.configure",
+    ] {
+        let described = registry
+            .describe(&**db.get().await?, &admin, op_key)
+            .await?;
+        let required = described["input"]["required"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !required.iter().any(|field| field == "company_id"),
+            "{op_key} must not require company_id: {required:?}"
+        );
+    }
+    let no_desk_tz = preview(
+        db,
+        &plans,
+        &browser,
+        &[PlannedOperation {
+            key: "core.company.time_zone.set".into(),
+            input: json!({"time_zone": "Asia/Kuala_Lumpur"}),
+        }],
+    )
+    .await?;
+    assert_eq!(no_desk_tz["valid"], false);
+    assert_eq!(no_desk_tz["results"][0]["error"]["code"], "invalid_input");
+    assert!(no_desk_tz["results"][0]["error"]["fields"]["company_id"].is_array());
+
+    // Give staff@example.test (user 3) the admin role and a desk at company 1 so its session has current_company = 1.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id, user_id, role_id) VALUES (1, 3, 4) ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    let seat_ops = [PlannedOperation {
+        key: "core.user.desk.set".into(),
+        input: json!({"user_id": 3, "company_id": 1, "assigned": true}),
+    }];
+    plans.commit(db, &admin, &browser, &seat_ops).await?;
+    let desk_login = app
+        .user
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let desk_admin = app.security.guard(db, &desk_login.token).await?;
+    let desk_browser = Browser {
+        app: &app,
+        token: &desk_login.token,
+    };
+    let current_company = desk_admin
+        .current_company()
+        .expect("seated admin must have a current working company")
+        .get();
+    assert_eq!(current_company, 1);
+
+    let tz_preview = preview(
+        db,
+        &plans,
+        &desk_browser,
+        &[PlannedOperation {
+            key: "core.company.time_zone.set".into(),
+            input: json!({"time_zone": "Asia/Kuala_Lumpur"}),
+        }],
+    )
+    .await?;
+    assert_eq!(tz_preview["valid"], true);
+    assert_eq!(
+        tz_preview["results"][0]["preview"]["result"]["company_id"],
+        current_company
+    );
+    let desk_preview = preview(
+        db,
+        &plans,
+        &desk_browser,
+        &[PlannedOperation {
+            key: "core.user.desk.set".into(),
+            input: json!({"person_id": 1, "assigned": true}),
+        }],
+    )
+    .await?;
+    assert_eq!(desk_preview["valid"], true);
+    assert_eq!(
+        desk_preview["results"][0]["preview"]["result"]["company_id"],
+        current_company
+    );
+    let sso_preview = preview(
+        db,
+        &plans,
+        &desk_browser,
+        &[PlannedOperation {
+            key: "core.user.sso.configure".into(),
+            input: json!({"configuration": "not-json"}),
+        }],
+    )
+    .await?;
+    assert_eq!(sso_preview["valid"], false);
+    assert_eq!(sso_preview["results"][0]["error"]["code"], "invalid_input");
+    assert!(
+        sso_preview["results"][0]["error"]["fields"]["configuration"].is_array(),
+        "core.user.sso.configure must report field error on configuration: {sso_preview}"
+    );
+    let product_created = plans
+        .commit(
+            db,
+            &desk_admin,
+            &desk_browser,
+            &[PlannedOperation {
+                key: "core.product.create".into(),
+                input: json!({"name": "Walkthrough Item", "kind": "goods", "base_unit": "EA"}),
+            }],
+        )
+        .await?;
+    let product_id = product_created["results"][0]["result"]["result"]["id"]
+        .as_i64()
+        .expect("created product id");
+    let price_preview = preview(
+        db,
+        &plans,
+        &desk_browser,
+        &[PlannedOperation {
+            key: "core.product.price.add".into(),
+            input: json!({
+                "product": product_id,
+                "currency": "MYR",
+                "effective_on": "2026-12-01",
+                "amount": "25.00"
+            }),
+        }],
+    )
+    .await?;
+    assert_eq!(price_preview["valid"], true);
+    assert_eq!(
+        price_preview["results"][0]["preview"]["result"]["after"]["selling_company"],
+        current_company
+    );
+
+    let desk_mcp_session = || Session {
+        scope: &desk_admin,
+        authority: &desk_browser,
+        step_up: &step_up,
+        reviews: &reviews,
+        chat: None,
+    };
+    let bad_price_read = mcp::dispatch(
+        db,
+        &registry,
+        &plans,
+        Some(desk_mcp_session()),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 91,
+            "method": "tools/call",
+            "params": {
+                "name": "read",
+                "arguments": {
+                    "key": "core.product.price",
+                    "input": {"product": product_id, "currency": "MYR", "on": "not-a-date"}
+                }
+            }
+        }),
+    )
+    .await;
+    let Outcome::Reply(bad_price_reply) = bad_price_read else {
+        return Err("expected MCP reply for bad core.product.price date".into());
+    };
+    assert_eq!(bad_price_reply["result"]["isError"], true);
+    assert_eq!(
+        bad_price_reply["result"]["structuredContent"]["error"],
+        "invalid_input"
+    );
+    assert!(
+        bad_price_reply["result"]["structuredContent"]["fields"]["on"].is_array(),
+        "core.product.price must report field error on 'on': {bad_price_reply}"
+    );
+    let ok_price_read = mcp::dispatch(
+        db,
+        &registry,
+        &plans,
+        Some(desk_mcp_session()),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 93,
+            "method": "tools/call",
+            "params": {
+                "name": "read",
+                "arguments": {
+                    "key": "core.product.price",
+                    "input": {"product": product_id, "currency": "MYR", "on": "2026-12-01"}
+                }
+            }
+        }),
+    )
+    .await;
+    let Outcome::Reply(ok_price_reply) = ok_price_read else {
+        return Err("expected MCP reply for core.product.price without company_id".into());
+    };
+    assert_eq!(ok_price_reply["result"]["isError"], false);
+    assert_eq!(
+        ok_price_reply["result"]["structuredContent"]["result"]["missing"],
+        true
+    );
+
+    let bad_desk_commit = mcp::dispatch(
+        db,
+        &registry,
+        &plans,
+        Some(desk_mcp_session()),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 92,
+            "method": "tools/call",
+            "params": {
+                "name": "commit",
+                "arguments": {
+                    "operations": [{
+                        "key": "core.user.desk.set",
+                        "input": {"assigned": false, "user_id": 1}
+                    }]
+                }
+            }
+        }),
+    )
+    .await;
+    let Outcome::Reply(bad_desk_reply) = bad_desk_commit else {
+        return Err("expected MCP reply for invalid desk commit".into());
+    };
+    assert_eq!(bad_desk_reply["result"]["isError"], true);
+    assert_eq!(
+        bad_desk_reply["result"]["structuredContent"]["error"],
+        "plan_rejected"
+    );
+    assert_eq!(
+        bad_desk_reply["result"]["structuredContent"]["committed"],
+        false
+    );
+    assert_eq!(
+        bad_desk_reply["result"]["structuredContent"]["write_outcome"],
+        "rolled_back"
+    );
+    assert_eq!(
+        bad_desk_reply["result"]["structuredContent"]["results"][0]["error"]["code"],
+        "invalid_input"
+    );
+    for (op_key, expected_guide) in [
+        ("base.grid.view.save", "base.grid.views"),
+        (
+            "core.company.department.list",
+            "core.company.administration",
+        ),
+        ("core.user.account.read", "core.user.account_administration"),
+    ] {
+        let described = registry
+            .describe(&**db.get().await?, &desk_admin, op_key)
+            .await?;
+        let guide_keys: Vec<&str> = described["guides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g["key"].as_str())
+            .collect();
+        assert!(
+            guide_keys.contains(&expected_guide),
+            "describe({op_key}) must include {expected_guide}, got {guide_keys:?}"
+        );
+    }
+    app.user
+        .logout(db, &desk_login.token, &desk_login.csrf)
+        .await?;
 
     println!("session revoked after dry run:");
     preview(db, &plans, &browser, &ops).await?;

@@ -12,7 +12,7 @@ use axum::{
     extract::{MatchedPath, Request},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use bilibi_database::Error;
 use bilibi_ui::{DebugFrame, DebugReport, ErrorCopy};
@@ -287,6 +287,37 @@ pub async fn pages(
     let response = match tokio::spawn(handled).await {
         Ok(response) => response,
         Err(join) => {
+            if !accepts_html(&seen.headers) {
+                let path = seen.uri.path();
+                if path == "/mcp" {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": null,
+                            "error": {
+                                "code": -32_603,
+                                "message": "Internal server error",
+                                "data": {
+                                    "error": "internal_error",
+                                    "message": "The server encountered an unexpected error."
+                                }
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                if path.starts_with("/api/v1") || path.starts_with("/mcp/") {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(serde_json::json!({
+                            "error": "internal_error",
+                            "message": "The server encountered an unexpected error."
+                        })),
+                    )
+                        .into_response();
+                }
+            }
             let mut response = Response::new(Body::empty());
             *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
             if cfg!(debug_assertions) && join.is_panic() {

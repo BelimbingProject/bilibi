@@ -92,10 +92,7 @@ fn scope_label(capability: &str, def: Option<CapabilityDefinition>) -> &'static 
 }
 
 fn input_company_id(input: Option<&Value>) -> Option<i64> {
-    input
-        .and_then(|value| value.get("company_id"))
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0)
+    crate::input::explicit_company_id(input)
 }
 
 fn work_company_id(scope: &Scope) -> Option<i64> {

@@ -873,20 +873,28 @@ impl Plans {
         };
         {
             let mut session = self.open_commit_session(client, &request, true).await?;
-            let (results, valid, reservations, can_retry_simulated) = self
+            let preview_result = self
                 .previews_plain(
                     PreviewTransaction::Mutation(&mut session.tx),
                     &session.work_scope,
                     operations,
                     preview_prepared,
                 )
-                .await?;
+                .await;
+            let (results, valid, reservations, can_retry_simulated) = match preview_result {
+                Ok(values) => values,
+                Err(error) => {
+                    session.tx.rollback().await?;
+                    return Err(error.into());
+                }
+            };
             if valid {
                 return self
                     .finish_commit_session(session, &request, reservations, prepared, false)
                     .await;
             }
             if !can_retry_simulated {
+                session.tx.rollback().await?;
                 return Err(Error::PlanRejected(results).into());
             }
             // Plain preview failed on a later step that may depend on earlier
@@ -899,24 +907,30 @@ impl Plans {
         }
         let sim_reservations = {
             let mut sim_session = self.open_commit_session(client, &request, false).await?;
-            let (sim_results, sim_valid, sim_reservations) = self
+            let sim_result = self
                 .previews(
                     PreviewTransaction::Mutation(&mut sim_session.tx),
                     &sim_session.work_scope,
                     operations,
                     preview_prepared,
                 )
-                .await?;
+                .await;
             let CommitSession { tx, .. } = sim_session;
             tx.rollback().await?;
+            let (sim_results, sim_valid, sim_reservations) = sim_result?;
             if !sim_valid {
                 return Err(Error::PlanRejected(sim_results).into());
             }
             sim_reservations
         };
         let session = self.open_commit_session(client, &request, true).await?;
-        self.admit_all(session.tx.sql(), &session.work_scope, operations)
-            .await?;
+        if let Err(error) = self
+            .admit_all(session.tx.sql(), &session.work_scope, operations)
+            .await
+        {
+            session.tx.rollback().await?;
+            return Err(error.into());
+        }
         self.finish_commit_session(session, &request, sim_reservations, prepared, true)
             .await
     }
@@ -944,175 +958,196 @@ impl Plans {
             claimed,
             save_without_review,
         } = session;
-        let mut owners = std::collections::BTreeSet::new();
-        let mut ordered_locks: Vec<(
-            &str,
-            usize,
-            &'static dyn crate::WriteHandler,
-            &PlannedOperation,
-        )> = Vec::new();
-        for (index, op) in operations.iter().enumerate() {
-            if let Some(Handler::SafeWrite(owner)) = self
-                .registry
-                .operations
-                .get(op.key.as_str())
-                .map(|registered| &registered.definition.handler)
-            {
-                owners.insert(owner.owner());
-                ordered_locks.push((owner.owner(), index, *owner, op));
-            }
-        }
-        ordered_locks.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
-        for (_, _, owner, op) in ordered_locks {
-            owner
-                .lock_before_plan(tx.sql(), &work_scope, &op.input)
-                .await?;
-        }
-        self.lock_plan_credentials(
-            tx.sql(),
-            scope,
-            authority,
-            &reservations,
-            &identity,
-            &binding,
-        )
-        .await?;
-        if let Some(owner) = owners
-            .first()
-            .filter(|_| operations.len() > 1 && owners.len() == 1)
-        {
-            reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
-        }
-        let mut committed = Vec::new();
-        let mut audit_events = Vec::new();
-        let step_reservations = crate::PreviewReservations::default();
-        for (index, op) in operations.iter().enumerate() {
-            let registered = self
-                .registry
-                .operations
-                .get(op.key.as_str())
-                .ok_or(Error::UnknownOperation)?;
-            let Handler::SafeWrite(owner) = registered.definition.handler else {
-                return Err(Error::WritesNotEnabled.into());
-            };
-            let input = crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
-            crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
-            let map_owner_error = |error| match error {
-                source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
-                    DoorError::missing(
-                        MissingCapability::for_owner_refusal(
-                            registered.definition.key,
-                            registered.definition.capability,
-                            Some(&input),
-                            &work_scope,
-                        ),
-                        source,
-                    )
-                }
-                other => DoorError::Other(other),
-            };
-            // After a rolled-back simulation preview, the fresh write
-            // transaction has none of the simulation's transaction-local state.
-            // Re-run each non-simulated step's preview_for_commit right before
-            // commit_prepared so handlers checking a transaction-local review
-            // fence see prior steps' writes and their own live review here.
-            if preview_before_step && !owner.simulates_preview() {
-                owner
-                    .preview_for_commit(
-                        &crate::TransactionRead(tx.sql(), &step_reservations),
-                        &work_scope,
-                        &input,
-                        preview_prepared[index].as_ref(),
-                    )
-                    .await
-                    .map_err(map_owner_error)?;
-            }
-            let staged = prepared[index]
-                .as_ref()
-                .or(preview_prepared[index].as_ref());
-            let result = owner
-                .commit_prepared(&mut tx, &work_scope, &input, staged)
-                .await
-                .map_err(map_owner_error)?;
-            if let Some(event) = owner.audit_event(&op.key) {
-                audit_events.push(event);
-            }
-            committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
-        }
-        // Reprove the credential and workplace after owner execution, including
-        // eligibility changes made by operations in this write.
-        let final_identity = self
-            .workplace_proof(tx.sql(), async {
-                authority.verify(tx.sql()).await.map_err(Error::from)
-            })
-            .await?;
-        let final_scope = if let Some(company) = work_scope.current_company() {
-            self.workplace_proof(tx.sql(), async {
-                self.authentication
-                    .reprove_work_company(tx.sql(), &final_identity.scope, company)
-                    .await
-                    .map_err(Error::from)
-            })
-            .await?
-        } else {
-            final_identity.scope.clone()
-        };
-        let reducing_permission = operations.len() == 1
-            && operations.iter().any(|op| {
-                self.registry
+        let (committed, mut audit_events) = match async {
+            let mut owners = std::collections::BTreeSet::new();
+            let mut ordered_locks: Vec<(
+                &str,
+                usize,
+                &'static dyn crate::WriteHandler,
+                &PlannedOperation,
+            )> = Vec::new();
+            for (index, op) in operations.iter().enumerate() {
+                if let Some(Handler::SafeWrite(owner)) = self
+                    .registry
                     .operations
                     .get(op.key.as_str())
-                    .is_some_and(|registered| match registered.definition.handler {
-                        Handler::SafeWrite(owner) => owner.reduces_agent_permission(),
-                        _ => false,
-                    })
-            });
-        let instance = Instance::resolve(&self.settings, tx.sql()).await?;
-        if save_without_review
-            && !reducing_permission
-            && !final_scope
-                .agent()
-                .is_some_and(|agent| agent.permission().skips_review())
-        {
-            return Err(Error::ReviewRequired {
-                settings_url: crate::settings_url(&instance),
+                    .map(|registered| &registered.definition.handler)
+                {
+                    owners.insert(owner.owner());
+                    ordered_locks.push((owner.owner(), index, *owner, op));
+                }
             }
-            .into());
-        }
-        if !reducing_permission
-            && (scope.agent().map(|agent| agent.permission())
-                != final_identity.scope.agent().map(|agent| agent.permission())
-                || work_scope.agent().map(|agent| agent.permission())
-                    != final_scope.agent().map(|agent| agent.permission()))
-        {
-            return Err(bilibi_database::Error::Conflict.into());
-        }
-        if binding
-            != self::binding(&PlanIdentity {
-                scope: final_scope,
-                credential_binding: final_identity.credential_binding,
-            })?
-        {
-            return Err(bilibi_database::Error::Unauthorized.into());
-        }
-        if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
-            crate::review_batches::record_batch(
+            ordered_locks.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
+            for (_, _, owner, op) in ordered_locks {
+                owner
+                    .lock_before_plan(tx.sql(), &work_scope, &op.input)
+                    .await?;
+            }
+            self.lock_plan_credentials(
                 tx.sql(),
-                &self.registry,
-                claim.id,
-                operations,
-                &committed,
-                &claimed.row_indices,
+                scope,
+                authority,
+                &reservations,
+                &identity,
+                &binding,
             )
             .await?;
+            if let Some(owner) = owners
+                .first()
+                .filter(|_| operations.len() > 1 && owners.len() == 1)
+            {
+                reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
+            }
+            let mut committed = Vec::new();
+            let mut audit_events = Vec::new();
+            let step_reservations = crate::PreviewReservations::default();
+            for (index, op) in operations.iter().enumerate() {
+                let registered = self
+                    .registry
+                    .operations
+                    .get(op.key.as_str())
+                    .ok_or(Error::UnknownOperation)?;
+                let Handler::SafeWrite(owner) = registered.definition.handler else {
+                    return Err(Error::WritesNotEnabled.into());
+                };
+                let input =
+                    crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
+                crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
+                let map_owner_error = |error| match error {
+                    source @ (Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
+                        DoorError::missing(
+                            MissingCapability::for_owner_refusal(
+                                registered.definition.key,
+                                registered.definition.capability,
+                                Some(&input),
+                                &work_scope,
+                            ),
+                            source,
+                        )
+                    }
+                    other => DoorError::Other(other),
+                };
+                // After a rolled-back simulation preview, the fresh write
+                // transaction has none of the simulation's transaction-local state.
+                // Re-run each non-simulated step's preview_for_commit right before
+                // commit_prepared so handlers checking a transaction-local review
+                // fence see prior steps' writes and their own live review here.
+                if preview_before_step && !owner.simulates_preview() {
+                    owner
+                        .preview_for_commit(
+                            &crate::TransactionRead(tx.sql(), &step_reservations),
+                            &work_scope,
+                            &input,
+                            preview_prepared[index].as_ref(),
+                        )
+                        .await
+                        .map_err(map_owner_error)?;
+                }
+                let staged = prepared[index]
+                    .as_ref()
+                    .or(preview_prepared[index].as_ref());
+                let result = owner
+                    .commit_prepared(&mut tx, &work_scope, &input, staged)
+                    .await
+                    .map_err(map_owner_error)?;
+                if let Some(event) = owner.audit_event(&op.key) {
+                    audit_events.push(event);
+                }
+                committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
+            }
+            // Reprove the credential and workplace after owner execution, including
+            // eligibility changes made by operations in this write.
+            let final_identity = self
+                .workplace_proof(tx.sql(), async {
+                    authority.verify(tx.sql()).await.map_err(Error::from)
+                })
+                .await?;
+            let final_scope = if let Some(company) = work_scope.current_company() {
+                self.workplace_proof(tx.sql(), async {
+                    self.authentication
+                        .reprove_work_company(tx.sql(), &final_identity.scope, company)
+                        .await
+                        .map_err(Error::from)
+                })
+                .await?
+            } else {
+                final_identity.scope.clone()
+            };
+            let reducing_permission = operations.len() == 1
+                && operations.iter().any(|op| {
+                    self.registry
+                        .operations
+                        .get(op.key.as_str())
+                        .is_some_and(|registered| match registered.definition.handler {
+                            Handler::SafeWrite(owner) => owner.reduces_agent_permission(),
+                            _ => false,
+                        })
+                });
+            let instance = Instance::resolve(&self.settings, tx.sql()).await?;
+            if save_without_review
+                && !reducing_permission
+                && !final_scope
+                    .agent()
+                    .is_some_and(|agent| agent.permission().skips_review())
+            {
+                return Err(Error::ReviewRequired {
+                    settings_url: crate::settings_url(&instance),
+                }
+                .into());
+            }
+            if !reducing_permission
+                && (scope.agent().map(|agent| agent.permission())
+                    != final_identity.scope.agent().map(|agent| agent.permission())
+                    || work_scope.agent().map(|agent| agent.permission())
+                        != final_scope.agent().map(|agent| agent.permission()))
+            {
+                return Err(bilibi_database::Error::Conflict.into());
+            }
+            if binding
+                != self::binding(&PlanIdentity {
+                    scope: final_scope,
+                    credential_binding: final_identity.credential_binding,
+                })?
+            {
+                return Err(bilibi_database::Error::Unauthorized.into());
+            }
+            if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
+                crate::review_batches::record_batch(
+                    tx.sql(),
+                    &self.registry,
+                    claim.id,
+                    operations,
+                    &committed,
+                    &claimed.row_indices,
+                )
+                .await?;
+            }
+            Ok::<_, DoorError>((committed, audit_events))
         }
-        if audit_events.is_empty() {
-            tx.commit().await?;
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        let commit_result = if audit_events.is_empty() {
+            tx.commit().await
         } else {
             if audit_events.len() < operations.len() {
                 audit_events.push("base.agent_api.write");
             }
-            tx.commit_operations(&audit_events).await?;
+            tx.commit_operations(&audit_events).await
+        };
+        if let Err(error) = commit_result {
+            if error.commit_outcome_unknown() {
+                return Err(bilibi_database::Error::UnrecoveredTransaction(
+                    "The commit was sent to the database, but the connection ended before its outcome could be confirmed. Read the records before retrying.".into(),
+                )
+                .into());
+            }
+            return Err(error.into());
         }
         let mut answer = json!({"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
         if save_without_review {
@@ -1175,41 +1210,60 @@ impl Plans {
             owner.audit_event(&op.key).unwrap_or(&op.key),
         )?;
         let mut tx = self.boundary.begin(client, context).await?;
-        let (identity, binding) = self
-            .verify_plan_identity(tx.sql(), scope, authority, false)
+        let result = match async {
+            let (identity, binding) = self
+                .verify_plan_identity(tx.sql(), scope, authority, false)
+                .await?;
+            self.shape(tx.sql(), std::slice::from_ref(op)).await?;
+            let reservations = crate::PreviewReservations::default();
+            self.preview_one(
+                &mut PreviewTransaction::Mutation(&mut tx),
+                scope,
+                op,
+                &crate::PlanReferences::default(),
+                &reservations,
+                preview_prepared,
+            )
             .await?;
-        self.shape(tx.sql(), std::slice::from_ref(op)).await?;
-        let reservations = crate::PreviewReservations::default();
-        self.preview_one(
-            &mut PreviewTransaction::Mutation(&mut tx),
-            scope,
-            op,
-            &crate::PlanReferences::default(),
-            &reservations,
-            preview_prepared,
-        )
-        .await?;
-        self.lock_plan_credentials(
-            tx.sql(),
-            scope,
-            authority,
-            &reservations,
-            &identity,
-            &binding,
-        )
-        .await?;
-        let result = owner
-            .commit_prepared(&mut tx, scope, &op.input, prepared.or(preview_prepared))
+            self.lock_plan_credentials(
+                tx.sql(),
+                scope,
+                authority,
+                &reservations,
+                &identity,
+                &binding,
+            )
             .await?;
-        let final_identity = self
-            .workplace_proof(tx.sql(), async {
-                authority.verify(tx.sql()).await.map_err(Error::from)
-            })
-            .await?;
-        if binding != self::binding(&final_identity)? {
-            return Err(bilibi_database::Error::Unauthorized.into());
+            let result = owner
+                .commit_prepared(&mut tx, scope, &op.input, prepared.or(preview_prepared))
+                .await?;
+            let final_identity = self
+                .workplace_proof(tx.sql(), async {
+                    authority.verify(tx.sql()).await.map_err(Error::from)
+                })
+                .await?;
+            if binding != self::binding(&final_identity)? {
+                return Err(bilibi_database::Error::Unauthorized.into());
+            }
+            Ok::<_, Error>(result)
         }
-        tx.commit().await?;
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        if let Err(error) = tx.commit().await {
+            if error.commit_outcome_unknown() {
+                return Err(bilibi_database::Error::UnrecoveredTransaction(
+                    "The commit was sent to the database, but the connection ended before its outcome could be confirmed. Read the records before retrying.".into(),
+                )
+                .into());
+            }
+            return Err(error.into());
+        }
         Ok(result.envelope(&op.key))
     }
 }

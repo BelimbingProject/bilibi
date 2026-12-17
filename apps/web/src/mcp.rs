@@ -167,9 +167,18 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         .flatten();
     let operation = protocol::operation(&message);
     let edge = &app.api;
+    let request_id = message.get("id").cloned();
     if protocol::public(&message) {
         let outcome = protocol::dispatch(db, &edge.registry, &edge.plans, None, &message).await;
-        let mut response = answer(&app, outcome, None, operation, &trace.reported, Vec::new());
+        let mut response = answer(
+            &app,
+            outcome,
+            None,
+            operation,
+            &trace.reported,
+            Vec::new(),
+            request_id.as_ref(),
+        );
         if let Some(exchange) = response.extensions_mut().get_mut::<Exchange>() {
             exchange.client_identity = initialize_client;
         }
@@ -246,6 +255,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         operation,
         &trace.reported,
         targets,
+        request_id.as_ref(),
     )
 }
 
@@ -555,6 +565,7 @@ fn answer(
     operation: String,
     reported: &Reported,
     targets: Vec<Target>,
+    request_id: Option<&Value>,
 ) -> Response {
     let error_class = match &outcome {
         Outcome::Reply(reply) => api::mcp_is_error_class(reply),
@@ -584,13 +595,47 @@ fn answer(
             Some(refusal.clone().unwrap_or_else(|| "tool_error".to_owned()))
         }
         Outcome::Reply(reply) if reply.get("error").is_some() => Some("json_rpc_error".to_owned()),
+        Outcome::Unavailable(_) => Some("temporarily_unavailable".to_owned()),
         _ => None,
     };
     let mut response = match outcome {
         Outcome::Accepted => StatusCode::ACCEPTED.into_response(),
         Outcome::Reply(reply) => api::reply(StatusCode::OK, record_urls(app, reply)),
         Outcome::Unauthorized => challenge(app, api::refused().into_response()),
-        Outcome::Unavailable(error) => api::unavailable(&error).into_response(),
+        Outcome::Unavailable(error) => match request_id {
+            Some(id) => {
+                let busy = matches!(error, Error::Busy);
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "warning: MCP storage failure: {error}"
+                );
+                let message = if busy {
+                    "Temporarily busy. Please try again shortly."
+                } else {
+                    "The server could not complete the request due to a temporary storage error."
+                };
+                let mut reply = api::reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32_603,
+                            "message": message,
+                            "data": {
+                                "error": if busy { "busy" } else { "temporarily_unavailable" },
+                                "message": message
+                            }
+                        }
+                    }),
+                );
+                if busy {
+                    crate::retry_shortly(reply.headers_mut());
+                }
+                reply
+            }
+            None => api::unavailable(&error).into_response(),
+        },
     };
     response.extensions_mut().insert(Exchange {
         scope,
