@@ -137,7 +137,7 @@ impl UpdatePage {
             let display = pages.display(client, scope).await?;
             let outcome = Outcome::parse(&self.state.filters["outcome"]);
             let size = self.state.page_size as i64;
-            let (results, total) = pages
+            let (mut results, total) = pages
                 .bulk
                 .update_rows(
                     client,
@@ -148,6 +148,22 @@ impl UpdatePage {
                     size,
                 )
                 .await?;
+            // A page past the end, from a stale link or Back, moves to the last.
+            let last = (total.max(0) as u64).div_ceil(self.state.page_size);
+            if self.state.clamp_to_last_page(last, true) {
+                results = pages
+                    .bulk
+                    .update_rows(
+                        client,
+                        scope,
+                        run.id,
+                        outcome,
+                        self.state.offset() as i64,
+                        size,
+                    )
+                    .await?
+                    .0;
+            }
             (run, may_stop, display, results, total)
         };
         // Each record by its name, linked, as the reader may see it.

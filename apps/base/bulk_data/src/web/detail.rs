@@ -792,27 +792,34 @@ impl Detail {
             _ => Pass::Preview,
         };
         let outcome = Outcome::parse(&self.state.filters["outcome"]);
-        let undo_filter = match self.state.filters["undo"].as_str() {
+        let undo_shown = self.state.filters["undo"].clone();
+        let undo_filter = match undo_shown.as_str() {
             "all" => None,
             value => Some(value),
         };
         let live_stream = run.state.working() || run.state == RunState::Paused;
-        let (results, total) = pages
+        let limit = self.state.page_size as i64;
+        let query = |offset: u64| RowQuery {
+            pass,
+            outcome,
+            undo: undo_filter,
+            offset: offset as i64,
+            limit,
+            newest_first: live_stream,
+        };
+        let (mut results, total) = pages
             .bulk
-            .rows_query(
-                client,
-                scope,
-                run.id,
-                RowQuery {
-                    pass,
-                    outcome,
-                    undo: undo_filter,
-                    offset: self.state.offset() as i64,
-                    limit: self.state.page_size as i64,
-                    newest_first: live_stream,
-                },
-            )
+            .rows_query(client, scope, run.id, query(self.state.offset()))
             .await?;
+        // A page past the end, from a stale link or Back, moves to the last.
+        let last = (total.max(0) as u64).div_ceil(self.state.page_size);
+        if self.state.clamp_to_last_page(last, true) {
+            results = pages
+                .bulk
+                .rows_query(client, scope, run.id, query(self.state.offset()))
+                .await?
+                .0;
+        }
         self.sample = None;
         if info.is_some() && run.state.open() && run.source.is_some() {
             let sample = pages

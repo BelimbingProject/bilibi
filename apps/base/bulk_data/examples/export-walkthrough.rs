@@ -13,7 +13,7 @@ use bilibi_grid::{DerivedColumn, Field, FieldType, GridContribution, Source, Tab
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{ProofFuture, Scope};
-use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::{collections::HashMap, os::unix::fs::DirBuilderExt, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
@@ -1236,6 +1236,83 @@ async fn main() -> Result<(), Failure> {
         "expected /exports to hide Company column when no exportable type is company-scoped"
     );
     println!("/exports hides Company column when no exportable type is company-scoped");
+
+    // Paging the history: thirty more failed exports, then 50 rows per page
+    // and a page number past the end, as a stale link or Back would bring.
+    sql.execute(
+        "INSERT INTO base_bulk_data_exports(tenant_id,company_id,record_type,started_by,filter,columns,state,error,finished_at)
+         SELECT tenant_id,company_id,record_type,started_by,filter,columns,'failed','Paging walkthrough',clock_timestamp()
+         FROM base_bulk_data_exports, generate_series(1,30)
+         WHERE id=(SELECT max(id) FROM base_bulk_data_exports WHERE tenant_id=1 AND started_by=1)",
+        &[],
+    )
+    .await?;
+    let listed = bulk.exports(&mut client, &manager.scope, 1000).await?.len();
+    // Each row once, by its own id.
+    let shown = |html: &str| {
+        html.split("id=\"exports-")
+            .skip(1)
+            .filter(|rest| {
+                let digits =
+                    rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                digits > 0 && rest[digits..].starts_with('"')
+            })
+            .count()
+    };
+    let mut live = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "exports",
+            scope: Some(&manager.scope),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("the exports page did not mount")?;
+    let wider = live
+        .update(LiveRequest {
+            db,
+            scope: &manager.scope,
+            credential: "",
+            input: LiveInput::Event(&json!({"type": "filters", "filters[perPage]": "50"})),
+        })
+        .await
+        .map_err(|error| format!("/exports refused 50 rows per page: {error:?}"))?;
+    println!(
+        "/exports at 50 rows per page: {} of {listed} rows, per_page={:?}",
+        shown(&wider.html),
+        wider.query.get("per_page")
+    );
+    if shown(&wider.html) != listed.min(50)
+        || wider.query.get("per_page").map(String::as_str) != Some("50")
+    {
+        return Err("/exports did not show 50 rows per page".into());
+    }
+    let stale = HashMap::from([("page".to_owned(), "99".to_owned())]);
+    let last = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "exports",
+            scope: Some(&manager.scope),
+            path: &empty,
+            query: &stale,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    let expected = (listed - 1) % 25 + 1;
+    println!(
+        "/exports?page=99 shows {} rows of the last page (expected {expected})",
+        shown(&last)
+    );
+    if shown(&last) != expected {
+        return Err("/exports?page=99 did not move to the last page".into());
+    }
 
     let _ = stop.send(true);
     let _ = worker.await;
