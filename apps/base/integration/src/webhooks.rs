@@ -1,7 +1,7 @@
 //! Inbound webhook contract.
 //!
-//! A module registers `Webhook { identifier, service, principal,
-//! verified_limit }` with the `WEBHOOKS` consumer; the service resolves to a
+//! A module registers `Webhook { identifier, service, receives_deliveries }`
+//! with the `WEBHOOKS` consumer; the service resolves to a
 //! `WebhookService` wrapping its `WebhookHandler`. The host
 //! (`apps/web/src/webhooks.rs`) reads bounded raw bytes for every content type,
 //! admits the sender, calls `verify`, then seals the registered receiving
@@ -13,7 +13,7 @@
 //! Modules own signatures, credential lookup, replay prevention, tenant
 //! resolution and idempotency. `verify` returns `Ok` only after authenticating
 //! the delivery; `handle` receives that proof and the sealed system scope.
-//! `Refused` and `DeliveryError` carry no reason on purpose: the host exposes
+//! `DeliveryError` carries no reason on purpose: the host exposes
 //! fixed answers and records only its own codes. `reference_webhook.rs` is the
 //! complete specimen.
 use crate::Arc;
@@ -27,15 +27,11 @@ pub const WEBHOOKS: &str = "base/integration.webhooks";
 pub struct Webhook {
     pub identifier: &'static str,
     pub service: &'static str,
-    /// The receiving system principal declared by this contribution's module.
-    /// It must equal `identifier` and have only a non-empty standing grant.
-    /// `None` is for a challenge-only handler whose verified POST deliveries
-    /// are refused.
-    pub principal: Option<&'static str>,
-    /// Optional verified deliveries per tenant in one host rate window. `None`
-    /// uses the operator's `webhooks.rate_limit`; a declared override is
-    /// bounded to 1..=1,000,000 at boot.
-    pub verified_limit: Option<u64>,
+    /// Whether verified POST deliveries reach `handle`, as the system
+    /// principal named `identifier`. That principal is declared by this
+    /// contribution's module and has only a non-empty standing grant. `false`
+    /// is for a challenge-only handler.
+    pub receives_deliveries: bool,
 }
 /// Registry service type: contribute its service ID in `Webhook.service`.
 pub struct WebhookService(pub Arc<dyn WebhookHandler>);
@@ -92,18 +88,14 @@ impl Challenge<'_> {
 
 /// Proof `verify` hands to `handle`; opaque to the host.
 pub type Verified = Box<dyn Any + Send>;
-/// The delivery is not accepted. The host never learns why.
-#[derive(Debug)]
-pub struct Refused;
-/// A verified delivery either cannot be accepted, or could not be completed
+/// A delivery or challenge is either not accepted, or could not be completed
 /// and must be retried by the sender. Neither variant carries owner data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeliveryError {
     Refused,
     Retryable,
 }
-pub type WebhookFuture<'a, T, E = Refused> =
-    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+pub type WebhookFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, DeliveryError>> + Send + 'a>>;
 pub trait WebhookHandler: Send + Sync {
     /// Answer a provider's subscription verification `GET` (such as
     /// `hub.challenge`). The returned ASCII text is sent back as `200 OK`;
@@ -114,7 +106,7 @@ pub trait WebhookHandler: Send + Sync {
         _db: &'a bilibi_database::Db,
         _challenge: &'a Challenge<'a>,
     ) -> WebhookFuture<'a, String> {
-        Box::pin(async { Err(Refused) })
+        Box::pin(async { Err(DeliveryError::Refused) })
     }
     /// Authenticate the delivery (signature, credential, freshness) without
     /// business effects. Only `Ok` reaches `handle`. Both callbacks use the
@@ -146,7 +138,7 @@ pub trait WebhookHandler: Send + Sync {
         scope: &'a bilibi_tenancy::Scope,
         delivery: &'a Delivery<'a>,
         verified: Verified,
-    ) -> WebhookFuture<'a, (), DeliveryError>;
+    ) -> WebhookFuture<'a, ()>;
 }
 
 pub fn valid_identifier(identifier: &str) -> bool {
@@ -162,9 +154,6 @@ fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
         let webhook = entry.get::<Webhook>()?;
         if !valid_identifier(webhook.identifier)
             || webhook.service.is_empty()
-            || webhook
-                .verified_limit
-                .is_some_and(|limit| !(1..=1_000_000).contains(&limit))
             || !seen.insert(webhook.identifier)
         {
             return Err(RegistryError::Contribution(format!(

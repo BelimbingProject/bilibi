@@ -32,8 +32,8 @@
 //! HTTP host. `--refusals` adds each wrong
 //! shape to the real catalog and prints its refusal; it needs no database.
 use bilibi_base::integration::webhooks::{
-    Challenge, Delivery, Refused, Verified, Webhook, WebhookFuture, WebhookHandler, WebhookService,
-    WEBHOOKS,
+    Challenge, Delivery, DeliveryError, Verified, Webhook, WebhookFuture, WebhookHandler,
+    WebhookService, WEBHOOKS,
 };
 use bilibi_base::public::{
     Link, LinkFuture, LinkRequest, LinkService, Local, Public, PublicLink, PublicPage, PublicScope,
@@ -231,9 +231,11 @@ impl WebhookHandler for ChallengeWebhook {
                 || challenge.query_param("hub.mode") != Some("subscribe")
                 || challenge.query_param("hub.verify_token") != Some(CHALLENGE_TOKEN)
             {
-                return Err(Refused);
+                return Err(DeliveryError::Refused);
             }
-            let token = challenge.query_param("hub.challenge").ok_or(Refused)?;
+            let token = challenge
+                .query_param("hub.challenge")
+                .ok_or(DeliveryError::Refused)?;
             Ok(token.to_owned())
         })
     }
@@ -242,7 +244,7 @@ impl WebhookHandler for ChallengeWebhook {
         _db: &'a bilibi_database::Db,
         _delivery: &'a Delivery<'a>,
     ) -> WebhookFuture<'a, Verified> {
-        Box::pin(async { Err(Refused) })
+        Box::pin(async { Err(DeliveryError::Refused) })
     }
     fn handle<'a>(
         &'a self,
@@ -250,8 +252,8 @@ impl WebhookHandler for ChallengeWebhook {
         _scope: &'a bilibi_tenancy::Scope,
         _delivery: &'a Delivery<'a>,
         _verified: Verified,
-    ) -> WebhookFuture<'a, (), bilibi_base::integration::webhooks::DeliveryError> {
-        Box::pin(async { Err(bilibi_base::integration::webhooks::DeliveryError::Refused) })
+    ) -> WebhookFuture<'a, ()> {
+        Box::pin(async { Err(DeliveryError::Refused) })
     }
 }
 
@@ -278,7 +280,7 @@ inventory::submit! {
     }
 }
 inventory::submit! { Contribution::new(WEBHOOKS, "public_reference.challenge", provenance!(), &Webhook {
-    identifier: CHALLENGE_ID, service: CHALLENGE_WEBHOOK, principal: None, verified_limit: None,
+    identifier: CHALLENGE_ID, service: CHALLENGE_WEBHOOK, receives_deliveries: false,
 }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.open", provenance!(), &CredentialPath { path: OPEN }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.click", provenance!(), &CredentialPath { path: CLICK }) }
@@ -674,17 +676,6 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
             return Err(Error::Internal);
         }
         println!("webhook mutation attributed to its declared receiving principal");
-        let rejected: i64 = client
-            .query_one(
-                "SELECT count(*) FROM base_integration_exchanges WHERE tenant_id=1 AND direction='incoming' AND operation='webhook.delivery' AND error_class='verification_refused' AND request_headers IS NULL AND request_body IS NULL AND response_headers IS NULL AND response_body IS NULL",
-                &[],
-            )
-            .await?
-            .get(0);
-        if rejected < 1 {
-            return Err(Error::Internal);
-        }
-        println!("bad signature kept one payload-free rejected exchange");
     }
     db.release();
     let second_in_hour = second_now()? % 3600;
@@ -957,7 +948,7 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
     // A registered signed webhook is a machine with its own limits
     // (`base/integration`): past the visitor's listener budget every delivery
     // still reaches the webhook boundary, which answers each refusal (no
-    // secret here, or its own rate limit) with one 403, never the listener's
+    // signature here) with one 403, never the listener's
     // 429; any other path under /webhooks/ is counted like a visitor's.
     expect(
         "listener budget spent: a path under /webhooks/ that is no webhook is refused",

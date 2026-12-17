@@ -14,7 +14,7 @@
 //! an authorized scope. Without it every delivery is refused. Production
 //! owners resolve their credentials through their own definitions.
 use crate::webhooks::{
-    Delivery, DeliveryError, Refused, Verified, Webhook, WebhookHandler, WebhookService, WEBHOOKS,
+    Delivery, DeliveryError, Verified, Webhook, WebhookHandler, WebhookService, WEBHOOKS,
 };
 use bilibi_authz::authorize_key;
 use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction};
@@ -81,30 +81,38 @@ impl WebhookHandler for Reference {
         delivery: &'a Delivery<'a>,
     ) -> crate::webhooks::WebhookFuture<'a, Verified> {
         Box::pin(async move {
-            let secret = self.secret.as_deref().ok_or(Refused)?;
+            let secret = self.secret.as_deref().ok_or(DeliveryError::Refused)?;
             let timestamp: i64 = delivery
                 .header_str(TIMESTAMP_HEADER)
                 .and_then(|t| t.parse().ok())
-                .ok_or(Refused)?;
+                .ok_or(DeliveryError::Refused)?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             if (now - timestamp).abs() > TOLERANCE_SECONDS {
-                return Err(Refused);
+                return Err(DeliveryError::Refused);
             }
-            let nonce = delivery.header_str(NONCE_HEADER).ok_or(Refused)?;
+            let nonce = delivery
+                .header_str(NONCE_HEADER)
+                .ok_or(DeliveryError::Refused)?;
             if !valid_nonce(nonce) {
-                return Err(Refused);
+                return Err(DeliveryError::Refused);
             }
             let supplied = data_encoding::HEXLOWER
-                .decode(delivery.header(SIGNATURE_HEADER).ok_or(Refused)?)
-                .map_err(|_| Refused)?;
-            let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|_| Refused)?;
+                .decode(
+                    delivery
+                        .header(SIGNATURE_HEADER)
+                        .ok_or(DeliveryError::Refused)?,
+                )
+                .map_err(|_| DeliveryError::Refused)?;
+            let mut mac =
+                Hmac::<Sha256>::new_from_slice(secret).map_err(|_| DeliveryError::Refused)?;
             mac.update(format!("{timestamp}.{nonce}.").as_bytes());
             mac.update(delivery.body);
             // Constant-time comparison of the full tag.
-            mac.verify_slice(&supplied).map_err(|_| Refused)?;
+            mac.verify_slice(&supplied)
+                .map_err(|_| DeliveryError::Refused)?;
             Ok(Box::new(Claim {
                 nonce: nonce.to_owned(),
             }) as Verified)
@@ -116,7 +124,7 @@ impl WebhookHandler for Reference {
         scope: &'a Scope,
         _delivery: &'a Delivery<'a>,
         verified: Verified,
-    ) -> crate::webhooks::WebhookFuture<'a, (), DeliveryError> {
+    ) -> crate::webhooks::WebhookFuture<'a, ()> {
         Box::pin(async move {
             let claim = verified
                 .downcast::<Claim>()
@@ -148,7 +156,7 @@ async fn receive(
     let removed = tx
         .sql()
         .query(
-            &format!("WITH expired AS (SELECT ctid FROM base_integration_reference_webhook WHERE tenant_id=$1 AND received_at < now() - interval '{NONCE_RETENTION}' LIMIT 1000) DELETE FROM base_integration_reference_webhook WHERE ctid IN (SELECT ctid FROM expired) RETURNING audit_id"),
+            &format!("WITH expired AS (SELECT ctid FROM base_integration_reference_webhook WHERE (tenant_id=$1 OR tenant_id IS NULL) AND received_at < now() - interval '{NONCE_RETENTION}' LIMIT 1000) DELETE FROM base_integration_reference_webhook WHERE ctid IN (SELECT ctid FROM expired) RETURNING audit_id"),
             &[&scope.tenant()],
         )
         .await
@@ -167,7 +175,7 @@ async fn receive(
     let claimed = tx
         .sql()
         .query_opt(
-            "INSERT INTO base_integration_reference_webhook(tenant_id,nonce) VALUES($1,$2) ON CONFLICT (tenant_id,nonce) DO NOTHING RETURNING audit_id",
+            "INSERT INTO base_integration_reference_webhook(tenant_id,nonce) VALUES($1,$2) ON CONFLICT (nonce) DO NOTHING RETURNING audit_id",
             &[&scope.tenant(), &claim.nonce],
         )
         .await
@@ -193,7 +201,7 @@ fn delivery_error(error: Error) -> DeliveryError {
     }
 }
 inventory::submit! { Contribution::new(WEBHOOKS, "base/integration.reference", Provenance { module: "base/integration", source: file!(), line: line!() }, &Webhook {
-    identifier: IDENTIFIER, service: SERVICE, principal: Some(IDENTIFIER), verified_limit: Some(500),
+    identifier: IDENTIFIER, service: SERVICE, receives_deliveries: true,
 }) }
 pub(crate) fn service(boundary: Arc<MutationBoundary>) -> Arc<WebhookService> {
     Arc::new(WebhookService(Arc::new(Reference::from_env(boundary))))
