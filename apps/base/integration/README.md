@@ -123,9 +123,9 @@ integration.record_incoming(&scope, &Incoming {
     operation: Some("company.update".into()), response_status: Some(403), duration_ms: Some(12),
     connection_id: Some(connection), agent_id: Some(agent), run_id: Some(run), ..Incoming::default()
 }).await?;
-// A verified delivery or job for a tenant, with no person:
+// A job for a tenant, with no person:
 integration.record_incoming_principal(&system_scope, &Incoming {
-    operation: Some("webhook.deliver".into()), response_status: Some(200), ..Incoming::default()
+    operation: Some("job.deliver".into()), response_status: Some(200), ..Incoming::default()
 }).await?;
 // A credential that resolved no tenant (refused, unknown, expired):
 integration.record_incoming_system(&Incoming { method: Some("POST".into()),
@@ -182,31 +182,17 @@ Recording is a machine measurement on an independent connection, outside the cal
 
 ## Inbound webhooks
 
-`webhooks.rs` is the contract between a module and the host's
-`/webhooks/{identifier}` boundary (`apps/web/src/webhooks.rs`). Contribute
-`Webhook { identifier, service }` to `WEBHOOKS`; the service is a
-`WebhookService(Arc<dyn WebhookHandler>)`. `verify` (or `verify_tenant` when
-scoped to a resolved public-site `tenant`) authenticates the raw delivery
-(exact bytes, all headers, attributed sender) and returns an opaque proof;
-`handle` acts on it idempotently. Handlers that support provider subscription
-requests (such as Meta's `hub.challenge`) also implement `challenge`, receiving
-`Challenge` (parsed query pairs, headers, sender, resolved public-site `tenant`)
-and returning the bounded ASCII challenge text (`200 OK` plain text); the
-default refuses `GET`. Both `verify`/`handle` and `challenge` answer `Refused`
-without a reason: the host exposes one fixed refusal and audits only its own
-codes. Handlers must not panic and `verify`/`handle` never see the response.
-After verification establishes the tenant, a handler can record a delivery with `record_incoming_principal` and its trusted `SystemScope`. Unverified refusals remain aggregate counts.
+`webhooks.rs` is the contract between a module and the host's `/webhooks/{identifier}` boundary (`apps/web/src/webhooks.rs`). Contribute `Webhook { identifier: PRINCIPAL, service, receives_deliveries: true, default_verified_delivery_limit }` to `WEBHOOKS`; the service is a `WebhookService(Arc<dyn WebhookHandler>)`. The same module must declare `PRINCIPAL` and exactly its non-empty `StandingGrant`: boot refuses another module's principal, a missing standing grant or extra grantable capabilities. A receiver may set `default_verified_delivery_limit` to a higher default for its verified POST burst; an explicitly stored operator `webhooks.rate_limit` always wins, even when lower. Challenges never use the receiver default. A challenge-only registration uses `receives_deliveries: false` and `default_verified_delivery_limit: None`; a verified POST to it is refused.
 
-`reference_webhook.rs` is the specimen at `/webhooks/integration-reference`:
-HMAC-SHA256 over `"{timestamp}.{nonce}." + body` in `X-Bilibi-Signature`
-(lowercase hex), `X-Bilibi-Timestamp` within ±300 s and a single-use
-`X-Bilibi-Nonce` claimed atomically in `base_integration_reference_webhook`, so
-a replayed delivery is refused while a delivery the host rate-limited after
-verification can be retried unchanged. Its secret is
-`BILIBI_REFERENCE_WEBHOOK_SECRET` at boot, because a webhook has no actor and
-Settings releases encrypted values only to an authorized scope; unset, it
-refuses everything. Production owners resolve credentials from their own
-definitions. The host reads the `webhooks.*` limits contributed here.
+`verify(db, delivery, tenant)` authenticates the raw delivery - exact bytes, all headers, attributed sender and the resolved public-site tenant - and returns an opaque proof without business effects. It must refuse a signed tenant that differs from `tenant`, before credential lookup and verified admission. Only after `verify` succeeds and the verified-delivery limit admits the call does the host rehydrate `PRINCIPAL` in that tenant and seal its `Scope`. `handle(db, scope, delivery, verified)` receives that scope and the request's unit, and rechecks the proof tenant against the scope. The handler opens and finishes an audited `MutationBoundary` transaction for each independent provider item; a simple delivery opens one. This keeps already accepted items durable when a later independent item asks the sender to retry. Each write and audit row is attributed to the receiving principal. The scope exists only for this verified request, and the handler receives no cookie, token or secret from the host.
+
+The owner rechecks every capability inside each mutation transaction in its ingest facade or port. The sealed principal can hold only the capabilities in its declared standing grant, and a tenant's direct deny still wins. Do not depend on a schedule to make the owner record. A queue job is an allowed retry only when the handler starts it transactionally with the delivery log or owner row that makes the accepted work durable.
+
+Handlers that support provider subscription requests (such as Meta's `hub.challenge`) also implement `challenge`, receiving `Challenge` (parsed query pairs, headers, sender and resolved public-site tenant) and returning bounded ASCII challenge text (`200 OK` plain text); the default refuses `GET`. A permanent verification or handler refusal gets `403 {"error":"delivery_refused"}`. `DeliveryError::Retryable` (from `verify`, `handle` or `challenge`), a callback panic, a rate limit, an unreadable body or a host failure before the owner commits gets `503 {"error":"delivery_unavailable"}`, so the sender retries. Once `handle` returns success, the host answers `202` even when its separate host action audit fails: the owner's mutation and its principal-attributed audit have already committed, and an unchanged retry may be permanently refused by the receipt. Handlers never see or control the HTTP response, and `DeliveryError` carries no owner message.
+
+`reference_webhook.rs` is the specimen at `/webhooks/integration-reference`. It declares the `integration-reference` receiving principal with the one standing grant `integration.webhook.ingest`. HMAC-SHA256 covers `"{tenant}.{timestamp}.{nonce}." + body` in `X-Bilibi-Signature` (lowercase hex), `X-Bilibi-Timestamp` is within ±300 seconds and `X-Bilibi-Nonce` is claimed atomically, once across all tenants, in the handler's audited transaction, so a replay is refused while a delivery the host rate-limited after verification can be retried unchanged. The signed tenant must equal the hostname's tenant during verification and is checked against the sealed scope again during handling. A receipt keeps the nonce needed to spot a repeat and an audit ID, never the body, its digest, sender numbers or names. The secret is `BILIBI_REFERENCE_WEBHOOK_SECRET` at boot because Settings releases an encrypted value only to an authorized scope; unset, it refuses everything. Production owners resolve credentials from their own definitions.
+
+Run the existing public-site walkthrough with a fresh disposable database, `BILIBI_REFERENCE_WEBHOOK_SECRET`, `DATABASE_URL`, `APP_ORIGIN` and `--sender-admission`. It sends a valid delivery, a bad signature and a replay, then proves that only the valid delivery wrote, its mutation is attributed to `integration-reference`, the replay receipt contains no request payload, and the bad signature wrote no owner row. It also proves that the reference receiver's declared default admits a 500-delivery burst, an explicit lower operator limit overrides it, a tenant mismatch does not consume the destination tenant's verified capacity, and a host action-audit failure after the owner commit keeps the accepted response and receipt.
 
 ## API exchanges
 

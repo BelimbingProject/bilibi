@@ -32,8 +32,8 @@
 //! HTTP host. `--refusals` adds each wrong
 //! shape to the real catalog and prints its refusal; it needs no database.
 use bilibi_base::integration::webhooks::{
-    Challenge, Delivery, Refused, Verified, Webhook, WebhookFuture, WebhookHandler, WebhookService,
-    WEBHOOKS,
+    Challenge, Delivery, DeliveryError, Verified, Webhook, WebhookFuture, WebhookHandler,
+    WebhookService, WEBHOOKS,
 };
 use bilibi_base::public::{
     Link, LinkFuture, LinkRequest, LinkService, Local, Public, PublicLink, PublicPage, PublicScope,
@@ -231,9 +231,11 @@ impl WebhookHandler for ChallengeWebhook {
                 || challenge.query_param("hub.mode") != Some("subscribe")
                 || challenge.query_param("hub.verify_token") != Some(CHALLENGE_TOKEN)
             {
-                return Err(Refused);
+                return Err(DeliveryError::Refused);
             }
-            let token = challenge.query_param("hub.challenge").ok_or(Refused)?;
+            let token = challenge
+                .query_param("hub.challenge")
+                .ok_or(DeliveryError::Refused)?;
             Ok(token.to_owned())
         })
     }
@@ -241,16 +243,18 @@ impl WebhookHandler for ChallengeWebhook {
         &'a self,
         _db: &'a bilibi_database::Db,
         _delivery: &'a Delivery<'a>,
+        _tenant: i64,
     ) -> WebhookFuture<'a, Verified> {
-        Box::pin(async { Err(Refused) })
+        Box::pin(async { Err(DeliveryError::Refused) })
     }
     fn handle<'a>(
         &'a self,
         _db: &'a mut bilibi_database::Db,
+        _scope: &'a bilibi_tenancy::Scope,
         _delivery: &'a Delivery<'a>,
         _verified: Verified,
     ) -> WebhookFuture<'a, ()> {
-        Box::pin(async { Err(Refused) })
+        Box::pin(async { Err(DeliveryError::Refused) })
     }
 }
 
@@ -277,7 +281,8 @@ inventory::submit! {
     }
 }
 inventory::submit! { Contribution::new(WEBHOOKS, "public_reference.challenge", provenance!(), &Webhook {
-    identifier: CHALLENGE_ID, service: CHALLENGE_WEBHOOK,
+    identifier: CHALLENGE_ID, service: CHALLENGE_WEBHOOK, receives_deliveries: false,
+    default_verified_delivery_limit: None,
 }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.open", provenance!(), &CredentialPath { path: OPEN }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.click", provenance!(), &CredentialPath { path: CLICK }) }
@@ -496,6 +501,51 @@ async fn request(address: &str, method: &str, path: &str, sender: &str) -> Resul
     request_to(address, ONE, method, path, sender).await
 }
 
+async fn webhook_request(
+    address: &str,
+    sender: &str,
+    timestamp: i64,
+    nonce: &str,
+    signature: &str,
+    body: &str,
+) -> Result<u16> {
+    webhook_request_to(address, ONE, sender, timestamp, nonce, signature, body).await
+}
+
+async fn webhook_request_to(
+    address: &str,
+    host: &str,
+    sender: &str,
+    timestamp: i64,
+    nonce: &str,
+    signature: &str,
+    body: &str,
+) -> Result<u16> {
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let port = address.rsplit_once(':').ok_or(Error::Invalid)?.1;
+    let wire = format!(
+        "POST /webhooks/integration-reference HTTP/1.1\r\nHost: {host}:{port}\r\nX-Forwarded-For: {sender}\r\nX-Bilibi-Timestamp: {timestamp}\r\nX-Bilibi-Nonce: {nonce}\r\nX-Bilibi-Signature: {signature}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(wire.as_bytes())
+        .await
+        .map_err(|_| Error::Internal)?;
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .await
+        .map_err(|_| Error::Internal)?;
+    String::from_utf8_lossy(&response)
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|status| status.parse().ok())
+        .ok_or(Error::Internal)
+}
+
 fn expect(label: &str, actual: u16, expected: u16) -> Result<()> {
     if actual != expected {
         eprintln!("{label}: expected {expected}, got {actual}");
@@ -513,6 +563,8 @@ fn second_now() -> Result<u64> {
 }
 
 async fn sender_admission() -> Result<std::process::ExitCode> {
+    let webhook_secret = std::env::var(bilibi_base::integration::reference_webhook::SECRET_ENV)
+        .map_err(|_| Error::Invalid)?;
     let pool =
         bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
     let mut unit = pool.open();
@@ -527,6 +579,15 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
     // Two workspaces (the walkthrough fixture's tenants 1 and 2), each with
     // a public site on its own hostname; the hostname alone names the tenant.
     bilibi_walkthrough_fixture::install(db).await?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('webhooks.window_ms',0,'global',0,'30000'::jsonb,false) ON CONFLICT(key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
+                &[],
+            )
+            .await?;
+    }
     let app = bilibi_web::App::new(&pool, &origin)?;
     let public = app.services.get::<Public>(bilibi_base::public::SERVICE)?;
     for (tenant, host) in [(1, ONE), (2, TWO)] {
@@ -553,6 +614,255 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
     });
 
     db.release();
+    let webhook_body = r#"{"from":"+60123456789","text":"private message"}"#;
+    let burst_timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
+    for delivery in 0..500_u16 {
+        let burst_nonce = format!("status-{burst_timestamp}-{delivery}");
+        let burst_signature = bilibi_base::integration::reference_webhook::sign(
+            webhook_secret.as_bytes(),
+            1,
+            burst_timestamp,
+            &burst_nonce,
+            webhook_body.as_bytes(),
+        );
+        let sender = format!("198.18.{}.{}", delivery / 256, delivery % 256);
+        let status = webhook_request(
+            &address,
+            &sender,
+            burst_timestamp,
+            &burst_nonce,
+            &burst_signature,
+            webhook_body,
+        )
+        .await?;
+        if status != 202 {
+            eprintln!(
+                "declared 500-delivery burst: delivery {delivery} expected 202, got {status}"
+            );
+            return Err(Error::Internal);
+        }
+    }
+    println!("declared verified-delivery default admitted a burst of 500: 202");
+    let overflow_nonce = format!("status-{burst_timestamp}-overflow");
+    let overflow_signature = bilibi_base::integration::reference_webhook::sign(
+        webhook_secret.as_bytes(),
+        1,
+        burst_timestamp,
+        &overflow_nonce,
+        webhook_body.as_bytes(),
+    );
+    expect(
+        "declared verified-delivery default stops at 500",
+        webhook_request(
+            &address,
+            "198.18.2.1",
+            burst_timestamp,
+            &overflow_nonce,
+            &overflow_signature,
+            webhook_body,
+        )
+        .await?,
+        503,
+    )?;
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    let timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
+    let nonce = format!("verified-{timestamp}");
+    let signature = bilibi_base::integration::reference_webhook::sign(
+        webhook_secret.as_bytes(),
+        1,
+        timestamp,
+        &nonce,
+        webhook_body.as_bytes(),
+    );
+    expect(
+        "verified webhook writes synchronously",
+        webhook_request(
+            &address,
+            "198.51.100.2",
+            timestamp,
+            &nonce,
+            &signature,
+            webhook_body,
+        )
+        .await?,
+        202,
+    )?;
+    let refused_nonce = format!("unverified-{timestamp}");
+    expect(
+        "bad signature cannot write",
+        webhook_request(
+            &address,
+            "198.51.100.3",
+            timestamp,
+            &refused_nonce,
+            &"0".repeat(64),
+            webhook_body,
+        )
+        .await?,
+        403,
+    )?;
+    expect(
+        "verified repeat is refused without a second write",
+        webhook_request(
+            &address,
+            "198.51.100.4",
+            timestamp,
+            &nonce,
+            &signature,
+            webhook_body,
+        )
+        .await?,
+        403,
+    )?;
+    {
+        let client = db.get().await?;
+        let receipt = client
+            .query_one(
+                "SELECT count(*),bool_and(signed_at IS NULL AND body_bytes IS NULL AND body_sha256 IS NULL) FROM base_integration_reference_webhook WHERE tenant_id=1 AND nonce=$1",
+                &[&nonce],
+            )
+            .await?;
+        let receipts: i64 = receipt.get(0);
+        let payload_free: Option<bool> = receipt.get(1);
+        if receipts != 1 || payload_free != Some(true) {
+            return Err(Error::Internal);
+        }
+        println!("verified webhook kept one payload-free repeat receipt");
+        let unverified: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_integration_reference_webhook WHERE tenant_id=1 AND nonce=$1",
+                &[&refused_nonce],
+            )
+            .await?
+            .get(0);
+        if unverified != 0 {
+            return Err(Error::Internal);
+        }
+        println!("unverified webhook kept no receipt");
+        let attributed: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND actor_type='system' AND system_principal='integration-reference' AND auditable_type='base/integration.reference-webhook' AND new_values='{\"received\":true}'::jsonb",
+                &[],
+            )
+            .await?
+            .get(0);
+        if attributed != 501 {
+            return Err(Error::Internal);
+        }
+        println!("webhook mutation attributed to its declared receiving principal");
+    }
+    let audit_failure_timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
+    let audit_failure_nonce = format!("audit-failure-{audit_failure_timestamp}");
+    let audit_failure_signature = bilibi_base::integration::reference_webhook::sign(
+        webhook_secret.as_bytes(),
+        1,
+        audit_failure_timestamp,
+        &audit_failure_nonce,
+        webhook_body.as_bytes(),
+    );
+    {
+        let client = db.get().await?;
+        client
+            .batch_execute(
+                "CREATE FUNCTION walkthrough_refuse_webhook_action() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='webhook.delivery' THEN RAISE EXCEPTION 'walkthrough: host webhook action unavailable'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_refuse_webhook_action BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_webhook_action();",
+            )
+            .await?;
+    }
+    db.release();
+    expect(
+        "owner commit remains accepted when the later host action audit fails",
+        webhook_request(
+            &address,
+            "198.51.100.5",
+            audit_failure_timestamp,
+            &audit_failure_nonce,
+            &audit_failure_signature,
+            webhook_body,
+        )
+        .await?,
+        202,
+    )?;
+    {
+        let client = db.get().await?;
+        client
+            .batch_execute(
+                "DROP TRIGGER walkthrough_refuse_webhook_action ON base_audit_actions; DROP FUNCTION walkthrough_refuse_webhook_action();",
+            )
+            .await?;
+        let committed: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_integration_reference_webhook WHERE tenant_id=1 AND nonce=$1",
+                &[&audit_failure_nonce],
+            )
+            .await?
+            .get(0);
+        if committed != 1 {
+            return Err(Error::Internal);
+        }
+        println!("accepted response retained the committed owner receipt");
+    }
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('webhooks.rate_limit',0,'global',0,'1'::jsonb,false) ON CONFLICT(key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
+                &[],
+            )
+            .await?;
+    }
+    db.release();
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    let override_timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
+    let mismatch_nonce = format!("operator-limit-{override_timestamp}-0");
+    let mismatch_signature = bilibi_base::integration::reference_webhook::sign(
+        webhook_secret.as_bytes(),
+        1,
+        override_timestamp,
+        &mismatch_nonce,
+        webhook_body.as_bytes(),
+    );
+    expect(
+        "tenant-mismatched proof is refused before verified admission",
+        webhook_request_to(
+            &address,
+            TWO,
+            "198.19.0.1",
+            override_timestamp,
+            &mismatch_nonce,
+            &mismatch_signature,
+            webhook_body,
+        )
+        .await?,
+        403,
+    )?;
+    for (delivery, expected) in [(0_u8, 202_u16), (1, 503)] {
+        let override_nonce = format!("operator-limit-{override_timestamp}-{delivery}");
+        let override_signature = bilibi_base::integration::reference_webhook::sign(
+            webhook_secret.as_bytes(),
+            2,
+            override_timestamp,
+            &override_nonce,
+            webhook_body.as_bytes(),
+        );
+        expect(
+            if delivery == 0 {
+                "operator limit overrides receiver default: first delivery"
+            } else {
+                "operator limit overrides receiver default: second delivery"
+            },
+            webhook_request_to(
+                &address,
+                TWO,
+                &format!("198.19.0.{}", delivery + 1),
+                override_timestamp,
+                &override_nonce,
+                &override_signature,
+                webhook_body,
+            )
+            .await?,
+            expected,
+        )?;
+    }
     let second_in_hour = second_now()? % 3600;
     let second = second_in_hour % 60;
     if second_in_hour > 58 * 60 + 50 {
@@ -779,17 +1089,12 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
     // site, assets included, before any route's own budget.
     {
         let client = db.get().await?;
-        for (key, value) in [
-            (SENDER_PER_MINUTE, "3"),
-            ("webhooks.sender_rate_limit", "1"),
-        ] {
-            client
-                .execute(
-                    "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,0,'global',0,$2::text::jsonb,false) ON CONFLICT(key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
-                    &[&key, &value],
-                )
-                .await?;
-        }
+        client
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,0,'global',0,'3'::jsonb,false) ON CONFLICT(key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
+                &[&SENDER_PER_MINUTE],
+            )
+            .await?;
     }
     db.release();
     // A reading of the setting is reused for a few seconds.
@@ -822,9 +1127,10 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
 
     // A registered signed webhook is a machine with its own limits
     // (`base/integration`): past the visitor's listener budget every delivery
-    // still reaches the webhook boundary, which answers each refusal (no
-    // secret here, or its own rate limit) with one 403, never the listener's
-    // 429; any other path under /webhooks/ is counted like a visitor's.
+    // still reaches the webhook boundary, which answers with its own refusal
+    // (403 for no signature here, 503 past its own rate limit), never the
+    // listener's 429; any other path under /webhooks/ is counted like a
+    // visitor's.
     expect(
         "listener budget spent: a path under /webhooks/ that is no webhook is refused",
         request(&address, "POST", "/webhooks/no-such-hook", flood).await?,

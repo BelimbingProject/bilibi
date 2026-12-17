@@ -1,18 +1,22 @@
 //! Inbound webhook contract.
 //!
-//! A module registers `Webhook { identifier, service }` with the `WEBHOOKS`
-//! consumer; the service resolves to a `WebhookService` wrapping its
-//! `WebhookHandler`. The host (`apps/web/src/webhooks.rs`) reads bounded raw
-//! bytes for every content type, admits the sender, calls `verify`, then
-//! `handle`, and answers one fixed response per outcome. It never decodes, logs
+//! A module registers `Webhook { identifier, service, receives_deliveries,
+//! default_verified_delivery_limit }`
+//! with the `WEBHOOKS` consumer; the service resolves to a
+//! `WebhookService` wrapping its `WebhookHandler`. The host
+//! (`apps/web/src/webhooks.rs`) reads bounded raw bytes for every content type,
+//! admits the sender, calls `verify`, then seals the registered receiving
+//! principal for the resolved tenant and calls `handle` on the request's unit
+//! of work. It answers one fixed response per outcome. It never decodes, logs
 //! or audits bodies, headers, signatures, errors or the verified context, and
 //! no callback sees or controls the HTTP response.
 //!
 //! Modules own signatures, credential lookup, replay prevention, tenant
 //! resolution and idempotency. `verify` returns `Ok` only after authenticating
-//! the delivery; `handle` receives that proof. `Refused` carries no reason on
-//! purpose: the host exposes one fixed refusal and records only its own codes.
-//! `reference_webhook.rs` is the complete specimen.
+//! the delivery; `handle` receives that proof and the sealed system scope.
+//! `DeliveryError` carries no reason on purpose: the host exposes
+//! fixed answers and records only its own codes. `reference_webhook.rs` is the
+//! complete specimen.
 use crate::Arc;
 use bilibi_module_registry::{Consumer, Entry, RegistryError};
 use std::{any::Any, collections::BTreeSet, future::Future, net::IpAddr, pin::Pin};
@@ -24,6 +28,15 @@ pub const WEBHOOKS: &str = "base/integration.webhooks";
 pub struct Webhook {
     pub identifier: &'static str,
     pub service: &'static str,
+    /// Whether verified POST deliveries reach `handle`, as the system
+    /// principal named `identifier`. That principal is declared by this
+    /// contribution's module and has only a non-empty standing grant. `false`
+    /// is for a challenge-only handler.
+    pub receives_deliveries: bool,
+    /// A receiver-specific default for verified POST deliveries per tenant and
+    /// window. An operator's stored `webhooks.rate_limit` always wins, even
+    /// when lower. `None` uses the platform default. Challenges never use it.
+    pub default_verified_delivery_limit: Option<u64>,
 }
 /// Registry service type: contribute its service ID in `Webhook.service`.
 pub struct WebhookService(pub Arc<dyn WebhookHandler>);
@@ -80,10 +93,14 @@ impl Challenge<'_> {
 
 /// Proof `verify` hands to `handle`; opaque to the host.
 pub type Verified = Box<dyn Any + Send>;
-/// The delivery is not accepted. The host never learns why.
-#[derive(Debug)]
-pub struct Refused;
-pub type WebhookFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refused>> + Send + 'a>>;
+/// A delivery or challenge is either not accepted, or could not be completed
+/// and must be retried by the sender. Neither variant carries owner data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeliveryError {
+    Refused,
+    Retryable,
+}
+pub type WebhookFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, DeliveryError>> + Send + 'a>>;
 pub trait WebhookHandler: Send + Sync {
     /// Answer a provider's subscription verification `GET` (such as
     /// `hub.challenge`). The returned ASCII text is sent back as `200 OK`;
@@ -94,32 +111,26 @@ pub trait WebhookHandler: Send + Sync {
         _db: &'a bilibi_database::Db,
         _challenge: &'a Challenge<'a>,
     ) -> WebhookFuture<'a, String> {
-        Box::pin(async { Err(Refused) })
+        Box::pin(async { Err(DeliveryError::Refused) })
     }
-    /// Authenticate the delivery (signature, credential, freshness) without
-    /// business effects. Only `Ok` reaches `handle`. Both callbacks use the
-    /// same unit of work.
+    /// Authenticate the delivery (signature, credential, freshness and the
+    /// resolved receiving tenant) without business effects. Only `Ok` reaches
+    /// verified admission and `handle`. Both callbacks use the same unit.
     fn verify<'a>(
         &'a self,
         db: &'a bilibi_database::Db,
         delivery: &'a Delivery<'a>,
+        tenant: i64,
     ) -> WebhookFuture<'a, Verified>;
-    /// Same as [`Self::verify`], also told which public site `tenant`
-    /// received the request when resolved from the hostname. Defaults to
-    /// [`Self::verify`].
-    fn verify_tenant<'a>(
-        &'a self,
-        db: &'a bilibi_database::Db,
-        delivery: &'a Delivery<'a>,
-        _tenant: Option<i64>,
-    ) -> WebhookFuture<'a, Verified> {
-        self.verify(db, delivery)
-    }
     /// Act on an authenticated delivery, idempotently, on the delivery's unit
-    /// of work (ADR 38). `Err` is a refusal.
+    /// of work (ADR 38). The scope is the contribution's declared receiving
+    /// principal in the resolved tenant. The handler opens and finishes an
+    /// audited transaction for each independent item; a simple delivery opens
+    /// one. `Refused` is permanent; `Retryable` asks the sender to try again.
     fn handle<'a>(
         &'a self,
         db: &'a mut bilibi_database::Db,
+        scope: &'a bilibi_tenancy::Scope,
         delivery: &'a Delivery<'a>,
         verified: Verified,
     ) -> WebhookFuture<'a, ()>;
@@ -138,6 +149,11 @@ fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
         let webhook = entry.get::<Webhook>()?;
         if !valid_identifier(webhook.identifier)
             || webhook.service.is_empty()
+            || webhook
+                .default_verified_delivery_limit
+                .is_some_and(|limit| {
+                    !webhook.receives_deliveries || !(1..=1_000_000).contains(&limit)
+                })
             || !seen.insert(webhook.identifier)
         {
             return Err(RegistryError::Contribution(format!(
