@@ -3,7 +3,8 @@
 //! answers `Error::NotFound` and a `/portal` address no route matches show the
 //! 404 card with the portal menu and a way back to the portal home. A visitor
 //! without a customer session, a portal that is off and a request that is not
-//! a page keep the bare 404 that `errors.rs` draws.
+//! a page keep the bare 404 that `errors.rs` draws; a customer who still owes
+//! an onboarding step is sent to its gate page instead.
 use crate::{portal, App};
 use axum::{
     extract::State,
@@ -65,8 +66,9 @@ pub(crate) async fn not_found_page(
 }
 
 /// The public router's fallback. A signed-in customer who opens a `/portal`
-/// address no route matches sees the 404 card inside the portal layout;
-/// anything else answers a bare 404 for `errors::pages` to draw.
+/// address no route matches sees the 404 card inside the portal layout, or
+/// goes to the gate page of an onboarding step still owed; anything else
+/// answers a bare 404 for `errors::pages` to draw.
 pub(crate) async fn unrouted(
     State(app): State<App>,
     method: Method,
@@ -92,6 +94,14 @@ pub(crate) async fn unrouted(
     // A portal that is off stays a bare 404 for its customers too.
     if !portal::portal_on(db, &app, &portal).await.unwrap_or(false) {
         return not_found;
+    }
+    let address = uri
+        .path_and_query()
+        .map_or(uri.path(), |address| address.as_str());
+    match portal::onboarding_destination(db, &app, &portal, uri.path(), address, "").await {
+        Ok(None) => {}
+        Ok(Some(destination)) => return portal::onboarding_redirect(&destination),
+        Err(_) => return not_found,
     }
     not_found_page(db, &app, &portal, &credential, uri.path())
         .await

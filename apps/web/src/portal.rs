@@ -92,30 +92,12 @@ async fn admit(
         Handler::Download(download) => (download.access, false),
     };
     let key = check_access(db, app, access, portal).await?;
-    let destination = if app.portal_gates.is_empty() || factor {
+    let destination = if factor {
         None
     } else {
-        let return_path = address.split_once('?').map_or(address, |(path, _)| path);
-        let return_to = (!crate::credential_path(&app.credential_paths, path)
-            && (return_path == path
-                || !crate::credential_path(&app.credential_paths, return_path)))
-        .then_some(address);
-        bilibi_portal::evaluate_portal_gates(
-            &app.portal_gates,
-            db,
-            &app.services,
-            portal,
-            path,
-            return_to,
-        )
-        .await?
+        onboarding_destination(db, app, portal, path, address, key).await?
     };
     if let Some(destination) = destination {
-        if key != bilibi_portal::PORTAL_ACCOUNT {
-            let client = db.get().await?;
-            bilibi_authz::authorize_key(&**client, portal.scope(), bilibi_portal::PORTAL_ACCOUNT)
-                .await?;
-        }
         return Ok(Admission::Onboarding(destination));
     }
     if holds_step_up(app, access, portal, http.then_some(path)).await? {
@@ -123,6 +105,41 @@ async fn admit(
     } else {
         Ok(Admission::StepUp)
     }
+}
+
+/// The gate page a customer who still owes a contributed onboarding step is
+/// sent to before `path` renders, once that customer is proven to hold the
+/// portal account capability; `key` is the capability already proven.
+pub(crate) async fn onboarding_destination(
+    db: &Db,
+    app: &App,
+    portal: &PortalScope,
+    path: &str,
+    address: &str,
+    key: &str,
+) -> Result<Option<String>> {
+    if app.portal_gates.is_empty() {
+        return Ok(None);
+    }
+    let return_path = address.split_once('?').map_or(address, |(path, _)| path);
+    let return_to = (!crate::credential_path(&app.credential_paths, path)
+        && (return_path == path || !crate::credential_path(&app.credential_paths, return_path)))
+    .then_some(address);
+    let destination = bilibi_portal::evaluate_portal_gates(
+        &app.portal_gates,
+        db,
+        &app.services,
+        portal,
+        path,
+        return_to,
+    )
+    .await?;
+    if destination.is_some() && key != bilibi_portal::PORTAL_ACCOUNT {
+        let client = db.get().await?;
+        bilibi_authz::authorize_key(&**client, portal.scope(), bilibi_portal::PORTAL_ACCOUNT)
+            .await?;
+    }
+    Ok(destination)
 }
 
 async fn check_access(
@@ -759,7 +776,7 @@ pub async fn sign_out(
     Ok(response)
 }
 
-fn onboarding_redirect(destination: &str) -> Response {
+pub(crate) fn onboarding_redirect(destination: &str) -> Response {
     let mut response = Redirect::to(destination).into_response();
     crate::perf::mark_signed_in(&mut response);
     response
