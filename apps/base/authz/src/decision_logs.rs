@@ -3,7 +3,9 @@
 //!
 //! Actor identity is the principal type plus the user id or the named system
 //! principal; no display name is joined, because Base does not read Core account
-//! tables. Callers must hold
+//! tables (the page names actors through `base/principal_directory`). The page
+//! shows each reason code as a plain sentence (`reason_text`); search and sort
+//! follow those sentences. Callers must hold
 //! `admin.authz.decision-log.list` already: the `/authz/decision-logs` route
 //! checks it on every request and live event, so this read does not log a
 //! second decision of its own.
@@ -12,7 +14,7 @@ use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS};
 use bilibi_tenancy::Scope;
 use serde_json::json;
-use std::time::SystemTime;
+use std::{sync::LazyLock, time::SystemTime};
 use tokio_postgres::{types::ToSql, GenericClient};
 
 pub const LIST: &str = "admin.authz.decision-log.list";
@@ -41,6 +43,104 @@ pub async fn prune(client: &impl GenericClient, days: i64) -> Result<u64> {
         )
         .await?)
 }
+/// Every reason code a decision records, with the sentence the log shows. The
+/// Result column already says allowed or denied, so a sentence says why.
+const REASONS: &[(&str, &str)] = &[
+    ("grant_all", "A role of this user grants every capability."),
+    (
+        "direct_capability",
+        "This user holds the capability directly.",
+    ),
+    (
+        "role_capability",
+        "A role of this user grants the capability.",
+    ),
+    (crate::GROUP_ROLE, "A team role grants the capability."),
+    ("installation_owner", "This user owns the installation."),
+    (
+        "operator_setup",
+        "The installation operator sets up this tenant.",
+    ),
+    (
+        "system_principal_grant",
+        "The tenant granted the capability to this principal.",
+    ),
+    (
+        "system_principal_standing",
+        "This principal always holds the capability.",
+    ),
+    ("denied_explicitly", "A direct grant denies the capability."),
+    (
+        "denied_missing_capability",
+        "No role or direct grant gives the capability.",
+    ),
+    (
+        "denied_unknown_capability",
+        "The capability does not exist.",
+    ),
+    ("denied_invalid_actor_context", "The tenant is not active."),
+    (
+        "denied_audience",
+        "The capability is not for this kind of account.",
+    ),
+    (
+        "denied_platform_scope",
+        "The capability works only in the operator tenant.",
+    ),
+    (
+        "denied_owner_standing",
+        "Only the installation owner holds the capability.",
+    ),
+    (
+        "denied_impersonation_reach",
+        "The impersonating user holds the capability only in some companies.",
+    ),
+    ("denied_no_principal", "No principal was named."),
+    (
+        "denied_undeclared_capability",
+        "This principal does not declare the capability.",
+    ),
+    (
+        "denied_tenant_business_data",
+        "Tenant setup does not open business data.",
+    ),
+];
+/// The sentence for a recorded reason. A team role names the team it came
+/// through (`via`); an unknown code shows as recorded.
+pub fn reason_text(reason: &str, via: Option<&str>) -> String {
+    match (reason, via) {
+        ("", _) => "—".into(),
+        (crate::GROUP_ROLE, Some(via)) => format!("A role through {via} grants the capability."),
+        _ => REASONS
+            .iter()
+            .find(|(code, _)| *code == reason)
+            .map_or_else(|| reason.to_owned(), |(_, text)| (*text).to_owned()),
+    }
+}
+
+/// Reason codes whose sentence contains the search text.
+fn reasons_matching(search: &str) -> Vec<String> {
+    let search = search.to_lowercase();
+    REASONS
+        .iter()
+        .filter(|(_, text)| text.to_lowercase().contains(&search))
+        .map(|(code, _)| (*code).to_owned())
+        .collect()
+}
+
+/// Sorts reasons by their sentence: fixed SQL built from the constant codes,
+/// never from request text. An unknown code sorts last.
+static REASON_ORDER: LazyLock<String> = LazyLock::new(|| {
+    let mut reasons = REASONS.to_vec();
+    reasons.sort_by_key(|(_, text)| text.to_lowercase());
+    let codes = reasons
+        .iter()
+        .map(|(code, _)| format!("'{code}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("array_position(ARRAY[{codes}]::text[], reason)")
+});
+
 /// Free-text search is bounded before it reaches SQL.
 pub const MAX_SEARCH: usize = 200;
 /// The largest operational-list page (25/50/100/300).
@@ -76,7 +176,7 @@ impl Sort {
             Self::ActorType => "principal_type",
             Self::Capability => "capability",
             Self::Allowed => "allowed",
-            Self::Reason => "reason",
+            Self::Reason => REASON_ORDER.as_str(),
             Self::Resource => "resource_type",
         }
     }
@@ -140,13 +240,15 @@ pub async fn list(
     }
     let tenant = scope.tenant();
     let pattern = format!("%{}%", escape_like(search));
+    let reasons = reasons_matching(search);
     let mut filters = vec!["tenant_id=$1".to_owned()];
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&tenant];
     if !search.is_empty() {
         params.push(&pattern);
-        let n = params.len();
+        params.push(&reasons);
+        let (n, r) = (params.len() - 1, params.len());
         filters.push(format!(
-            "(capability ILIKE ${n} OR reason ILIKE ${n} OR resource_type ILIKE ${n} OR resource_id ILIKE ${n} OR principal_type ILIKE ${n} OR system_principal ILIKE ${n})"
+            "(capability ILIKE ${n} OR reason=ANY(${r}) OR resource_type ILIKE ${n} OR resource_id ILIKE ${n} OR principal_type ILIKE ${n} OR system_principal ILIKE ${n})"
         ));
     }
     if let Some(allowed) = query.allowed.as_ref() {
