@@ -88,7 +88,7 @@ The role and selected permissions are saved in one audited transaction. Initial 
 `base/authz.grants` exposes audited custom-role creation, role assignments, custom-role capability
 changes, direct overrides, and system grants. It checks the administrator and
 live principal through the owner verifier; a role assignment alone also accepts a tenant's identity-less `invited` staff account so Core User can preassign access before membership acceptance. System roles are immutable through
-interactive role-grant writes; reconciliation is their explicit update path.
+interactive role-grant writes; only the built-in role update above changes them.
 Capture failure or cancellation prevents commit. No browser-provided actor ID is
 accepted as attribution. Callers cannot pass a SystemScope to grant administration.
 
