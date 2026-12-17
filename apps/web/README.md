@@ -302,14 +302,9 @@ See `apps/core/agent/README.md`.
 
 # Webhooks (`src/webhooks.rs`)
 
-`POST /webhooks/{identifier}` is the signed machine delivery boundary, and `GET /webhooks/{identifier}` handles provider subscription verification challenges (such as Meta's `hub.challenge`) when the handler implements `challenge`. Register a
-handler with `Contribution::new(WEBHOOKS, …, &Webhook { identifier, service })`
-from `bilibi_base::integration::webhooks`; the service must resolve to a
-`WebhookService` wrapping a `WebhookHandler` (`verify`, `handle`, and optionally `challenge`). Boot
-fails when it does not. Owners decide signatures, credentials, replay and
-idempotency (and receive the resolved public-site `tenant` when present); `apps/base/integration/src/reference_webhook.rs` is the complete
-specimen (`/webhooks/integration-reference`). Do not add a per-provider route,
-parser or verifier to the host.
+`POST /webhooks/{identifier}` is the signed machine delivery boundary, and `GET /webhooks/{identifier}` handles provider subscription verification challenges (such as Meta's `hub.challenge`) when the handler implements `challenge`. Register a handler with `Contribution::new(WEBHOOKS, …, &Webhook { identifier: PRINCIPAL, service, principal: Some(PRINCIPAL), verified_limit })` from `bilibi_base::integration::webhooks`; the service must resolve to a `WebhookService` wrapping a `WebhookHandler` (`verify`, `handle`, and optionally `challenge`). The contributing module declares `PRINCIPAL` and exactly its non-empty standing capability grant; the public identifier and audited system principal are the same name. `verified_limit` optionally declares that handler's per-tenant verified burst for one host window; otherwise the operator setting applies. A challenge-only handler uses `principal: None`. Boot fails for a missing service or an identity, grant or limit outside those bounds. Owners decide signatures, credentials, replay and idempotency (and receive the resolved public-site tenant when present); `apps/base/integration/src/reference_webhook.rs` is the complete specimen (`/webhooks/integration-reference`). Do not add a per-provider route, parser or verifier to the host.
+
+After `verify` succeeds, the host seals that receiving principal only in the resolved tenant. `handle` receives the request unit, sealed scope, immutable delivery and opaque verification proof. It opens and finishes an audited mutation transaction for each independent provider item; a simple delivery opens one. This lets accepted items remain committed when a later independent item needs retry. The owner does not depend on a schedule; a queue retry is allowed when it is started transactionally with the delivery log or owner row. No cookie, token or host secret reaches the callback. The full owner contract is `apps/base/integration/README.md`, "Inbound webhooks".
 
 The host reads the exact bytes up to `webhooks.max_bytes` whatever
 `Content-Length` says, within `webhooks.read_timeout_ms`, for any content type
@@ -319,7 +314,7 @@ per handler per tenant (`webhooks.rate_limit`) within a fixed `webhooks.window_m
 whose settings are read once when it opens; failed verifications never consume
 verified capacity. The sender is the peer, or the forwarded client behind a
 loopback proxy, as for OAuth. A panicking callback refuses that delivery.
-Responses are fixed: `202 {"status":"accepted"}` (`200` `text/plain` challenge for verified `GET`) or `403 {"error":"delivery_refused"}`.
+Responses are fixed: `202 {"status":"accepted"}` (`200` `text/plain` challenge for verified `GET`), `403 {"error":"delivery_refused"}` for permanent refusals, or `503 {"error":"delivery_unavailable"}` for retryable handler, database, panic and audit failures.
 
 Every attempt is one audit action `webhook.delivery` as guest/0 with the
 registered identifier (or `unknown`), `kind` (`delivery` or `challenge`), `method` (`POST` or `GET`), and a host reason (`accepted`,
@@ -327,8 +322,7 @@ registered identifier (or `unknown`), `kind` (`delivery` or `challenge`), `metho
 `host_unavailable`); refusals the limiter absorbs (`rate_limited`,
 `unknown_handler`) become one row per identifier and reason with a `count` when
 the window closes. No body, header, signature, callback error or verified
-context is ever recorded, and webhooks do not enter the exchange log. A
-delivery whose audit row cannot be written is refused.
+context is ever recorded. A registered delivery rejected by verification or handling also writes one incoming exchange with only the handler, fixed endpoint, method, response status and host reason; every payload and header field stays empty. Admission-absorbed refusals write no exchange. A delivery whose audit row cannot be written is unavailable so the sender retries.
 
 # Response compression and caching
 

@@ -2,7 +2,10 @@
 //! destination settings, scheduled payload retention and the audit redaction
 //! for manually deleted exchanges.
 use bilibi_audit::{Redaction, REDACTIONS};
-use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{
+    CapabilityDefinition, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
+    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use serde_json::json;
@@ -31,15 +34,19 @@ macro_rules! provenance {
     };
 }
 inventory::submit! { Contribution::new(VOCABULARY, "base/integration", provenance!(), &VocabularyContribution {
-    domains: &[],
-    verbs: &[],
-    capabilities: &[CapabilityDefinition::tenant(LIST), CapabilityDefinition::tenant(PAYLOAD), CapabilityDefinition::tenant(DELETE)],
+    domains: &["integration"],
+    verbs: &["ingest"],
+    capabilities: &[CapabilityDefinition::tenant(LIST), CapabilityDefinition::tenant(PAYLOAD), CapabilityDefinition::tenant(DELETE), CapabilityDefinition::tenant(crate::reference_webhook::INGEST)],
     // Auditor and system viewer may list, never inspect payloads or delete.
     roles: &[
         RoleDefinition { code: "auditor", name: "Auditor", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[LIST] },
         RoleDefinition { code: "system_viewer", name: "System Viewer", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[LIST] },
     ],
-    system_principals: &[],
+    system_principals: &[SystemPrincipalDefinition { name: crate::reference_webhook::IDENTIFIER, capabilities: &[crate::reference_webhook::INGEST] }],
+}) }
+inventory::submit! { Contribution::new(STANDING_GRANTS, crate::reference_webhook::IDENTIFIER, provenance!(), &StandingGrant {
+    principal: crate::reference_webhook::IDENTIFIER,
+    capabilities: &[crate::reference_webhook::INGEST],
 }) }
 inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(RETENTION_DEFAULT), nullable: false, encrypted: false,

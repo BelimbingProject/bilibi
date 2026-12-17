@@ -997,7 +997,8 @@ inventory::submit! {
             ("base-integration-006-agent-targets", include_str!("../migrations/006-agent-targets.sql")),
             ("base-integration-007-payload-index", include_str!("../migrations/007-payload-index.sql")),
             ("base-integration-008-scorer-deliveries", include_str!("../migrations/008-scorer-deliveries.sql")),
-            ("base-integration-009-refused-outcome", include_str!("../migrations/009-refused-outcome.sql"))],
+            ("base-integration-009-refused-outcome", include_str!("../migrations/009-refused-outcome.sql")),
+            ("base-integration-010-webhook-receipts", include_str!("../migrations/010-webhook-receipts.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
@@ -1015,8 +1016,8 @@ inventory::submit! {
                 views: services.get::<bilibi_grid::PageViews>(bilibi_grid::PAGE_VIEWS)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             }))))
-        } }, Service { id: reference_webhook::SERVICE, factory: |_| {
-            Ok(reference_webhook::service())
+        } }, Service { id: reference_webhook::SERVICE, factory: |services| {
+            Ok(reference_webhook::service(services.get("base/database.mutations")?))
         } }, Service { id: "base/integration.retention", factory: |services| {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(retention::Retention {
                 integration: services.get(SERVICE)?,

@@ -247,10 +247,11 @@ impl WebhookHandler for ChallengeWebhook {
     fn handle<'a>(
         &'a self,
         _db: &'a mut bilibi_database::Db,
+        _scope: &'a bilibi_tenancy::Scope,
         _delivery: &'a Delivery<'a>,
         _verified: Verified,
-    ) -> WebhookFuture<'a, ()> {
-        Box::pin(async { Err(Refused) })
+    ) -> WebhookFuture<'a, (), bilibi_base::integration::webhooks::DeliveryError> {
+        Box::pin(async { Err(bilibi_base::integration::webhooks::DeliveryError::Refused) })
     }
 }
 
@@ -277,7 +278,7 @@ inventory::submit! {
     }
 }
 inventory::submit! { Contribution::new(WEBHOOKS, "public_reference.challenge", provenance!(), &Webhook {
-    identifier: CHALLENGE_ID, service: CHALLENGE_WEBHOOK,
+    identifier: CHALLENGE_ID, service: CHALLENGE_WEBHOOK, principal: None, verified_limit: None,
 }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.open", provenance!(), &CredentialPath { path: OPEN }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.click", provenance!(), &CredentialPath { path: CLICK }) }
@@ -496,6 +497,39 @@ async fn request(address: &str, method: &str, path: &str, sender: &str) -> Resul
     request_to(address, ONE, method, path, sender).await
 }
 
+async fn webhook_request(
+    address: &str,
+    sender: &str,
+    timestamp: i64,
+    nonce: &str,
+    signature: &str,
+    body: &str,
+) -> Result<u16> {
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let port = address.rsplit_once(':').ok_or(Error::Invalid)?.1;
+    let wire = format!(
+        "POST /webhooks/integration-reference HTTP/1.1\r\nHost: {ONE}:{port}\r\nX-Forwarded-For: {sender}\r\nX-Bilibi-Timestamp: {timestamp}\r\nX-Bilibi-Nonce: {nonce}\r\nX-Bilibi-Signature: {signature}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(wire.as_bytes())
+        .await
+        .map_err(|_| Error::Internal)?;
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .await
+        .map_err(|_| Error::Internal)?;
+    String::from_utf8_lossy(&response)
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|status| status.parse().ok())
+        .ok_or(Error::Internal)
+}
+
 fn expect(label: &str, actual: u16, expected: u16) -> Result<()> {
     if actual != expected {
         eprintln!("{label}: expected {expected}, got {actual}");
@@ -513,6 +547,8 @@ fn second_now() -> Result<u64> {
 }
 
 async fn sender_admission() -> Result<std::process::ExitCode> {
+    let webhook_secret = std::env::var(bilibi_base::integration::reference_webhook::SECRET_ENV)
+        .map_err(|_| Error::Invalid)?;
     let pool =
         bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
     let mut unit = pool.open();
@@ -552,6 +588,104 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         .await
     });
 
+    db.release();
+    let webhook_body = r#"{"from":"+60123456789","text":"private message"}"#;
+    let timestamp = i64::try_from(second_now()?).map_err(|_| Error::Internal)?;
+    let nonce = format!("verified-{timestamp}");
+    let signature = bilibi_base::integration::reference_webhook::sign(
+        webhook_secret.as_bytes(),
+        timestamp,
+        &nonce,
+        webhook_body.as_bytes(),
+    );
+    expect(
+        "verified webhook writes synchronously",
+        webhook_request(
+            &address,
+            "198.51.100.2",
+            timestamp,
+            &nonce,
+            &signature,
+            webhook_body,
+        )
+        .await?,
+        202,
+    )?;
+    let refused_nonce = format!("unverified-{timestamp}");
+    expect(
+        "bad signature cannot write",
+        webhook_request(
+            &address,
+            "198.51.100.3",
+            timestamp,
+            &refused_nonce,
+            &"0".repeat(64),
+            webhook_body,
+        )
+        .await?,
+        403,
+    )?;
+    expect(
+        "verified repeat is refused without a second write",
+        webhook_request(
+            &address,
+            "198.51.100.4",
+            timestamp,
+            &nonce,
+            &signature,
+            webhook_body,
+        )
+        .await?,
+        403,
+    )?;
+    {
+        let client = db.get().await?;
+        let receipt = client
+            .query_one(
+                "SELECT count(*),bool_and(signed_at IS NULL AND body_bytes IS NULL AND body_sha256 IS NULL) FROM base_integration_reference_webhook WHERE tenant_id=1 AND nonce=$1",
+                &[&nonce],
+            )
+            .await?;
+        let receipts: i64 = receipt.get(0);
+        let payload_free: Option<bool> = receipt.get(1);
+        if receipts != 1 || payload_free != Some(true) {
+            return Err(Error::Internal);
+        }
+        println!("verified webhook kept one payload-free repeat receipt");
+        let unverified: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_integration_reference_webhook WHERE tenant_id=1 AND nonce=$1",
+                &[&refused_nonce],
+            )
+            .await?
+            .get(0);
+        if unverified != 0 {
+            return Err(Error::Internal);
+        }
+        println!("unverified webhook kept no receipt");
+        let attributed: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND actor_type='system' AND system_principal='integration-reference' AND auditable_type='base/integration.reference-webhook' AND new_values='{\"received\":true}'::jsonb",
+                &[],
+            )
+            .await?
+            .get(0);
+        if attributed != 1 {
+            return Err(Error::Internal);
+        }
+        println!("webhook mutation attributed to its declared receiving principal");
+        let rejected: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_integration_exchanges WHERE tenant_id=1 AND direction='incoming' AND operation='webhook.delivery' AND error_class='verification_refused' AND request_headers IS NULL AND request_body IS NULL AND response_headers IS NULL AND response_body IS NULL",
+                &[],
+            )
+            .await?
+            .get(0);
+        if rejected < 1 {
+            return Err(Error::Internal);
+        }
+        println!("bad signature kept one payload-free rejected exchange");
+    }
     db.release();
     let second_in_hour = second_now()? % 3600;
     let second = second_in_hour % 60;

@@ -14,11 +14,15 @@
 //! an authorized scope. Without it every delivery is refused. Production
 //! owners resolve their credentials through their own definitions.
 use crate::webhooks::{
-    Delivery, Refused, Verified, Webhook, WebhookHandler, WebhookService, WEBHOOKS,
+    Delivery, DeliveryError, Refused, Verified, Webhook, WebhookHandler, WebhookService, WEBHOOKS,
 };
+use bilibi_authz::authorize_key;
+use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_tenancy::Scope;
 use hmac::{Hmac, KeyInit, Mac};
-use sha2::{Digest, Sha256};
+use serde_json::json;
+use sha2::Sha256;
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -26,6 +30,7 @@ use std::{
 
 pub const IDENTIFIER: &str = "integration-reference";
 pub const SERVICE: &str = "base/integration.reference-webhook";
+pub const INGEST: &str = "integration.webhook.ingest";
 pub const SECRET_ENV: &str = "BILIBI_REFERENCE_WEBHOOK_SECRET";
 pub const SIGNATURE_HEADER: &str = "x-bilibi-signature";
 pub const TIMESTAMP_HEADER: &str = "x-bilibi-timestamp";
@@ -35,9 +40,10 @@ const NONCE_RETENTION: &str = "1 day";
 
 pub struct Reference {
     secret: Option<Vec<u8>>,
+    boundary: Arc<MutationBoundary>,
 }
 impl Reference {
-    pub fn from_env() -> Self {
+    pub fn from_env(boundary: Arc<MutationBoundary>) -> Self {
         let secret = std::env::var(SECRET_ENV)
             .ok()
             .filter(|s| !s.is_empty())
@@ -48,13 +54,12 @@ impl Reference {
                 "warning: {SECRET_ENV} is unset; /webhooks/{IDENTIFIER} refuses every delivery"
             );
         }
-        Self { secret }
+        Self { secret, boundary }
     }
 }
 /// What `verify` proved; `handle` claims the nonce.
 struct Claim {
     nonce: String,
-    signed_at: i64,
 }
 pub fn valid_nonce(nonce: &str) -> bool {
     (1..=128).contains(&nonce.len())
@@ -102,47 +107,94 @@ impl WebhookHandler for Reference {
             mac.verify_slice(&supplied).map_err(|_| Refused)?;
             Ok(Box::new(Claim {
                 nonce: nonce.to_owned(),
-                signed_at: timestamp,
             }) as Verified)
         })
     }
     fn handle<'a>(
         &'a self,
-        db: &'a mut bilibi_database::Db,
-        delivery: &'a Delivery<'a>,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        _delivery: &'a Delivery<'a>,
         verified: Verified,
-    ) -> crate::webhooks::WebhookFuture<'a, ()> {
+    ) -> crate::webhooks::WebhookFuture<'a, (), DeliveryError> {
         Box::pin(async move {
-            let claim = verified.downcast::<Claim>().map_err(|_| Refused)?;
-            let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(delivery.body));
-            let bytes = i32::try_from(delivery.body.len()).map_err(|_| Refused)?;
-            let client = db.get().await.map_err(|_| Refused)?;
-            client
-                .execute(
-                    &format!("DELETE FROM base_integration_reference_webhook WHERE received_at < now() - interval '{NONCE_RETENTION}'"),
-                    &[],
-                )
+            let claim = verified
+                .downcast::<Claim>()
+                .map_err(|_| DeliveryError::Refused)?;
+            let client = db.get_mut().await.map_err(|_| DeliveryError::Retryable)?;
+            let mut tx = self
+                .boundary
+                .begin(client, scope.mutation_context("integration.webhook.ingest"))
                 .await
-                .map_err(|_| Refused)?;
-            // A nonce is spent once: the second delivery with it changes nothing and is refused.
-            let claimed = client
-                .execute(
-                    "INSERT INTO base_integration_reference_webhook(nonce,signed_at,body_bytes,body_sha256) VALUES($1,$2,$3,$4) ON CONFLICT (nonce) DO NOTHING",
-                    &[&claim.nonce, &claim.signed_at, &bytes, &digest],
-                )
-                .await
-                .map_err(|_| Refused)?;
-            if claimed == 1 {
-                Ok(())
-            } else {
-                Err(Refused)
+                .map_err(delivery_error)?;
+            match receive(&mut tx, scope, &claim).await {
+                Ok(()) => tx.commit().await.map_err(delivery_error),
+                Err(error) => {
+                    tx.rollback().await.map_err(delivery_error)?;
+                    Err(error)
+                }
             }
         })
     }
 }
+async fn receive(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    claim: &Claim,
+) -> Result<(), DeliveryError> {
+    authorize_key(tx.sql(), scope, INGEST)
+        .await
+        .map_err(delivery_error)?;
+    let removed = tx
+        .sql()
+        .query(
+            &format!("WITH expired AS (SELECT ctid FROM base_integration_reference_webhook WHERE tenant_id=$1 AND received_at < now() - interval '{NONCE_RETENTION}' LIMIT 1000) DELETE FROM base_integration_reference_webhook WHERE ctid IN (SELECT ctid FROM expired) RETURNING audit_id"),
+            &[&scope.tenant()],
+        )
+        .await
+        .map_err(|_| DeliveryError::Retryable)?;
+    for row in removed {
+        tx.record(Change {
+            kind: "base/integration.reference-webhook".into(),
+            id: row.get(0),
+            old: json!({"received": true}),
+            new: json!(null),
+        })
+        .await
+        .map_err(|_| DeliveryError::Retryable)?;
+    }
+    // A nonce is spent once: the second delivery with it changes nothing and is refused.
+    let claimed = tx
+        .sql()
+        .query_opt(
+            "INSERT INTO base_integration_reference_webhook(tenant_id,nonce) VALUES($1,$2) ON CONFLICT (tenant_id,nonce) DO NOTHING RETURNING audit_id",
+            &[&scope.tenant(), &claim.nonce],
+        )
+        .await
+        .map_err(|_| DeliveryError::Retryable)?
+        .ok_or(DeliveryError::Refused)?;
+    tx.record(Change {
+        kind: "base/integration.reference-webhook".into(),
+        id: claimed.get(0),
+        old: json!(null),
+        new: json!({"received": true}),
+    })
+    .await
+    .map_err(|_| DeliveryError::Retryable)
+}
+fn delivery_error(error: Error) -> DeliveryError {
+    match error {
+        Error::Database(_)
+        | Error::Pool(_)
+        | Error::Busy
+        | Error::Internal
+        | Error::UnrecoveredTransaction(_) => DeliveryError::Retryable,
+        _ => DeliveryError::Refused,
+    }
+}
 inventory::submit! { Contribution::new(WEBHOOKS, "base/integration.reference", Provenance { module: "base/integration", source: file!(), line: line!() }, &Webhook {
-    identifier: IDENTIFIER, service: SERVICE,
+    identifier: IDENTIFIER, service: SERVICE, principal: Some(IDENTIFIER), verified_limit: Some(500),
 }) }
-pub(crate) fn service() -> Arc<WebhookService> {
-    Arc::new(WebhookService(Arc::new(Reference::from_env())))
+pub(crate) fn service(boundary: Arc<MutationBoundary>) -> Arc<WebhookService> {
+    Arc::new(WebhookService(Arc::new(Reference::from_env(boundary))))
 }

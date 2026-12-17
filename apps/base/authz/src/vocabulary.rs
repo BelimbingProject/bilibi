@@ -665,6 +665,24 @@ impl Vocabulary {
     pub fn principal_module(&self, principal: &str) -> Option<&'static str> {
         self.principal_modules.get(principal).copied()
     }
+    /// Whether one module's named principal is bounded to exactly one
+    /// non-empty standing grant. A request edge may seal such a principal
+    /// without letting a tenant grant it capabilities outside that declared
+    /// always-on purpose.
+    pub fn is_standing_principal(&self, module: &str, principal: &str) -> bool {
+        if self.principal_module(principal) != Some(module) {
+            return false;
+        }
+        let Some(granted) = self.standing.get(principal) else {
+            return false;
+        };
+        let declared = self.system_principals[principal]
+            .capabilities
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        !granted.is_empty() && declared == *granted
+    }
     /// Whether `principal` holds `key` in every tenant that has not denied it.
     pub fn standing(&self, principal: &str, key: &str) -> bool {
         self.standing
