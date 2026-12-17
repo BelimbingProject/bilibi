@@ -11,7 +11,7 @@
 //! agent run the same checks. System roles stay read-only.
 use crate::{
     roles::{self, RoleDetails},
-    roles_web::{copyable, fields, owner_name, permission_options, scope_badge},
+    roles_web::{copyable, fields, owner_name, permission_options, permission_picker, scope_badge},
     web::{render, Pages, TextCell},
     PageWriteError, Reach,
 };
@@ -23,9 +23,9 @@ use bilibi_tenancy::{NamedOrganisation, Scope};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, CommitStates, CommitStatus,
-    ConfirmDialog, Fact, Facts, Field, FlexRow, FlexTable, Fold, Header, Html, IconButton,
-    InlineEdit, InlineField, InlineLongText, ListColumns, PageVariant, PermissionChoices,
-    ProofMethod, SectionHeading, StatusKind, StepUpCode, StepUpSlot, TableEmpty,
+    ConfirmDialog, Fact, Facts, FlexRow, FlexTable, Fold, Header, Html, IconButton, InlineEdit,
+    InlineField, InlineLongText, ListColumns, PageVariant, ProofMethod, SectionHeading, StatusKind,
+    StepUpCode, StepUpSlot, TableEmpty,
 };
 use serde_json::{json, Value};
 
@@ -53,11 +53,10 @@ struct EditableCapabilities {
 /// The permission picker of an editable role, under "Change permissions".
 #[derive(Template)]
 #[template(
-    source = r#"<form id="role-permissions-form" data-event="role-permissions-change" data-change data-submit-event="save-role-permissions" class="ui-form">{{ search }}{{ permissions }}{{ step_up }}<div class="flex items-center justify-end gap-3">{{ save }}</div></form>"#,
+    source = r#"<form id="role-permissions-form" data-event="role-permissions-change" data-change data-submit-event="save-role-permissions" class="ui-form">{{ permissions }}{{ step_up }}<div class="flex items-center justify-end gap-3">{{ save }}</div></form>"#,
     ext = "html"
 )]
 struct PermissionsForm {
-    search: Html,
     permissions: Html,
     step_up: Html,
     save: Html,
@@ -112,7 +111,6 @@ pub(crate) struct RoleShow {
     pub(crate) id: i64,
     pub(crate) columns: ListColumns,
     statuses: CommitStates,
-    permission_search: String,
     draft: Option<Vec<String>>,
     step_up_error: String,
     confirming_delete: bool,
@@ -125,7 +123,6 @@ impl RoleShow {
             id,
             columns,
             statuses: CommitStates::default(),
-            permission_search: String::new(),
             draft: None,
             step_up_error: String::new(),
             confirming_delete: false,
@@ -195,17 +192,8 @@ impl RoleShow {
             .map(|granted| granted.key.clone())
             .collect::<Vec<_>>();
         let selected = self.draft.as_ref().unwrap_or(&stored);
-        let options = permission_options(db, scope, &self.permission_search, selected).await?;
-        let choices = PermissionChoices {
-            hidden_selected: selected
-                .iter()
-                .filter(|key| !options.iter().any(|option| &option.key == *key))
-                .cloned()
-                .collect(),
-            options,
-            search: self.permission_search.clone(),
-            selected_count: selected.len(),
-        };
+        let options = permission_options(db, scope).await?;
+        let picker = permission_picker(options, selected.clone());
         let prompt = self
             .pages
             .step_up
@@ -221,14 +209,7 @@ impl RoleShow {
             &self.step_up_error
         };
         let form = render(PermissionsForm {
-            search: render(
-                Field::in_form("permissions", "search")
-                    .label("Search permissions")
-                    .value(&self.permission_search)
-                    .attr("data-debounce", "300")
-                    .attr("data-change-on-enter", "true"),
-            )?,
-            permissions: render(choices)?,
+            permissions: render(picker)?,
             step_up: render_step_up(&prompt, step_up_error)?,
             save: render(Button {
                 variant: ButtonVariant::Primary,
@@ -614,9 +595,11 @@ fn posted_keys(value: &Value) -> Vec<String> {
     let mut keys = match &value["capability_keys[]"] {
         Value::Array(keys) => keys
             .iter()
-            .filter_map(|key| key.as_str().map(str::to_owned))
+            .filter_map(Value::as_str)
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
             .collect(),
-        Value::String(key) => vec![key.clone()],
+        Value::String(key) if !key.is_empty() => vec![key.clone()],
         _ => Vec::new(),
     };
     keys.sort_unstable();
@@ -650,10 +633,6 @@ impl LiveState<Scope, Error> for RoleShow {
                     }
                     Some("role-permissions-change") => {
                         self.draft = Some(posted_keys(value));
-                        self.permission_search = value["permissions[search]"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned();
                     }
                     Some("save-role-permissions") => {
                         notice = self

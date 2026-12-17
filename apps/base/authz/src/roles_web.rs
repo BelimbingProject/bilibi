@@ -27,11 +27,11 @@ use bilibi_ui::{
     error_sentence,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
-    ColumnsOutcome, CreateButton, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable,
-    Header, Html, InputKind, ListColumns, ListSpec, ListState, NamedKind, PageCounts, PageVariant,
-    Pagination, RecordLink, RecordPicker, RowMode, SectionHeading, SortDir, StatusKind, TableEmpty,
-    ToolbarControl,
+    params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
+    ColumnType, ColumnsOutcome, CreateButton, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow,
+    FlexTable, Header, Html, InputKind, ListColumns, ListSpec, ListState, MultiSelect, NamedKind,
+    PageCounts, PageVariant, Pagination, RecordLink, RecordPicker, RowMode, SectionHeading,
+    SortDir, StatusKind, TableEmpty, ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -370,7 +370,7 @@ pub(crate) fn copyable(details: &RoleDetails) -> Result<bool> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<form id="role-form" data-preserve-newer-draft{% if created %} data-draft-saved{% endif %} data-event="role-change" data-change data-submit-event="create-role" class="ui-form"><section class="ui-inset bg-surface px-6">{{ company }}{{ name }}{{ code }}{{ description }}</section><section class="ui-inset bg-surface px-6">{{ permissions_heading }}{{ permission_search }}{{ permissions }}</section><div class="flex items-center justify-end gap-3"><a id="role-cancel" href="/authz/roles" class="text-sm font-medium text-ink-muted hover:text-ink">Cancel</a>{{ save }}</div></form>"#,
+    source = r#"<form id="role-form" data-preserve-newer-draft{% if created %} data-draft-saved{% endif %} data-event="role-change" data-change data-submit-event="create-role" class="ui-form"><section class="ui-inset bg-surface px-6">{{ company }}{{ name }}{{ code }}{{ description }}</section><section class="ui-inset bg-surface px-6">{{ permissions_heading }}{{ permissions }}</section><div class="flex items-center justify-end gap-3"><a id="role-cancel" href="/authz/roles" class="text-sm font-medium text-ink-muted hover:text-ink">Cancel</a>{{ save }}</div></form>"#,
     ext = "html"
 )]
 struct RoleForm {
@@ -380,7 +380,6 @@ struct RoleForm {
     code: Html,
     description: Html,
     permissions_heading: Html,
-    permission_search: Html,
     permissions: Html,
     save: Html,
 }
@@ -400,8 +399,7 @@ fn render_create(
     picker: &CompanyPicker,
     errors: &RoleErrors,
     created: bool,
-    permission_search: &str,
-    permissions: bilibi_ui::PermissionChoices,
+    permissions: MultiSelect,
     copied: Option<&str>,
 ) -> Result<String> {
     let field = |key: &str, label: &str, value: &str, errors: &[String]| {
@@ -476,7 +474,6 @@ fn render_create(
             .hint("Describe who should get this role."),
         )?,
         permissions_heading: render(SectionHeading { title: "Permissions", ..SectionHeading::default() })?,
-        permission_search: render(Field::in_form("role", "permission_search").label("Search permissions").value(permission_search).attr("data-debounce", "300").attr("data-change-on-enter", "true"))?,
         permissions: render(permissions)?,
         save: render(Button {
             variant: ButtonVariant::Primary,
@@ -512,22 +509,15 @@ pub(crate) async fn create_view(
         &picker,
         &form.errors,
         false,
-        &form.permission_search,
-        form.permission_choices(db, scope).await?,
+        form.permissions_control(db, scope).await?,
         form.copied.as_deref(),
     )
 }
 
 /// The permissions a role picker offers this actor: the staff keys they hold
-/// on all records (and an impersonating operator too) that `search` matches,
-/// each ticked when `selected` lists it. An actor who may not change roles'
-/// permissions is offered none.
-pub(crate) async fn permission_options(
-    db: &Db,
-    scope: &Scope,
-    search: &str,
-    selected: &[String],
-) -> Result<Vec<bilibi_ui::PermissionChoice>> {
+/// on all records (and an impersonating operator too). An actor who may not
+/// change roles' permissions is offered none.
+pub(crate) async fn permission_options(db: &Db, scope: &Scope) -> Result<Vec<Choice>> {
     let client = db.get().await?;
     if !crate::decide(&**client, scope, "admin.authz.role.update")
         .await?
@@ -544,7 +534,6 @@ pub(crate) async fn permission_options(
         ),
         None => None,
     };
-    let query = search.trim().to_lowercase();
     Ok(crate::vocabulary()?
         .capabilities
         .iter()
@@ -555,14 +544,20 @@ pub(crate) async fn permission_options(
                 && operator
                     .as_ref()
                     .is_none_or(|held| held.reaches(key, Reach::All))
-                && key.to_lowercase().contains(&query)
         })
-        .map(|(key, _)| bilibi_ui::PermissionChoice {
-            key: (*key).to_owned(),
-            dom_id: key.replace('.', "-"),
-            checked: selected.iter().any(|selected| selected == key),
-        })
+        .map(|(key, _)| Choice::new(*key, *key))
         .collect())
+}
+
+/// The unified permission picker shared by Create role and Change permissions.
+pub(crate) fn permission_picker(options: Vec<Choice>, values: Vec<String>) -> MultiSelect {
+    MultiSelect::new("role-permissions-select", "capability_keys")
+        .label("Permissions")
+        .placeholder("Choose permissions")
+        .selection_label(":count permission selected|:count permissions selected")
+        .options(options)
+        .values(values)
+        .wrap_chips()
 }
 
 /// Filters, sorting and paging stay in the URL for links and Back; column
@@ -641,8 +636,6 @@ enum CreateEvent {
         description: String,
         #[serde(default)]
         code_edited: bool,
-        #[serde(rename = "role[permission_search]", default)]
-        permission_search: String,
         #[serde(rename = "capability_keys[]", default)]
         capabilities: Vec<String>,
     },
@@ -659,8 +652,6 @@ enum CreateEvent {
         description: String,
         #[serde(default)]
         code_edited: bool,
-        #[serde(rename = "role[permission_search]", default)]
-        permission_search: String,
         #[serde(rename = "capability_keys[]", default)]
         capabilities: Vec<String>,
     },
@@ -683,7 +674,6 @@ pub(crate) struct RoleCreate {
     pub(crate) errors: RoleErrors,
     pub(crate) created: bool,
     editing_code: bool,
-    permission_search: String,
     selected_capabilities: Vec<String>,
     /// The name of the role `?copy=<id>` started from.
     copied: Option<String>,
@@ -729,7 +719,6 @@ impl RoleCreate {
             errors: RoleErrors::default(),
             created: false,
             editing_code: false,
-            permission_search: String::new(),
             selected_capabilities: Vec::new(),
             copied: None,
         };
@@ -750,48 +739,22 @@ impl RoleCreate {
             if !copyable(&source)? {
                 return Err(Error::NotFound);
             }
-            let offered = form.visible_permissions(db, scope).await?;
+            let offered = permission_options(db, scope).await?;
             form.selected_capabilities = source
                 .capabilities
                 .into_iter()
                 .map(|granted| granted.key)
-                .filter(|key| offered.iter().any(|option| &option.key == key))
+                .filter(|key| offered.iter().any(|option| &option.value == key))
                 .collect();
             form.copied = Some(source.role.name);
         }
         Ok(form)
     }
-    async fn permission_choices(
-        &self,
-        db: &Db,
-        scope: &Scope,
-    ) -> Result<bilibi_ui::PermissionChoices> {
-        let options = self.visible_permissions(db, scope).await?;
-        Ok(bilibi_ui::PermissionChoices {
-            hidden_selected: self
-                .selected_capabilities
-                .iter()
-                .filter(|key| !options.iter().any(|option| &option.key == *key))
-                .cloned()
-                .collect(),
-            options,
-            search: self.permission_search.clone(),
-            selected_count: self.selected_capabilities.len(),
-        })
-    }
-
-    async fn visible_permissions(
-        &self,
-        db: &Db,
-        scope: &Scope,
-    ) -> Result<Vec<bilibi_ui::PermissionChoice>> {
-        permission_options(
-            db,
-            scope,
-            &self.permission_search,
-            &self.selected_capabilities,
-        )
-        .await
+    async fn permissions_control(&self, db: &Db, scope: &Scope) -> Result<MultiSelect> {
+        Ok(permission_picker(
+            permission_options(db, scope).await?,
+            self.selected_capabilities.clone(),
+        ))
     }
 
     /// The tenant's unarchived companies `search` finds: an archived one is
@@ -870,13 +833,12 @@ impl LiveState<Scope, Error> for RoleCreate {
                             code,
                             description,
                             code_edited,
-                            permission_search,
                             mut capabilities,
                         } => {
+                            capabilities.retain(|key| !key.is_empty());
                             capabilities.sort_unstable();
                             capabilities.dedup();
                             self.selected_capabilities = capabilities;
-                            self.permission_search = permission_search;
                             // A changed code is a deliberate override of the suggestion.
                             if code_edited {
                                 self.editing_code = true;
@@ -903,13 +865,12 @@ impl LiveState<Scope, Error> for RoleCreate {
                             code,
                             description,
                             code_edited,
-                            permission_search,
                             mut capabilities,
                         } => {
+                            capabilities.retain(|key| !key.is_empty());
                             capabilities.sort_unstable();
                             capabilities.dedup();
                             self.selected_capabilities = capabilities;
-                            self.permission_search = permission_search;
                             self.created = false;
                             self.company_query = company_search;
                             let company_id = COMPANY.picked(&company_id);
@@ -1005,7 +966,6 @@ impl LiveState<Scope, Error> for RoleCreate {
                                     self.role = NewRole::default();
                                     self.company_query.clear();
                                     self.editing_code = false;
-                                    self.permission_search.clear();
                                     self.selected_capabilities.clear();
                                     self.copied = None;
                                     self.errors = RoleErrors::default();
@@ -1028,8 +988,7 @@ impl LiveState<Scope, Error> for RoleCreate {
                     &picker,
                     &self.errors,
                     self.created,
-                    &self.permission_search,
-                    self.permission_choices(db, request.scope).await?,
+                    self.permissions_control(db, request.scope).await?,
                     self.copied.as_deref(),
                 )?,
                 ..LiveBody::default()

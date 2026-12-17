@@ -145,14 +145,16 @@ pub(crate) fn text(event: &Value, key: &str) -> String {
 }
 /// The checked values of a `name[]` control, as the transport posts them.
 pub(crate) fn list(event: &Value, key: &str) -> Vec<String> {
-    event
-        .get(key)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
+    match event.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        Some(Value::String(item)) if !item.is_empty() => vec![item.clone()],
+        _ => Vec::new(),
+    }
 }
 pub(crate) fn record_id(values: &HashMap<String, String>) -> Result<i64> {
     values
