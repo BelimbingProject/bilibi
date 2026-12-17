@@ -3,16 +3,21 @@
 {% import "dialog.html" as d %}
 {% import "tiling.html" as tile %}
 
-                <p class="mb-2 text-xs text-ink-muted">One line (default), with overflow</p>
+                <p class="mb-2 text-xs text-ink-muted">More than 7 options: search appears automatically; one line with overflow by default</p>
                 {{ self.control("design-library-multi-select-required")? }}
                 <div class="ui-inset border-t border-line">
                   <p class="mb-2 text-xs text-ink-muted">
-                    Multiple lines: the field grows to show every selected chip
+                    7 or fewer options (no search), wrapping chips onto multiple lines
                   </p>
                   {{ self.control("design-library-multi-select-chips")? }}
                 </div>
                 <div class="ui-inset border-t border-line">
                   <p class="mb-2 text-xs text-ink-muted">Empty selection</p>
                   {{ self.control("design-library-multi-select-plain")? }}
+                </div>
+                <div class="ui-inset border-t border-line">
+                  <p class="mb-2 text-xs text-ink-muted">Server-backed search: search the example companies, see disabled notes, or request a new one</p>
+                  {{ self.server_multi_select()? }}
+                  {% if !state.picker_notice.is_empty() %}<p role="status" class="mt-1.5 text-xs text-ink-muted">{{ state.picker_notice }}</p>{% endif %}
                 </div>
 

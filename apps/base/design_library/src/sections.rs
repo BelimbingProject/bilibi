@@ -131,7 +131,9 @@ card!(
 card!(
     COMPONENT_MULTI_SELECT,
     "component-multi-select",
-    "Multi-select"
+    "Multi-select",
+    "searchable multi-select",
+    "multiple choices"
 );
 card!(
     COMPONENT_RADIO_GROUP_STATES,
@@ -170,12 +172,6 @@ card!(
     "combo box",
     "autocomplete",
     "searchable dropdown"
-);
-card!(
-    COMPONENT_SEARCH_MULTI,
-    "component-search-multi",
-    "Searchable multi-select",
-    "multiple choices"
 );
 card!(COMPONENT_FILE_INPUT, "component-file-input", "File input");
 card!(

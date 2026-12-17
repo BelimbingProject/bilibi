@@ -246,6 +246,22 @@
       [
         "Support coordinator",
         "support"
+      ],
+      [
+        "Billing clerk",
+        "billing"
+      ],
+      [
+        "Inventory manager",
+        "inventory"
+      ],
+      [
+        "Sales lead",
+        "sales"
+      ],
+      [
+        "System viewer",
+        "viewer"
       ]
     ],
     "selection_label": ":count role selected|:count roles selected",
@@ -508,31 +524,6 @@
       [
         "Operator",
         "operator"
-      ]
-    ]
-  },
-  "example_teams": {
-    "kind": "input",
-    "form": "",
-    "key": "",
-    "id": "example_teams",
-    "name": "example_teams[]",
-    "type": "select",
-    "label": "Teams",
-    "multiple": true,
-    "value": "[]",
-    "options": [
-      [
-        "Platform",
-        "platform"
-      ],
-      [
-        "Billing",
-        "billing"
-      ],
-      [
-        "Support",
-        "support"
       ]
     ]
   },

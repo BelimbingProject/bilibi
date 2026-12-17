@@ -6,26 +6,12 @@ use bilibi_database::Result;
 use bilibi_party_ids::OrganisationId;
 use bilibi_security::Scope;
 use bilibi_ui::{
-    Attrs, Button, ButtonVariant, Choice, Combobox, Form, Html, Modal, MultiSelect, NoticeKind,
-    PanelNotice,
+    Attrs, Button, ButtonVariant, Choice, Form, Html, Modal, MultiSelect, NoticeKind, PanelNotice,
 };
 use std::collections::HashSet;
 use tokio_postgres::GenericClient;
 
 pub(super) const PICKER_LIMIT: usize = 50;
-
-/// The picker's search line: the shared combobox in server-search mode, so a
-/// typed query posts and the results come from the owner.
-#[derive(askama::Template)]
-#[template(
-    source = r#"{% import "forms.html" as forms %}{% call forms::combobox(combo=combo, server_search=true, query=query, pick_event=pick_event) %}{% endcall %}"#,
-    ext = "html"
-)]
-struct StaffSearch<'a> {
-    combo: &'a Combobox,
-    query: &'a str,
-    pick_event: &'a str,
-}
 
 #[derive(Clone)]
 pub(super) struct PickedItem {
@@ -61,54 +47,38 @@ pub(super) async fn add_dialog(
     } = dialog;
     let hits = search_candidates(client, scope, company, host_id, picker_query).await?;
     let noun = if company { "Staff" } else { "Companies" };
-    // The search is the shared combobox, in a form of its own so its debounced
-    // query posts as the picker's search event without submitting the add form.
-    let mut search_combo = Combobox::new(format!("{anchor}-picker"), "query")
+    let mut picker = MultiSelect::new(format!("{anchor}-picker"), "selected_ids")
         .label(noun)
         .placeholder(if company {
             "Search staff by name or email…"
         } else {
             "Search companies by name or code…"
         })
-        .options(
-            hits.iter()
-                .filter(|item| !selected.iter().any(|picked| picked.id == item.id))
-                .map(|item| Choice::new(&item.label, item.id.to_string()).detail(&item.detail))
-                .collect(),
+        .server_search(
+            "desk_picker_search",
+            "desk_picker_pick",
+            "desk_picker_remove",
         )
-        .attrs(Attrs {
-            autofocus: true,
-            ..Attrs::default()
-        });
-    if company {
-        search_combo = search_combo.hint("Only contacts linked to a staff account appear here.");
-    }
-    let search_id = format!("{anchor}-picker-search");
-    let search = Form {
-        id: &search_id,
-        event: "desk_picker_search",
-        change: true,
-        body: render(&StaffSearch {
-            combo: &search_combo,
-            query: picker_query,
-            pick_event: "desk_picker_pick",
-        })?,
-        ..Form::default()
-    };
-    // The selected records are the canonical chip row of the shared
-    // multi-select; the combobox above is the one search field.
-    let chips = MultiSelect::new(format!("{anchor}-chips"), "selected_ids")
-        .aria_label(format!("Selected {noun}"))
-        .options(
+        .query(picker_query)
+        .selected(
             selected
                 .iter()
                 .map(|item| Choice::new(&item.label, item.id.to_string()).detail(&item.detail))
                 .collect(),
         )
-        .values(selected.iter().map(|item| item.id.to_string()).collect())
-        .chips("desk_picker_remove")
-        .chips_only()
-        .wrap_chips();
+        .results(
+            hits.iter()
+                .map(|item| Choice::new(&item.label, item.id.to_string()).detail(&item.detail))
+                .collect(),
+        )
+        .wrap_chips()
+        .attrs(Attrs {
+            autofocus: true,
+            ..Attrs::default()
+        });
+    if company {
+        picker = picker.hint("Only contacts linked to a staff account appear here.");
+    }
 
     let mut body = Html::EMPTY;
     if let Some(message) = modal_error {
@@ -120,8 +90,6 @@ pub(super) async fn add_dialog(
             body: Html::text(message),
         })?);
     }
-    body.push(&render(&search)?);
-    body.push(&render(&chips)?);
 
     let submit_label = if company {
         "Add staff"
@@ -147,6 +115,7 @@ pub(super) async fn add_dialog(
     body.push(&render(&Form {
         id: &format!("{anchor}-add-form"),
         event,
+        body: render(&picker)?,
         actions,
         ..Form::default()
     })?);

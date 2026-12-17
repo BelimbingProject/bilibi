@@ -134,13 +134,13 @@ impl View<'_> {
         })
     }
     /// The mounted page owns search and selection; the control only draws them.
-    fn search_multi(&self) -> askama::Result<Html> {
+    fn server_multi_select(&self) -> askama::Result<Html> {
         let query = self.state.picker_query.to_lowercase();
         let option = |row: state::Company| {
             let value = row.id.to_string();
-            let item = bilibi_ui::SearchMultiOption::new(value, row.name).detail(row.code);
+            let item = bilibi_ui::Choice::new(row.name, value).detail(row.code);
             if row.id == 3 {
-                item.disabled("Already a customer", Some("#component-search-multi".into()))
+                item.disabled("Already a customer", Some("#component-multi-select".into()))
             } else {
                 item
             }
@@ -162,18 +162,18 @@ impl View<'_> {
             .map(option)
             .collect();
         render(
-            bilibi_ui::SearchMultiSelect::new(
-                "design-library-search-multi",
-                "picker[companies]",
-                "Companies",
-                "search-multi-query",
-                "search-multi-pick",
-                "search-multi-remove",
-            )
-            .query(&self.state.picker_query)
-            .selected(selected)
-            .results(results)
-            .create("Create company", "search-multi-create"),
+            bilibi_ui::MultiSelect::new("design-library-multi-select-server", "picker[companies]")
+                .label("Companies")
+                .server_search(
+                    "multi-select-query",
+                    "multi-select-pick",
+                    "multi-select-remove",
+                )
+                .query(&self.state.picker_query)
+                .selected(selected)
+                .results(results)
+                .create("Create company", "multi-select-create")
+                .wrapper_class("mb-0"),
         )
     }
     /// The file input specimen, rendered from the uploads the state holds.

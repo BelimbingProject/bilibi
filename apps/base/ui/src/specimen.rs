@@ -157,6 +157,7 @@ pub struct FormControls {
     pub chip_roles: MultiSelect,
     pub plain_roles: MultiSelect,
     pub fact_roles: MultiSelect,
+    pub server_companies: MultiSelect,
     pub locked_region: RadioGroup,
     pub date: Field,
     pub time: Field,
@@ -168,7 +169,6 @@ pub struct FormControls {
     pub stored_key: SecretInput,
     pub no_eye: SecretInput,
     pub example_role: Field,
-    pub example_teams: Field,
     pub example_interests: MultiSelect,
     pub example_teams_chips: MultiSelect,
     pub quick_search: Field,
@@ -198,6 +198,17 @@ const ROLES: [(&str, &str); 5] = [
     ("Reviewer", "reviewer"),
     ("Auditor", "auditor"),
     ("Support coordinator", "support"),
+];
+const ALL_ROLES: [(&str, &str); 9] = [
+    ("Administrator", "admin"),
+    ("Operator", "operator"),
+    ("Reviewer", "reviewer"),
+    ("Auditor", "auditor"),
+    ("Support coordinator", "support"),
+    ("Billing clerk", "billing"),
+    ("Inventory manager", "inventory"),
+    ("Sales lead", "sales"),
+    ("System viewer", "viewer"),
 ];
 const TEAMS: [(&str, &str); 3] = [
     ("Platform", "platform"),
@@ -333,12 +344,11 @@ impl FormControls {
                 .value("system")
                 .wrapper_class("mb-0"),
             required_roles: MultiSelect::in_form("sample", "required_roles")
-                .searchable()
                 .id("specimen-multi-select-required")
                 .label("Roles")
                 .hint("Everyone needs at least one role.")
                 .required()
-                .options(choices(&ROLES))
+                .options(choices(&ALL_ROLES))
                 .values(strings(&[
                     "admin", "operator", "reviewer", "auditor", "support",
                 ]))
@@ -363,6 +373,19 @@ impl FormControls {
                 .in_fact()
                 .options(choices(&ROLES))
                 .values(strings(&["admin", "reviewer"]))
+                .wrapper_class("mb-0"),
+            server_companies: MultiSelect::new("specimen-multi-select-server", "picker[companies]")
+                .label("Companies")
+                .server_search("sample_search", "sample_pick", "sample_remove")
+                .selected(vec![Choice::new("Northstar Holdings", "1").detail("NSH")])
+                .results(vec![
+                    Choice::new("Northstar Holdings", "1").detail("NSH"),
+                    Choice::new("Harbour Logistics", "2").detail("HBL"),
+                    Choice::new("Cedar Works", "3")
+                        .detail("CDW")
+                        .disabled("Already a customer", Some("#specimen-multi-select".into())),
+                ])
+                .create("Create company", "sample_create")
                 .wrapper_class("mb-0"),
             locked_region: RadioGroup::new(
                 "specimen-radio-locked",
@@ -418,12 +441,6 @@ impl FormControls {
                     ("Administrator", "admin"),
                     ("Operator", "operator"),
                 ])),
-            example_teams: Field::named("example_teams[]")
-                .id("example_teams")
-                .kind(InputKind::Select)
-                .label("Teams")
-                .multiple()
-                .options(choices(&TEAMS)),
             example_interests: MultiSelect::in_form("sample", "example_interests")
                 .id("example_interests")
                 .label("Interests")

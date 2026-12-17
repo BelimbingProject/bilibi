@@ -66,8 +66,6 @@ pub use record_reference::{NamedKind, PickerHit, RecordPicker, RecordState, Rela
 mod portal;
 mod time_zone;
 pub use time_zone::{TimeZoneFact, TimeZoneField};
-mod search_multi;
-pub use search_multi::{SearchMultiOption, SearchMultiSelect};
 mod accent;
 mod brand;
 mod chat;

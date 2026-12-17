@@ -41,30 +41,25 @@ fn errors(errors: &BTreeMap<String, Vec<String>>, key: &str, label: &str) -> Vec
 }
 /// The shared staff picker of both dialogs.
 fn picker(id: &str, name: &str, label: &str, picker: &Picker, required: bool) -> Result<Html> {
-    let mut control = SearchMultiSelect::new(
-        id,
-        name,
-        label,
-        "staff_search",
-        "staff_pick",
-        "staff_remove",
-    )
-    .query(&picker.query)
-    .selected(
-        picker
-            .selected
-            .iter()
-            .map(|(id, name)| SearchMultiOption::new(id.to_string(), name))
-            .collect(),
-    )
-    .results(
-        picker
-            .hits
-            .iter()
-            .map(|hit| SearchMultiOption::new(hit.id.to_string(), &hit.name))
-            .collect(),
-    )
-    .wrap_chips();
+    let mut control = MultiSelect::new(id, name)
+        .label(label)
+        .server_search("staff_search", "staff_pick", "staff_remove")
+        .query(&picker.query)
+        .selected(
+            picker
+                .selected
+                .iter()
+                .map(|(id, name)| Choice::new(name, id.to_string()))
+                .collect(),
+        )
+        .results(
+            picker
+                .hits
+                .iter()
+                .map(|hit| Choice::new(&hit.name, hit.id.to_string()))
+                .collect(),
+        )
+        .wrap_chips();
     if required {
         control = control.required();
     }
