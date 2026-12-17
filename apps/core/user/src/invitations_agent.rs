@@ -24,6 +24,7 @@ use std::{
 
 pub(crate) const CREATE: &str = "core.user.invitation.create";
 pub(crate) const REVOKE: &str = "core.user.invitation.revoke";
+pub(crate) const RESEND: &str = "core.user.invitation.resend";
 
 /// Authz's step-up operations a preassigned role asks for.
 const STEP_UP_ROLE: &str = "base.authz.principal_role.set";
@@ -176,6 +177,7 @@ fn invitation_id(input: &Value) -> bilibi_agent_api::Result<i64> {
 enum Write {
     Create,
     Revoke,
+    Resend,
 }
 
 /// What one invitation write will do, read without writing.
@@ -262,6 +264,20 @@ async fn review(
                 "invitation_id": open.id, "user_id": open.user, "name": open.name, "email": open.email,
             }))
         }
+        Write::Resend => {
+            let id = invitation_id(input)?;
+            let open = users
+                .open_member_invitation(client, scope, id)
+                .await?
+                .ok_or_else(|| {
+                    bilibi_agent_api::invalid("invitation_id", "is not an open invitation")
+                })?;
+            Ok(json!({
+                "summary": format!("Send the invitation to {} ({}) again with a new link", open.name, open.email),
+                "invitation_id": open.id, "user_id": open.user, "name": open.name, "email": open.email,
+                "note": "The earlier link stops working.",
+            }))
+        }
     }
 }
 
@@ -320,6 +336,10 @@ impl WriteHandler for Write {
                     .revoke_member_invitation_in(tx, scope, invitation_id(input)?)
                     .await
                     .map_err(refusal)?,
+                Self::Resend => users
+                    .resend_member_invitation_in(tx, scope, invitation_id(input)?)
+                    .await
+                    .map_err(refusal)?,
             }
             Ok(facts.into())
         })
@@ -346,6 +366,7 @@ impl ReadHandler for List {
                     "invitation_id": open.id, "user_id": open.user, "name": open.name,
                     "email": open.email, "sent_at": open.sent_at, "expires_at": open.expires_at,
                     "expired": open.expired, "company_id": open.company, "company_ids": open.companies,
+                    "delivery": open.delivery.map(|delivery| delivery.as_str()), "delivery_at": open.delivery_at,
                 })).collect::<Vec<_>>(),
             }))))
         })
@@ -365,6 +386,9 @@ fn create_schema() -> Value {
 fn revoke_schema() -> Value {
     json!({"type":"object","required":["invitation_id"],"properties":{"invitation_id":{"type":"integer","minimum":1,"description":"From core.user.invitation.list or the create's result."}}})
 }
+fn resend_schema() -> Value {
+    json!({"type":"object","required":["invitation_id"],"properties":{"invitation_id":{"type":"integer","minimum":1,"description":"From core.user.invitation.list. It keeps the account, roles and desks; the earlier link stops working."}}})
+}
 fn empty_schema() -> Value {
     json!({"type":"object","properties":{}})
 }
@@ -372,7 +396,7 @@ fn write_output() -> Value {
     json!({"type":"object","description":"The invitation, its roles and the step-up keys it asks for; after commit also invitation_id, user_id and path."})
 }
 fn list_output() -> Value {
-    json!({"type":"object","description":"invitations: each open invitation, newest first, with invitation_id, user_id, name, email, sent_at, expires_at (UTC), expired, company_id (primary company, or null) and company_ids."})
+    json!({"type":"object","description":"invitations: each open invitation, newest first, with invitation_id, user_id, name, email, sent_at, expires_at (UTC), expired, company_id (primary company, or null), company_ids, delivery (pending, sent or failed, or null from before it was recorded) and delivery_at."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/user.invitations", Provenance { module: "core/user", source: file!(), line: line!() }, &Definitions {
@@ -380,6 +404,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/user.invitations", Pro
         Operation { key: "core.user.invitation.list", title: "List open invitations", summary: "Invitations to join this workspace that are not yet accepted or withdrawn, with the address and when each expires.", keywords: &["invitation", "invite", "member", "pending", "user"], capability: LIST, input: empty_schema, output: list_output, handler: Handler::Read(&List), channels: Channels::Every, step_up: &[] },
         Operation { key: CREATE, title: "Invite a member", summary: "Email a person an invitation to join this workspace, with roles that start when they accept. Several invitations fit in one plan. Step-up: base.authz.principal_role.set when it preassigns roles, and base.authz.grant_all_role.assign for a full-access role.", keywords: &["invite", "invitation", "member", "user", "staff", "add", "onboard", "team"], capability: INVITE, input: create_schema, output: write_output, handler: Handler::SafeWrite(&Write::Create), channels: Channels::Every, step_up: &[STEP_UP_ROLE, STEP_UP_GRANT_ALL] },
         Operation { key: REVOKE, title: "Withdraw an invitation", summary: "Withdraw an open invitation so its link stops working, and remove the account it was holding.", keywords: &["invitation", "revoke", "withdraw", "cancel", "member"], capability: INVITE, input: revoke_schema, output: write_output, handler: Handler::SafeWrite(&Write::Revoke), channels: Channels::Every, step_up: &[] },
+        Operation { key: RESEND, title: "Send an invitation again", summary: "Email an open invitation again with a new link, keeping its account, roles and desks. The earlier link stops working; the delivery outcome is recorded on the invitation.", keywords: &["invitation", "resend", "again", "email", "failed", "pending", "member"], capability: INVITE, input: resend_schema, output: write_output, handler: Handler::SafeWrite(&Write::Resend), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "core.user.invitation", title: "Inviting members", summary: "How to invite people to this workspace and give them roles.", keywords: &["invite", "invitation", "member", "user", "role", "onboard"], capability: INVITE,
         body: "Invite each person with one core.user.invitation.create step (name, email and optional roles); put several steps in one plan or one review_entries call so the person approves them together. Use roles for codes or role_ids for IDs (base.authz_agent.role.list lists them); to make a new role first, use base.authz_agent.role.create in an earlier plan. You can only preassign a role whose every capability you hold, and a full-access role only with full access yourself. Preassigning roles is a two-factor (step-up) operation: a commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code, which covers every invitation in that plan. Each person gets an email with a link that expires after the workspace's invitation period; inviting the same address again replaces the open invitation. Keep one step per address in a plan: the review refuses a step whose address an earlier step of the same plan already invites (field email), so remove the repeat before asking the person to approve. core.user.invitation.list shows open invitations and core.user.invitation.revoke withdraws one. Invitations are never sent while viewing as someone else. Pass company_id to seat them at that company when they accept. If you leave it blank, the sole eligible company or your current eligible company is used. If there are several and you have no eligible current company, choose one." }],

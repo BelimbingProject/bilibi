@@ -19,18 +19,34 @@ impl SetupPage {
             .map(|role| role.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
+        let mut status_cell = render(Badge {
+            kind,
+            dot: true,
+            class: "",
+            body: Html::text(status),
+        })?;
+        if let Some((text, kind)) = match entry.invitation_delivery {
+            Some(bilibi_user::InvitationDelivery::Pending) => {
+                Some(("Email pending", BadgeKind::Warning))
+            }
+            Some(bilibi_user::InvitationDelivery::Failed) => {
+                Some(("Email failed", BadgeKind::Danger))
+            }
+            Some(bilibi_user::InvitationDelivery::Sent) => Some(("Email sent", BadgeKind::Neutral)),
+            None => None,
+        } {
+            status_cell.push(&Html::text(" "));
+            status_cell.push(&render(Badge {
+                kind,
+                dot: true,
+                class: "",
+                body: Html::text(text),
+            })?);
+        }
         let mut row = FlexRow::new(entry.id.to_string())
             .slot("name", Html::text(&entry.name))
             .slot("email", Html::text(&entry.email))
-            .slot(
-                "status",
-                render(Badge {
-                    kind,
-                    dot: true,
-                    class: "",
-                    body: Html::text(status),
-                })?,
-            )
+            .slot("status", status_cell)
             .slot(
                 "roles",
                 Html::text(if roles.is_empty() { "—" } else { &roles }),
@@ -153,14 +169,26 @@ impl SetupPage {
         for entry in &page.entries {
             let actions = match entry.invitation {
                 Some(invitation) if entry.membership == Membership::Invited => {
-                    render(IconButton {
+                    let mut actions = render(IconButton {
+                        id: &format!("{ID}-{}-resend", entry.id),
+                        title: "Send invitation again",
+                        event: "request_resend",
+                        name: "id",
+                        value: &invitation.to_string(),
+                        ..IconButton::new(
+                            "paper-airplane",
+                            &format!("Send {}'s invitation again", entry.name),
+                        )
+                    })?;
+                    actions.push(&render(IconButton {
                         id: &format!("{ID}-{}-revoke", entry.id),
                         title: "Revoke invitation",
                         event: "request_revoke",
                         name: "id",
                         value: &invitation.to_string(),
                         ..IconButton::delete(&format!("Revoke {}'s invitation", entry.name))
-                    })?
+                    })?);
+                    actions
                 }
                 _ => Html::EMPTY,
             };
@@ -664,6 +692,21 @@ impl SetupPage {
             confirm_event: "confirm_revoke",
             cancel_event: "cancel_revoke",
         }.destructive())
+    }
+
+    pub(super) fn resend_dialog(&self) -> Result<Html> {
+        let Some(resending) = &self.resending else {
+            return Ok(Html::EMPTY);
+        };
+        render(ConfirmDialog {
+            id: "tenant-setup-resend",
+            consequence: &format!("{} gets a new invitation link.", resending.name),
+            detail: "The earlier link stops working. If mail is not set up, this fails again and the Members list says so.",
+            confirm: "Send again",
+            working: "Sending…",
+            confirm_event: "confirm_resend",
+            cancel_event: "cancel_resend",
+        })
     }
 }
 

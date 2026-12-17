@@ -324,7 +324,7 @@ pub(crate) async fn seat(
 }
 
 /// Shared SELECT for open staff invitations with their stored operating companies.
-pub(crate) const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp(),v.company_id,ARRAY(SELECT c.company_id FROM user_invitation_companies c WHERE c.tenant_id=v.tenant_id AND c.invitation_id=v.id ORDER BY c.company_id) FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
+pub(crate) const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp(),v.company_id,ARRAY(SELECT c.company_id FROM user_invitation_companies c WHERE c.tenant_id=v.tenant_id AND c.invitation_id=v.id ORDER BY c.company_id),v.delivery,to_char(v.delivery_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
 
 pub(crate) fn open_invitation(row: &tokio_postgres::Row) -> crate::OpenInvitation {
     let company: Option<i64> = row.get(7);
@@ -342,6 +342,11 @@ pub(crate) fn open_invitation(row: &tokio_postgres::Row) -> crate::OpenInvitatio
         expired: row.get(6),
         company,
         companies,
+        delivery: row
+            .get::<_, Option<String>>(9)
+            .as_deref()
+            .and_then(crate::InvitationDelivery::parse),
+        delivery_at: row.get(10),
     }
 }
 

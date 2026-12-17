@@ -75,15 +75,15 @@ The page opens on one platform capability, `admin.tenancy.tenant.setup.manage`.
 | Section | What the operator does |
 | --- | --- |
 | Owner | Sees who holds the tenant's Tenant Owner role; Invite owner when nobody does |
-| Members | Lists accounts and open invitations; + Invitation with roles; Revoke an invitation |
+| Members | Lists accounts and open invitations with their email delivery; + Invitation with roles; Send again or Revoke an invitation |
 | Roles | Lists the tenant's roles, their access and how many hold each |
 | Companies | Edits the name, legal name, registration number and tax ID of the tenant's own companies (primary, its hierarchy, companies with desks) in place; trade organisations are not shown |
 | Settings | Edits or restores the settings the tenant's administrators manage |
 
-- Every read and write runs under the tenant-setup scope Tenancy seals per request, through the owners the tenant's own pages use: Core User's `list_users` and the `core.user.invitation.create` and `core.user.invitation.revoke` contracts, Authz's role list, Core Company's `save_as`, and the `base.settings_editor.tenant.*` contracts. The Invite dialog keeps its place in the address (`invite`), so a dropped socket or a 2FA return draws it again with what was typed.
+- Every read and write runs under the tenant-setup scope Tenancy seals per request, through the owners the tenant's own pages use: Core User's `list_users` and the `core.user.invitation.create`, `core.user.invitation.resend` and `core.user.invitation.revoke` contracts, Authz's role list, Core Company's `save_as`, and the `base.settings_editor.tenant.*` contracts. The Invite dialog keeps its place in the address (`invite`), so a dropped socket or a 2FA return draws it again with what was typed.
 - Writes land in the tenant's audit trail as the operator ("User #7 of tenant #1"). Step-up asks for the operator's own code.
 - The operator's own tenant and a suspended tenant say why they cannot be set up here. The page shows no business records.
-- An agent does the same through the owners' contracts with `tenant_id` (guide `core.tenant.setup`): `core.user.invitation.*`, `base.authz_agent.role.*`, `core.company.update` (own facts), `base.settings_editor.tenant.*`. Revoke and company facts on this page call those contracts; inviting still calls Core User's facade, as its own invite page does, because it gives roles by id and the contract names them by code.
+- An agent does the same through the owners' contracts with `tenant_id` (guide `core.tenant.setup`): `core.user.invitation.*`, `base.authz_agent.role.*`, `core.company.update` (own facts), `base.settings_editor.tenant.*`. Resend, revoke and company facts on this page call those contracts; inviting still calls Core User's facade, as its own invite page does, because it gives roles by id and the contract names them by code.
 
 ## Where to go next
 

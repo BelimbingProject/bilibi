@@ -10,7 +10,7 @@ use crate::{
 };
 use bilibi_audit::{record_action, Attribution};
 use bilibi_database::Db;
-use bilibi_database::{Change, Context, Error, Result};
+use bilibi_database::{Change, Context, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_security::Scope;
 use bilibi_settings::Target;
 use serde_json::json;
@@ -95,6 +95,41 @@ pub struct OpenInvitation {
     pub company: Option<i64>,
     /// All companies the invitation seats them at on acceptance.
     pub companies: Vec<i64>,
+    /// Whether the invitation's email was accepted by the mail transport:
+    /// `pending`, `sent`, `failed`, or `None` from before this was recorded.
+    pub delivery: Option<InvitationDelivery>,
+    /// When the transport accepted or refused it.
+    pub delivery_at: Option<String>,
+}
+
+/// The mail transport's answer for one invitation email, kept on the
+/// invitation so a page never claims a send that has not happened.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InvitationDelivery {
+    /// Queued or being sent; no answer yet.
+    Pending,
+    /// The transport accepted the message.
+    Sent,
+    /// The transport refused it; the link was never delivered.
+    Failed,
+}
+impl InvitationDelivery {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "pending" => Self::Pending,
+            "sent" => Self::Sent,
+            "failed" => Self::Failed,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 use crate::invitation_company::{open_invitation, OPEN_INVITATION};
@@ -163,12 +198,62 @@ fn token_shaped(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Records the mail transport's answer on invitation `id`, once. It runs on
+/// its own unit of work after the send, as the send does.
+pub(crate) async fn record_invitation_delivery(
+    db: &mut Db,
+    mutations: &MutationBoundary,
+    tenant: i64,
+    id: i64,
+    delivery: InvitationDelivery,
+) -> Result<()> {
+    let client = db.get_mut().await?;
+    let mut tx = mutations
+        .begin(
+            client,
+            Context::system(
+                tenant,
+                crate::sign_in::PRINCIPAL,
+                "user.invitation.delivery",
+            ),
+        )
+        .await?;
+    let recorded = tx
+        .mutate(move |sql| {
+            Box::pin(async move {
+                let rows = sql
+                    .query(
+                        "UPDATE user_invitations SET delivery=$3,delivery_at=now() WHERE tenant_id=$1 AND id=$2 AND accepted_at IS NULL AND revoked_at IS NULL AND delivery IS DISTINCT FROM $3 RETURNING id",
+                        &[&tenant, &id, &delivery.as_str()],
+                    )
+                    .await?;
+                let changes = rows
+                    .iter()
+                    .map(|row| Change {
+                        kind: "user.invitation".into(),
+                        id: row.get(0),
+                        old: json!({"delivery": "pending"}),
+                        new: json!({"delivery": delivery.as_str()}),
+                    })
+                    .collect::<Vec<_>>();
+                Ok((!changes.is_empty(), changes))
+            })
+        })
+        .await?;
+    if recorded {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(())
+}
+
 async fn renewable_invitation(
     client: &tokio_postgres::Client,
     hash: &[u8],
 ) -> Result<Option<tokio_postgres::Row>> {
     Ok(client.query_opt(
-        "SELECT v.tenant_id,v.created_at,v.expires_at FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id JOIN tenants t ON t.id=v.tenant_id WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at<=clock_timestamp() AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL",
+        "SELECT v.tenant_id,v.created_at,v.expires_at,v.delivery,v.delivery_at FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id JOIN tenants t ON t.id=v.tenant_id WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at<=clock_timestamp() AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL",
         &[&hash],
     ).await?)
 }
@@ -191,6 +276,50 @@ async fn record_acceptance_refusal(
 }
 
 impl UserService {
+    /// Sends one invitation email after the write commits, then records
+    /// whether the transport accepted it, so a page never reports a send that
+    /// has not happened. `tx` must be the transaction that wrote the
+    /// invitation.
+    pub(crate) fn send_invitation_mail(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        tenant: i64,
+        id: i64,
+        message: bilibi_mail::Message,
+        link: Option<String>,
+    ) {
+        let (mailer, background, mutations) = (
+            self.mailer.clone(),
+            self.background.clone(),
+            self.mutations.clone(),
+        );
+        tx.after_commit(move || {
+            background.spawn("an invitation email", move |mut unit| async move {
+                let db = &mut unit;
+                let delivery = match mailer
+                    .deliver_linked_for(db, tenant, &message, link.as_deref())
+                    .await
+                {
+                    Ok(_) => InvitationDelivery::Sent,
+                    Err(error) => {
+                        bilibi_module_registry::server_log!(
+                            Warning,
+                            "mail: invitation {id} was not delivered: {error}"
+                        );
+                        InvitationDelivery::Failed
+                    }
+                };
+                if let Err(error) =
+                    record_invitation_delivery(db, &mutations, tenant, id, delivery).await
+                {
+                    bilibi_module_registry::server_log!(
+                        Warning,
+                        "mail: invitation {id} delivery could not be recorded: {error}"
+                    );
+                }
+            });
+        });
+    }
     /// Reads an open invitation for its emailed acceptance page. Invalid,
     /// expired, used and revoked links have the same answer.
     pub async fn member_invitation(
@@ -254,6 +383,8 @@ impl UserService {
         let tenant: i64 = row.get(0);
         let old_created_at: SystemTime = row.get(1);
         let old_expires_at: SystemTime = row.get(2);
+        let old_delivery: Option<String> = row.get(3);
+        let old_delivery_at: Option<SystemTime> = row.get(4);
         let new_token = token()?;
         let new_hash = digest(&new_token);
         let rollback_old_hash = old_hash.clone();
@@ -267,7 +398,7 @@ impl UserService {
             .await?;
         let issued = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(
-                "UPDATE user_invitations v SET token_hash=$3, expires_at=clock_timestamp()+LEAST(GREATEST(v.expires_at-v.created_at, interval '1 day'), interval '60 days'), created_at=clock_timestamp() FROM users u, tenants t WHERE v.tenant_id=$1 AND v.token_hash=$2 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at<=clock_timestamp() AND u.tenant_id=v.tenant_id AND u.id=v.user_id AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL AND t.id=v.tenant_id AND t.status='active' AND t.deleted_at IS NULL RETURNING v.id,v.email,u.name,t.name",
+                "UPDATE user_invitations v SET token_hash=$3, expires_at=clock_timestamp()+LEAST(GREATEST(v.expires_at-v.created_at, interval '1 day'), interval '60 days'), created_at=clock_timestamp(), delivery='pending', delivery_at=NULL FROM users u, tenants t WHERE v.tenant_id=$1 AND v.token_hash=$2 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at<=clock_timestamp() AND u.tenant_id=v.tenant_id AND u.id=v.user_id AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL AND t.id=v.tenant_id AND t.status='active' AND t.deleted_at IS NULL RETURNING v.id,v.email,u.name,t.name",
                 &[&tenant, &old_hash, &new_hash],
             ).await?;
             let Some(row) = row else { return Err(Error::Conflict) };
@@ -291,24 +422,117 @@ impl UserService {
         tx.after_commit(move || {
             background.spawn("a user invitation email", move |mut unit| async move {
                 let db = &mut unit;
-                if let Err(error) = mailer.deliver_linked_for(db, tenant, &message, Some(&link)).await {
+                let delivered = mailer.deliver_linked_for(db, tenant, &message, Some(&link)).await;
+                if let Err(error) = delivered {
                     bilibi_module_registry::server_log!(Warning,"mail: user invitation {id} was not delivered: {error}");
                     let restore = async {
                         let client = db.get_mut().await?;
                         let mut tx = mutations.begin(client, Context::system(tenant, crate::sign_in::PRINCIPAL, "user.invitation.reissue_withdrawn")).await?;
                         let restored = tx.mutate(move |sql| Box::pin(async move {
-                            let row = sql.query_opt("UPDATE user_invitations SET token_hash=$3,expires_at=$5,created_at=$6 WHERE tenant_id=$1 AND id=$2 AND token_hash=$4 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING id", &[&tenant, &id, &rollback_old_hash, &rollback_new_hash, &old_expires_at, &old_created_at]).await?;
+                            let row = sql.query_opt("UPDATE user_invitations SET token_hash=$3,expires_at=$5,created_at=$6,delivery=$7,delivery_at=$8 WHERE tenant_id=$1 AND id=$2 AND token_hash=$4 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING id", &[&tenant, &id, &rollback_old_hash, &rollback_new_hash, &old_expires_at, &old_created_at, &old_delivery, &old_delivery_at]).await?;
                             if row.is_none() { return Err(Error::Conflict); }
                             Ok(((), vec![Change { kind: "user.invitation".into(), id, old: json!({"status": "pending", "reissued": true}), new: json!({"status": "pending", "delivery_failed": true}) }]))
                         })).await;
                         match restored { Ok(()) => tx.commit().await?, Err(Error::Conflict) => tx.rollback().await?, Err(error) => return Err(error) }
                         Ok::<(), Error>(())
                     }.await;
-                    if let Err(error) = restore { bilibi_module_registry::server_log!(Warning,"mail: user invitation {id} could not be restored: {error}"); }
+                    match restore {
+                        Ok(()) => {}
+                        Err(error) => {
+                            bilibi_module_registry::server_log!(Warning,"mail: user invitation {id} could not be restored: {error}");
+                            if let Err(error) = record_invitation_delivery(db, &mutations, tenant, id, InvitationDelivery::Failed).await {
+                                bilibi_module_registry::server_log!(Warning,"mail: user invitation {id} delivery could not be recorded: {error}");
+                            }
+                        }
+                    }
+                } else if let Err(error) = record_invitation_delivery(db, &mutations, tenant, id, InvitationDelivery::Sent).await {
+                    bilibi_module_registry::server_log!(Warning,"mail: user invitation {id} delivery could not be recorded: {error}");
                 }
             });
         });
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Sends one open invitation again with a new one-time link, keeping
+    /// the account, roles and desks it holds. The earlier link stops
+    /// working. Inside the caller's audited transaction; the email goes
+    /// after it commits and its outcome is recorded on the invitation.
+    pub async fn resend_member_invitation_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        invitation: i64,
+    ) -> std::result::Result<(), InvitationError> {
+        if invitation <= 0 {
+            return Err(InvitationError::Link);
+        }
+        let scope = self.fresh(tx.sql(), scope).await?;
+        bilibi_authz::authorize_key(tx.sql(), &scope, INVITE).await?;
+        let tenant = scope.tenant();
+        let raw_token = token().map_err(InvitationError::Access)?;
+        let token_hash = digest(&raw_token);
+        let issued = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let row = sql
+                        .query_opt(
+                            "SELECT v.user_id,v.email,v.created_at,v.expires_at,u.name,t.name,\n                               EXISTS(SELECT 1 FROM user_tenant_owner_bootstraps b\n                                 WHERE b.tenant_id=v.tenant_id AND b.user_id=v.user_id AND b.invitation_id=v.id)\n                             FROM user_invitations v\n                             JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id\n                             JOIN tenants t ON t.id=v.tenant_id AND t.status='active' AND t.deleted_at IS NULL\n                             WHERE v.tenant_id=$1 AND v.id=$2 AND v.accepted_at IS NULL AND v.revoked_at IS NULL\n                               AND u.status='invited' AND u.deleted_at IS NULL\n                             FOR UPDATE OF v,u",
+                            &[&tenant, &invitation],
+                        )
+                        .await?
+                        .ok_or(Error::NotFound)?;
+                    let created: SystemTime = row.get(2);
+                    let expires: SystemTime = row.get(3);
+                    let days = expires
+                        .duration_since(created)
+                        .map(|span| span.as_secs() / 86_400)
+                        .unwrap_or(1)
+                        .clamp(1, 60) as i32;
+                    sql.query_one(
+                        "UPDATE user_invitations SET token_hash=$3, created_at=clock_timestamp(), expires_at=clock_timestamp()+make_interval(days=>$4::int), delivery='pending', delivery_at=NULL WHERE tenant_id=$1 AND id=$2 RETURNING id",
+                        &[&tenant, &invitation, &token_hash, &days],
+                    )
+                    .await?;
+                    let details = (
+                        invitation,
+                        row.get::<_, String>(1),
+                        row.get::<_, String>(4),
+                        row.get::<_, String>(5),
+                        row.get::<_, bool>(6),
+                        days,
+                    );
+                    let changes = vec![Change {
+                        kind: "user.invitation".into(),
+                        id: invitation,
+                        old: json!({"status": "pending"}),
+                        new: json!({"status": "pending", "reissued": true, "delivery": "pending"}),
+                    }];
+                    Ok((details, changes))
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                Error::NotFound => InvitationError::Link,
+                other => InvitationError::Access(other),
+            })?;
+        let (id, email, name, tenant_name, owner, days) = issued;
+        if owner {
+            let message = crate::tenant_owner::owner_message(
+                &name,
+                &email,
+                &tenant_name,
+                &self.origin,
+                &raw_token,
+                days,
+            )
+            .map_err(|_| InvitationError::Access(Error::Invalid))?;
+            self.send_invitation_mail(tx, tenant, id, message, None);
+        } else {
+            let (message, link) =
+                self.invitation_mail((&name, &email), &tenant_name, None, &raw_token)?;
+            self.send_invitation_mail(tx, tenant, id, message, Some(link));
+        }
         Ok(())
     }
 
@@ -524,7 +748,7 @@ impl UserService {
                         .get(0);
                     let id: i64 = sql
                         .query_one(
-                            "INSERT INTO user_invitations(tenant_id,user_id,email,token_hash,invited_by,expires_at,company_id) VALUES($1,$2,$3,$4,$5,now()+make_interval(days=>$6::int),$7) RETURNING id",
+                            "INSERT INTO user_invitations(tenant_id,user_id,email,token_hash,invited_by,expires_at,company_id,delivery) VALUES($1,$2,$3,$4,$5,now()+make_interval(days=>$6::int),$7,'pending') RETURNING id",
                             &[&tenant, &user, &insert_email, &token_hash, &inviter, &days, &primary_company],
                         )
                         .await?
@@ -562,22 +786,7 @@ impl UserService {
         let tenant = scope.tenant();
         let (message, link) =
             self.invitation_mail((&name, &email), &tenant_name, Some(days), &raw_token)?;
-        let (mailer, id, background) =
-            (self.mailer.clone(), invitation.id, self.background.clone());
-        tx.after_commit(move || {
-            background.spawn("a member invitation email", move |mut unit| async move {
-                let db = &mut unit;
-                if let Err(error) = mailer
-                    .deliver_linked_for(db, tenant, &message, Some(&link))
-                    .await
-                {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "mail: user invitation {id} was not delivered: {error}"
-                    );
-                }
-            });
-        });
+        self.send_invitation_mail(tx, tenant, invitation.id, message, Some(link));
         Ok(invitation)
     }
 

@@ -1,8 +1,8 @@
 //! Deployment bootstrap and invitation settlement for a customer tenant.
 use crate::{
     accounts::{email_taken, field_error, validate_email, FieldError},
-    memberships::{digest, token},
-    Invitation, UserService,
+    memberships::{digest, record_invitation_delivery, token},
+    Invitation, InvitationDelivery, UserService,
 };
 use bilibi_affiliation::{AffiliationInput, EffectiveDates, OrganisationId};
 use bilibi_audit::{record_action, Attribution};
@@ -48,7 +48,7 @@ pub enum FirstTenantOwnerError {
     #[error("Cannot prepare the owner invitation: {0}")]
     Mail(#[from] bilibi_mail::Error),
     #[error(
-        "Owner invitation delivery failed after commit for tenant {tenant}. Reissue with --tenant-id {tenant} and --owner-email."
+        "Owner invitation delivery failed after commit for tenant {tenant}. Fix mail, then send it again from the tenant's setup page, or reissue with --tenant-id {tenant} and --owner-email."
     )]
     Delivery { tenant: i64 },
     #[error(transparent)]
@@ -245,7 +245,7 @@ impl UserService {
                 let invitation = tx.mutate(move |sql| {
                     Box::pin(async move {
                         sql.execute(
-                            "UPDATE user_invitations SET email=$3,token_hash=$4,expires_at=clock_timestamp()+make_interval(days=>$5::int) WHERE tenant_id=$1 AND id=$2",
+                            "UPDATE user_invitations SET email=$3,token_hash=$4,expires_at=clock_timestamp()+make_interval(days=>$5::int),delivery='pending',delivery_at=NULL WHERE tenant_id=$1 AND id=$2",
                             &[&tenant, &id, &email, &token_hash, &days],
                         )
                         .await?;
@@ -308,10 +308,22 @@ impl UserService {
             break;
         }
         let (tenant, invitation, rendered) = committed.ok_or(Error::Internal)?;
-        self.mailer
-            .deliver_rendered(db, rendered)
-            .await
-            .map_err(|_| FirstTenantOwnerError::Delivery { tenant })?;
+        let delivered = self.mailer.deliver_rendered(db, rendered).await;
+        let delivery = if delivered.is_ok() {
+            InvitationDelivery::Sent
+        } else {
+            InvitationDelivery::Failed
+        };
+        if let Err(error) =
+            record_invitation_delivery(db, &self.mutations, tenant, invitation.id, delivery).await
+        {
+            bilibi_module_registry::server_log!(
+                Warning,
+                "mail: tenant owner invitation {} delivery could not be recorded: {error}",
+                invitation.id
+            );
+        }
+        delivered.map_err(|_| FirstTenantOwnerError::Delivery { tenant })?;
         Ok((tenant, invitation))
     }
 
@@ -339,7 +351,7 @@ impl UserService {
                         .get(0);
                     let id: i64 = sql
                         .query_one(
-                            "INSERT INTO user_invitations(tenant_id,user_id,email,token_hash,invited_by,expires_at) VALUES($1,$2,$3,$4,NULL,clock_timestamp()+make_interval(days=>$5::int)) RETURNING id",
+                            "INSERT INTO user_invitations(tenant_id,user_id,email,token_hash,invited_by,expires_at,delivery) VALUES($1,$2,$3,$4,NULL,clock_timestamp()+make_interval(days=>$5::int),'pending') RETURNING id",
                             &[&tenant, &user, &email, &token_hash, &days],
                         )
                         .await?

@@ -130,7 +130,7 @@ pub(crate) fn outcome(scope: &Scope, tenant: &str, result: &Value) -> Option<(St
     } else {
         Some((
             format!(
-                "An owner invitation for {tenant} is on its way to {}.",
+                "An owner invitation for {tenant} was created for {}. Its setup page shows whether the email was sent.",
                 owner["email"].as_str().unwrap_or_default()
             ),
             false,
