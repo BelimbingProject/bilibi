@@ -23,6 +23,8 @@ Every metadata read starts with `core.document.view` and an explicit grant for t
 
 Creating a document gives its creator view, download, manage and share permissions. Sharing accepts only an active account; there are no whole-company, role or team grants.
 
+**System-principal filing.** A named system principal (such as a verified webhook identity) has no desk and cannot call `create` without a company. Instead, `Documents::create_for_company` and `preview_create_for_company` (and `core.document.create` with `company_id`, refused for a person) file under an explicit live operating company of the principal's own tenant that its `core.document.manage` system grant names (`authz_system_grants.company_ids`); another company, a trading partner, an archived company, a cross-tenant company, or a standing grant without named companies is refused. The principal is recorded in `created_by_principal` (and `linked_by_principal`, `protected_by_principal`, `granted_by_principal`), with `created_by` `0` in Rust structs and `NULL` in SQL (migration `core-document-020-system-filer`), and shown as `System · <principal>` on the record page. It holds no `core_document_access` row; while its grant still names that company, it may read, add revisions, link, protect revisions, and share the documents it filed with active user accounts (email links and customer shares remain user-only). Proof: `apps/core/document/examples/system-filing-walkthrough.rs`.
+
 **A sharer gives at most what their own grant holds.** Share refuses:
 
 - your own account: nobody changes their own grant, so a sharer cannot lift their own end date or add download;
@@ -289,6 +291,7 @@ BILIBI_DOCUMENT_LATENCY=disposable cargo run -p bilibi-document --example list-l
 | --- | --- |
 | `store_file` | A private file token and scan status ready for a revision; held files stay unreadable |
 | `preview_create`, `create` | A checked draft, then a document with revision 1 |
+| `preview_create_for_company`, `create_for_company` | Same as `create`, for a system principal filing under an allowed named company |
 | `preview_update`, `update` | A checked field patch, then the updated document |
 | `preview_revision`, `add_revision` | A checked revision, then the stored revision |
 | `link`, `unlink` | Add or remove a record reference |
@@ -316,7 +319,8 @@ All writes use the caller's `MutationTransaction`, return audited changes and re
 | `link_id` | Inserted `core_document_links` row id |
 | `related` | `{kind, id}` of the linked record (such as `person`, `company`, or any registered record kind) |
 | `person_id` | Person id when `related.kind` is `person`; absent for other kinds |
-| `actor_id` | User id of the actor whose write inserted the link |
+| `actor_id` | User id of the actor whose write inserted the link (`0` for a system principal) |
+| `actor_principal` | System principal name when a system principal inserted the link; absent for a user |
 | `reason` | `attached`, `created`, `linked`, or `merged` |
 | `occurred_at` | When the link row was recorded (RFC 3339 UTC) |
 

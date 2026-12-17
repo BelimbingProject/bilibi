@@ -845,28 +845,34 @@ impl Grants {
         if !declaration.capabilities.contains(&key) {
             return Err(Error::Invalid);
         }
-        let client = db.get_mut().await?;
-        let mut tx = self
-            .boundary
-            .begin(
-                &mut *client,
-                actor.mutation_context("authz.system_principal.set"),
-            )
-            .await?;
-        self.set_system_in(&mut tx, actor, principal, key, allowed)
-            .await?;
-        tx.commit().await
+        self.system_grant(db, actor, principal, key, allowed, None)
+            .await
     }
-    /// The transaction form used by reviewed operation adapters. It keeps the
-    /// same declaration bound, administrator checks, step-up and audit record
-    /// as [`Self::set_system`] without opening a second transaction.
-    pub async fn set_system_in(
+    /// [`Self::set_system`] that also replaces the companies an allow names.
+    /// `companies` is stored sorted and de-duplicated. An empty list names no
+    /// company. Deny and clear refuse a non-empty list and store none.
+    /// Passing this method on an allow replaces the stored list; [`Self::set_system`]
+    /// leaves it.
+    pub async fn set_system_for_companies(
         &self,
-        tx: &mut MutationTransaction<'_>,
+        db: &mut Db,
         actor: &Scope,
         principal: &str,
         key: &str,
         allowed: Option<bool>,
+        companies: &[i64],
+    ) -> Result<()> {
+        self.system_grant(db, actor, principal, key, allowed, Some(companies))
+            .await
+    }
+    async fn system_grant(
+        &self,
+        db: &mut Db,
+        actor: &Scope,
+        principal: &str,
+        key: &str,
+        allowed: Option<bool>,
+        companies: Option<&[i64]>,
     ) -> Result<()> {
         self.known(key)?;
         let declaration = self
@@ -877,6 +883,95 @@ impl Grants {
         if !declaration.capabilities.contains(&key) {
             return Err(Error::Invalid);
         }
+        let client = db.get_mut().await?;
+        let mut tx = self
+            .boundary
+            .begin(
+                &mut *client,
+                actor.mutation_context("authz.system_principal.set"),
+            )
+            .await?;
+        self.write_system_grant(&mut tx, actor, principal, key, allowed, companies)
+            .await?;
+        tx.commit().await
+    }
+    /// The transaction form used by reviewed operation adapters. It keeps the
+    /// same declaration bound, administrator checks, step-up and audit record
+    /// as [`Self::set_system`] without opening a second transaction. An allow
+    /// leaves `company_ids` as stored. A deny clears them.
+    pub async fn set_system_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        principal: &str,
+        key: &str,
+        allowed: Option<bool>,
+    ) -> Result<()> {
+        self.write_system_grant(tx, actor, principal, key, allowed, None)
+            .await
+    }
+    /// [`Self::set_system_in`] that replaces the companies an allow names.
+    pub async fn set_system_for_companies_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        principal: &str,
+        key: &str,
+        allowed: Option<bool>,
+        companies: &[i64],
+    ) -> Result<()> {
+        self.write_system_grant(tx, actor, principal, key, allowed, Some(companies))
+            .await
+    }
+    /// Sorted, de-duplicated company ids, each a live unarchived company of
+    /// the actor's tenant. More than 100, or an id that is not positive, is
+    /// `Invalid`. A missing company is `NotFound`; an archived one is `Forbidden`.
+    pub async fn prove_system_companies(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        companies: &[i64],
+    ) -> Result<Vec<i64>> {
+        if companies.iter().any(|id| *id <= 0) || companies.len() > 100 {
+            return Err(Error::Invalid);
+        }
+        let mut ids = companies.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in &ids {
+            let company = OrganisationId::new(*id).map_err(|_| Error::Invalid)?;
+            self.parties.organisation(client, actor, company).await?;
+        }
+        Ok(ids)
+    }
+    async fn write_system_grant(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        principal: &str,
+        key: &str,
+        allowed: Option<bool>,
+        companies: Option<&[i64]>,
+    ) -> Result<()> {
+        self.known(key)?;
+        let declaration = self
+            .vocabulary
+            .system_principals
+            .get(principal)
+            .ok_or(Error::Invalid)?;
+        if !declaration.capabilities.contains(&key) {
+            return Err(Error::Invalid);
+        }
+        if allowed != Some(true) && companies.is_some_and(|ids| !ids.is_empty()) {
+            return Err(Error::Invalid);
+        }
+        let stored = match companies {
+            Some(companies) => Some(
+                self.prove_system_companies(tx.sql(), actor, companies)
+                    .await?,
+            ),
+            None => None,
+        };
         let gate = if allowed.is_some() {
             "admin.authz.system-principal.grant"
         } else {
@@ -884,7 +979,8 @@ impl Grants {
         };
         self.verify_actor(tx.sql(), actor).await?;
         authorize_key(tx.sql(), actor, gate).await?;
-        // A named principal reaches all of the key's records (#683).
+        // A named principal reaches all of the key's records (#683). Naming
+        // companies does not narrow that decision; a filing path reads the list.
         if allowed == Some(true)
             && !crate::effective_capabilities_in_company(tx.sql(), actor, actor.user(), None)
                 .await?
@@ -892,26 +988,78 @@ impl Grants {
         {
             return Err(Error::Forbidden);
         }
+        let subject = match &stored {
+            None => format!("principal:{principal} capability:{key} {allowed:?}"),
+            Some(ids) => {
+                format!("principal:{principal} capability:{key} {allowed:?} companies:{ids:?}")
+            }
+        };
         self.step_up
-            .require(
-                actor,
-                step_up::SYSTEM_PRINCIPAL,
-                &format!("principal:{principal} capability:{key} {allowed:?}"),
-            )
+            .require(actor, step_up::SYSTEM_PRINCIPAL, &subject)
             .await?;
         let tenant = actor.tenant();
         let key = key.to_owned();
         let principal = principal.to_owned();
         let id = actor.user();
-        tx.mutate(|sql|Box::pin(async move {
-            sql.execute("SELECT pg_advisory_xact_lock(841318,$1::integer)",&[&i32::try_from(tenant).map_err(|_|Error::Invalid)?]).await?;
-            let old=sql.query_opt("SELECT is_allowed FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3",&[&tenant,&principal,&key]).await?.map(|row|row.get::<_,bool>(0));
-            match allowed {
-                Some(value)=>{sql.execute("INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,principal,capability) DO UPDATE SET is_allowed=EXCLUDED.is_allowed",&[&tenant,&principal,&key,&value]).await?;},
-                None=>{sql.execute("DELETE FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3",&[&tenant,&principal,&key]).await?;},
-            }
-            Ok(((),vec![Change{kind:"authz.system_principal".into(),id,old:json!({"principal":principal,"capability":key,"allowed":old}),new:json!({"principal":principal,"capability":key,"allowed":allowed})}]))
-        })).await?;
+        // Some means the caller named a list, including an empty one that
+        // replaces whatever was stored. None leaves an allow's list alone.
+        let replacing = stored.clone();
+        tx.mutate(|sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "SELECT pg_advisory_xact_lock(841318,$1::integer)",
+                    &[&i32::try_from(tenant).map_err(|_| Error::Invalid)?],
+                )
+                .await?;
+                let previous = sql
+                    .query_opt(
+                        "SELECT is_allowed,company_ids FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3",
+                        &[&tenant, &principal, &key],
+                    )
+                    .await?;
+                let old_allowed = previous.as_ref().map(|row| row.get::<_, bool>(0));
+                let old_companies: Vec<i64> = previous.map(|row| row.get(1)).unwrap_or_default();
+                let replace_list = replacing.is_some();
+                let new_companies: Vec<i64> = match (allowed, replacing) {
+                    (Some(true), Some(ids)) => ids,
+                    (Some(true), None) => old_companies.clone(),
+                    _ => Vec::new(),
+                };
+                match allowed {
+                    Some(true) if replace_list => {
+                        sql.execute(
+                            "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed,company_ids) VALUES($1,$2,$3,true,$4) ON CONFLICT(tenant_id,principal,capability) DO UPDATE SET is_allowed=true,company_ids=EXCLUDED.company_ids",
+                            &[&tenant, &principal, &key, &new_companies],
+                        )
+                        .await?;
+                    }
+                    Some(value) => {
+                        sql.execute(
+                            "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,principal,capability) DO UPDATE SET is_allowed=EXCLUDED.is_allowed,company_ids=CASE WHEN EXCLUDED.is_allowed THEN authz_system_grants.company_ids ELSE '{}' END",
+                            &[&tenant, &principal, &key, &value],
+                        )
+                        .await?;
+                    }
+                    None => {
+                        sql.execute(
+                            "DELETE FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3",
+                            &[&tenant, &principal, &key],
+                        )
+                        .await?;
+                    }
+                }
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: "authz.system_principal".into(),
+                        id,
+                        old: json!({"principal":principal,"capability":key,"allowed":old_allowed,"company_ids":old_companies}),
+                        new: json!({"principal":principal,"capability":key,"allowed":allowed,"company_ids":new_companies}),
+                    }],
+                ))
+            })
+        })
+        .await?;
         Ok(())
     }
     /// Proves `user` is a live account of the actor's tenant, as every write

@@ -367,6 +367,7 @@ pub(crate) fn record(d: &Document) -> Value {
         "last_revision_at": d.last_revision_at.to_string(),
         "company_id": d.company_id,
         "created_by": d.created_by,
+        "created_by_principal": d.created_by_principal,
         "created_at": d.created_at.to_string(),
         "updated_at": d.updated_at.to_string(),
         "version": d.version,
@@ -405,6 +406,7 @@ fn revision_record(document: i64, r: &Revision) -> Value {
         "replaces_revision_id": r.replaces_revision_id,
         "scan_status": r.scan_status.code(),
         "created_by": r.created_by,
+        "created_by_principal": r.created_by_principal,
         "created_at": r.created_at.to_string(),
         "download_path": (r.scan_status == crate::ScanStatus::Clean && r.file_name.is_some()).then(|| crate::web::file_path(document, r.revision)),
     })
@@ -440,7 +442,7 @@ fn planned_record(p: &PlannedRevision) -> Value {
     })
 }
 fn link_record(link: &Link) -> Value {
-    json!({"record": reference(&link.record, None), "linked_by": link.linked_by, "linked_at": link.linked_at.to_string()})
+    json!({"record": reference(&link.record, None), "linked_by": link.linked_by, "linked_by_principal": link.linked_by_principal, "linked_at": link.linked_at.to_string()})
 }
 fn access_record(grant: &AccessGrant) -> Value {
     json!({
@@ -833,10 +835,15 @@ impl WriteHandler for Create {
         Box::pin(async move {
             let input = &with_stored_file(input, stored)?;
             let draft = draft(input)?;
-            let checked = owner()?
-                .preview_create(client, scope, &draft)
-                .await
-                .map_err(|e| invalid(e, "", "related"))?;
+            let checked = match filing_company(scope, input)? {
+                Some(company) => {
+                    owner()?
+                        .preview_create_for_company(client, scope, company, &draft)
+                        .await
+                }
+                None => owner()?.preview_create(client, scope, &draft).await,
+            }
+            .map_err(|e| invalid(e, "", "related"))?;
             let mut creates = draft_record(&checked);
             if let Some(file) = stored.and_then(|stored| stored.get("file")) {
                 if let Some(fields) = creates.as_object_mut() {
@@ -865,10 +872,15 @@ impl WriteHandler for Create {
         Box::pin(async move {
             let input = &with_stored_file(input, stored)?;
             let draft = draft(input)?;
-            let document = owner()?
-                .create(tx, scope, &draft)
-                .await
-                .map_err(|e| invalid(e, "", "related"))?;
+            let document = match filing_company(scope, input)? {
+                Some(company) => {
+                    owner()?
+                        .create_for_company(tx, scope, company, &draft)
+                        .await
+                }
+                None => owner()?.create(tx, scope, &draft).await,
+            }
+            .map_err(|e| invalid(e, "", "related"))?;
             Ok(record(&document).into())
         })
     }
@@ -1378,9 +1390,28 @@ fn reference_schema(description: &str) -> Value {
         "id":{"type":"string","maxLength":64}
     }})
 }
+/// `company_id` is only for a system principal. A person who sets it is refused
+/// before the company is read. Omitting it files under the desk.
+fn filing_company(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
+    match input.get("company_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => {
+            let id = value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| bilibi_agent_api::invalid("company_id", "must name a company"))?;
+            if scope.principal().is_none() {
+                return Err(bilibi_agent_api::Error::Forbidden);
+            }
+            Ok(Some(id))
+        }
+    }
+}
+
 fn create_schema() -> Value {
     json!({"type":"object","properties":{
         "name":{"type":"string","maxLength":255,"description":"1–255 characters; the file's name when omitted."},
+        "company_id":{"type":"integer","minimum":1,"description":"Only a system principal may set this: a company its core.document.manage grant names. Omit it to file under your desk. A person who sets it is refused."},
         "publish_date":{"type":"string","format":"date","description":"Today in your zone when omitted."},
         "source":{"type":"string","enum":["internal","external"],"description":"internal (a stored file, the default) or external (an https link)."},
         "content":{"type":"string","writeOnly":true,"maxLength":INLINE_FILE_BASE64,"description":"An internal document's file, sent here as standard base64, at most 8 MiB (8388608 bytes) decoded, with file_name and without artifact_id. Use plan and commit, sending content in both; plan does not echo it."},
@@ -1522,7 +1553,7 @@ fn list_schema() -> Value {
     }})
 }
 fn document_output() -> Value {
-    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path for browser download on clean files, and manager-visible Base retention state; use core.document.read_file to read a clean file inline) and related records {kind, id, label, path}."})
+    json!({"type":"object","description":"A document: id, name, publish_date, source, external_url, category, sub_category, document_type, status, expires_on, sync_id, related_document_id, related_revision_id, relation, revision, last_revision_at, company_id, created_by, created_by_principal (set when a system principal filed it; created_by is then 0), created_at, updated_at, version and path. get adds revisions (newest first, each with scan_status; download_path for browser download on clean files, and manager-visible Base retention state; use core.document.read_file to read a clean file inline) and related records {kind, id, label, path}."})
 }
 fn list_output() -> Value {
     json!({"type":"object","description":"documents (each with latest_scan_status and, when due, retention_due_at), total, page and page_size."})
@@ -1623,7 +1654,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/document.operations", 
         Operation { key: "core.document.access", title: "List document access", summary: "The people explicitly allowed to use one document. Needs sharing permission on that document.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: review_output, handler: Handler::Read(&ACCESS), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.share", title: "Share a document", summary: "Give an active account explicit document access.", keywords: KEYWORDS, capability: MANAGE, input: share_schema, output: review_output, handler: Handler::SafeWrite(&SHARE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.unshare", title: "Remove document access", summary: "Remove one explicit access grant. You cannot remove your own grant.", keywords: KEYWORDS, capability: MANAGE, input: unshare_schema, output: review_output, handler: Handler::SafeWrite(&UNSHARE), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.document.create", title: "Create a document", summary: "A document from a file you stored or send, or an external https link, optionally related to records.", keywords: KEYWORDS, capability: MANAGE, input: create_schema, output: review_output, handler: Handler::SafeWrite(&CREATE), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.document.create", title: "Create a document", summary: "A document from a file you stored or send, or an external https link, optionally related to records. A system principal may set company_id to a company its grant names.", keywords: KEYWORDS, capability: MANAGE, input: create_schema, output: review_output, handler: Handler::SafeWrite(&CREATE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.upload_link", title: "Make a short-lived upload link", summary: "A single-use URL that accepts one file without the connection's bearer token, for an AI app whose client cannot send raw HTTP. The file still follows the Documents type, size, scan and permission rules.", keywords: KEYWORDS, capability: MANAGE, input: upload_link_schema, output: upload_link_output, handler: Handler::SafeWrite(&CREATE_UPLOAD_LINK), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.update", title: "Change a document", summary: "Change the fields named in patch, using the stored version.", keywords: KEYWORDS, capability: MANAGE, input: update_schema, output: review_output, handler: Handler::SafeWrite(&UPDATE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.add_revision", title: "Add a revision", summary: "A new file (or link) for a document, with a change log.", keywords: KEYWORDS, capability: MANAGE, input: revision_schema, output: review_output, handler: Handler::SafeWrite(&ADD_REVISION), channels: Channels::Every, step_up: &[] },

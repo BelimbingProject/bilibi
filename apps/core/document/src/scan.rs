@@ -136,7 +136,10 @@ impl Store<'_> {
         state: ScanStatus,
     ) -> Result<()> {
         let tenant = scope.tenant();
-        let mut recipients = vec![revision.created_by];
+        let mut recipients = Vec::new();
+        if revision.created_by > 0 {
+            recipients.push(revision.created_by);
+        }
         recipients.extend(
             tx.sql().query(
                 "SELECT user_id FROM core_document_access WHERE tenant_id=$1 AND document_id=$2 AND can_manage AND (expires_at IS NULL OR expires_at>now()) ORDER BY user_id LIMIT 499",

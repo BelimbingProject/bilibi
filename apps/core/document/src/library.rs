@@ -7,7 +7,7 @@
 use crate::model::{self, Draft};
 use crate::store::{
     self, audit_values, from_row, insert_link, link_values, reader, revision_from_row,
-    revision_values, write_error, On, Store, COLUMNS, REVISION_COLUMNS,
+    revision_values, write_error, Filer, On, Store, COLUMNS, REVISION_COLUMNS,
 };
 use crate::{
     Document, Duplicate, DuplicateReason, Link, MarkPatch, Marks, MergePlan, MergeSource, Merged,
@@ -231,6 +231,9 @@ impl Store<'_> {
         id: i64,
         patch: MarkPatch,
     ) -> WriteResult<(Document, Marks)> {
+        if scope.principal().is_some() {
+            return Err(WriteError::Forbidden);
+        }
         let document = self.get(client, scope, id).await?;
         let current = self.marks_row(client, scope, id).await?;
         Ok((
@@ -249,6 +252,9 @@ impl Store<'_> {
         id: i64,
         patch: MarkPatch,
     ) -> WriteResult<Marks> {
+        if scope.principal().is_some() {
+            return Err(WriteError::Forbidden);
+        }
         self.get(tx.sql(), scope, id).await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         tx.mutate(move |sql| {
@@ -462,7 +468,7 @@ impl Store<'_> {
     ) -> WriteResult<Draft> {
         let draft = self.copy_draft(client, scope, id, artifact_id).await?;
         Ok(self
-            .prepare_create(On::Preview(client), scope, &draft)
+            .prepare_create(On::Preview(client), scope, &draft, None)
             .await?
             .draft())
     }
@@ -787,19 +793,26 @@ impl Store<'_> {
                         // merged document itself is dropped.
                         for row in sql
                             .query(
-                                "DELETE FROM core_document_links WHERE tenant_id=$1 AND document_id=$2 RETURNING id,record_kind,record_id,linked_by,linked_at",
+                                "DELETE FROM core_document_links WHERE tenant_id=$1 AND document_id=$2 RETURNING id,record_kind,record_id,linked_by,linked_at,linked_by_principal",
                                 &[&tenant, &source.id],
                             )
                             .await?
                         {
+                            let linked_by: Option<i64> = row.get(3);
+                            let linked_by_principal: Option<String> = row.get(5);
                             let link = Link {
                                 id: row.get(0),
                                 record: Reference::new(row.get::<_, String>(1), row.get::<_, String>(2)),
-                                linked_by: row.get(3),
+                                linked_by: linked_by.unwrap_or(0),
+                                linked_by_principal: linked_by_principal.clone(),
                                 linked_at: row
                                     .get::<_, std::time::SystemTime>(4)
                                     .try_into()
                                     .map_err(|_| Error::Internal)?,
+                            };
+                            let filer = Filer {
+                                user: linked_by,
+                                principal: linked_by_principal,
                             };
                             changes.push(Change {
                                 kind: LINK_RECORD.into(),
@@ -811,7 +824,7 @@ impl Store<'_> {
                                 continue;
                             }
                             if let Some(added) =
-                                insert_link(sql, tenant, link.linked_by, before.id, &link.record).await?
+                                insert_link(sql, tenant, &filer, before.id, &link.record).await?
                             {
                                 changes.push(Change {
                                     kind: LINK_RECORD.into(),
@@ -825,7 +838,7 @@ impl Store<'_> {
                         // Access: explicit grants of active accounts, unioned.
                         for row in sql
                             .query(
-                                "DELETE FROM core_document_access WHERE tenant_id=$1 AND document_id=$2 RETURNING id,user_id,can_view,can_download,can_manage,can_share,granted_by,expires_at,(expires_at IS NOT NULL AND expires_at <= now()) AS lapsed",
+                                "DELETE FROM core_document_access WHERE tenant_id=$1 AND document_id=$2 RETURNING id,user_id,can_view,can_download,can_manage,can_share,granted_by,expires_at,(expires_at IS NOT NULL AND expires_at <= now()) AS lapsed,granted_by_principal",
                                 &[&tenant, &source.id],
                             )
                             .await?
@@ -851,13 +864,14 @@ impl Store<'_> {
                                     &[&tenant, &before.id, &user],
                                 )
                                 .await?;
-                            let granted_by: i64 = row.get(6);
+                            let granted_by: Option<i64> = row.get(6);
+                            let granted_by_principal: Option<String> = row.get(9);
                             let new = sql
                                 .query_one(
-                                    "INSERT INTO core_document_access(tenant_id,document_id,user_id,can_view,can_download,can_manage,can_share,granted_by,expires_at) VALUES($1,$2,$3,true,$4,$5,$6,$7,$8)
+                                    "INSERT INTO core_document_access(tenant_id,document_id,user_id,can_view,can_download,can_manage,can_share,granted_by,expires_at,granted_by_principal) VALUES($1,$2,$3,true,$4,$5,$6,$7,$8,$9)
                                      ON CONFLICT(tenant_id,document_id,user_id) DO UPDATE SET can_download=CASE WHEN (core_document_access.expires_at IS NOT NULL AND core_document_access.expires_at <= now()) THEN EXCLUDED.can_download ELSE core_document_access.can_download OR EXCLUDED.can_download END,can_manage=CASE WHEN (core_document_access.expires_at IS NOT NULL AND core_document_access.expires_at <= now()) THEN EXCLUDED.can_manage ELSE core_document_access.can_manage OR EXCLUDED.can_manage END,can_share=CASE WHEN (core_document_access.expires_at IS NOT NULL AND core_document_access.expires_at <= now()) THEN EXCLUDED.can_share ELSE core_document_access.can_share OR EXCLUDED.can_share END,expires_at=CASE WHEN (core_document_access.expires_at IS NOT NULL AND core_document_access.expires_at <= now()) THEN EXCLUDED.expires_at WHEN core_document_access.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL ELSE GREATEST(core_document_access.expires_at,EXCLUDED.expires_at) END
                                      RETURNING id,can_download,can_manage,can_share,expires_at::text",
-                                    &[&tenant, &before.id, &user, &download, &manage, &share, &granted_by, &ends],
+                                    &[&tenant, &before.id, &user, &download, &manage, &share, &granted_by, &ends, &granted_by_principal],
                                 )
                                 .await?;
                             let now = json!({"document_id":before.id,"user_id":user,"view":true,"download":new.get::<_,bool>(1),"manage":new.get::<_,bool>(2),"share":new.get::<_,bool>(3),"expires_at":new.get::<_,Option<String>>(4)});

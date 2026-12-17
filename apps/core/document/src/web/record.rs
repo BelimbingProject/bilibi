@@ -1390,7 +1390,11 @@ impl Detail {
             ));
         }
         items.push(("Created by", "created-by", {
-            let mut value = Html::text(&format!("{} · ", name(d.created_by)));
+            let creator = match &d.created_by_principal {
+                Some(principal) => format!("System · {principal}"),
+                None => name(d.created_by),
+            };
+            let mut value = Html::text(&format!("{creator} · "));
             value.push(&clock.html("document-created-at", d.created_at)?);
             value
         }));
@@ -1516,7 +1520,16 @@ impl Detail {
                 .slot("retention", retained)
                 .slot(
                     "by",
-                    Html::text(names.get(&r.created_by).map_or("—", String::as_str)),
+                    Html::text(
+                        match &r.created_by_principal {
+                            Some(principal) => format!("System · {principal}"),
+                            None => names
+                                .get(&r.created_by)
+                                .cloned()
+                                .unwrap_or_else(|| "—".to_owned()),
+                        }
+                        .as_str(),
+                    ),
                 );
             row.cells.insert(
                 "at".into(),
