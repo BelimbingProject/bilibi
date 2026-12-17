@@ -5,7 +5,7 @@
 use crate::{
     accounts::validate_email,
     contributions::{INVITE, LIST},
-    memberships::InvitationError,
+    memberships::{refuse_impersonating_invite, InvitationError},
     InvitationInput, UserService,
 };
 use bilibi_agent_api::{
@@ -265,6 +265,7 @@ async fn review(
             }))
         }
         Write::Resend => {
+            refuse_impersonating_invite(scope).map_err(refusal)?;
             let id = invitation_id(input)?;
             let open = users
                 .open_member_invitation(client, scope, id)
@@ -305,6 +306,15 @@ impl WriteHandler for Write {
                     return Err(bilibi_agent_api::invalid(
                         "email",
                         "is already invited by an earlier step of this plan",
+                    ));
+                }
+            }
+            if matches!(self, Self::Resend) {
+                let id = invitation_id(input)?;
+                if !client.reserve_preview_value("core.user.invitation.resend", &id.to_string()) {
+                    return Err(bilibi_agent_api::invalid(
+                        "invitation_id",
+                        "is sent again by an earlier step of this plan",
                     ));
                 }
             }

@@ -534,9 +534,11 @@ impl SetupPage {
                             resending.email
                         ),
                     ),
-                    Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
-                        self.flash(StatusKind::Error, "That invitation is no longer open.")
-                    }
+                    Err(
+                        ContractError::NotFound
+                        | ContractError::InvalidInput(_)
+                        | ContractError::Backend(Error::NotFound),
+                    ) => self.flash(StatusKind::Error, "That invitation is no longer open."),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, MEMBERS_DENIED)
                     }

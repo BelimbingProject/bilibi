@@ -149,16 +149,25 @@ fn operator_own_sign_in(scope: &Scope, email: &str) -> std::result::Result<(), I
     Ok(())
 }
 
-/// The checks an invitation passes before any read; returns the normalised address.
-fn invitation_shape(
+/// Why an impersonating session cannot send or send again an invitation:
+/// inviting is account administration, never done while viewing as someone else.
+pub(crate) fn refuse_impersonating_invite(
     scope: &Scope,
-    input: &InvitationInput,
-) -> std::result::Result<String, InvitationError> {
+) -> std::result::Result<(), InvitationError> {
     if scope.impersonator().is_some() {
         return Err(InvitationError::Access(Error::Refused(
             IMPERSONATING_INVITE.into(),
         )));
     }
+    Ok(())
+}
+
+/// The checks an invitation passes before any read; returns the normalised address.
+fn invitation_shape(
+    scope: &Scope,
+    input: &InvitationInput,
+) -> std::result::Result<String, InvitationError> {
+    refuse_impersonating_invite(scope)?;
     let mut errors = Vec::new();
     errors.extend(validate_name(&input.name));
     let email = match validate_email(&input.email) {
@@ -468,6 +477,7 @@ impl UserService {
             return Err(InvitationError::Link);
         }
         let scope = self.fresh(tx.sql(), scope).await?;
+        refuse_impersonating_invite(&scope)?;
         bilibi_authz::authorize_key(tx.sql(), &scope, INVITE).await?;
         let tenant = scope.tenant();
         let raw_token = token().map_err(InvitationError::Access)?;
