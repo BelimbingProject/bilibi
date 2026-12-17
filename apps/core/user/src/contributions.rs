@@ -320,7 +320,7 @@ embed!(
     Access::Capability(bilibi_company::VIEW)
 );
 
-// Staff dropped on a company's Access panel open the same Add staff review as
+// Staff dropped on a company's Desks panel open the same Add desks review as
 // its button. The panel lives on the company record page, so the target has no
 // page of its own to link from a source row.
 bilibi_records::drop_target!(
@@ -331,7 +331,7 @@ bilibi_records::drop_target!(
         contract: "core.user.desk.set",
         capability: DESK_MANAGE,
         path: bilibi_records::DropTarget::NO_PAGE,
-        label: "Add to company access",
+        label: "Add desks",
         accepts: &["user"],
         max: 1,
     }

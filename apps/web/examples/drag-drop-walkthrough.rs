@@ -1,5 +1,5 @@
 //! Browser proof that a person is dragged from the Users list onto a
-//! company's Access panel and opens its Add staff review (issue 1342), against
+//! company's Desks panel and opens its Add desks review (issue 1342), against
 //! an explicitly supplied disposable DATABASE_URL.
 //!
 //! The real host serves the walkthrough fixture on a free local port, and a
@@ -9,11 +9,11 @@
 //! own drag data) is made from a user's row. The run checks that:
 //!
 //! - in a narrow tile the Users list draws cards, and dragging a card onto the
-//!   Access panel opens Add staff with that person chosen;
+//!   Desks panel opens Add desks with that person chosen;
 //! - in a wide tile the list is a table, and dragging a row does the same;
-//! - neither drop writes anything: company access changes only on confirm.
+//! - neither drop writes anything: desks change only on confirm.
 //!
-//! Touch has no HTML5 drag; the Add staff button is its equivalent
+//! Touch has no HTML5 drag; the + Desks button is its equivalent
 //! (`DESIGN.md`, Drag and drop between tiles).
 //!
 //! Each line says what was checked; a line starting `FAIL` makes the run exit
@@ -413,10 +413,10 @@ async fn check_drop(
          return [...d.querySelectorAll('#{PANEL} [data-selected-chip]')].some((chip) => chip.dataset.selectedChip === '{person}'); }})()"
     );
     let opened = browser
-        .until("Add staff open with the person chosen", &chosen)
+        .until("Add desks open with the person chosen", &chosen)
         .await;
     run.expect(
-        &format!("dropping the user from {shape} opens Add staff with them chosen"),
+        &format!("dropping the user from {shape} opens Add desks with them chosen"),
         opened.is_ok(),
         if opened.is_ok() {
             "chosen"
@@ -426,7 +426,7 @@ async fn check_drop(
     );
     let after = desk_count(pool).await?;
     run.expect(
-        "the drop writes no company access until confirmed",
+        "the drop writes no desk until confirmed",
         before == after,
         format!("{before} -> {after}"),
     );
@@ -508,7 +508,7 @@ async fn main() -> Result<()> {
         )
         .await?
         .ok_or_else(|| {
-            eprintln!("walkthrough: the fixture has no staff account without company access");
+            eprintln!("walkthrough: the fixture has no staff account without a desk");
             Error::Internal
         })?;
     let user: i64 = chosen.get(0);

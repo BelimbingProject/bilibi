@@ -2,7 +2,7 @@
 //! for its staff and desks, offered by `tenancy.tenant.view`. Shows all tenant
 //! staff in one unified `Staff & Desks` table: seated staff show their company
 //! desk(s), and any genuinely deskless staff show `No desk` with a 1-click
-//! `Give a desk` action that auto-links or creates their `Person` behind the
+//! `Add desk` action that auto-links or creates their `Person` behind the
 //! scenes via `core.user.desk.set` (or `set_own_desk` for one's own first desk).
 use crate::{
     account_agent::ASSIGN_OWN,
@@ -17,10 +17,10 @@ use bilibi_security::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
     params, Alert, Attrs, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
-    Choice, ColumnsOutcome, Combobox, ConfirmDialog, EmptyState, FilterToolbar, FlexRow, FlexTable,
-    Form, Header, Html, IconButton, ListColumns, ListSpec, ListState, Modal, NoticeKind,
-    PageVariant, Pagination, PanelNotice, RecordLink, SectionHeading, SortDir, StatusKind,
-    TableEmpty, ToolbarControl,
+    Choice, ColumnsOutcome, Combobox, ConfirmDialog, CreateButton, EmptyState, FilterToolbar,
+    FlexRow, FlexTable, Form, Header, Html, IconButton, ListColumns, ListSpec, ListState, Modal,
+    NoticeKind, PageVariant, Pagination, PanelNotice, RecordLink, SectionHeading, SortDir,
+    StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::{
@@ -100,7 +100,7 @@ struct Assign {
     target: Option<StaffTarget>,
     company: Option<i64>,
     error: Option<String>,
-    /// Set when Give the desk is pressed with no staff member chosen; shown
+    /// Set when Add desks is pressed with no staff member chosen; shown
     /// under the Staff member box, where the person is looking.
     staff_missing: bool,
 }
@@ -368,13 +368,12 @@ impl TenantDesks {
             })?);
         }
         if can_manage {
-            header_actions.push(&render(&Button {
+            header_actions.push(&render(&CreateButton {
                 id: &format!("{ANCHOR}-open-add"),
+                noun: "Desks",
                 event: "tenant_open_assign",
                 button_type: "button",
-                variant: ButtonVariant::Primary,
-                body: Html::text("Give a desk"),
-                ..Button::default()
+                ..CreateButton::default()
             })?);
         }
         let subtitle = if can_read {
@@ -403,9 +402,9 @@ impl TenantDesks {
             && scope.current_company().is_none()
         {
             let guidance = if can_manage {
-                "Your account has no desk yet. Use Give a desk below to start working in a company."
+                "Your account has no desk yet. Use + Desks above to start working in a company."
             } else {
-                "Your account has no desk yet. Ask a tenant administrator to give you a desk in a company."
+                "Your account has no desk yet. Ask a tenant administrator to assign you a desk in a company."
             };
             body.push(&render(&Alert {
                 id: "tenant-no-desk-notice",
@@ -544,15 +543,15 @@ impl TenantDesks {
                         let (event_name, title) = match sole {
                             Some(company) if user_id == scope.user() => (
                                 ASSIGN_OWN,
-                                format!("Give yourself a desk in {}", company.name),
+                                format!("Add desk for yourself in {}", company.name),
                             ),
                             Some(company) => (
                                 "tenant_quick_assign",
-                                format!("Give {} a desk in {}", entry.display_name, company.name),
+                                format!("Add desk for {} in {}", entry.display_name, company.name),
                             ),
                             None => (
                                 "tenant_open_assign_for",
-                                format!("Give {} a desk", entry.display_name),
+                                format!("Add desk for {}", entry.display_name),
                             ),
                         };
                         row.actions = render(&IconButton {
@@ -562,7 +561,7 @@ impl TenantDesks {
                             value: &uid_str,
                             title: &title,
                             class: "ui-named-action",
-                            ..IconButton::new("building-office-2", "Give a desk")
+                            ..IconButton::new("building-office-2", "Add desk")
                         })?;
                     }
                 }
@@ -585,9 +584,9 @@ impl TenantDesks {
             if entries.is_empty() {
                 table.empty = Some(TableEmpty::State(if self.list.search.is_empty() {
                     EmptyState::missing(
-                        "No staff or desks yet.",
+                        "No desks yet.",
                         if can_manage {
-                            "Give a staff member a desk so they can work in a company."
+                            "Add desks so staff can work in a company."
                         } else {
                             "Staff and their company desks appear here."
                         },
@@ -700,7 +699,7 @@ impl TenantDesks {
         }
         if let Some(target) = &assign.target {
             body.push(&Html::text(&format!(
-                "Giving a desk to {} ({}). ",
+                "Adding a desk for {} ({}). ",
                 target.name, target.email
             )));
             body.push(&render(&Button {
@@ -801,8 +800,8 @@ impl TenantDesks {
             id: &format!("{ANCHOR}-assign-submit"),
             button_type: "submit",
             variant: ButtonVariant::Primary,
-            working: "Giving the desk…",
-            body: Html::text("Give the desk"),
+            working: "Adding…",
+            body: Html::text("Add desks"),
             ..Button::default()
         })?);
         body.push(&render(&Form {
@@ -814,7 +813,7 @@ impl TenantDesks {
         })?);
         render(&Modal {
             id: &format!("{ANCHOR}-assign-dialog"),
-            title: "Give a desk",
+            title: "Add desks",
             description: "A desk lets a staff member work in an operating company.",
             cancel_event: "tenant_close_dialog",
             close_icon: true,
@@ -833,7 +832,7 @@ impl TenantDesks {
                 self.notice = Some((
                     NoticeKind::Success,
                     if assigned {
-                        "Desk given.".into()
+                        "Desk assigned.".into()
                     } else {
                         "Desk removed.".into()
                     },

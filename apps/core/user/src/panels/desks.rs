@@ -1,4 +1,4 @@
-//! Company access panels (`user.company-desks` on Company records,
+//! Desks panels (`user.company-desks` on Company records,
 //! `user.person-desks` on Person/User records): every write calls
 //! `core.user.desk.set`.
 use super::desks_dialog::{add_dialog, resolve_pick, AddDialog, PickedItem, PICKER_LIMIT};
@@ -12,8 +12,8 @@ use bilibi_security::Scope;
 use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
-    params, status_badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
-    ColumnsOutcome, ConfirmDialog, EmptyState, FilterToolbar, FlexRow, FlexTable, Html, IconButton,
+    params, status_badge, BadgeKind, BuiltinColumn, Button, Card, Cell, ColumnsOutcome,
+    ConfirmDialog, CreateButton, EmptyState, FilterToolbar, FlexRow, FlexTable, Html, IconButton,
     ListColumns, ListSpec, ListState, NoticeKind, Pagination, PanelNotice, RecordLink,
     SectionHeading, SortDir, TableEmpty, ToolbarControl,
 };
@@ -23,8 +23,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-/// The drop target of the company Access panel: staff dropped on it open the
-/// same Add staff review as its button.
+/// The drop target of the company Desks panel: staff dropped on it open the
+/// same Add desks review as its button.
 pub(crate) const COMPANY_DESKS_TARGET: &str = "user.company_desks";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -40,7 +40,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         ..ListSpec::default()
     }
     .shared()
-    .expect("company access list spec")
+    .expect("desks list spec")
 });
 
 #[derive(Template)]
@@ -149,7 +149,7 @@ impl Desks {
         )
     }
 
-    /// Staff dropped on a company's Access panel: the same Add staff review
+    /// Staff dropped on a company's Desks panel: the same Add desks review
     /// as its button, with them chosen. A drop carries references only, so
     /// every record is re-read and re-checked here under the person's scope.
     async fn receive_drop(&mut self, db: &mut Db, scope: &Scope, text: &str) -> Result<()> {
@@ -169,7 +169,7 @@ impl Desks {
         if !allowed {
             self.notice = Some((
                 NoticeKind::Error,
-                "You do not have permission to change company access.".into(),
+                "You do not have permission to change desks.".into(),
             ));
             return Ok(());
         }
@@ -216,7 +216,7 @@ impl Desks {
                     .await?
                     .is_some();
                 if already {
-                    refusal = Some(format!("{name} already has access to this company."));
+                    refusal = Some(format!("{name} already has a desk in this company."));
                     continue;
                 }
                 picked.push(PickedItem {
@@ -464,9 +464,9 @@ impl Desks {
                         .is_ok());
             if can_manage && removable {
                 let remove_label = if self.company {
-                    format!("Remove {name}")
+                    format!("Remove {name}'s desk")
                 } else {
-                    format!("Remove access to {name}")
+                    format!("Remove desk at {name}")
                 };
                 item.actions = render(&IconButton {
                     event: "desk_remove",
@@ -481,29 +481,20 @@ impl Desks {
         let heading_id = format!("{}-heading", self.anchor);
         let mut card_body = render(&SectionHeading {
             id: &heading_id,
-            title: if self.company {
-                "Staff"
-            } else {
-                "Company access"
-            },
+            title: "Desks",
             count: Some(total as usize),
             description: if self.company {
-                "Staff who can work in this company."
+                "Who can access this company?"
             } else {
-                "Companies this person can work in."
+                "Which companies can this person access?"
             },
             actions: if can_add {
-                render(&Button {
+                render(&CreateButton {
                     id: &format!("{}-open-add", self.anchor),
+                    noun: "Desks",
                     event: "desk_open_add",
                     button_type: "button",
-                    variant: ButtonVariant::Primary,
-                    body: Html::text(if self.company {
-                        "Add staff"
-                    } else {
-                        "Add companies"
-                    }),
-                    ..Button::default()
+                    ..CreateButton::default()
                 })?
             } else {
                 Html::EMPTY
@@ -544,12 +535,8 @@ impl Desks {
         if entries.is_empty() {
             let state = if !self.list.search.is_empty() {
                 EmptyState::missing(
-                    if self.company {
-                        format!("No staff match “{}”.", self.list.search)
-                    } else {
-                        format!("No companies match “{}”.", self.list.search)
-                    },
-                    "Clear the search to see all current access.",
+                    format!("No desks match “{}”.", self.list.search),
+                    "Clear the search to see all desks.",
                 )
                 .action(render(&Button {
                     id: &format!("{}-clear-search", self.anchor),
@@ -558,22 +545,19 @@ impl Desks {
                     body: Html::text("Clear search"),
                     ..Button::default()
                 })?)
-            } else if self.company {
-                EmptyState::missing(
-                    "No one has company access yet.",
-                    if can_add {
-                        "Add staff so they can choose this company and work here."
-                    } else {
-                        "Staff granted access to this company appear here."
-                    },
-                )
             } else {
                 EmptyState::missing(
-                    "No company access assigned.",
-                    if can_add {
-                        "Add companies so this person can choose them and work there."
+                    "No desks yet.",
+                    if self.company {
+                        if can_add {
+                            "Add desks so staff can choose this company and work here."
+                        } else {
+                            "Staff with a desk in this company appear here."
+                        }
+                    } else if can_add {
+                        "Add desks so this person can choose those companies and work there."
                     } else {
-                        "Companies this person can work in appear here."
+                        "Companies where this person has a desk appear here."
                     },
                 )
             };
@@ -581,11 +565,7 @@ impl Desks {
         }
         table.actions = can_manage;
         table.framed = false;
-        table.caption = if self.company {
-            "Staff"
-        } else {
-            "Company access"
-        };
+        table.caption = "Desks";
         table.target = &self.anchor;
         table.event = "desk_grid";
         table.zoom = self.columns.zoom;
@@ -639,14 +619,14 @@ impl Desks {
             .await?
         } else if let Some(pending) = &self.pending {
             let consequence = if self.company {
-                format!("Remove {}’s access to this company?", pending.label)
+                format!("Remove {}’s desk?", pending.label)
             } else {
-                format!("Remove access to {}?", pending.label)
+                format!("Remove desk at {}?", pending.label)
             };
             render(&(ConfirmDialog{ id: &format!("{}-remove", self.anchor),
                 consequence: &consequence,
                 detail: "They will no longer be able to choose that company, and any active session in it signs out immediately.",
-                confirm: "Remove access",
+                confirm: "Remove desk",
                 working: "Removing…",
                 confirm_event: "desk_confirm_remove",
                 cancel_event: "desk_cancel_remove",
@@ -876,18 +856,10 @@ impl LiveState<Scope, Error> for Desks {
                                         self.modal_error = None;
                                         self.notice = Some((
                                             NoticeKind::Success,
-                                            if self.company {
-                                                if count == 1 {
-                                                    "Company access granted.".into()
-                                                } else {
-                                                    format!(
-                                                        "Company access granted to {count} staff."
-                                                    )
-                                                }
-                                            } else if count == 1 {
-                                                "Company access granted.".into()
+                                            if count == 1 {
+                                                "Desk assigned.".into()
                                             } else {
-                                                format!("Access granted to {count} companies.")
+                                                format!("{count} desks assigned.")
                                             },
                                         ));
                                     }
@@ -958,10 +930,8 @@ impl LiveState<Scope, Error> for Desks {
                                 .await
                             {
                                 Ok(_) => {
-                                    self.notice = Some((
-                                        NoticeKind::Success,
-                                        "Company access removed.".into(),
-                                    ))
+                                    self.notice =
+                                        Some((NoticeKind::Success, "Desk removed.".into()))
                                 }
                                 Err(bilibi_agent_api::Error::Backend(
                                     error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
