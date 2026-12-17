@@ -1,7 +1,7 @@
 //! The signed-in account's self-service pages: the
 //! shared settings shell in `base/ui/templates/settings.html` and `/settings/password`
 //! (`PasswordLive`; `/settings/appearance` is `appearance.rs`). The password
-//! page is live: the form submits as the `change-password` event with its field values, the state keeps the field
+//! form posts to its own page. The state keeps the field
 //! errors of the last attempt, and a success or failure shows in the page's
 //! flash group until dismissed. No capability applies: the session proves
 //! who, and the current password proves the holder inside the service.
@@ -57,6 +57,8 @@ struct PasswordView {
     password: Html,
     password_confirmation: Html,
     save: Html,
+    /// Session token for the form post. The include in `password.html` reads it.
+    csrf: String,
 }
 
 impl PasswordView {
@@ -64,6 +66,7 @@ impl PasswordView {
         form: &PasswordForm,
         flash: FlashMap<'_>,
         portal: bool,
+        csrf: &str,
     ) -> Result<String, Error> {
         let secret = |key: &str, label: &str, autocomplete: &str, errors: &[String]| {
             Html::render(
@@ -157,6 +160,7 @@ impl PasswordView {
                 body: Html::text("Save"),
                 ..Button::default()
             }))?,
+            csrf: csrf.to_owned(),
         };
         view.render().map_err(|_| Error::Internal)
     }
@@ -290,6 +294,7 @@ impl Page<Scope, Error> for Pages {
                         &PasswordForm::default(),
                         FlashMap::default(),
                         false,
+                        &scope.csrf,
                     )?,
                     live: true,
                     title: None,
@@ -353,6 +358,7 @@ struct PasswordPage {
     success: bool,
     failure: bool,
     portal: bool,
+    csrf: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -379,6 +385,7 @@ impl PasswordPage {
             success: false,
             failure: false,
             portal,
+            csrf: String::new(),
         }
     }
     async fn change(
@@ -446,6 +453,7 @@ impl PasswordPage {
 impl LiveState<Scope, Error> for PasswordPage {
     fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            self.csrf = request.scope.csrf.clone();
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => return Err(Error::Invalid),
@@ -481,7 +489,7 @@ impl LiveState<Scope, Error> for PasswordPage {
                 ..FlashMap::default()
             };
             Ok(LiveBody {
-                html: PasswordView::render_page(&self.form, flash, self.portal)?,
+                html: PasswordView::render_page(&self.form, flash, self.portal, &self.csrf)?,
                 rows: 1,
                 ..LiveBody::default()
             })

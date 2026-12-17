@@ -391,14 +391,24 @@ pub fn install_public(
         router = router.route(
             bound.route.path,
             on(
-                method_filter(bound.route.method),
+                browser_methods(bound.route.method),
                 move |State(app): State<App>,
+                      method: axum::http::Method,
                       uri: Uri,
                       headers: HeaderMap,
                       Path(path): Path<HashMap<String, String>>,
                       Query(query): Query<HashMap<String, String>>,
                       body: Bytes| {
-                    crate::portal::dispatch(app, bound, uri, headers, path, query, body)
+                    crate::portal::dispatch(
+                        app,
+                        bound,
+                        uri,
+                        headers,
+                        path,
+                        query,
+                        body,
+                        method == axum::http::Method::POST,
+                    )
                 },
             ),
         );
@@ -466,8 +476,7 @@ pub(crate) fn method_filter(method: Method) -> MethodFilter {
     }
 }
 
-/// A browser page also accepts the form post its own markup sends when
-/// JavaScript is off. The portal router stays on [`method_filter`].
+/// A browser page also accepts the form post its own markup sends.
 fn browser_methods(method: Method) -> MethodFilter {
     match method {
         Method::Get => MethodFilter::GET.or(MethodFilter::POST),
