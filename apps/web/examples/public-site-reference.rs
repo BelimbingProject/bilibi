@@ -904,17 +904,12 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
     // site, assets included, before any route's own budget.
     {
         let client = db.get().await?;
-        for (key, value) in [
-            (SENDER_PER_MINUTE, "3"),
-            ("webhooks.sender_rate_limit", "1"),
-        ] {
-            client
-                .execute(
-                    "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,0,'global',0,$2::text::jsonb,false) ON CONFLICT(key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
-                    &[&key, &value],
-                )
-                .await?;
-        }
+        client
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,0,'global',0,'3'::jsonb,false) ON CONFLICT(key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
+                &[&SENDER_PER_MINUTE],
+            )
+            .await?;
     }
     db.release();
     // A reading of the setting is reused for a few seconds.
@@ -947,9 +942,10 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
 
     // A registered signed webhook is a machine with its own limits
     // (`base/integration`): past the visitor's listener budget every delivery
-    // still reaches the webhook boundary, which answers each refusal (no
-    // signature here) with one 403, never the listener's
-    // 429; any other path under /webhooks/ is counted like a visitor's.
+    // still reaches the webhook boundary, which answers with its own refusal
+    // (403 for no signature here, 503 past its own rate limit), never the
+    // listener's 429; any other path under /webhooks/ is counted like a
+    // visitor's.
     expect(
         "listener budget spent: a path under /webhooks/ that is no webhook is refused",
         request(&address, "POST", "/webhooks/no-such-hook", flood).await?,
