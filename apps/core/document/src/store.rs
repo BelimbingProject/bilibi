@@ -323,6 +323,31 @@ async fn principal_grant(
     }
 }
 
+async fn take_for_company(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    artifact: &str,
+    company: Option<i64>,
+    lock: bool,
+    errors: &mut Vec<FieldError>,
+) -> WriteResult<Option<TakenFile>> {
+    match files::take(client, scope, artifact, "artifact_id", lock).await {
+        Ok(taken) if company.is_none_or(|id| taken.company_id() == id) => Ok(Some(taken)),
+        Ok(_) => {
+            errors.push(FieldError::new(
+                "artifact_id",
+                "must be uploaded under the document’s filing company",
+            ));
+            Ok(None)
+        }
+        Err(WriteError::Invalid(mut refused)) => {
+            errors.append(&mut refused);
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The document, whoever may see it; `lock` holds it for a write.
 pub(crate) async fn select(
     client: &dyn ProofClient,
@@ -1418,14 +1443,15 @@ impl Store<'_> {
             bilibi_ui::params::blank_to_none(draft.artifact_id.as_deref()),
         ) {
             (Source::Internal, Some(artifact)) => {
-                match files::take(client, scope, &artifact, "artifact_id", on.locks()).await {
-                    Ok(file) => Some(file),
-                    Err(WriteError::Invalid(mut refused)) => {
-                        errors.append(&mut refused);
-                        None
-                    }
-                    Err(error) => return Err(error),
-                }
+                take_for_company(
+                    client,
+                    scope,
+                    &artifact,
+                    company.map(|c| c.get()),
+                    on.locks(),
+                    &mut errors,
+                )
+                .await?
             }
             (Source::Internal, None) => {
                 errors.push(FieldError::new("artifact_id", "needs a file"));
@@ -1854,19 +1880,15 @@ impl Store<'_> {
                 match bilibi_ui::params::blank_to_none(input.artifact_id.as_deref()) {
                     None => errors.push(FieldError::new("artifact_id", "needs a file")),
                     Some(artifact) => {
-                        match files::take(on.client(), scope, &artifact, "artifact_id", on.locks())
-                            .await
-                        {
-                            Ok(taken) if taken.company_id() == before.company_id => {
-                                file = Some(taken);
-                            }
-                            Ok(_) => errors.push(FieldError::new(
-                                "artifact_id",
-                                "must be uploaded under the document’s filing company",
-                            )),
-                            Err(WriteError::Invalid(mut refused)) => errors.append(&mut refused),
-                            Err(error) => return Err(error),
-                        }
+                        file = take_for_company(
+                            on.client(),
+                            scope,
+                            &artifact,
+                            Some(before.company_id),
+                            on.locks(),
+                            &mut errors,
+                        )
+                        .await?;
                     }
                 }
             }

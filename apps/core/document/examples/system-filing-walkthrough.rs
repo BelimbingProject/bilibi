@@ -911,6 +911,52 @@ async fn main() -> Result<()> {
     assert_eq!(read_back.file_name, "signed-v2.pdf");
     assert_eq!(read_back.bytes, signed_pdf_v2);
 
+    // Consistency check: attaching a file stored under Company 2 when creating
+    // a document under Company 1 is refused.
+    set_grant(
+        db,
+        &plans,
+        &admin,
+        &browser,
+        json!({
+            "principal": PRINCIPAL,
+            "capability": MANAGE,
+            "rule": "allow",
+            "expected_rule": "allow",
+            "company_ids": [1, 2],
+        }),
+    )
+    .await?;
+    let stored_company2 = documents
+        .store_file_for_company(
+            db,
+            &principal,
+            2,
+            Upload {
+                file_name: "company-2-signed.pdf",
+                bytes: signed_pdf_v1,
+            },
+        )
+        .await?;
+    let client = db.get().await?;
+    let cross_company_file = documents
+        .preview_create_for_company(
+            &**client,
+            &principal,
+            1,
+            &Draft {
+                name: Some("Cross-company file mismatch".into()),
+                source: Source::Internal,
+                artifact_id: Some(stored_company2.artifact_id),
+                ..Draft::default()
+            },
+        )
+        .await;
+    assert!(
+        matches!(cross_company_file, Err(WriteError::Invalid(_))),
+        "expected Invalid when file belongs to another company, got {cross_company_file:?}"
+    );
+
     let _ = stop.send(true);
     let _ = worker.await;
     println!("system-filing-walkthrough: all checks passed");
