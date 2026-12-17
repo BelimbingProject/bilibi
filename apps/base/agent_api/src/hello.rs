@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 pub const HELLO_MESSAGE_LIMIT: usize = 200;
 /// What `hello` answers at every agent door (`/mcp` tool, `GET
 /// /api/v1/hello`, the CLI): the caller's message, which Bilibi this is,
-/// the active working context (`tenant_id`, and `work_company_id` when a
+/// the active working context (`tenant_id`, `tenant_name`, and `work_company_id` when a
 /// working company is active on the scope or resolved for a deskless agent
 /// connection), and for an agent connection the live AI Connect permission
 /// and role cap.
@@ -38,6 +38,7 @@ pub(crate) fn with_work_company(
         });
         if let Some(scope) = scope {
             body["tenant_id"] = json!(scope.tenant());
+            body["tenant_name"] = json!(scope.tenant_name);
             if let Some(agent) = scope.agent() {
                 body["permission"] = json!(agent.permission().code());
                 body["permission_label"] = json!(agent.permission().label());

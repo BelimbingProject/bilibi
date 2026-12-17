@@ -25,8 +25,8 @@ use bilibi_ui::{
     page::*,
     params, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, ConfirmDialog, EmptyState,
     Filter as ListFilter, FilterToolbar, FlashGroup, FlexRow, FlexTable, Header, Html, Icon,
-    IconButton, IconKind, ListColumns, ListSpec, ListState, PageCounts, Pagination, SortDir,
-    StatusKind, Tab, TableEmpty, Tabs, ToolbarControl, NO_FLASH,
+    IconButton, ListColumns, ListSpec, ListState, PageCounts, Pagination, SortDir, StatusKind, Tab,
+    TableEmpty, Tabs, ToolbarControl, NO_FLASH,
 };
 use serde_json::Value;
 use std::{
@@ -669,9 +669,8 @@ impl Index {
                 event: "request_delete_series",
                 name: "id",
                 value: &id,
-                kind: IconKind::Danger,
                 title: "Delete series",
-                ..IconButton::new("delete", "Delete series")
+                ..IconButton::delete("Delete series")
             })?);
         }
         row.dom_id = Some(format!("activities-{id}"));

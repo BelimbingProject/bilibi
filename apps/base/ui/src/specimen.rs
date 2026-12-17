@@ -175,6 +175,7 @@ pub struct FormControls {
     pub combobox_country: Combobox,
     pub combobox_selected: Combobox,
     pub combobox_empty: Combobox,
+    pub combobox_create: Combobox,
     pub combobox_inline: Combobox,
     pub combobox_account: Combobox,
     pub combobox_account_inline: Combobox,
@@ -455,6 +456,11 @@ impl FormControls {
                 .label("Unavailable country list")
                 .placeholder("No countries")
                 .errors(strings(&["Choose a country before continuing."])),
+            combobox_create: Combobox::new("specimen-combobox-create", "example_new_customer")
+                .label("New customer")
+                .placeholder("Choose a customer")
+                .create("new-company:", "Create company")
+                .also_create("new-person:", "Create person"),
             combobox_inline: Combobox::new("specimen-combobox-inline", "")
                 .aria_label("Inline country editor")
                 .value("MY")
@@ -523,21 +529,18 @@ impl ComponentsSpecimen {
             body: Html::text("Save changes"),
             ..Button::default()
         })?;
-        header_actions.push(&Html::render(&IconButton::new(
-            "archive",
-            "Archive company",
-        ))?);
+        header_actions.push(&Html::render(&IconButton::archive("Archive company"))?);
         header_actions.push(&Html::render(&IconButton {
             disabled: true,
-            ..IconButton::new("delete", "Delete company")
+            ..IconButton::delete("Delete company")
         })?);
         let header_title_actions = Html::render(&IconButton {
             context: IconContext::Inline,
-            ..IconButton::new("edit", "Edit company")
+            ..IconButton::edit("Edit company")
         })?;
         let section_title_actions = Html::render(&IconButton {
             context: IconContext::Inline,
-            ..IconButton::new("edit", "Edit location")
+            ..IconButton::edit("Edit location")
         })?;
         let section_actions = Html::render(&ActionLink {
             id: "specimen-section-heading-manage",
@@ -551,12 +554,11 @@ impl ComponentsSpecimen {
         // actions that take it to another module in the Non-local actions menu.
         let mut row_actions = Html::render(&IconButton {
             id: "specimen-row-actions-delete",
-            kind: IconKind::Danger,
             title: "Delete rate",
             event: "delete",
             name: "id",
             value: "example",
-            ..IconButton::new("delete", "Delete the example rate")
+            ..IconButton::delete("Delete the example rate")
         })?;
         row_actions.push(&Html::render(&crate::AddToMenu::new(
             "specimen-row-actions-menu",
@@ -569,6 +571,7 @@ impl ComponentsSpecimen {
         ))?);
         let card_titled = Html::render(&Card {
             title: "Company profile",
+            in_section: true,
             inner_class: "p-3",
             body: Html::raw(
                 r#"<p class="text-sm text-ink">A title adds the bordered heading strip.</p>"#,

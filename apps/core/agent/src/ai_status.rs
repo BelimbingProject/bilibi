@@ -67,7 +67,6 @@ struct ConnectionView {
     working_available: bool,
     working_tenant_ai_enabled: bool,
     toggle: Html,
-    work_here: Html,
     permission: &'static str,
     permission_control: Html,
 }
@@ -231,21 +230,6 @@ impl AiStatus {
                     ..Button::default()
                 })
                 .map_err(|_| Error::Internal)?;
-                let work_here = if row.working_in.is_some() && tenant_ai_enabled {
-                    Html::render(&Button {
-                        id: &format!("app-ai-work-here-{id}"),
-                        button_type: "button",
-                        event: "work_here",
-                        name: "id",
-                        value: &id,
-                        working: "Switching…",
-                        body: Html::text("Work in this tenant"),
-                        ..Button::default()
-                    })
-                    .map_err(|_| Error::Internal)?
-                } else {
-                    Html::EMPTY
-                };
                 Ok(ConnectionView {
                     id: row.id,
                     name: row.label.clone(),
@@ -290,7 +274,6 @@ impl AiStatus {
                         ..Toggle::default()
                     })
                     .map_err(|_| Error::Internal)?,
-                    work_here,
                     permission: row.permission.label(),
                     permission_control,
                 })
@@ -612,17 +595,6 @@ impl LiveState<Scope, Error> for AiStatus {
                                 id,
                             )
                             .await?;
-                        }
-                        "work_here" => {
-                            let id = parse_id()?;
-                            self.pages
-                                .access
-                                .work_in_current_tenant(request.db, request.scope, id)
-                                .await
-                                .map_err(|error| match error {
-                                    crate::OAuthError::Other(error) => error,
-                                    _ => Error::Forbidden,
-                                })?;
                         }
                         "permission" => {
                             let id = parse_id()?;

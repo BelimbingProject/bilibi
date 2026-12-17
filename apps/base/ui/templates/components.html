@@ -42,11 +42,12 @@
     existing callers and is ignored.
     Its words read in sentence case: only the first letter is raised, so a
     stored lower-case value ("draft") reads "Draft" and "Set up" stays "Set
-    up". Never `capitalize`, which raised every word ("Set Up", "Past Due");
+    up". capitalise=false leaves a record's name as written (a record
+    reference pill). Never `capitalize`, which raised every word ("Set Up", "Past Due");
     ::first-letter needs the inline-block text box (a flex box has none). -#}
-{% macro badge(kind=bilibi_ui::BadgeKind::Neutral, dot=false, class="") %}
+{% macro badge(kind=bilibi_ui::BadgeKind::Neutral, dot=false, class="", capitalise=true) %}
 {%- let _ = dot -%}
-<span data-badge class="inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px text-xs font-medium {{ kind.class() }}{% if !class.is_empty() %} {{ class }}{% endif %}"><span class="inline-block whitespace-nowrap first-letter:uppercase">{{ caller() }}</span></span>
+<span data-badge class="inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px text-xs font-medium {{ kind.class() }}{% if !class.is_empty() %} {{ class }}{% endif %}"><span class="inline-block whitespace-nowrap{% if capitalise %} first-letter:uppercase{% endif %}">{{ caller() }}</span></span>
 {% endmacro %}
 
 {#- One resolved day: its date, its type as a tint and as a word, then the
@@ -219,10 +220,13 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 
 {#- Flat, borderless surface card; inner_class "p-0" is the full-bleed table frame.
     role/labelledby name a card as a landmark region: role="region" aria-labelledby="<heading id>".
+    The title is an h2, right for a card directly under the page title. Pass
+    in_section=true when an h2 already heads the part of the page the card is
+    in, so its title becomes an h3.
     Askama refuses a macro nested in its own body, so a card inside a card
     renders the inner one through the typed `bilibi_ui::Card` model as Html. -#}
-{% macro card(id="", title="", card_actions="", class="", inner_class="", role="", labelledby="") %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="bg-surface{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
+{% macro card(id="", title="", card_actions="", class="", inner_class="", role="", labelledby="", in_section=false) %}
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="bg-surface{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() || !card_actions.is_empty() %}<div data-card-header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-panel py-2">{% if !title.is_empty() %}{% if in_section %}<h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% else %}<h2 class="text-sm font-semibold text-ink">{{ title }}</h2>{% endif %}{% endif %}<div data-card-actions class="flex flex-wrap items-center gap-2">{{ card_actions|safe }}</div></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
 {% endmacro %}
 
 {#- Numbered steps of a process (bilibi_ui::StepList, ADR 44): an ordered

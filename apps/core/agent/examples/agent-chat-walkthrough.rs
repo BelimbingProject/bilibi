@@ -9,7 +9,12 @@
 //! on chat + `/api/v1` + `/mcp`, impersonation, queue depth, reply rate limit),
 //! all shutoffs (switch off, revoke, tenant AI Connect off via real contract,
 //! browser session end), audit/exchange redaction, legal-hold-respecting 90-day
-//! retention, personal-data export, and personal-data erasure.
+//! retention, personal-data export, and personal-data erasure. It also proves
+//! that a live connection with no handle gets one from its app name
+//! (migration 026), and that a portable bot working in another of the
+//! person's tenants is reached from AI Chat with no manual switch: sending
+//! moves it here, a waiting `chat_next` answers `tenant_changed`, and
+//! `chat_next` and MCP answers name the tenant (`tenant_id`, `tenant_name`).
 use bilibi_agent::{
     AgentAccess, Decision, OAuthError, CHAT_MAX_CONVERSATIONS, CHAT_MAX_QUEUED,
     CHAT_REPLIES_PER_MINUTE, CLIENT_ID, SWITCH_OFF_TENANT_AI,
@@ -281,6 +286,21 @@ async fn put_tenant_setting(
         .await
         .expect("put tenant setting");
     tx.commit().await.expect("commit");
+}
+
+/// Where a connection works now, and its holder browser session.
+async fn working_tenant(db: &bilibi_database::Db, id: i64) -> (i64, Option<String>) {
+    let row = db
+        .get()
+        .await
+        .expect("db")
+        .query_one(
+            "SELECT COALESCE(acting_tenant_id, tenant_id), enabled_session_id FROM core_agent_connections WHERE id=$1",
+            &[&id],
+        )
+        .await
+        .expect("working tenant");
+    (row.get(0), row.get(1))
 }
 
 async fn connect_device_app(
@@ -2279,7 +2299,7 @@ async fn main() {
     // 11. AI Chat bot states & status-bar AI tag consistency (#1566):
     // Create a clean portable staff identity with memberships in Tenant 1 and
     // Tenant 2 so all 5 states (zero connections, active here, working in
-    // another tenant + one-click switch + unauthorized refusal, paused +
+    // another tenant and reached by sending + unauthorized refusal, paused +
     // one-click turn-on, disconnected with recorded reason) are verified cleanly.
     {
         let pages = app
@@ -2452,7 +2472,7 @@ async fn main() {
         );
 
         // 11b. Connect a portable bot ("Studio Bot") and a tenant-bound bot ("Local Only Bot") in Tenant 1.
-        let (portable_bot, _tok_p) = connect_device_app(
+        let (portable_bot, tok_p) = connect_device_app(
             &access,
             &mut db,
             &scope_t1,
@@ -2495,36 +2515,72 @@ async fn main() {
             "active bot in current tenant must show green on badge",
         );
 
-        // 11c. Browse Tenant 2 while bots are in Tenant 1:
-        // - NOT first-time setup ("Connect another AI" collapsed)
-        // - Lists Studio Bot + Tenant 1 name + one-click Work in this tenant button
-        // - Lists Local Only Bot + Tenant 1 name WITHOUT a switch button
-        // - Status-bar AI badge is neutral "other_tenant" (not green "on", not "AI · Off")
+        // 11b2. A live connection with no handle (approved before handles
+        // existed) gets one from migration 026, made from its app name, so AI
+        // Chat never skips it.
+        {
+            let client = db.get().await.expect("db");
+            client
+                .execute(
+                    "UPDATE core_agent_connections SET handle=NULL WHERE id=$1",
+                    &[&portable_bot],
+                )
+                .await
+                .expect("clear handle");
+            client
+                .batch_execute(include_str!("../migrations/026-backfill-handles.sql"))
+                .await
+                .expect("backfill handles");
+            let handle: Option<String> = client
+                .query_one(
+                    "SELECT handle FROM core_agent_connections WHERE id=$1",
+                    &[&portable_bot],
+                )
+                .await
+                .expect("handle")
+                .get(0);
+            ensure(
+                handle.as_deref() == Some("studio-bot"),
+                &format!("migration 026 must give a handle from the app name: {handle:?}"),
+            );
+        }
+
+        // 11c. Browse Tenant 2 while Studio Bot (portable) works in Tenant 1
+        // and Local Only Bot is bound to Tenant 1:
+        // - Studio Bot is addressable here with no manual switch: the composer
+        //   shows, the badge is green, and no bot status card or switch button
+        //   appears anywhere.
+        // - Local Only Bot is not addressable here.
         let (st, html_other) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
         ensure(st == 200, &format!("GET /ai/chat other tenant: {st}"));
         ensure(
-            !is_prompt_open(&html_other) && html_other.contains("Connect another AI"),
-            "other-tenant bots must keep Connect another AI collapsed",
-        );
-        ensure(
-            html_other.contains("id=\"ai-chat-bot-status\"")
-                && html_other.contains("Your AI is working in another tenant")
-                && html_other.contains("Studio Bot")
-                && html_other.contains(&format!("Working in {tenant_a_name}"))
-                && html_other.contains(&format!("id=\"ai-chat-work-here-{portable_bot}\""))
-                && html_other.contains("Local Only Bot")
-                && html_other.contains(&format!("Connected in {tenant_a_name} only"))
-                && !html_other.contains(&format!("id=\"ai-chat-work-here-{tb_bot}\""))
-                && html_other.contains("Open AI Connect"),
-            &format!("other-tenant status card missing expected content: {html_other}"),
+            html_other.contains("id=\"chat-list-composer\"")
+                && html_other.contains("@studio-bot")
+                && !html_other.contains("@local-only-bot")
+                && !html_other.contains("id=\"ai-chat-bot-status\"")
+                && !is_prompt_open(&html_other),
+            &format!("a portable bot working in another tenant must be usable in AI Chat here: {html_other}"),
         );
         ensure(
             html_other.contains("id=\"app-ai-tag\"")
-                && html_other.contains("data-state=\"other_tenant\"")
-                && !html_other.contains("data-state=\"on\"")
-                && !html_other.contains(">AI · Off<")
-                && html_other.contains(&format!("Your AI is working in {tenant_a_name}")),
-            "status-bar AI badge must report other_tenant consistently with /ai/chat",
+                && html_other.contains("data-state=\"on\"")
+                && !html_other.contains("data-state=\"other_tenant\""),
+            "status-bar AI badge must be on while a portable bot can be reached here",
+        );
+        let (st, html_settings) =
+            get_html(&format!("{origin}/settings/ai-connections"), &cookie_t2).await;
+        ensure(
+            st == 200 && html_settings.contains(&format!("Working in {tenant_a_name}")),
+            "AI Connect names the tenant the bot works in",
+        );
+        let apps_t2 = access
+            .addressable_chat_apps(&db, &scope_t2)
+            .await
+            .expect("addressable in t2");
+        ensure(
+            apps_t2.iter().any(|app| app.connection_id == portable_bot)
+                && !apps_t2.iter().any(|app| app.connection_id == tb_bot),
+            "the portable bot is addressable in Tenant 2 and the tenant-bound bot is not",
         );
 
         // 11c2. Tenant AI off in Tenant 2 while portable_bot is active in Tenant 1:
@@ -2551,7 +2607,7 @@ async fn main() {
                 && !html_t2_off_other.contains("data-state=\"other_tenant\"")
                 && html_t2_off_other.contains(">Off in this tenant<")
                 && html_t2_off_other.contains("id=\"ai-chat-tenant-off\"")
-                && !html_t2_off_other.contains(&format!("id=\"ai-chat-work-here-{portable_bot}\""))
+                && !html_t2_off_other.contains("id=\"chat-list-composer\"")
                 && !html_t2_off_other.contains("id=\"app-ai-connect-heading\"")
                 && html_t2_off_other.contains("Connect another AI bot"),
             "tenant AI off in current tenant must take precedence over other-tenant state and keep Connect collapsed",
@@ -2566,39 +2622,105 @@ async fn main() {
         )
         .await;
 
-        // Unauthorized switch attempts must be refused cleanly:
-        let empty = std::collections::HashMap::new();
-        // (i) Another user (scope_a2) tries to switch portable_bot -> refused!
-        let mut other_user_page = pages
-            .0
-            .mount(bilibi_ui::page::PageRequest {
-                db: &mut db,
-                operation: "chat_list",
-                scope: Some(&scope_a2),
-                path: &empty,
-                query: &empty,
-                body: &[],
-                framed: false,
-            })
-            .await
-            .expect("mount other user")
-            .expect("state");
-        let steal_evt = json!({"type": "work_here", "id": portable_bot.to_string()});
-        let steal_res = other_user_page
-            .update(bilibi_ui::page::LiveRequest {
-                scope: &scope_a2,
-                credential: "walkthrough2",
-                input: bilibi_ui::page::LiveInput::Event(&steal_evt),
-                db: &mut db,
-            })
-            .await
-            .expect("steal attempt handled cleanly");
+        // (i) Another person (scope_a2) cannot reach or move Studio Bot.
+        let steal = access
+            .start_conversation(&mut db, &scope_a2, "@studio-bot hello")
+            .await;
         ensure(
-            steal_res.html.contains("no longer active"),
-            "another user's work_here must be refused cleanly",
+            matches!(steal, Err(ChatError::Invalid { .. } | ChatError::Forbidden))
+                && working_tenant(&db, portable_bot).await.0 == tenant_a,
+            &format!("another person's message must not reach or move the bot: {steal:?}"),
+        );
+        // (ii) A tenant-bound bot cannot be moved into Tenant 2.
+        let forge = access
+            .start_conversation(&mut db, &scope_t2, "@local-only-bot hello")
+            .await;
+        ensure(
+            matches!(forge, Err(ChatError::Invalid { .. }))
+                && working_tenant(&db, tb_bot).await.0 == tenant_a,
+            &format!("a tenant-bound connection must not move into another tenant: {forge:?}"),
         );
 
-        // (ii) Forging work_here on tenant-bound tb_bot from Tenant 2 -> refused!
+        // (iii) Sending from Tenant 2 brings Studio Bot here. A chat_next
+        // waiting in Tenant 1 answers calmly with the new tenant, and the next
+        // one delivers the message with tenant_id and tenant_name.
+        let tenant_b_name: String = db
+            .get()
+            .await
+            .expect("db")
+            .query_one("SELECT name FROM tenants WHERE id=$1", &[&tenant_b])
+            .await
+            .expect("tenant_b name")
+            .get(0);
+        let waiting = {
+            let url = format!("{origin}/api/v1/chat/next");
+            let token = tok_p.clone();
+            tokio::spawn(
+                async move { post_json(&url, &token, &json!({"wait_seconds": 10}), &[]).await },
+            )
+        };
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let moved_conv = access
+            .start_conversation(
+                &mut db,
+                &scope_t2,
+                "@studio-bot hello from the other tenant",
+            )
+            .await
+            .expect("send moves the bot here");
+        let (moved_to, holder) = working_tenant(&db, portable_bot).await;
+        ensure(
+            moved_to == tenant_b
+                && holder.as_deref() == Some(bilibi_session::session_id(token_t2).as_str()),
+            "the send moves the bot into Tenant 2 and binds this browser session",
+        );
+        let (st, moved_answer) = waiting.await.expect("waiting chat_next");
+        ensure(
+            st == 200
+                && moved_answer["tenant_changed"] == true
+                && moved_answer["tenant_id"] == tenant_b
+                && moved_answer["tenant_name"] == tenant_b_name.as_str()
+                && moved_answer["messages"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty),
+            &format!(
+                "a chat_next waiting in Tenant 1 must answer the move calmly: {st} {moved_answer}"
+            ),
+        );
+        let (st, delivered) = post_json(
+            &format!("{origin}/api/v1/chat/next"),
+            &tok_p,
+            &json!({"wait_seconds": 0}),
+            &[],
+        )
+        .await;
+        ensure(
+            st == 200
+                && delivered["tenant_id"] == tenant_b
+                && delivered["tenant_name"] == tenant_b_name.as_str()
+                && delivered["messages"].as_array().is_some_and(|msgs| {
+                    msgs.len() == 1 && msgs[0]["conversation_id"] == moved_conv.as_str()
+                }),
+            &format!(
+                "chat_next in Tenant 2 must deliver the message with its tenant: {st} {delivered}"
+            ),
+        );
+        let (st, hello) = mcp_call(&origin, &tok_p, "hello", json!({})).await;
+        ensure(
+            st == 200
+                && hello.pointer("/result/structuredContent/tenant_id") == Some(&json!(tenant_b))
+                && hello.pointer("/result/structuredContent/tenant_name")
+                    == Some(&json!(tenant_b_name)),
+            &format!("MCP answers name the tenant the bot works in: {hello}"),
+        );
+        let (st, html_t2_on) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
+        ensure(
+            st == 200
+                && html_t2_on.contains("id=\"app-ai-tag\"")
+                && html_t2_on.contains("data-state=\"on\""),
+            "badge in Tenant 2 stays green (on) after the bot moved here",
+        );
+        let empty = std::collections::HashMap::new();
         let mut chat_t2 = pages
             .0
             .mount(bilibi_ui::page::PageRequest {
@@ -2613,54 +2735,6 @@ async fn main() {
             .await
             .expect("mount chat_t2")
             .expect("state");
-        let forge_tb = json!({"type": "work_here", "id": tb_bot.to_string()});
-        let forge_res = chat_t2
-            .update(bilibi_ui::page::LiveRequest {
-                scope: &scope_t2,
-                credential: token_t2,
-                input: bilibi_ui::page::LiveInput::Event(&forge_tb),
-                db: &mut db,
-            })
-            .await
-            .expect("tenant-bound work_here handled cleanly");
-        ensure(
-            forge_res.html.contains("no longer active")
-                && !forge_res.html.contains("id=\"chat-list-composer\""),
-            "tenant-bound connection must not switch into another tenant",
-        );
-
-        // (iii) Legitimate one-click work_here on portable_bot in Tenant 2 -> switches & becomes addressable!
-        let switch_evt = json!({"type": "work_here", "id": portable_bot.to_string()});
-        let switched = chat_t2
-            .update(bilibi_ui::page::LiveRequest {
-                scope: &scope_t2,
-                credential: token_t2,
-                input: bilibi_ui::page::LiveInput::Event(&switch_evt),
-                db: &mut db,
-            })
-            .await
-            .expect("work_here");
-        ensure(
-            switched.html.contains("AI bot switched to this tenant.")
-                && switched.html.contains("id=\"chat-list-composer\"")
-                && !switched.html.contains("id=\"ai-chat-bot-status\""),
-            "one-click work_here must immediately activate bot in /ai/chat",
-        );
-        let apps_t2 = access
-            .addressable_chat_apps(&db, &scope_t2)
-            .await
-            .expect("addressable in t2");
-        ensure(
-            apps_t2.iter().any(|app| app.connection_id == portable_bot),
-            "switched bot must be addressable in Tenant 2",
-        );
-        let (st, html_t2_on) = get_html(&format!("{origin}/ai/chat"), &cookie_t2).await;
-        ensure(
-            st == 200
-                && html_t2_on.contains("id=\"app-ai-tag\"")
-                && html_t2_on.contains("data-state=\"on\""),
-            "badge in Tenant 2 must turn green (on) after switching bot here",
-        );
 
         // Remove the tenant-bound bot in Tenant 1 so States 11c3, 11d & 11e test pure Tenant 2 states cleanly.
         access
@@ -2801,7 +2875,7 @@ async fn main() {
         );
 
         // 11f. Switched-off tenant-bound bot in another membership (Tenant 1) while browsing Tenant 2:
-        // Must NOT be reported as "working in another tenant" or trigger other_tenant badge;
+        // Must NOT be reported as connected in another tenant or trigger other_tenant badge;
         // must show Paused in Tenant 1 with no Turn on button and keep Connect another AI collapsed.
         db.get()
             .await
@@ -2842,22 +2916,21 @@ async fn main() {
         ensure(
             !is_prompt_open(&html_tb_off)
                 && html_tb_off.contains("Connect another AI")
-                && !html_tb_off.contains("Your AI is working in another tenant")
+                && !html_tb_off.contains("Your AI is connected in another tenant only")
                 && html_tb_off.contains("Your AI is paused")
                 && html_tb_off.contains("Paused Local Bot")
                 && html_tb_off.contains(&format!("Paused in {tenant_a_name}"))
                 && !html_tb_off.contains(&format!("id=\"ai-chat-turn-on-{tb_off_bot}\""))
-                && !html_tb_off.contains(&format!("id=\"ai-chat-work-here-{tb_off_bot}\""))
                 && html_tb_off.contains("id=\"app-ai-tag\"")
                 && html_tb_off.contains("data-state=\"off\"")
                 && !html_tb_off.contains("data-state=\"other_tenant\"")
                 && html_tb_off.contains(">Paused<")
                 && !html_tb_off.contains("id=\"app-ai-connect-heading\""),
-            &format!("switched-off other-membership bot must report Paused, not working in another tenant: {html_tb_off}"),
+            &format!("switched-off other-membership bot must report Paused, not connected in another tenant: {html_tb_off}"),
         );
 
         let _ = token_t1;
-        println!("OK 11: AI Chat bot states (zero, active, other-tenant + switch + authz refusal, tenant-off precedence, local-bot-while-tenant-off, paused + turn-on, switched-off other-membership, disconnected + reason) and status-bar badge verified");
+        println!("OK 11: AI Chat bot states (zero, active, handle backfill, other-tenant bot reached by sending + tenant in chat_next and MCP + authz refusal, tenant-off precedence, local-bot-while-tenant-off, paused + turn-on, switched-off other-membership, disconnected + reason) and status-bar badge verified");
     }
 
     server.abort();

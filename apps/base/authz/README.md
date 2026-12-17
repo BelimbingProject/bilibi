@@ -34,19 +34,9 @@ Use `RoleDefinition::extension` to add capability keys while leaving the role's 
 
 **Tenant Admin** (`tenant_admin`) runs a tenant's people and desks without owning it. It holds `tenancy.tenant.view` for the tenant page and its desk overview; `admin.user.view`, `admin.user.update` and `admin.user.desk.manage` to read and update staff accounts, link a Person and give or take a desk; `admin.person.list` to find the Person to link; and `admin.company.view` and `admin.company.tenant-wide.manage` to open a company's Access panel, add or remove staff there, and reach every company of the tenant. It edits and publishes the tenant's workflows ([Base Workflow](../workflow/README.md#tenant-definitions)). Desk assignment proves the desk key itself on the target company, so a Tenant Admin manages desks without `admin.company.update` and cannot edit the records of the companies it reaches. It holds no role administration, so it can neither give Tenant Owner nor change the role it holds: giving a role still needs every permission it grants. It holds no ownership or deletion of the tenant, owner changes, billing or plan settings, impersonation, SCIM or SSO configuration, or credential and secret settings. Each module contributes its keys with `RoleDefinition::extension("tenant_admin", &[..])`.
 
-Deploying a contribution does not change stored role grants automatically:
+The launcher updates built-in roles after a successful build and migration. Server installation and upgrades update them through `bilibi-web seed-production`. Both report the result before the new program serves. For an explicit repair with the installed program, run `bilibi-web authz-reconcile`.
 
-```sh
-cargo run -p bilibi-web -- authz-reconcile
-```
-
-Reconciliation serializes runs, adopts an existing same-named role in place, and
-synchronizes contributed system-role metadata/capabilities. It preserves role IDs,
-assignments, custom roles, direct grants/denies and field restrictions. It removes
-obsolete grants from contributed roles, and clears redundant grants on grant-all
-roles. Run it again after installing contributions or provisioning tenants without their roles.
-`seed-production` also supplies the initial versioned reconciliation through the
-Database seed ledger.
+Each update synchronizes built-in roles by code and records the exact added and removed capabilities. Role IDs, assignments, existing grant reach, field restrictions, custom roles and direct grants or denies are preserved. A built-in role whose name or code another role already uses is skipped and reported, so that role gains no permissions and every other built-in role is still updated. An unchanged role produces no new audit entry.
 
 For first-owner bootstrap, Authz reconciles system roles and audits the assignment on a system-attributed transaction for the target tenant. `Grants::grant_first_administrator_in` assigns the grant-all Core Administrator role for the platform operator. `Grants::grant_first_tenant_owner_in` assigns the contributed Tenant Owner role for a customer tenant. Ordinary assignments use `assign_role`, which checks the actor and requires step-up.
 
@@ -85,6 +75,8 @@ edge; the sealed scope is identity for one unit of work, not a permanent login.
 Decisions record reason and principal kind using the caller's connection; decisions
 inside an owner transaction follow that transaction's commit/rollback.
 
+**Decision Logs** (`/authz/decision-logs`) names each actor through `base/principal_directory` (one it cannot name keeps "User 7"), links a name to the person's page only when the reader may open it and shows each reason code as a plain sentence (`decision_logs::reason_text`). Search and the Reason sort follow those sentences. A new reason code adds its sentence there.
+
 On **Create role**, select the **Company** the role is for and enter a **Label**, such as Sales Manager. The **Code** follows the label, for example `sales_manager`, until you edit it. Use lowercase letters, digits and underscores for the code. Both the label and the code must be unique across companies in the tenant. You can add a description and select permissions before saving. Search filters the permission list and keeps your selections.
 
 The copy icon on a role's page (custom or system, for someone who may create roles) opens Create role at `/authz/roles/create?copy=<id>` with that role's permissions selected and the label empty. Saving is the same create, so the copy is an editable custom role that reconciliation never changes: copy Staff into Finance Staff or Sales HOD, then adjust each. Like every created role, the copy grants each permission with `all` reach.
@@ -98,7 +90,7 @@ The role and selected permissions are saved in one audited transaction. Initial 
 `base/authz.grants` exposes audited custom-role creation, role assignments, custom-role capability
 changes, direct overrides, and system grants. It checks the administrator and
 live principal through the owner verifier; a role assignment alone also accepts a tenant's identity-less `invited` staff account so Core User can preassign access before membership acceptance. System roles are immutable through
-interactive role-grant writes; reconciliation is their explicit update path.
+interactive role-grant writes; only the built-in role update above changes them.
 Capture failure or cancellation prevents commit. No browser-provided actor ID is
 accepted as attribution. Callers cannot pass a SystemScope to grant administration.
 

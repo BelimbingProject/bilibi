@@ -440,7 +440,7 @@ fn render_role(
             id: "role-copy",
             href: &href,
             title: "Copy this role into a new one",
-            ..IconButton::new("duplicate", "Copy role")
+            ..IconButton::duplicate("Copy role")
         })?);
     }
     back.push(&render(BackLink {
@@ -531,6 +531,7 @@ fn render_role(
     principals.zoom = columns.zoom;
     principals.suggestions = columns.flex_suggestions();
     principals.caption = "Principals";
+    principals.framed = false;
     if details.principals.is_empty() {
         principals.empty = Some(TableEmpty::Content(Html::text("Nobody has this role yet.")));
     }

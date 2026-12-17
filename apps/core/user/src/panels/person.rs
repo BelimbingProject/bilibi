@@ -19,8 +19,8 @@ use bilibi_security::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
     params, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome, ConfirmDialog,
-    Field, FlexRow, FlexTable, Html, IconButton, IconKind, InputKind, ListColumns, NoticeKind,
-    PanelNotice, RecordLink, SectionHeading, SortDir, TableEmpty,
+    Field, FlexRow, FlexTable, Form, Html, IconButton, IconKind, InputKind, ListColumns, Modal,
+    NoticeKind, PanelNotice, RecordLink, SectionHeading, SortDir, TableEmpty,
 };
 
 #[derive(Template)]
@@ -36,15 +36,6 @@ struct View<'a> {
 struct CardBody {
     heading: Html,
     table: Html,
-    link_form: Html,
-}
-#[derive(Template)]
-#[template(path = "person_link_form.html")]
-struct LinkForm<'a> {
-    id: &'a str,
-    select: Html,
-    submit: Html,
-    link_self: Html,
 }
 
 pub(crate) struct PersonAccounts {
@@ -56,6 +47,10 @@ pub(crate) struct PersonAccounts {
     sort: (String, SortDir),
     rows_changed: bool,
     notice: Option<(NoticeKind, String)>,
+    /// Whether the link-account modal is open, with its selected value and refusal.
+    linking: bool,
+    selected_account: String,
+    modal_error: Option<String>,
     /// The listed account an unlink dialog is open for.
     pending_unlink: Option<PersonAccount>,
     listed: Vec<PersonAccount>,
@@ -92,6 +87,9 @@ impl PersonAccounts {
             sort: ("name".into(), SortDir::Asc),
             rows_changed: true,
             notice: None,
+            linking: false,
+            selected_account: String::new(),
+            modal_error: None,
             pending_unlink: None,
             listed: Vec::new(),
             available: Vec::new(),
@@ -163,6 +161,8 @@ impl PersonAccounts {
         };
         if !can_manage {
             self.pending_unlink = None;
+            self.linking = false;
+            self.modal_error = None;
         }
         let arranged = self.arrange(accounts);
         if self.rows_changed {
@@ -227,67 +227,13 @@ impl PersonAccounts {
                 "No account signs in as this person.",
             )));
         }
-        let link_form = if can_manage {
-            let has_other_accounts = available
-                .iter()
-                .any(|entry| entry.account.id != scope.user());
-            let select_id = self.dom("link-account");
-            let select = Field::in_form("link", "user_id")
-                .id(&select_id)
-                .kind(InputKind::Select)
-                .label("Account to link")
-                .label_class("sr-only")
-                .wrapper_class("mb-0 min-w-56")
-                .options(
-                    std::iter::once(Choice::new(
-                        if !has_other_accounts {
-                            "No unlinked accounts"
-                        } else {
-                            "Choose an account…"
-                        },
-                        "",
-                    ))
-                    .chain(
-                        available
-                            .iter()
-                            .filter(|u| u.account.id != scope.user())
-                            .map(|u| {
-                                Choice::new(
-                                    format!("{} ({})", u.account.name, u.account.email),
-                                    u.key(),
-                                )
-                            }),
-                    )
-                    .collect(),
-                );
-            render(&LinkForm {
-                id: &self.dom("link-form"),
-                select: render(&select)?,
-                submit: render(&Button {
-                    variant: ButtonVariant::Secondary,
-                    id: &self.dom("link-submit"),
-                    button_type: "submit",
-                    disabled: !has_other_accounts,
-                    working: "Linking…",
-                    body: Html::text("Link account"),
-                    ..Button::default()
-                })?,
-                link_self: if available
-                    .iter()
-                    .any(|entry| entry.account.id == scope.user())
-                {
-                    render(&Button {
-                        variant: ButtonVariant::Secondary,
-                        id: &self.dom("link-self"),
-                        button_type: "button",
-                        event: LINK_SELF,
-                        working: "Linking…",
-                        body: Html::text("Link my account"),
-                        ..Button::default()
-                    })?
-                } else {
-                    Html::EMPTY
-                },
+        let heading_actions = if can_manage {
+            render(&Button {
+                id: &self.dom("open-link"),
+                button_type: "button",
+                event: "open_link_account",
+                body: Html::text("Link account"),
+                ..Button::default()
             })?
         } else {
             Html::EMPTY
@@ -297,6 +243,7 @@ impl PersonAccounts {
             title: "Accounts",
             count: Some(arranged.len()),
             description: "The accounts this person signs in with.",
+            actions: heading_actions,
             ..SectionHeading::default()
         })?;
         let card = render(&Card {
@@ -307,7 +254,6 @@ impl PersonAccounts {
             body: render(&CardBody {
                 heading,
                 table: render(&table)?,
-                link_form,
             })?,
             ..Card::default()
         })?;
@@ -321,8 +267,8 @@ impl PersonAccounts {
             })?,
             None => Html::EMPTY,
         };
-        let dialog = match &self.pending_unlink {
-            Some(user) => render(&(ConfirmDialog{ id: &self.dom("unlink-confirm"),
+        let dialog = if let Some(user) = &self.pending_unlink {
+            render(&ConfirmDialog{ id: &self.dom("unlink-confirm"),
                 consequence: &format!(
                     "{} will be unlinked from {}.",
                     user.account.name, person.name
@@ -332,8 +278,11 @@ impl PersonAccounts {
                 working: "Unlinking…",
                 confirm_event: if user.account.id == scope.user() { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
-            }))?,
-            None => Html::EMPTY,
+            })?
+        } else if self.linking && can_manage {
+            self.link_dialog(scope, &available)?
+        } else {
+            Html::EMPTY
         };
         let rows = arranged.len();
         self.listed = arranged;
@@ -375,7 +324,97 @@ impl PersonAccounts {
             .await
     }
 
-    fn refusal(&mut self, error: ContractError) -> Result<()> {
+    fn link_dialog(&self, scope: &Scope, available: &[PersonAccount]) -> Result<Html> {
+        let has_other_accounts = available
+            .iter()
+            .any(|entry| entry.account.id != scope.user());
+        let can_link_self = available
+            .iter()
+            .any(|entry| entry.account.id == scope.user());
+        let select_id = self.dom("link-account");
+        let select = Field::in_form("link", "user_id")
+            .id(&select_id)
+            .kind(InputKind::Select)
+            .label("Account")
+            .value(self.selected_account.clone())
+            .options(
+                std::iter::once(Choice::new(
+                    if !has_other_accounts {
+                        "No unlinked accounts"
+                    } else {
+                        "Choose an account…"
+                    },
+                    "",
+                ))
+                .chain(
+                    available
+                        .iter()
+                        .filter(|u| u.account.id != scope.user())
+                        .map(|u| {
+                            Choice::new(
+                                format!("{} ({})", u.account.name, u.account.email),
+                                u.key(),
+                            )
+                        }),
+                )
+                .collect(),
+            );
+        let mut body = Html::EMPTY;
+        if let Some(message) = &self.modal_error {
+            body.push(&render(&PanelNotice {
+                id: &self.dom("link-error"),
+                kind: NoticeKind::Error,
+                dismiss_event: "clear_link_error",
+                class: "mb-2",
+                body: Html::text(message),
+            })?);
+        }
+        let mut actions = render(&Button {
+            id: &self.dom("link-cancel"),
+            button_type: "button",
+            event: "close_link_account",
+            body: Html::text("Cancel"),
+            ..Button::default()
+        })?;
+        if can_link_self {
+            actions.push(&render(&Button {
+                variant: ButtonVariant::Secondary,
+                id: &self.dom("link-self"),
+                button_type: "button",
+                event: LINK_SELF,
+                working: "Linking…",
+                body: Html::text("Link my account"),
+                ..Button::default()
+            })?);
+        }
+        actions.push(&render(&Button {
+            variant: ButtonVariant::Primary,
+            id: &self.dom("link-submit"),
+            button_type: "submit",
+            disabled: !has_other_accounts,
+            working: "Linking…",
+            body: Html::text("Link account"),
+            ..Button::default()
+        })?);
+        body.push(&render(&Form {
+            id: &self.dom("link-form"),
+            event: "link_account",
+            body: render(&select)?,
+            actions,
+            ..Form::default()
+        })?);
+        render(&Modal {
+            id: &self.dom("link-dialog"),
+            title: "Link account",
+            description: "Choose an unlinked staff account to sign in as this person.",
+            cancel_event: "close_link_account",
+            close_icon: true,
+            body,
+            ..Modal::default()
+        })
+    }
+
+    fn refusal_message(error: ContractError) -> Result<String> {
         let message = match error {
             ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
                 "You do not have permission to edit users."
@@ -384,13 +423,15 @@ impl PersonAccounts {
             ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
                 "That account has changed. Review the link and try again."
             }
-            ContractError::Backend(Error::Refused(reason)) => {
-                self.notice(NoticeKind::Error, reason);
-                return Ok(());
-            }
+            ContractError::Backend(Error::Refused(reason)) => return Ok(reason),
             ContractError::Backend(error) => return Err(error),
             _ => "The link could not be changed.",
         };
+        Ok(message.to_owned())
+    }
+
+    fn refusal(&mut self, error: ContractError) -> Result<()> {
+        let message = Self::refusal_message(error)?;
         self.notice(NoticeKind::Error, message);
         Ok(())
     }
@@ -416,33 +457,65 @@ impl PersonAccounts {
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
             "clear_notice" => self.notice = None,
+            "open_link_account" => {
+                self.pending_unlink = None;
+                self.linking = true;
+                self.selected_account.clear();
+                self.modal_error = None;
+                self.notice = None;
+            }
+            "close_link_account" => {
+                self.linking = false;
+                self.selected_account.clear();
+                self.modal_error = None;
+            }
+            "clear_link_error" => self.modal_error = None,
             action @ ("link_account" | LINK_SELF) => {
                 self.notice = None;
+                self.modal_error = None;
                 let user = if action == LINK_SELF {
                     Some(scope.user())
                 } else {
+                    self.selected_account =
+                        value["link[user_id]"].as_str().unwrap_or("").to_owned();
                     params::positive_id(value["link[user_id]"].as_str())
                         .filter(|user| *user != scope.user())
                 };
                 let Some(user) =
                     user.and_then(|id| self.available.iter().find(|entry| entry.account.id == id))
                 else {
-                    self.notice(
-                        NoticeKind::Error,
-                        "Choose an account that is available to link.",
-                    );
+                    let message = "Choose an account that is available to link.";
+                    if self.linking {
+                        self.modal_error = Some(message.to_owned());
+                    } else {
+                        self.notice(NoticeKind::Error, message);
+                    }
                     return Ok(());
                 };
                 match self
                     .set_link(db, scope, credential, action, user, Some(self.person))
                     .await
                 {
-                    Ok(_) => self.notice(NoticeKind::Success, "User link updated."),
-                    Err(error) => self.refusal(error)?,
+                    Ok(_) => {
+                        self.linking = false;
+                        self.selected_account.clear();
+                        self.modal_error = None;
+                        self.notice(NoticeKind::Success, "User link updated.");
+                    }
+                    Err(error) => {
+                        let message = Self::refusal_message(error)?;
+                        if self.linking {
+                            self.modal_error = Some(message);
+                        } else {
+                            self.notice(NoticeKind::Error, message);
+                        }
+                    }
                 }
             }
             "request_unlink" => {
                 self.notice = None;
+                self.linking = false;
+                self.modal_error = None;
                 match self.listed(value) {
                     Some(user) => self.pending_unlink = Some(user),
                     None => self.notice(NoticeKind::Error, "That account is no longer listed."),

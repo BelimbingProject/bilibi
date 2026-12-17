@@ -7,8 +7,8 @@ use bilibi_ui::{
     flex_table::{FlexColumn, FlexRow, FlexTable, Instant},
     list_columns::ListColumns,
     Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, CreateButton, EmptyState, Field,
-    FilterToolbar, FlashGroup, FlashMap, Form, Header, Icon, IconButton, IconKind, InputKind,
-    PageCounts, Pagination, RecordLink, StatusKind, TableEmpty, ToolbarControl,
+    FilterToolbar, FlashGroup, FlashMap, Form, Header, Icon, IconButton, InputKind, PageCounts,
+    Pagination, RecordLink, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 
@@ -160,15 +160,14 @@ pub(super) async fn index(
                     event: "duplicate",
                     name: "query",
                     value: &target,
-                    ..IconButton::new("duplicate", "Duplicate query")
+                    ..IconButton::duplicate("Duplicate query")
                 })?,
                 delete: fragment(&IconButton {
                     id: &format!("delete-query-{}", query.id),
-                    kind: IconKind::Danger,
                     event: "request_delete",
                     name: "query",
                     value: &target,
-                    ..IconButton::new("delete", "Delete query")
+                    ..IconButton::delete("Delete query")
                 })?,
             })?;
         }

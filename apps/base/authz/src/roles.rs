@@ -67,7 +67,7 @@ pub struct RoleSummary {
     /// custom roles created before ownership was bound (K15).
     pub company_id: Option<i64>,
     pub name: String,
-    /// Tenant-defined roles have no code; reconciliation fills system ones.
+    /// Legacy roles may have no code. Built-in roles use their contributed code.
     pub code: Option<String>,
     pub description: String,
     pub is_system: bool,

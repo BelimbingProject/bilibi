@@ -34,6 +34,10 @@ Header action labels and row-link touch targets follow [DESIGN.md’s record-pag
 
 Declare a list’s phone card with `.phone_columns(&["name", "status", "code"])` on `FlexTable::new(...)`, using the visible columns’ `spec` or `id`. Below 640 px of the list’s own width, each row is a card: the first declared column is the primary name, a later status, result or badge column is the status chip, and up to two further columns are key fields with their headings. Missing specs are ignored. An empty declaration picks the column that links to the record (or the first column), a status column, and the next two columns. Tapping the card follows that record link. The desktop table, its column arrangement and saved views stay as they are. A list adds a record from a `CreateButton` ("+ Noun") in the header; the form is a `CreateDialog` rendered only while it is open.
 
+## Card title level
+
+A `Card` title (macro `ui::card`) is an `h2`, the right level directly under the page title. Set `in_section` when an `h2` already heads the part of the page the card is in (a `SectionHeading`, a settings tab), so the title becomes an `h3` and the heading outline never skips or flattens a level.
+
 ## Expandable card
 
 Use `ExpandableCard` (macro `ui::expandable_card`) for a secondary or rarely used part of a page that should stay closed until asked for, instead of a `Fold` inside a `Card`.

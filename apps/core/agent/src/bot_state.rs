@@ -14,22 +14,17 @@ use std::collections::HashSet;
 /// Cap the disconnected list so an account with old revocations stays concise.
 const MAX_DISCONNECTED: usize = 5;
 
-/// A live AI bot that is switched on in another tenant (or switched on in
-/// another active staff membership).
+/// A live, switched-on AI bot approved under a company sign-in of another
+/// active staff membership. It stays bound to that tenant; a portable bot
+/// working in another tenant counts as active here, because sending it a chat
+/// message brings it here.
 #[derive(Clone, Debug)]
 pub(crate) struct OtherTenantBot {
-    pub id: i64,
     pub row_key: String,
     pub label: String,
-    /// Authorized human-readable tenant name when the viewer has an active
-    /// membership there; `None` when the working tenant is no longer available.
-    pub tenant: Option<String>,
-    /// True for a portable connection that can be switched into the viewer's
-    /// current tenant with `work_in_current_tenant`.
-    pub can_switch: bool,
-    /// Whether the connection's working membership is currently available.
-    pub working_available: bool,
-    /// Whether AI Connect is enabled in that other working tenant.
+    /// The tenant it is bound to, by name.
+    pub tenant: String,
+    /// Whether AI Connect is enabled in that tenant.
     pub working_tenant_ai_enabled: bool,
 }
 
@@ -62,18 +57,14 @@ pub(crate) enum AiBadgeState {
     /// AI Connect is turned off in the current tenant, or all enabled bots are
     /// in another tenant where AI Connect is off.
     TenantOff { current_tenant: bool },
-    /// At least one bot is active in the current tenant.
+    /// At least one bot is active in the current tenant, or works in another
+    /// of the person's tenants and comes here with the next chat message.
     ActiveHere { any_unavailable: bool },
-    /// No bot is active in this tenant, and at least one bot is switched on,
-    /// available, and enabled in another tenant.
-    InOtherTenant {
-        single_tenant: Option<String>,
-        any_switchable: bool,
-    },
+    /// No bot is active in this tenant, and at least one bot bound to another
+    /// tenant is switched on there with AI Connect enabled.
+    InOtherTenant { single_tenant: Option<String> },
     /// At least one live bot exists and all of them are paused.
     Paused,
-    /// Only live bot(s) whose other working tenant is no longer available.
-    Unavailable,
     /// No live bots exist, and at least one ended connection is recorded.
     Disconnected,
     /// Truly zero connections (neither live nor ended).
@@ -125,25 +116,13 @@ impl BotStates {
                         tenant: None,
                         can_turn_on: true,
                     });
-                } else if row.working_in.is_some() {
-                    // Only show the tenant name when the viewer currently has
-                    // active access to that working tenant.
-                    let tenant = row
-                        .working_available
-                        .then(|| row.working_in.clone())
-                        .flatten();
-                    other_tenant.push(OtherTenantBot {
-                        id: row.id,
-                        row_key: row.id.to_string(),
-                        label: row.label.clone(),
-                        tenant,
-                        can_switch: true,
-                        working_available: row.working_available,
-                        working_tenant_ai_enabled: row.working_tenant_ai_enabled,
-                    });
                 } else if tenant_ai_enabled {
+                    // A portable bot working in another of the person's
+                    // tenants is usable here too: a chat message sent here
+                    // brings it here (`AgentAccess::move_here_in`).
                     active_here_count += 1;
-                    active_here_any_unavailable |= !row.working_available;
+                    active_here_any_unavailable |=
+                        row.working_in.is_none() && !row.working_available;
                 } else {
                     blocked_here_count += 1;
                 }
@@ -176,12 +155,9 @@ impl BotStates {
                 });
             } else {
                 other_tenant.push(OtherTenantBot {
-                    id: row.id,
                     row_key: format!("membership-{}", row.id),
                     label: row.label.clone(),
-                    tenant: Some(row.tenant.clone()),
-                    can_switch: false,
-                    working_available: true,
+                    tenant: row.tenant.clone(),
                     working_tenant_ai_enabled: row.tenant_ai_enabled,
                 });
             }
@@ -209,12 +185,12 @@ impl BotStates {
             || !self.disconnected.is_empty()
     }
 
-    /// Whether at least one bot is genuinely switched on, available, and
-    /// enabled by tenant AI in another tenant.
+    /// Whether at least one bot bound to another tenant is switched on there
+    /// with AI Connect enabled.
     pub(crate) fn has_active_other_tenant(&self) -> bool {
         self.other_tenant
             .iter()
-            .any(|bot| bot.working_tenant_ai_enabled && bot.working_available)
+            .any(|bot| bot.working_tenant_ai_enabled)
     }
 
     /// High-level badge state shared by the status-bar AI tag and panel.
@@ -233,26 +209,19 @@ impl BotStates {
                 any_unavailable: self.active_here_any_unavailable,
             };
         }
-        let active_elsewhere: Vec<&OtherTenantBot> = self
+        let tenants: HashSet<&str> = self
             .other_tenant
             .iter()
-            .filter(|bot| bot.working_tenant_ai_enabled && bot.working_available)
+            .filter(|bot| bot.working_tenant_ai_enabled)
+            .map(|bot| bot.tenant.as_str())
             .collect();
-        if !active_elsewhere.is_empty() {
-            let mut tenants: HashSet<Option<&str>> = HashSet::new();
-            for bot in &active_elsewhere {
-                tenants.insert(bot.tenant.as_deref());
-            }
+        if !tenants.is_empty() {
             let single_tenant = if tenants.len() == 1 {
-                tenants.into_iter().next().flatten().map(str::to_owned)
+                tenants.into_iter().next().map(str::to_owned)
             } else {
                 None
             };
-            let any_switchable = active_elsewhere.iter().any(|bot| bot.can_switch);
-            return AiBadgeState::InOtherTenant {
-                single_tenant,
-                any_switchable,
-            };
+            return AiBadgeState::InOtherTenant { single_tenant };
         }
         if self
             .other_tenant
@@ -265,9 +234,6 @@ impl BotStates {
         }
         if !self.paused.is_empty() {
             return AiBadgeState::Paused;
-        }
-        if !self.other_tenant.is_empty() {
-            return AiBadgeState::Unavailable;
         }
         if !self.disconnected.is_empty() {
             return AiBadgeState::Disconnected;
@@ -318,20 +284,10 @@ impl BotStates {
                 },
                 "On",
             ),
-            AiBadgeState::InOtherTenant {
-                single_tenant,
-                any_switchable,
-            } => {
-                let title = match (single_tenant, any_switchable) {
-                    (Some(name), true) => {
-                        format!("Your AI is working in {name}. Open to switch it to this tenant.")
-                    }
-                    (Some(name), false) => format!("Your AI is working in {name}."),
-                    (None, true) => {
-                        "Your AI is working in another tenant. Open to switch it to this tenant."
-                            .to_owned()
-                    }
-                    (None, false) => "Your AI is working in another tenant.".to_owned(),
+            AiBadgeState::InOtherTenant { single_tenant } => {
+                let title = match single_tenant {
+                    Some(name) => format!("Your AI is connected in {name} only."),
+                    None => "Your AI is connected in another tenant only.".to_owned(),
                 };
                 ("AI", "other_tenant", false, title, "In another tenant")
             }
@@ -341,13 +297,6 @@ impl BotStates {
                 true,
                 "Your AI bots are paused. Open to turn one on.".to_owned(),
                 "Paused",
-            ),
-            AiBadgeState::Unavailable => (
-                "AI",
-                "off",
-                true,
-                crate::save_without_asking_ui::UNAVAILABLE.to_owned(),
-                "Unavailable",
             ),
             AiBadgeState::Disconnected => (
                 "AI",

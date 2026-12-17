@@ -18,9 +18,7 @@ Extension declarations belong to the [composition contract](../module_registry/R
 `/system/menu-inspector`. Each requires its contributed platform capability
 **and** the persisted operator identity. It also owns the owner-only
 `/system/database-tables` (below). The `system_viewer` role contributes
-Info and Inspector read capabilities; use the normal explicit
-`authz-reconcile` command to reconcile an existing installation. No grant or
-operator marker is installed by visiting a page.
+Info and Inspector read capabilities. Install and upgrade apply the [built-in role update](../authz/README.md). Visiting a page leaves grants and the operator marker as they are.
 
 Pages compose the shared UI, list state, form and FlexTable components and are
 eligible for chromeless workspace frames. The host guards HTTP, socket mount,

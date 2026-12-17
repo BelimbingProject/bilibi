@@ -19,9 +19,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ConfirmDialog, EmptyState, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, IconKind,
-    InputKind, ListColumns, Modal, Restricted, RestrictedField, SectionHeading, StatusKind,
-    TableEmpty,
+    ConfirmDialog, EmptyState, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, InputKind,
+    ListColumns, Modal, Restricted, RestrictedField, SectionHeading, StatusKind, TableEmpty,
 };
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -838,14 +837,13 @@ impl Departments {
                 // Each status change is its own event (one `update_status` with
                 // `phx-value-status`); the row id travels
                 // as the button's value.
-                let buttons: [(bool, &str, &str, String, &str, IconKind); 5] = [
+                let buttons: [(bool, &str, &str, String, &str); 4] = [
                     (
                         true,
                         "edit-dept-head",
                         "user-plus",
                         format!("Set head for {name}"),
                         "edit_head",
-                        IconKind::Neutral,
                     ),
                     (
                         status.is_some_and(|status| status != "active"),
@@ -853,7 +851,6 @@ impl Departments {
                         "success",
                         format!("Activate {name}"),
                         "activate",
-                        IconKind::Neutral,
                     ),
                     (
                         status.is_some_and(|status| status != "suspended"),
@@ -861,7 +858,6 @@ impl Departments {
                         "pause",
                         format!("Suspend {name}"),
                         "suspend",
-                        IconKind::Neutral,
                     ),
                     (
                         status.is_some_and(|status| status != "inactive"),
@@ -869,18 +865,9 @@ impl Departments {
                         "x-circle",
                         format!("Deactivate {name}"),
                         "deactivate",
-                        IconKind::Neutral,
-                    ),
-                    (
-                        true,
-                        "delete-dept",
-                        "delete",
-                        format!("Remove {name}"),
-                        "request_delete",
-                        IconKind::Danger,
                     ),
                 ];
-                for (shown, prefix, icon, label, event, kind) in &buttons {
+                for (shown, prefix, icon, label, event) in &buttons {
                     if !shown {
                         continue;
                     }
@@ -890,10 +877,18 @@ impl Departments {
                         event,
                         name: "id",
                         value: &id,
-                        kind: *kind,
                         ..IconButton::new(icon, label)
                     })?);
                 }
+                let delete_id = format!("delete-dept-{id}");
+                let delete_label = format!("Remove {name}");
+                actions.push(&render(&IconButton {
+                    id: &delete_id,
+                    event: "request_delete",
+                    name: "id",
+                    value: &id,
+                    ..IconButton::delete(&delete_label)
+                })?);
             }
             row.actions = Html::raw(format!(
                 "<div class=\"flex items-center gap-2\">{}</div>",

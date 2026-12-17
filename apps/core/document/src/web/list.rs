@@ -20,8 +20,8 @@ use bilibi_ui::{
     page::*,
     params, ActionLink, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
     EmptyState, Filter as ListFilter, FilterToolbar, FlashGroup, FlexRow, FlexTable, Header, Html,
-    IconButton, IconKind, ListColumns, ListSpec, ListState, PageCounts, Pagination, Selection,
-    SortDir, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    IconButton, ListColumns, ListSpec, ListState, PageCounts, Pagination, Selection, SortDir,
+    StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -494,12 +494,11 @@ impl Index {
         }
         if can_delete {
             row.actions.push(&render(IconButton {
-                kind: IconKind::Danger,
                 id: &format!("documents-{id}-delete"),
                 event: "request_delete",
                 name: "id",
                 value: &id,
-                ..IconButton::new("delete", &format!("Delete {}", d.name))
+                ..IconButton::delete(&format!("Delete {}", d.name))
             })?);
         }
         Ok(row)

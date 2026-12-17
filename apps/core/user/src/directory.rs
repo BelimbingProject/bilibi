@@ -6,6 +6,7 @@ use bilibi_principal_directory::{
     DirectoryClient, DirectoryFuture, PrincipalKind, PrincipalProvider,
 };
 use bilibi_security::Scope;
+use bilibi_tenancy::ReadClient;
 use std::collections::HashMap;
 
 pub struct UserDirectory;
@@ -47,6 +48,21 @@ impl PrincipalProvider for UserDirectory {
                 )
                 .await?;
             Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+    }
+    /// A reader opens an account page under the account detail page's rule.
+    fn pages<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        ids: &'a [i64],
+    ) -> DirectoryFuture<'a, HashMap<i64, String>> {
+        Box::pin(async move {
+            let readable = crate::records::readable_ids(client, scope, ids).await?;
+            Ok(readable
+                .into_iter()
+                .map(|id| (id, format!("/users/{id}")))
+                .collect())
         })
     }
 }

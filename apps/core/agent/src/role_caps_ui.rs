@@ -82,7 +82,7 @@ pub(crate) fn render_section(columns: &ListColumns, entries: &[RoleCapEntry]) ->
                 event: "role_cap",
                 name: "role_code",
                 value: &entry.code,
-                ..IconButton::new("pencil", "Change highest permission")
+                ..IconButton::edit("Change highest permission")
             })
             .map_err(|_| Error::Internal)?;
             Ok(rendered)

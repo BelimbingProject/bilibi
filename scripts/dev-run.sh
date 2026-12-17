@@ -76,7 +76,8 @@ fi
 # Only a successful build may replace the old app. Stop it before migrations:
 # a new schema may be incompatible with the old code. The seed stays launch-only.
 python3 scripts/dev-process.py stop
-step migrate 'the database migration' "$root/target/debug/bilibi-web" migrate
+step migrate 'the database migration' "$binary" migrate
+step authz 'the built-in role update' "$binary" authz-reconcile
 # The public hostname names tenant 1's public site; the first setup also
 # turns the site on, and later starts leave on or off as staff set it.
 public_on=()

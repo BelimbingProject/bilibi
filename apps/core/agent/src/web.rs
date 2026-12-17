@@ -35,7 +35,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::Arc,
     time::SystemTime,
 };
@@ -1121,9 +1121,6 @@ enum ConnectionsEvent {
     SwitchOff {
         id: String,
     },
-    WorkHere {
-        id: String,
-    },
     Permission {
         id: String,
     },
@@ -1172,7 +1169,6 @@ pub struct ConnectionRow {
     pub enabled: bool,
     pub permission: Html,
     pub status: String,
-    pub working_in_other: bool,
     /// Other stated IDs, sorted, comma-separated; empty when none.
     pub seen: String,
     /// Self-reported `harness/model-version-effort` values, newest first,
@@ -1212,7 +1208,6 @@ struct ConnectionRefusalCell {
 struct ConnectionStatus<'a> {
     toggle: Html,
     detail: &'a str,
-    work_here: Html,
 }
 
 #[derive(Template)]
@@ -1362,18 +1357,12 @@ impl ConnectionsPage {
                 role_caps_entries,
             )
         };
-        let mut groups = HashSet::new();
-        let mut has_earlier = false;
+        // Ended connections stay under **Show earlier connections**, so the
+        // table lists only the connections that can still act.
+        let has_earlier = rows.iter().any(|row| row.revoked_at.is_some());
         let rows = rows
             .into_iter()
-            .filter(|row| {
-                let first = groups.insert((row.agent_id.clone(), row.approved_client.clone()));
-                if row.revoked_at.is_none() {
-                    return true;
-                }
-                has_earlier |= !first;
-                first || self.show_earlier
-            })
+            .filter(|row| row.revoked_at.is_none() || self.show_earlier)
             .map(|row| {
                 Ok(ConnectionRow {
                     last_used: last_use
@@ -1423,7 +1412,7 @@ impl ConnectionsPage {
                             event: "permission",
                             name: "id",
                             value: &id_text,
-                            ..IconButton::new("pencil", "Change permissions")
+                            ..IconButton::edit("Change permissions")
                         })
                         .map_err(|_| Error::Internal)?;
                         Html::render(&AutoSaveCell {
@@ -1454,7 +1443,6 @@ impl ConnectionsPage {
                             String::new()
                         }
                     },
-                    working_in_other: row.revoked_at.is_none() && row.working_in.is_some(),
                     seen: row
                         .seen_agent_ids
                         .keys()
@@ -1530,19 +1518,6 @@ impl ConnectionsPage {
                         })
                         .map_err(|_| Error::Internal)?,
                         detail: &row.status,
-                        work_here: if row.working_in_other {
-                            Html::render(&Button {
-                                id: &format!("connection-work-here-{}", row.id),
-                                event: "work_here",
-                                name: "id",
-                                value: &row.id,
-                                body: Html::text("Work in this tenant"),
-                                ..Button::default()
-                            })
-                            .map_err(|_| Error::Internal)?
-                        } else {
-                            Html::EMPTY
-                        },
                     })
                     .map_err(|_| Error::Internal)?
                 };
@@ -1779,42 +1754,6 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 id,
                             )
                             .await?;
-                        }
-                        ConnectionsEvent::WorkHere { id } => {
-                            let id = parse_connection_id(&id)?;
-                            match self
-                                .pages
-                                .access
-                                .work_in_current_tenant(request.db, request.scope, id)
-                                .await
-                            {
-                                Ok(true) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Success,
-                                        message: "Connection moved to this tenant.",
-                                    });
-                                }
-                                Ok(false) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Info,
-                                        message: "This connection already works in this tenant.",
-                                    });
-                                }
-                                Err(OAuthError::NotFound) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Error,
-                                        message: "That connection is no longer active.",
-                                    });
-                                }
-                                Err(OAuthError::Other(error)) => return Err(error),
-                                Err(_) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Error,
-                                        message:
-                                            "This connection could not be moved to this tenant.",
-                                    });
-                                }
-                            }
                         }
                         ConnectionsEvent::Permission { id } => {
                             let id = parse_connection_id(&id)?;

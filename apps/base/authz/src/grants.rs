@@ -1,18 +1,19 @@
-//! Authenticated grant writes and explicit authoritative system-role reconciliation.
+//! Authenticated grant writes.
 #[path = "group_roles.rs"]
 mod group_roles;
 #[path = "identity_roles.rs"]
 mod identity_roles;
 #[path = "portal_roles.rs"]
 mod portal_roles;
+#[path = "reconciliation.rs"]
+mod reconciliation;
 use crate::step_up;
 use crate::{
     authorize_key,
     roles::{NewRole, RoleErrors, CREATED_EVENT},
-    vocabulary::{SystemRole, Vocabulary},
+    vocabulary::Vocabulary,
     Reach,
 };
-use bilibi_audit::{record_action, Attribution};
 use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{PartyProofs, Scope};
@@ -20,7 +21,7 @@ pub use group_roles::{group_roles, Group};
 pub use portal_roles::PortalRoleInfo;
 use serde_json::json;
 use std::sync::Arc;
-use tokio_postgres::{GenericClient, Transaction};
+use tokio_postgres::GenericClient;
 
 /// A rule set directly on one account for one key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -987,57 +988,6 @@ impl Grants {
             self.verify_user(client, actor, user).await
         }
     }
-    /// Explicit deployment/CLI operation. It extends the existing seed roles
-    /// in place, preserves IDs/assignments/restrictions/direct overrides, and
-    /// synchronizes only the contributed roles' metadata and role grants.
-    pub async fn reconcile(&self, db: &mut Db) -> Result<()> {
-        let client = db.get_mut().await?;
-        let tx = client.transaction().await?;
-        self.reconcile_in(&tx).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-    pub async fn reconcile_in(&self, tx: &Transaction<'_>) -> Result<()> {
-        lock_roles(tx).await?;
-        let tenants = tx
-            .query(
-                "SELECT id FROM tenants WHERE deleted_at IS NULL ORDER BY id",
-                &[],
-            )
-            .await?;
-        for tenant in tenants {
-            for role in self.vocabulary.roles.values() {
-                reconcile_role(
-                    tx,
-                    tenant.get(0),
-                    role,
-                    self.vocabulary
-                        .engagement_roles
-                        .contains(role.definition.code),
-                )
-                .await?;
-            }
-        }
-        Ok(())
-    }
-    /// Reconcile every contributed system role in one tenant, as
-    /// `reconcile_in` does for all of them; the development seed runs it for
-    /// the platform-operator tenant it has just provisioned.
-    pub async fn reconcile_tenant_in(&self, tx: &Transaction<'_>, tenant: i64) -> Result<()> {
-        lock_roles(tx).await?;
-        for role in self.vocabulary.roles.values() {
-            reconcile_role(
-                tx,
-                tenant,
-                role,
-                self.vocabulary
-                    .engagement_roles
-                    .contains(role.definition.code),
-            )
-            .await?;
-        }
-        Ok(())
-    }
     /// The installation's first administrator (role assignment): reconciles the tenant's system roles, then gives
     /// `user` the grant-all `core_admin` role as one audited change, and
     /// returns the role id. No account exists yet to authorize it, so it runs
@@ -1116,7 +1066,7 @@ impl Grants {
             )
             .await?
             .map(|row| row.get(0))
-            .ok_or(Error::Internal)?;
+            .ok_or_else(role_unavailable)?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
@@ -1159,7 +1109,7 @@ impl Grants {
             )
             .await?
             .map(|row| row.get(0))
-            .ok_or(Error::Internal)?;
+            .ok_or_else(role_unavailable)?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
@@ -1183,62 +1133,8 @@ impl Grants {
     }
 }
 
-async fn lock_roles(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute("SELECT pg_advisory_xact_lock(841319)", &[])
-        .await?;
-    // Rows inserted with explicit IDs (older seeds, fixtures) never advance identity.
-    tx.batch_execute("LOCK TABLE roles IN SHARE ROW EXCLUSIVE MODE; SELECT setval(pg_get_serial_sequence('roles','id'),GREATEST(COALESCE((SELECT max(id) FROM roles),1),nextval(pg_get_serial_sequence('roles','id'))),true)").await?;
-    Ok(())
-}
-
-async fn reconcile_role(
-    tx: &Transaction<'_>,
-    tenant: i64,
-    role: &SystemRole,
-    requires_engagement: bool,
-) -> Result<i64> {
-    let d = role.definition;
-    let existing=tx.query_opt("SELECT id,code,to_jsonb(roles) FROM roles WHERE tenant_id=$1 AND (code=$2 OR name=$3) ORDER BY id LIMIT 1 FOR UPDATE",&[&tenant,&d.code,&d.name]).await?;
-    let (id, old) = match existing {
-        Some(row) => {
-            let code: Option<String> = row.get(1);
-            if code.as_deref().is_some_and(|code| code != d.code) {
-                return Err(Error::Invalid);
-            }
-            (row.get::<_, i64>(0), row.get::<_, serde_json::Value>(2))
-        }
-        None => {
-            let row=tx.query_one("INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description) VALUES($1,$2,$3,true,$4,$5) RETURNING id",&[&tenant,&d.name,&d.code,&d.grant_all,&d.description]).await?;
-            (row.get(0), json!({}))
-        }
-    };
-    tx.execute("UPDATE roles SET name=$3,code=$4,is_system=true,grant_all=$5,description=$6,requires_engagement=$7 WHERE tenant_id=$1 AND id=$2",&[&tenant,&id,&d.name,&d.code,&d.grant_all,&d.description,&requires_engagement]).await?;
-    let desired: Vec<&str> = if d.grant_all {
-        Vec::new()
-    } else {
-        role.capabilities.iter().copied().collect()
-    };
-    tx.execute("DELETE FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 AND NOT(capability=ANY($3))",&[&tenant,&id,&desired]).await?;
-    tx.execute("INSERT INTO role_capabilities(tenant_id,role_id,capability) SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING",&[&tenant,&id,&desired]).await?;
-    let mut who = Attribution::system(Some("authz-reconcile"))?;
-    who.tenant = Some(tenant);
-    record_action(tx,&who,None,"authz.system_role.reconciled",json!({"role_id":id,"code":d.code,"before":old,"capabilities":desired,"grant_all":d.grant_all}),true).await?;
-    Ok(id)
-}
-
-impl bilibi_database::seeds::SeedExecutor for Grants {
-    fn execute<'a>(
-        &'a self,
-        tx: &'a Transaction<'_>,
-        operation: &'a str,
-    ) -> bilibi_database::seeds::SeedFuture<'a> {
-        Box::pin(async move {
-            if operation != "reconcile" {
-                return Err(Error::Invalid);
-            }
-            self.reconcile_in(tx).await
-        })
-    }
+fn role_unavailable() -> Error {
+    Error::refused("The built-in role is unavailable because another role uses its name or code.")
 }
 
 /// The per-tenant lock grant writes that check the tenant's other grants take

@@ -764,7 +764,7 @@ body:has(#app-shell[data-framed="true"]) {
   max-width: 100%;
 }
 
-.ui-compact-controls .ui-field {
+.ui-compact-controls .ui-field:not(dialog .ui-field) {
   min-height: var(--spacing-control-sm);
   padding-block: 0.25rem;
   font-size: var(--text-sm);
@@ -792,7 +792,7 @@ body:has(#app-shell[data-framed="true"]) {
   [data-shared-ui] label:has(input:is([type="checkbox"], [type="radio"])),
   [data-pagination] button,
   [data-pagination] select,
-  .ui-compact-controls .ui-field {
+  .ui-compact-controls .ui-field:not(dialog .ui-field) {
     min-height: var(--spacing-control);
   }
 
@@ -1301,7 +1301,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   }
 
   /* Keep connection status toggles aligned in the right header column while
-   * secondary tenant metadata ("Working in …", "Work in this tenant") flows
+   * secondary metadata (such as "Working in …") flows
    * calmly onto its own full-width subtitle row beneath the card header. */
   .flex-table [data-viewport] td[data-phone-role="status"]:has(> .ui-connection-status),
   .flex-table [data-viewport] td[data-phone-role="status"] > .ui-connection-status {

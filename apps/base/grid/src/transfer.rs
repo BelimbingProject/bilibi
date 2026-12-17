@@ -97,6 +97,11 @@ impl PageViews {
             .pop()
             .ok_or(Error::NotFound)?;
         let roles = match shared.audience {
+            Audience::OnlyMe => {
+                return Err(Error::Refused(
+                    "Personal views cannot be exported in a setup pack.".into(),
+                ));
+            }
             Audience::Everyone => Vec::new(),
             Audience::Roles(ids) if !ids.is_empty() => {
                 let rows = tx.query(
@@ -203,19 +208,20 @@ impl PageViews {
         }
         let row = tx
             .query_one(
-                "SELECT count(*) FROM base_grid_shared_views WHERE tenant_id=$1 AND page=$2",
+                "SELECT count(*) FROM base_grid_shared_views WHERE tenant_id=$1 AND page=$2 AND NOT personal",
                 &[&scope.tenant(), &setup.page],
             )
             .await?;
         let count: i64 = row.get(0);
         let current = tx.query_opt(
-            &format!("SELECT {SHARED_COLUMNS} FROM base_grid_shared_views v WHERE v.tenant_id=$1 AND v.page=$2 AND lower(v.name)=lower($3)"),
+            &format!("SELECT {SHARED_COLUMNS} FROM base_grid_shared_views v WHERE v.tenant_id=$1 AND v.page=$2 AND NOT v.personal AND lower(v.name)=lower($3)"),
             &[&scope.tenant(), &setup.page, &setup.name.trim()],
         ).await?;
         if let Some(row) = current {
             let current = as_view(&row, &setup.page, scope.user());
             let visible = current.owned
                 || match &current.audience {
+                    Audience::OnlyMe => false,
                     Audience::Everyone => true,
                     Audience::Roles(roles) => {
                         crate::shared_views::has_audience_role(tx, scope, roles).await?

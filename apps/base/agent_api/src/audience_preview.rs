@@ -5,6 +5,10 @@ use serde_json::{json, Value};
 pub struct AudiencePreview(Value);
 
 impl AudiencePreview {
+    pub fn only_me() -> Self {
+        Self(json!({"only_me": true, "name": "Only me"}))
+    }
+
     pub fn everyone() -> Self {
         Self(json!({"everyone": true, "name": "Everyone"}))
     }

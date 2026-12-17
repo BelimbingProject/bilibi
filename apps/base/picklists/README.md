@@ -115,7 +115,7 @@ Each write runs on the caller's `MutationTransaction` and records one `Change` o
 | `retire` / `restore` | Version-checked. A locked value cannot be retired; a retired default stops being the default. |
 
 - A refusal is `Ok(Err(Vec<FieldError>))`. A stale version is a refusal on `version`.
-- The Tenant Owner role holds `base.picklists.view` and `base.picklists.manage`, so a tenant's owner opens Pick-lists, makes lists and can give either permission to another role. A site installed before this grant receives it on its next upgrade (`seed-production` runs the role reconcile once more, as `picklists-tenant-owner-v1`).
+- The Tenant Owner role holds `base.picklists.view` and `base.picklists.manage`, so a tenant's owner opens Pick-lists, makes lists and can give either permission to another role. Existing sites receive these grants through [the built-in role update](../authz/README.md) on upgrade.
 - Reading every value (`values`) needs `base.picklists.view`. **Changing a list** follows one rule (`values::required`), which the facade enforces in the write's transaction and the page reads to show its editors: a tenant list needs `base.picklists.manage`; an installation-wide list needs `base.picklists.installation.manage` in the platform-operator tenant; a list's `.requires(key)` capability applies to both.
 - **Installation-wide lists** keep their rows on the platform-operator tenant. Every tenant reads them; only the platform operator writes them, with `base.picklists.installation.manage`.
 

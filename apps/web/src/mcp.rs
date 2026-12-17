@@ -223,12 +223,18 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         outcome = step_up_confirm_link(db, &app, &scope, &message, outcome).await;
     }
     // A busy bot learns of waiting chat from any other call (ADR 40): a count
-    // only, and never on the chat tools themselves.
+    // only, and never on the chat tools themselves, which carry the tenant
+    // in their own answers. Every other answer names the tenant it ran in.
     if operation != "mcp.chat_next" && operation != "mcp.chat_reply" {
         if let Outcome::Reply(reply) = &mut outcome {
             if reply.pointer("/result/structuredContent").is_some() {
                 let waiting = edge.access.chat_waiting(db, &scope).await;
                 protocol::note_chat_waiting(reply, waiting);
+                // A platform operator's call on another tenant's setup names
+                // that tenant in its own `tenant_id` argument: no note.
+                if message.pointer("/params/arguments/tenant_id").is_none() {
+                    protocol::note_tenant(reply, scope.tenant(), &scope.tenant_name);
+                }
             }
         }
     }

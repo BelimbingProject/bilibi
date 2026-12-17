@@ -189,11 +189,10 @@ pub(crate) fn tab(
         })?;
         actions.push(&render(IconButton {
             id: &format!("report-schedule-delete-{id}"),
-            kind: IconKind::Danger,
             event: "request_unsubscribe",
             name: "schedule",
             value: &key,
-            ..IconButton::new("delete", "Delete this schedule")
+            ..IconButton::delete("Delete this schedule")
         })?);
         let mut row = FlexRow::new(id.clone())
             .slot("when", Html::text(&when(subscription)))

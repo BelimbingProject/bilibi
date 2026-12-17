@@ -53,11 +53,7 @@ async fn serve() -> Result<()> {
         }
         Some("authz-reconcile") => {
             let app = bilibi_web::App::new(&pool, "http://localhost")?;
-            app.services
-                .get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?
-                .reconcile(db)
-                .await?;
-            println!("Authorization system roles reconciled");
+            bilibi_web::seed::reconcile_roles(db, &app).await?;
         }
         Some("geonames-import") => {
             use bilibi_geonames::{ImportOptions, ReferenceImport, IMPORT_SERVICE, USAGE};

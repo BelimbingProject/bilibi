@@ -18,6 +18,7 @@
 //! - Audit records who switched AI Connect off and on.
 //!
 //! Environment: BILIBI_DISPOSABLE_TENANT_AI_SWITCH_DEMO=yes and DATABASE_URL.
+use bilibi_base::agent_api::ChatError;
 use bilibi_core::agent::{
     AgentAccess, Decision, OAuthError, CLIENT_ID, MANAGE_TENANT_SWITCH, SWITCH_OFF_TENANT_AI,
     TENANT_AI_ENABLED,
@@ -1012,8 +1013,8 @@ async fn main() -> Result<()> {
     // - Raising permission via /settings/ai-connections while off is refused (lowering still works).
     // - Status-bar AI tag shows "AI · Off" / "Off in this tenant" when Tenant 1 is off,
     //   even while a portable connection works in enabled Tenant 2 (DESIGN.md).
-    // - Browser recovery (work_in_current_tenant) rescues a portable connection stranded in an off tenant.
-    // - Pressing it again once the connection works here changes nothing and records nothing.
+    // - A chat message sent from Tenant 2 brings a portable connection stranded in an off tenant here.
+    // - A second message once the connection works here moves nothing.
     {
         let client = db.get().await?;
         let manual_cancel_id = "dddddddddddddddddddddddddddddddd";
@@ -1097,8 +1098,7 @@ async fn main() -> Result<()> {
             r.status == 200
                 && r.body.contains("id=\"app-ai-tag\"")
                 && r.body.contains(">AI · Off<")
-                && r.body.contains("Off in this tenant")
-                && r.body.contains("Work in this tenant"),
+                && r.body.contains("Off in this tenant"),
             format!("status={}", r.status),
         );
 
@@ -1107,7 +1107,7 @@ async fn main() -> Result<()> {
             sessions.check(&**client, session_t2_raw).await?
         };
         // Stranded portable connection homed in Tenant 2 (On) but working in Tenant 1 (Off)
-        // recovers via browser work_in_current_tenant.
+        // comes back with the next AI Chat message sent from Tenant 2.
         let (stranded_conn, stranded_token) = connect_device(
             db,
             &grants,
@@ -1155,27 +1155,36 @@ async fn main() -> Result<()> {
             r.status == 403 && r.json()["error"] == "ai_tenant_off",
             format!("status={} body={}", r.status, r.body),
         );
-        let agent_work_here = grants
-            .work_in_current_tenant(
+        let agent_chat = grants
+            .start_conversation(
                 db,
                 &browser_t2.clone().for_agent(
                     stranded_conn,
                     Some(&session_t2_id),
-                    "walkthrough-work-here".into(),
+                    "walkthrough-chat-move".into(),
                     None,
                 ),
-                stranded_conn,
+                "@stranded-portable-agent hello",
             )
             .await;
         run.check(
-            "work_in_current_tenant refuses agent scope",
-            matches!(agent_work_here, Err(OAuthError::AccessDenied)),
-            format!("result={agent_work_here:?}"),
+            "an agent scope cannot send AI Chat to move a connection",
+            matches!(agent_chat, Err(ChatError::Forbidden)),
+            format!("result={agent_chat:?}"),
         );
-        let moved = grants
-            .work_in_current_tenant(db, &browser_t2, stranded_conn)
+        // The person needs AI Chat to send the message that brings it back.
+        db.get()
+            .await?
+            .execute(
+                "INSERT INTO principal_capabilities(tenant_id, user_id, capability, is_allowed) \
+                 VALUES($1, $2, 'agent.chat.view', true) ON CONFLICT DO NOTHING",
+                &[&browser_t2.tenant(), &browser_t2.user()],
+            )
+            .await?;
+        let conversation = grants
+            .start_conversation(db, &browser_t2, "@stranded-portable-agent hello")
             .await
-            .map_err(internal)?;
+            .map_err(|error| internal(format!("{error:?}")))?;
         let row = db
             .get()
             .await?
@@ -1196,45 +1205,46 @@ async fn main() -> Result<()> {
         )
         .await?;
         run.check(
-            "work_in_current_tenant clears acting_tenant_id, binds current session, preserves permission, and restores access in Tenant 2",
-            moved
-                && acting_after.is_none()
+            "a chat message from Tenant 2 clears acting_tenant_id, binds the current session, preserves permission, and restores access in Tenant 2",
+            acting_after.is_none()
                 && perm_after == "skip_review"
                 && session_after.as_deref() == Some(session_t2_id.as_str())
-                && r.status == 200,
+                && r.status == 200
+                && r.json()["tenant_id"] == browser_t2.tenant(),
             format!(
-                "moved={moved} acting={acting_after:?} perm={perm_after} session_matches={} status={}",
+                "acting={acting_after:?} perm={perm_after} session_matches={} status={} body={}",
                 session_after.as_deref() == Some(session_t2_id.as_str()),
-                r.status
+                r.status,
+                r.body
             ),
         );
 
-        // A stale page, a second tab or the AI app switching back first can
-        // send Work in this tenant for a connection already working here.
-        let work_here_state = "SELECT switched_at, (SELECT count(*) FROM base_audit_actions WHERE event='agent_access.connection.work_here') FROM core_agent_connections WHERE id=$1";
-        let before: (Option<std::time::SystemTime>, i64) = {
-            let row = db
-                .get()
-                .await?
-                .query_one(work_here_state, &[&stranded_conn])
-                .await?;
-            (row.get(0), row.get(1))
-        };
+        // A follow-up once the connection works here moves nothing.
+        let switched = "SELECT switched_at FROM core_agent_connections WHERE id=$1";
+        let before: Option<std::time::SystemTime> = db
+            .get()
+            .await?
+            .query_one(switched, &[&stranded_conn])
+            .await?
+            .get(0);
         let again = grants
-            .work_in_current_tenant(db, &browser_t2, stranded_conn)
+            .send_chat_message(
+                db,
+                &browser_t2,
+                &conversation,
+                "@stranded-portable-agent and again",
+            )
             .await;
-        let after: (Option<std::time::SystemTime>, i64) = {
-            let row = db
-                .get()
-                .await?
-                .query_one(work_here_state, &[&stranded_conn])
-                .await?;
-            (row.get(0), row.get(1))
-        };
+        let after: Option<std::time::SystemTime> = db
+            .get()
+            .await?
+            .query_one(switched, &[&stranded_conn])
+            .await?
+            .get(0);
         run.check(
-            "work_in_current_tenant on a connection already working here reports no move, writes nothing and records no audit row",
-            matches!(again, Ok(false)) && before.1 > 0 && before == after,
-            format!("result={again:?} before={before:?} after={after:?}"),
+            "a second chat message to a connection already working here moves nothing",
+            again.is_ok() && before.is_some() && before == after,
+            format!("result={:?} before={before:?} after={after:?}", again.err()),
         );
     }
 

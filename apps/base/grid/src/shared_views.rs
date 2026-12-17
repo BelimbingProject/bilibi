@@ -53,14 +53,16 @@ Provenance { module: "base/grid", source: file!(), line: line!() },
 }) }
 
 /// `$1` tenant, `$2` reader, `$4` current company; the view row is `v`.
-const VISIBLE: &str = "v.tenant_id=$1 AND (v.owner_id=$2 OR v.shared_with_everyone OR EXISTS (SELECT 1 FROM base_grid_shared_view_roles s JOIN effective_principal_roles p ON (p.company_id IS NULL OR p.company_id=$4) AND p.tenant_id=s.tenant_id AND p.role_id=s.role_id WHERE s.tenant_id=v.tenant_id AND s.view_id=v.id AND p.user_id=$2))";
+const VISIBLE: &str = "v.tenant_id=$1 AND (v.owner_id=$2 OR (NOT v.personal AND (v.shared_with_everyone OR EXISTS (SELECT 1 FROM base_grid_shared_view_roles s JOIN effective_principal_roles p ON (p.company_id IS NULL OR p.company_id=$4) AND p.tenant_id=s.tenant_id AND p.role_id=s.role_id WHERE s.tenant_id=v.tenant_id AND s.view_id=v.id AND p.user_id=$2))))";
 
 /// Whom a saved view is for.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Audience {
+    /// Only the owner who saved it.
+    OnlyMe,
     /// Everyone in the tenant.
     Everyone,
-    /// The holders of these roles.
+    /// The holders of these staff roles.
     Roles(Vec<i64>),
 }
 
@@ -168,13 +170,16 @@ pub(crate) fn as_view(row: &tokio_postgres::Row, page: &str, reader: i64) -> Sha
                 .collect()
         })
         .unwrap_or_default();
+    let personal: bool = row.get(6);
     SharedView {
         id: row.get(0),
         owned: row.get::<_, i64>(1) == reader,
         name: row.get(2),
         view: canonical_arrangement(&View::from_json(&stored, page)),
         params,
-        audience: if row.get(4) {
+        audience: if personal {
+            Audience::OnlyMe
+        } else if row.get(4) {
             Audience::Everyone
         } else {
             Audience::Roles(roles)
@@ -182,7 +187,7 @@ pub(crate) fn as_view(row: &tokio_postgres::Row, page: &str, reader: i64) -> Sha
     }
 }
 
-pub(crate) const SHARED_COLUMNS: &str = "v.id, v.owner_id, v.name, v.view, v.shared_with_everyone, COALESCE((SELECT array_agg(s.role_id ORDER BY s.role_id) FROM base_grid_shared_view_roles s WHERE s.tenant_id=v.tenant_id AND s.view_id=v.id), '{}')";
+pub(crate) const SHARED_COLUMNS: &str = "v.id, v.owner_id, v.name, v.view, v.shared_with_everyone, COALESCE((SELECT array_agg(s.role_id ORDER BY s.role_id) FROM base_grid_shared_view_roles s WHERE s.tenant_id=v.tenant_id AND s.view_id=v.id), '{}'), v.personal";
 
 impl PageViews {
     /// The views of `page` this reader may open: their own, those shared with
@@ -200,8 +205,9 @@ impl PageViews {
         page: &str,
         id: Option<i64>,
     ) -> Result<Vec<SharedView>> {
+        let limit = MAX_PER_PAGE * 2;
         let rows = client.query(
-            &format!("SELECT {SHARED_COLUMNS} FROM base_grid_shared_views v WHERE {VISIBLE} AND v.page=$3 AND ($5::bigint IS NULL OR v.id=$5) ORDER BY lower(v.name), v.id LIMIT {MAX_PER_PAGE}"),
+            &format!("SELECT {SHARED_COLUMNS} FROM base_grid_shared_views v WHERE {VISIBLE} AND v.page=$3 AND ($5::bigint IS NULL OR v.id=$5) ORDER BY lower(v.name), v.id LIMIT {limit}"),
             &[&scope.tenant(), &scope.user(), &page, &scope.current_company().map(|company| company.get()), &id],
         ).await?;
         Ok(rows
@@ -223,7 +229,7 @@ impl PageViews {
         Ok(rows
             .iter()
             .map(|row| {
-                let page: String = row.get(6);
+                let page: String = row.get(7);
                 let view = as_view(row, &page, scope.user());
                 (page, view)
             })
@@ -238,14 +244,14 @@ impl PageViews {
     ) -> Result<BTreeSet<String>> {
         let rows = client
             .query(
-                "SELECT page FROM base_grid_shared_views WHERE tenant_id=$1 AND page=ANY($2) GROUP BY page HAVING count(*) >= $3",
+                "SELECT page FROM base_grid_shared_views WHERE tenant_id=$1 AND NOT personal AND page=ANY($2) GROUP BY page HAVING count(*) >= $3",
                 &[&scope.tenant(), &pages, &MAX_PER_PAGE],
             )
             .await?;
         Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
-    /// The tenant's roles by name, for choosing whom to share with; `None`
+    /// The tenant's staff roles by name, for choosing whom to share with; `None`
     /// when the reader may not share (they see no role names).
     pub async fn share_roles(&self, db: &Db, scope: &Scope) -> Result<Option<Vec<(i64, String)>>> {
         let client = db.get().await?;
@@ -254,20 +260,13 @@ impl PageViews {
             Err(Error::Forbidden) => return Ok(None),
             Err(error) => return Err(error),
         }
-        let rows = client
-            .query(
-                "SELECT id, name FROM roles WHERE tenant_id=$1 ORDER BY lower(name), id LIMIT 500",
-                &[&scope.tenant()],
-            )
-            .await?;
-        Ok(Some(
-            rows.iter().map(|row| (row.get(0), row.get(1))).collect(),
-        ))
+        Ok(Some(bilibi_authz::staff_roles(&**client, scope).await?))
     }
 
     /// Saves `view` and the page's `params` under `name` for `audience`.
-    /// Saving needs [`SHARE`]. A taken name, too
-    /// many views or an unknown role is [`Error::Refused`] with its reason.
+    /// Sharing with everyone or roles needs [`SHARE`]; saving for [`Audience::OnlyMe`]
+    /// is allowed for any signed-in user. A taken name, too many views or an
+    /// unknown/non-staff role is [`Error::Refused`] with its reason.
     pub async fn save_shared(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -279,44 +278,59 @@ impl PageViews {
     ) -> Result<i64> {
         let (stored, roles) = prepare_shared(view, params, name, audience)?;
         let name = name.trim();
+        let personal = *audience == Audience::OnlyMe;
         let everyone = *audience == Audience::Everyone;
         let (tenant, owner, page) = (scope.tenant(), scope.user(), view.table.clone());
-        bilibi_authz::authorize_key(tx.sql(), scope, SHARE).await?;
+        if !personal {
+            bilibi_authz::authorize_key(tx.sql(), scope, SHARE).await?;
+        }
         lock_page(tx.sql(), scope, &page).await?;
-        let taken: i64 = tx
-            .sql()
-            .query_one(
-                "SELECT count(*) FILTER (WHERE lower(name)=lower($3)) FROM base_grid_shared_views WHERE tenant_id=$1 AND page=$2",
-                &[&tenant, &page, &name],
-            )
-            .await?
-            .get(0);
+        let taken: i64 = if personal {
+            tx.sql()
+                .query_one(
+                    "SELECT count(*) FILTER (WHERE lower(name)=lower($4)) FROM base_grid_shared_views WHERE tenant_id=$1 AND owner_id=$2 AND page=$3 AND personal",
+                    &[&tenant, &owner, &page, &name],
+                )
+                .await?
+                .get(0)
+        } else {
+            tx.sql()
+                .query_one(
+                    "SELECT count(*) FILTER (WHERE lower(name)=lower($3)) FROM base_grid_shared_views WHERE tenant_id=$1 AND page=$2 AND NOT personal",
+                    &[&tenant, &page, &name],
+                )
+                .await?
+                .get(0)
+        };
         if taken > 0 {
             return Err(Error::Refused(format!(
                 "A view called “{name}” already exists on this list."
             )));
         }
-        if self
-            .full_pages(tx.sql(), scope, &[&page])
-            .await?
-            .contains(&page)
-        {
+        let full = if personal {
+            tx.sql()
+                .query_one(
+                    "SELECT count(*) FROM base_grid_shared_views WHERE tenant_id=$1 AND owner_id=$2 AND page=$3 AND personal",
+                    &[&tenant, &owner, &page],
+                )
+                .await?
+                .get::<_, i64>(0)
+                >= MAX_PER_PAGE
+        } else {
+            self.full_pages(tx.sql(), scope, &[&page])
+                .await?
+                .contains(&page)
+        };
+        if full {
             return Err(refused(
                 "This list already has 100 saved views; delete one first.",
             ));
         }
-        let known: Vec<i64> = tx
-            .sql()
-            .query(
-                "SELECT id FROM roles WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id",
-                &[&tenant, &roles],
-            )
-            .await?
-            .iter()
-            .map(|row| row.get(0))
-            .collect();
-        if known != roles {
-            return Err(refused("Choose a role that exists."));
+        if !roles.is_empty() {
+            let known = bilibi_authz::filter_staff_role_ids(tx.sql(), scope, &roles).await?;
+            if known != roles {
+                return Err(refused("Choose a staff role that exists."));
+            }
         }
         let name = name.to_owned();
         let id = tx
@@ -324,8 +338,8 @@ impl PageViews {
                 Box::pin(async move {
                     let id: i64 = sql
                         .query_one(
-                            "INSERT INTO base_grid_shared_views(tenant_id,owner_id,page,name,view,shared_with_everyone) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
-                            &[&tenant, &owner, &page, &name, &stored, &everyone],
+                            "INSERT INTO base_grid_shared_views(tenant_id,owner_id,page,name,view,shared_with_everyone,personal) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+                            &[&tenant, &owner, &page, &name, &stored, &everyone, &personal],
                         )
                         .await?
                         .get(0);
@@ -334,7 +348,7 @@ impl PageViews {
                         &[&tenant, &id, &roles],
                     )
                     .await?;
-                    let new = json!({"owner_id": owner, "page": page, "name": name, "view": stored, "shared_with_everyone": everyone, "roles": roles, "version": 1});
+                    let new = json!({"owner_id": owner, "page": page, "name": name, "view": stored, "shared_with_everyone": everyone, "personal": personal, "roles": roles, "version": 1});
                     Ok((id, vec![Change { kind: KIND.into(), id, old: Value::Null, new }]))
                 })
             })
@@ -342,8 +356,8 @@ impl PageViews {
         Ok(id)
     }
 
-    /// Deletes the reader's own view, or another owner's with [`SHARE`];
-    /// the people it was shared with lose it.
+    /// Deletes the reader's own view, or another owner's shared view with [`SHARE`];
+    /// personal views belong solely to their owner.
     pub async fn delete_shared(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -354,12 +368,16 @@ impl PageViews {
         let row = tx
             .sql()
             .query_opt(
-                "SELECT page, name, view, shared_with_everyone, owner_id FROM base_grid_shared_views WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+                "SELECT page, name, view, shared_with_everyone, owner_id, personal FROM base_grid_shared_views WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
                 &[&tenant, &id],
             )
             .await?
             .ok_or(Error::NotFound)?;
+        let personal: bool = row.get(5);
         if row.get::<_, i64>(4) != owner {
+            if personal {
+                return Err(Error::NotFound);
+            }
             bilibi_authz::authorize_key(tx.sql(), scope, SHARE).await?;
         }
         let roles: Vec<i64> = tx.sql().query_one(
@@ -368,6 +386,7 @@ impl PageViews {
         ).await?.get(0);
         let old = json!({"page": row.get::<_, String>(0), "name": row.get::<_, String>(1),
             "view": row.get::<_, Value>(2), "shared_with_everyone": row.get::<_, bool>(3),
+            "personal": personal,
             "owner_id": row.get::<_, i64>(4), "roles": roles});
         tx.mutate(move |sql| {
             Box::pin(async move {

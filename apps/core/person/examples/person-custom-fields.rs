@@ -716,6 +716,48 @@ async fn main() -> Result<(), Failure> {
         answered == 40,
     );
     println!("     40 previews in {} ms", started.elapsed().as_millis());
+
+    println!("-- many fields");
+    // Number fields up to the default limit: each one's filter takes two
+    // address names, more than a list's 64 hold. The page still opens, and
+    // filters only the first fields while the rest stay columns.
+    let active = fields.active(&**client, admin, "person").await?.len();
+    let added = (bilibi_custom_fields::MAX_FIELDS_DEFAULT as usize).saturating_sub(active);
+    let mut tx = boundary
+        .begin(&mut client, admin.mutation_context("person.custom.define"))
+        .await?;
+    for n in 1..=added {
+        fields
+            .define(
+                &mut tx,
+                admin,
+                &NewField {
+                    record_type: "person".into(),
+                    key: format!("amount_{n:02}"),
+                    label: format!("Amount {n:02}"),
+                    kind: "number".into(),
+                    ..NewField::default()
+                },
+            )
+            .await?
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    tx.commit().await?;
+    let pages = app
+        .services
+        .get::<bilibi_ui::page::PageService<Scope, Error>>("core/person.pages")?;
+    let listed = render_list(&pages, db, manager, &[]).await;
+    let filtered = render_list(&pages, db, manager, &[("cf_amount_01-min", "1")]).await;
+    let last = format!("persons-cf-amount-{added:02}-min");
+    proof.check(
+        "with 50 fields, most of them numbers, Contacts opens; the first are filters and the last is not",
+        added >= 29
+            && matches!(&listed, Ok(html) if html.contains("persons-cf-amount-01-min") && !html.contains(&last))
+            && filtered.is_ok(),
+    );
+    if let Err(error) = &listed {
+        println!("     {error:?}");
+    }
     drop(client);
 
     println!("-- {} checks failed", proof.failed.len());
@@ -726,6 +768,32 @@ async fn main() -> Result<(), Failure> {
         "Sign in at {origin} as manager@example.test with the fixture password. Nadia Rahman: {origin}/contacts/{nadia_id}  Contacts: {origin}/contacts  Custom fields: {origin}/admin/custom-fields (admin@example.test)"
     );
     serve(app, &bind, &origin).await
+}
+
+/// The Contacts list as `scope` sees it at this address.
+async fn render_list(
+    pages: &bilibi_ui::page::PageService<Scope, Error>,
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    query: &[(&str, &str)],
+) -> Result<String, Error> {
+    let query = query
+        .iter()
+        .map(|(key, value)| ((*key).into(), (*value).into()))
+        .collect();
+    let body = pages
+        .0
+        .render(bilibi_ui::page::PageRequest {
+            db,
+            operation: "list",
+            scope: Some(scope),
+            path: &std::collections::HashMap::new(),
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?;
+    Ok(body.html)
 }
 
 async fn serve(app: bilibi_web::App, bind: &str, origin: &str) -> Result<(), Failure> {

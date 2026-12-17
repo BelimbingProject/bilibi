@@ -8,7 +8,9 @@ use bilibi_bulk_data::{BulkData, UpdateRun, UpdateState, SERVICE};
 use bilibi_database::{Db, Error};
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::page::{PageRequest, PageService};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
@@ -779,6 +781,48 @@ async fn main() -> Result<(), Failure> {
     println!("bulk update notices for the manager: {notices}");
     let state = manager.update(db, id).await?.state;
     println!("last update ends {}", state == UpdateState::Completed);
+
+    // A page number past the end, as a stale link or Back would bring, shows
+    // the last page of the update's record results.
+    let done: i64 = sql
+        .query_one(
+            "SELECT count(*) FROM base_bulk_data_update_rows WHERE update_id=$1",
+            &[&id],
+        )
+        .await?
+        .get(0);
+    let pages = app
+        .services
+        .get::<PageService<Scope, Error>>("base/bulk_data.pages")?;
+    let html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "update",
+            scope: Some(&manager.scope),
+            path: &HashMap::from([("id".to_owned(), id.to_string())]),
+            query: &HashMap::from([("page".to_owned(), "99".to_owned())]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    // Each row once, by its own id; its cells carry longer ids.
+    let shown = html
+        .split("id=\"bulk-update-row-")
+        .skip(1)
+        .filter(|rest| {
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            digits > 0 && rest[digits..].starts_with('"')
+        })
+        .count() as i64;
+    let expected = (done - 1) % 25 + 1;
+    println!(
+        "/updates/{{id}}?page=99 shows {shown} of {done} record results (expected {expected})"
+    );
+    if done == 0 || shown != expected {
+        return Err("the update's results did not move to the last page".into());
+    }
 
     let _ = stop.send(true);
     let _ = worker.await;

@@ -8,7 +8,7 @@ use bilibi_agent_api::page::Call;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::flex_table::{ViewLink, ViewsBar};
+use bilibi_ui::flex_table::{SaveViewDraft, ViewLink, ViewsBar};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -16,12 +16,18 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Saved {
     shared: Vec<SharedView>,
-    /// The roles a view may be shared with; `None` when the reader may not share.
+    /// The staff roles a view may be shared with; `None` when the reader may not share.
     roles: Option<Vec<(i64, String)>>,
     /// The view whose delete awaits confirmation.
     confirming: Option<i64>,
-    /// What the last save or delete said, when it was refused.
+    /// What the last delete said, when it was refused.
     notice: Option<String>,
+    /// Incremented after every successful save so the browser closes the modal.
+    save_seq: u64,
+    /// What the last save said, when it was refused.
+    save_error: Option<String>,
+    /// Draft values kept in the Save view modal after a refused save.
+    save_draft: SaveViewDraft,
 }
 
 impl PageColumns {
@@ -43,7 +49,7 @@ impl PageColumns {
         Ok(())
     }
 
-    /// The views strip and save form for the flexible table.
+    /// The views strip and save modal state for the flexible table.
     pub(super) fn views_bar(&self) -> ViewsBar {
         let roles = self.saved.roles.clone().unwrap_or_default();
         ViewsBar {
@@ -56,13 +62,17 @@ impl PageColumns {
                     name: view.name.clone(),
                     query: view.query(),
                     audience: audience_text(view, &roles),
-                    deletable: view.owned || self.saved.roles.is_some(),
+                    deletable: view.owned
+                        || (view.audience != Audience::OnlyMe && self.saved.roles.is_some()),
                 })
                 .collect(),
             can_share: self.saved.roles.is_some(),
             roles,
             confirming: self.saved.confirming,
             notice: self.saved.notice.clone(),
+            save_seq: self.saved.save_seq,
+            save_error: self.saved.save_error.clone(),
+            save_draft: self.saved.save_draft.clone(),
         }
     }
 
@@ -79,32 +89,102 @@ impl PageColumns {
         match get("op") {
             "save_view" => {
                 self.saved.notice = None;
+                self.saved.save_error = None;
                 if !self.named_views {
                     return Err(Error::Invalid);
                 }
-                let audience = match get("audience") {
+                let name = get("name");
+                let raw_audience = get("audience");
+                let role_id = get("role_id");
+                let draft = SaveViewDraft {
+                    name: name.to_owned(),
+                    audience: match raw_audience {
+                        "" | "only_me" => "only_me".into(),
+                        "everyone" => "everyone".into(),
+                        "role" => "role".into(),
+                        role if role.starts_with("role:") => "role".into(),
+                        other => other.to_owned(),
+                    },
+                    role_id: if let Some(id) = raw_audience.strip_prefix("role:") {
+                        id.to_owned()
+                    } else {
+                        role_id.to_owned()
+                    },
+                };
+                let audience = match raw_audience {
+                    "" | "only_me" => json!({"only_me": true}),
                     "everyone" => json!({"everyone": true}),
+                    "role" => match role_id.trim().parse::<i64>().ok().filter(|id| *id > 0) {
+                        Some(id) => json!({"roles": [id]}),
+                        None => {
+                            self.saved.save_error = Some("Choose a role.".into());
+                            self.saved.save_draft = draft;
+                            return Ok(Some(Outcome::Update));
+                        }
+                    },
                     role if role.starts_with("role:") => {
-                        json!({"roles": [role[5..].parse::<i64>().map_err(|_| Error::Invalid)?]})
+                        match role[5..].trim().parse::<i64>().ok().filter(|id| *id > 0) {
+                            Some(id) => json!({"roles": [id]}),
+                            None => {
+                                self.saved.save_error = Some("Choose a role.".into());
+                                self.saved.save_draft = draft;
+                                return Ok(Some(Outcome::Update));
+                            }
+                        }
                     }
-                    _ => return Err(Error::Invalid),
+                    _ => {
+                        self.saved.save_error = Some("Choose who can open this view.".into());
+                        self.saved.save_draft = draft;
+                        return Ok(Some(Outcome::Update));
+                    }
                 };
                 let query = crate::shared_views::clean_params(&caller.query.into_iter().collect())?;
-                let result = caller.contracts.submit(db, &Call { scope, credential: caller.credential, service: caller.service, event: caller.event, contract: "base.grid.view.save" },
-                    json!({"page": self.table, "view": self.view.to_json().to_string(), "params": serde_json::to_string(&query).map_err(|_| Error::Invalid)?, "name": get("name"), "audience": audience})).await;
-                self.saved.notice = refusal(result)?;
+                let result = caller
+                    .contracts
+                    .submit(
+                        db,
+                        &Call {
+                            scope,
+                            credential: caller.credential,
+                            service: caller.service,
+                            event: caller.event,
+                            contract: "base.grid.view.save",
+                        },
+                        json!({
+                            "page": self.table,
+                            "view": self.view.to_json().to_string(),
+                            "params": serde_json::to_string(&query).map_err(|_| Error::Invalid)?,
+                            "name": name,
+                            "audience": audience,
+                        }),
+                    )
+                    .await;
+                if let Some(message) = refusal(result)? {
+                    self.saved.save_error = Some(message);
+                    self.saved.save_draft = draft;
+                } else {
+                    self.saved.save_error = None;
+                    self.saved.save_draft = SaveViewDraft::default();
+                    self.saved.save_seq += 1;
+                }
                 self.refresh_views(db, scope).await?;
             }
             "ask_delete_view" => {
                 self.saved.notice = None;
+                self.saved.save_error = None;
+                self.saved.save_draft = SaveViewDraft::default();
                 self.saved.confirming = Some(id).filter(|id| *id > 0);
             }
             "keep_view" => {
                 self.saved.notice = None;
+                self.saved.save_error = None;
+                self.saved.save_draft = SaveViewDraft::default();
                 self.saved.confirming = None;
             }
             "delete_view" => {
                 self.saved.confirming = None;
+                self.saved.save_error = None;
+                self.saved.save_draft = SaveViewDraft::default();
                 if !self.named_views {
                     return Err(Error::Invalid);
                 }
@@ -158,6 +238,7 @@ fn refusal<T>(result: bilibi_agent_api::Result<T>) -> Result<Option<String>> {
 
 fn audience_text(view: &SharedView, roles: &[(i64, String)]) -> String {
     match &view.audience {
+        Audience::OnlyMe => "Only me".into(),
         Audience::Everyone => "Everyone".into(),
         Audience::Roles(ids) => {
             let names: Vec<&str> = ids
@@ -168,7 +249,7 @@ fn audience_text(view: &SharedView, roles: &[(i64, String)]) -> String {
             if names.is_empty() {
                 ROLE_AUDIENCE_LABEL.into()
             } else {
-                format!("Role: {}", names.join(", "))
+                names.join(", ")
             }
         }
     }

@@ -6,7 +6,7 @@
 {% endif %}
 <ul class="divide-y divide-line">
 {% for bot in other_tenant %}
-<li id="ai-chat-bot-other-{{ bot.row_key }}" class="flex flex-wrap items-center justify-between gap-2 py-2"><div class="min-w-0"><p class="truncate font-medium text-ink">{{ bot.label }}</p><p class="text-ink-muted">{{ bot.status }}</p></div>{{ bot.action }}</li>
+<li id="ai-chat-bot-other-{{ bot.row_key }}" class="flex flex-wrap items-center justify-between gap-2 py-2"><div class="min-w-0"><p class="truncate font-medium text-ink">{{ bot.label }}</p><p class="text-ink-muted">{{ bot.status }}</p></div></li>
 {% endfor %}
 {% for bot in paused %}
 <li id="ai-chat-bot-paused-{{ bot.row_key }}" class="flex flex-wrap items-center justify-between gap-2 py-2"><div class="min-w-0"><p class="truncate font-medium text-ink">{{ bot.label }}</p><p class="text-ink-muted">{{ bot.status }}</p></div>{{ bot.action }}</li>

@@ -50,7 +50,8 @@ enum Bootstrap {
 /// `bilibi-web seed [--at-startup]`. The plain command reports everything
 /// and fails on a refusal. `--at-startup`, as `./bilibi start` runs it
 /// on every launch, prints only what changed and reports a refusal without
-/// failing, so the server still starts.
+/// failing, so the server still starts. The launcher updates built-in roles
+/// in its own step before running the development seed.
 pub async fn seed(pool: &bilibi_database_pool::Pool, at_startup: bool) -> Result<()> {
     // This command's unit of work (ADR 38).
     let mut unit = pool.open();
@@ -64,6 +65,9 @@ pub async fn seed(pool: &bilibi_database_pool::Pool, at_startup: bool) -> Result
                 run.version
             );
         }
+    }
+    if !at_startup {
+        reconcile_roles(db, &app).await?;
     }
     for line in retire_demo(db).await? {
         println!("demo retirement: {line}");
@@ -267,8 +271,8 @@ async fn provision(tx: &Transaction<'_>) -> Result<i64> {
     }
 }
 
-/// `bilibi-web seed-production`: only the module-contributed production
-/// seeds, in dependency order.
+/// `bilibi-web seed-production`: apply the production seeds, then bring
+/// the built-in roles in line with the program the operator is installing.
 pub async fn production(pool: &bilibi_database_pool::Pool) -> Result<()> {
     // This command's unit of work (ADR 38).
     let mut unit = pool.open();
@@ -284,6 +288,24 @@ pub async fn production(pool: &bilibi_database_pool::Pool) -> Result<()> {
                 "already applied"
             }
         );
+    }
+    reconcile_roles(db, &app).await
+}
+
+pub async fn reconcile_roles(db: &mut Db, app: &crate::App) -> Result<()> {
+    let (changed, skipped) = app
+        .services
+        .get::<Grants>("base/authz.grants")?
+        .reconcile(db)
+        .await?;
+    for line in &skipped {
+        println!("{line}");
+    }
+    match changed {
+        0 if skipped.is_empty() => println!("Built-in roles are up to date."),
+        0 => {}
+        1 => println!("Updated 1 built-in role."),
+        _ => println!("Updated {changed} built-in roles."),
     }
     Ok(())
 }

@@ -18,7 +18,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     lists::EmptyState,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Choice, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, IconContext, IconKind,
+    Button, ButtonVariant, Choice, Field, FlashMap, FlexRow, FlexTable, Html, IconButton,
     ListColumns, MultiSelect, RadioGroup, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde::Deserialize;
@@ -33,6 +33,8 @@ const COLUMNS: &[(&str, &str)] = &[("label", "Label"), ("audience", "Audience")]
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event {
+    OpenPublish,
+    ClosePublish,
     PublishLayout {
         #[serde(rename = "layout[label]")]
         label: String,
@@ -68,6 +70,7 @@ pub(crate) struct SharedPage {
     entries: Vec<Entry>,
     role_options: Vec<RoleOption>,
     columns: ListColumns,
+    show_publish: bool,
     pending_delete: Option<(i64, Entry)>,
     flash: Option<(StatusKind, String)>,
 }
@@ -91,6 +94,7 @@ impl SharedPage {
             .await?;
         let entries = core.layouts.shared(&**client, scope).await?;
         let role_options = layouts::role_options(&**client, scope).await?;
+        let show_publish = !tree.is_empty() && !companies.is_empty();
         Ok(Self {
             tree,
             label: String::new(),
@@ -100,6 +104,7 @@ impl SharedPage {
             entries,
             role_options,
             columns: columns("shared-workspaces", COLUMNS)?,
+            show_publish,
             pending_delete: None,
             flash: None,
         })
@@ -139,6 +144,15 @@ impl SharedPage {
         event: Event,
     ) -> Result<()> {
         match event {
+            Event::OpenPublish => {
+                if !self.tree.is_empty() && !self.companies.is_empty() {
+                    self.pending_delete = None;
+                    self.show_publish = true;
+                }
+            }
+            Event::ClosePublish => {
+                self.show_publish = false;
+            }
             Event::PublishLayout {
                 label,
                 tree,
@@ -177,6 +191,7 @@ impl SharedPage {
                         self.flash(StatusKind::Success, "Shared the workspace.");
                         self.label.clear();
                         self.roles.clear();
+                        self.show_publish = false;
                     }
                     Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
@@ -197,6 +212,7 @@ impl SharedPage {
                 if let Some(entry) = self.entries.iter().find(|entry| entry.slug == slug) {
                     let company = bilibi_party_ids::OrganisationId::new(entry.company_id)
                         .map_err(|_| Error::Invalid)?;
+                    self.show_publish = false;
                     self.pending_delete = Some((company.get(), entry.clone()));
                 }
             }
@@ -275,11 +291,12 @@ impl SharedPage {
                 StatusKind::Info => flash.info = message,
             }
         }
-        let label = Field::in_form("layout", "label")
+        let mut label = Field::in_form("layout", "label")
             .label("Label")
             .hint("Example: Sales workspace")
             .value(self.label.clone())
             .required();
+        label.attrs.autofocus = true;
         let roles = MultiSelect::in_form("layout", "roles")
             .id("shared-workspace-roles")
             .label("Limit to roles")
@@ -323,10 +340,8 @@ impl SharedPage {
                     event: "delete_layout",
                     name: "slug",
                     value: slug,
-                    kind: IconKind::Danger,
-                    context: IconContext::Table,
                     title: "Delete layout",
-                    ..IconButton::new("delete", "Delete layout")
+                    ..IconButton::delete("Delete layout")
                 })
                 .map_err(internal)?,
             })
@@ -353,9 +368,55 @@ impl SharedPage {
                 )
             }));
         }
+        let header_actions = if self.companies.is_empty() {
+            Html::EMPTY
+        } else if self.tree.is_empty() {
+            Html::render(&Button {
+                id: "shared-workspace-start",
+                href: WORKSPACE,
+                body: Html::text("Open workspace"),
+                ..Button::default()
+            })
+            .map_err(internal)?
+        } else {
+            Html::render(&Button {
+                id: "shared-workspace-open-publish",
+                variant: ButtonVariant::Primary,
+                button_type: "button",
+                event: "open_publish",
+                body: Html::text("Share current tiles"),
+                ..Button::default()
+            })
+            .map_err(internal)?
+        };
+        let mut publish_actions = Html::render(&Button {
+            id: "shared-workspace-cancel",
+            button_type: "button",
+            event: "close_publish",
+            body: Html::text("Cancel"),
+            ..Button::default()
+        })
+        .map_err(internal)?;
+        publish_actions.push(
+            &Html::render(&Button {
+                id: "shared-workspace-publish",
+                variant: ButtonVariant::Primary,
+                button_type: "submit",
+                working: "Publishing…",
+                body: Html::text("Publish"),
+                ..Button::default()
+            })
+            .map_err(internal)?,
+        );
+        let show_publish = self.show_publish
+            && !self.tree.is_empty()
+            && !self.companies.is_empty()
+            && self.pending_delete.is_none();
         SharedView {
             flash,
-            has_company: !self.companies.is_empty(),
+            header_actions,
+            show_publish,
+            publish_actions,
             company,
             tree: &self.tree,
             label,
@@ -372,7 +433,9 @@ impl SharedPage {
 #[template(path = "shared_layouts.html")]
 struct SharedView<'a> {
     flash: FlashMap<'a>,
-    has_company: bool,
+    header_actions: Html,
+    show_publish: bool,
+    publish_actions: Html,
     company: Option<RadioGroup>,
     tree: &'a str,
     label: Field,

@@ -782,6 +782,33 @@ impl<'a> IconButton<'a> {
             method: "",
         }
     }
+
+    /// Destructive table-row delete, remove or clear action (`delete` icon,
+    /// `IconKind::Danger`, `IconContext::Table`).
+    pub fn delete(label: &'a str) -> Self {
+        Self {
+            kind: IconKind::Danger,
+            ..Self::new("delete", label)
+        }
+    }
+
+    /// Table-row edit action (`edit` icon, `IconKind::Neutral`,
+    /// `IconContext::Table`).
+    pub fn edit(label: &'a str) -> Self {
+        Self::new("edit", label)
+    }
+
+    /// Table-row duplicate action (`duplicate` icon, `IconKind::Neutral`,
+    /// `IconContext::Table`).
+    pub fn duplicate(label: &'a str) -> Self {
+        Self::new("duplicate", label)
+    }
+
+    /// Table-row archive or retire action (`archive` icon, `IconKind::Neutral`,
+    /// `IconContext::Table`).
+    pub fn archive(label: &'a str) -> Self {
+        Self::new("archive", label)
+    }
 }
 
 /// The primary create button of a page header: "+ Noun".
@@ -873,7 +900,7 @@ pub struct SectionHeading<'a> {
 /// A card container with a subtle border.
 #[derive(Template, Debug, Default)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::card(id=id, title=title, class=class, inner_class=inner_class, role=role, labelledby=labelledby) %}{{ body|safe }}{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::card(id=id, title=title, class=class, inner_class=inner_class, role=role, labelledby=labelledby, in_section=in_section) %}{{ body|safe }}{% endcall %}"#,
     ext = "html"
 )]
 pub struct Card<'a> {
@@ -884,6 +911,9 @@ pub struct Card<'a> {
     /// A landmark role (`region`) with the heading that labels it.
     pub role: &'a str,
     pub labelledby: &'a str,
+    /// An `h2` already heads the part of the page this card is in, so its title
+    /// is an `h3`. Otherwise the title is an `h2`, directly under the page title.
+    pub in_section: bool,
     pub body: Html,
 }
 

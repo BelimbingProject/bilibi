@@ -10,7 +10,7 @@ use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::{
     choices, error_sentence, summary_sentence, AddMore, Button, ButtonVariant, Choice,
-    ErrorSummary, Field, Html, IconButton, IconKind, InputKind, MultiSelect,
+    ErrorSummary, Field, Html, IconButton, InputKind, MultiSelect,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -687,11 +687,10 @@ impl Builder {
             let remove = if editable {
                 render(IconButton {
                     id: &remove_id,
-                    kind: IconKind::Neutral,
                     event: "remove_filter",
                     name: "index",
                     value: &index,
-                    ..IconButton::new("delete", "Remove this filter")
+                    ..IconButton::delete("Remove this filter")
                 })?
             } else {
                 Html::EMPTY

@@ -8,7 +8,7 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    list_state::{ListState, PageCounts},
+    list_state::{ListState, PageCounts, FILTERS_FORM},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, BuiltinColumn, Card, ColumnType, ColumnsOutcome, CreateButton, FlexRow, FlexTable,
     Header, Html, IconButton, IconKind, ListColumns, ListSpec, Pagination, RecordLink, StatusKind,
@@ -343,9 +343,18 @@ impl Index {
         let may_create = effective_capabilities(client, scope)
             .await?
             .contains(CREATE);
-        let offset = self.state.offset() as i64;
         let size = self.state.page_size as i64;
-        let (runs, total) = pages.bulk.runs(client, scope, offset, size).await?;
+        let (mut runs, total) = pages
+            .bulk
+            .runs(client, scope, self.state.offset() as i64, size)
+            .await?;
+        if self.clamp(total) {
+            runs = pages
+                .bulk
+                .runs(client, scope, self.state.offset() as i64, size)
+                .await?
+                .0;
+        }
         let mut undoable = std::collections::HashSet::new();
         if may_create {
             for run in &runs {
@@ -501,21 +510,35 @@ impl Index {
         view("imports-index", &self.flash, parts)
     }
 
+    /// Moves a page past the end, from a stale link or Back, to the last
+    /// page; true when the rows must be read again.
+    fn clamp(&mut self, total: i64) -> bool {
+        let pages = (total.max(0) as u64).div_ceil(self.state.page_size);
+        self.state.clamp_to_last_page(pages, true)
+    }
+
     async fn render_history(
         &mut self,
         client: &mut tokio_postgres::Client,
         scope: &Scope,
     ) -> Result<String> {
         let display = self.pages.display(client, scope).await?;
-        let offset = self.state.offset() as i64;
         let limit = self.state.page_size as i64;
         let (rows, total, empty) = match self.history {
             History::Exports => {
-                let (runs, total) = self
+                let (mut runs, total) = self
                     .pages
                     .bulk
-                    .export_history(client, scope, offset, limit, None)
+                    .export_history(client, scope, self.state.offset() as i64, limit, None)
                     .await?;
+                if self.clamp(total) {
+                    runs = self
+                        .pages
+                        .bulk
+                        .export_history(client, scope, self.state.offset() as i64, limit, None)
+                        .await?
+                        .0;
+                }
                 let companies = self
                     .pages
                     .bulk
@@ -532,11 +555,19 @@ impl Index {
                 )
             }
             History::Updates => {
-                let (runs, total) = self
+                let (mut runs, total) = self
                     .pages
                     .bulk
-                    .update_history(client, scope, offset, limit)
+                    .update_history(client, scope, self.state.offset() as i64, limit)
                     .await?;
+                if self.clamp(total) {
+                    runs = self
+                        .pages
+                        .bulk
+                        .update_history(client, scope, self.state.offset() as i64, limit)
+                        .await?
+                        .0;
+                }
                 if self.rows_changed {
                     self.columns
                         .load(&runs, |run: &UpdateRun| run.id.to_string());
@@ -683,6 +714,10 @@ impl LiveState<Scope, Error> for Index {
                     let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
                     match get("type").ok_or(Error::Invalid)? {
                         "page" => self.state.put_page(get("page")),
+                        FILTERS_FORM => self.state.apply_filters(
+                            &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
+                                .map_err(Error::refused)?,
+                        ),
                         "grid" => match self.columns.handle(
                             &params::string_values_checked(value, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,
