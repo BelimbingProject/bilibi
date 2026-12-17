@@ -1146,12 +1146,12 @@ impl Authentication {
         }
         Ok(scope)
     }
-    /// The trusted worker edge for a named system principal (SP1): a sealed
+    /// The trusted worker and verified-webhook edge for a named system principal (SP1): a sealed
     /// scope whose actor is the principal, with no account, party facet,
     /// agent, impersonator or step-up code, in a live tenant. Its CSRF value
     /// is fresh so no form check can match. Never a browser constructor: the
-    /// principal comes from a worker's rehydrated job row or a schedule
-    /// definition, and `Authz` (`SystemAuthentication::for_system`) proves
+    /// principal comes from a worker's rehydrated job row, a schedule
+    /// definition or a webhook registration, and `Authz` (`SystemAuthentication::for_system`) proves
     /// the declaration first. Identity only: the principal holds exactly the
     /// capabilities an administrator granted it by name in this tenant, which
     /// every decision re-reads.
