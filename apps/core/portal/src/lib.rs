@@ -76,7 +76,10 @@ pub const REGISTRATION_DAYS_KEY: &str = "customer_portal.registration_days";
 
 pub const STAFF_PATH: &str = "/customer-portal";
 pub const HOME_PATH: &str = "/portal";
-pub const ACCOUNT_PATH: &str = "/portal/account";
+/// The customer's account and its password page. Core User names them,
+/// because its password page goes back to My account.
+pub const ACCOUNT_PATH: &str = bilibi_user::PORTAL_ACCOUNT_PATH;
+pub const PASSWORD_PATH: &str = bilibi_user::PORTAL_PASSWORD_PATH;
 /// The customer's own notifications; the list is Core User's.
 pub const NOTIFICATIONS_PATH: &str = bilibi_user::PORTAL_NOTIFICATIONS_PATH;
 /// The customer's authenticator page and step-up prompt. Core User names
@@ -270,6 +273,10 @@ inventory::submit! { Contribution::new(ROUTES, "core/portal.account", provenance
     method: Method::Get, path: ACCOUNT_PATH, service: PORTAL_PAGES, operation: "account",
     access: Access::Portal(PORTAL_ACCOUNT), framed: false,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "core/portal.password", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: PASSWORD_PATH, service: PORTAL_PAGES, operation: "password",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
 
 // The Person record's portal-access panel; it writes through the same
 // contracts as the staff page below.
@@ -296,16 +303,16 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
     ],
     pending: Pending::None,
 }) }
-// The portal pages read, except the authenticator page, which writes through
-// the User facade like the staff authenticator page does, and the
+// The portal pages read, except the password and authenticator pages, which
+// write through the User facade like the staff pages do, and the
 // notifications list, which marks the customer's own notifications read.
 // Customers have no agent contracts (ADR 16).
 inventory::submit! { Contribution::new(PAGE_WRITES, PORTAL_PAGES, provenance!(), &PageWrites {
     service: PORTAL_PAGES,
     contracts: &[],
     pending: Pending::HumanOnly {
-        events: &["start", "confirm", "move", "verify", "mark_read", "visit", "mark_all_read"],
-        reason: "Authenticator setup, code verification and marking the customer's own notifications read require the account holder; customers have no agent contracts (ADR 16).",
+        events: &["change-password", "start", "confirm", "move", "verify", "mark_read", "visit", "mark_all_read"],
+        reason: "Password changes, authenticator setup, code verification and marking the customer's own notifications read require the account holder; customers have no agent contracts (ADR 16).",
     },
 }) }
 
