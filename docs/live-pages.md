@@ -163,8 +163,10 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   has lasted and what the person can do. The remount after a drop never shows
   the loading bar, however long
   the outage was. Intents that were in flight when the socket dropped
-  cannot be confirmed; when one of them was an event, the shared flash asks the
-  person to check that their last change was saved. A reconnect does
+  cannot be confirmed; when one of them was an event, the shared flash says
+  "That click was not confirmed. Check whether it went through, then try again if it did not."
+  and the same words are placed inside a dialog the server still has open, because
+  the toast sits outside the dialog's top layer and a phone dialog covers it. A reconnect does
   not reload the page: the remount patches the existing DOM and keeps scroll, focus and
   drafts, and a dialog the server still renders stays open. The browser names
   its page instance on each mount (`resume`), and a reconnect to the same
