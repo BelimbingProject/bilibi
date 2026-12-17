@@ -361,11 +361,11 @@ pub struct Choice {
     pub group: String,
     /// An instant displayed alongside a combobox option.
     pub(crate) instant: Option<crate::flex_table::Instant>,
-    /// Marks the option non-selectable in a multi-select.
+    /// Marks the option non-selectable in [`MultiSelect`] (ignored by [`Combobox`] and native selects).
     pub disabled: bool,
-    /// Explanatory note shown beside a disabled multi-select option.
+    /// Explanatory note shown beside a disabled option in [`MultiSelect::server_search`] results (not shown in local mode).
     pub note: String,
-    /// Optional safe local URL linked beside `note`.
+    /// Optional safe local URL linked beside `note` in [`MultiSelect::server_search`] results.
     note_href: Option<String>,
 }
 
@@ -404,7 +404,11 @@ impl Choice {
         self
     }
 
-    /// Marks the choice disabled with a note and an optional local URL.
+    /// Marks the choice non-selectable in [`MultiSelect`].
+    ///
+    /// In server-search mode (`MultiSelect::server_search`), renders `note` and an optional safe
+    /// local `View` link (`href`) beside the disabled result. Local `MultiSelect` mode disables
+    /// the checkbox option without rendering `note` or `href`; [`Combobox`] ignores `disabled`.
     pub fn disabled(mut self, note: impl Into<String>, href: Option<String>) -> Self {
         self.disabled = true;
         self.note = note.into();

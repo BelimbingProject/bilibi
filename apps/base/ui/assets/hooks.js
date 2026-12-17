@@ -1288,6 +1288,11 @@
       this.popup = this.el.querySelector('[data-search-popup]')
       this.open = false
       this.active = -1
+      // An empty box focused by autofocus (a dialog opening) keeps its list
+      // shut until the person types, presses an arrow key or clicks the box,
+      // so the list never covers the actions below it on arrival.
+      this.quiet = this.input.hasAttribute("autofocus") && !this.input.value
+      this.wake = () => { this.quiet = false }
       this.current = () => (this.el.dataset.query || "").trim() === this.input.value.trim()
       this.options = () => [...this.list.querySelectorAll('[role="option"]')]
         .filter(option => !option.hidden && !option.parentElement.hidden && (option.hasAttribute("data-create") || this.current()))
@@ -1339,6 +1344,7 @@
       }
       this.onInput = event => {
         event.stopPropagation()
+        this.wake()
         this.picked = false
         this.open = true
         this.active = -1
@@ -1347,8 +1353,9 @@
         const query = this.input.value
         this.timer = setTimeout(() => this.emit(this.el.dataset.searchEvent, {query}), 300)
       }
-      this.onFocus = () => { if (this.picked || this.input.disabled) return; this.open = true; this.paint() }
+      this.onFocus = () => { if (this.picked || this.quiet || this.input.disabled) return; this.open = true; this.paint() }
       this.onKey = event => {
+        this.wake()
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault()
           this.picked = false
@@ -1381,6 +1388,12 @@
         const remove = event.target.closest('[data-remove]')
         if (remove) {
           if (remove.disabled) return
+          const chip = remove.closest('[data-selected-chip]')
+          if (chip) {
+            chip.hidden = true
+            chip.querySelectorAll('input').forEach(i => { i.disabled = true })
+            this.scheduleChips()
+          }
           this.emit(this.el.dataset.removeEvent, {value: remove.dataset.remove})
           this.input.focus()
           return
@@ -1392,14 +1405,19 @@
         if (this.input.disabled) return
         if (event.target.closest('[role="option"]')) event.preventDefault()
         else if (event.target.closest('.ui-multi-field') && !event.target.closest('button, a')) {
+          this.wake()
           this.picked = false
           if (event.target !== this.input) this.input.focus()
           if (!this.open) { this.open = true; this.paint() }
         }
       }
-      this.onFocusOut = () => requestAnimationFrame(() => {
-        if (!this.el.contains(document.activeElement)) { this.open = false; this.picked = false; this.active = -1; this.paint() }
-      })
+      this.onFocusOut = event => {
+        if (event.relatedTarget && this.el.contains(event.relatedTarget)) return
+        this.wake()
+        requestAnimationFrame(() => {
+          if (!this.el.contains(document.activeElement)) { this.open = false; this.picked = false; this.active = -1; this.paint() }
+        })
+      }
       this.onChange = event => event.stopPropagation()
       this.input.addEventListener("input", this.onInput)
       this.input.addEventListener("change", this.onChange)
@@ -1412,7 +1430,7 @@
         if (this.expandedChips && !this.el.hasAttribute('data-expanded-chips')) this.el.setAttribute('data-expanded-chips', '')
         const row = this.el.querySelector('.ui-multi-chips')
         if (!row || !row.clientWidth) return
-        const chips = [...row.querySelectorAll('[data-selected-chip]')]
+        const chips = [...row.querySelectorAll('[data-selected-chip]')].filter(chip => !chip.hidden)
         const marker = row.querySelector('[data-chip-overflow]')
         const gap = parseFloat(getComputedStyle(row).columnGap) || 0
         const budget = row.clientWidth - 96 - 16 - gap * 2

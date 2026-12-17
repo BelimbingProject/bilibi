@@ -17,7 +17,7 @@
                 </div>
                 <div class="ui-inset border-t border-line">
                   <p class="mb-2 text-xs text-ink-muted">Server-backed search: search the example companies, see disabled notes, or request a new one</p>
-                  {{ self.search_multi()? }}
+                  {{ self.server_multi_select()? }}
                   {% if !state.picker_notice.is_empty() %}<p role="status" class="mt-1.5 text-xs text-ink-muted">{{ state.picker_notice }}</p>{% endif %}
                 </div>
 

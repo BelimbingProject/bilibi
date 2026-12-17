@@ -694,7 +694,8 @@ impl Dialog {
         if !self.tags.iter().any(|code| code == self.kind.code()) {
             self.tags.insert(0, self.kind.code().into());
         }
-        // The weekly days come as an array; absent is none chosen.
+        // The weekly days come as an array (MultiSelect includes an empty
+        // hidden sentinel); absent or empty is none chosen.
         if form.contains_key("repeat") && self.value("repeat") == "weekly" {
             self.days = value
                 .get(DAYS)
@@ -702,7 +703,7 @@ impl Dialog {
                 .map(|days| {
                     days.iter()
                         .filter_map(Value::as_str)
-                        .filter(|day| crate::weekday(day).is_some())
+                        .filter(|day| !day.is_empty() && crate::weekday(day).is_some())
                         .map(str::to_owned)
                         .take(7)
                         .collect()
@@ -977,38 +978,36 @@ impl Dialog {
 
     /// How it repeats: the frequency, how far apart, the weekly days, when
     /// it ends and whether only working days count.
-    fn repeat_fields(&self, words: &bilibi_grid::RecordWords, prefix: &str) -> Vec<Field> {
-        let mut fields = vec![self
-            .field(words, prefix, "repeat", "Repeats")
-            .kind(InputKind::Select)
-            .options(choices(&[
-                ("Does not repeat", "none"),
-                ("Daily", "daily"),
-                ("Weekly", "weekly"),
-                ("Monthly", "monthly"),
-            ]))];
+    fn repeat_fields(&self, words: &bilibi_grid::RecordWords, prefix: &str) -> Result<Html> {
+        let mut out = render(
+            self.field(words, prefix, "repeat", "Repeats")
+                .kind(InputKind::Select)
+                .options(choices(&[
+                    ("Does not repeat", "none"),
+                    ("Daily", "daily"),
+                    ("Weekly", "weekly"),
+                    ("Monthly", "monthly"),
+                ])),
+        )?;
         if !self.repeats() {
-            return fields;
+            return Ok(out);
         }
         let unit = match self.value("repeat") {
             "daily" => "days",
             "weekly" => "weeks",
             _ => "months",
         };
-        fields.push(
+        out.push(&render(
             self.field(words, prefix, "repeat_every", "Every")
                 .kind(InputKind::Number)
                 .attr("min", "1")
                 .attr("max", "99")
                 .hint(format!("How many {unit} apart.")),
-        );
+        )?);
         if self.value("repeat") == "weekly" {
-            fields.push(
-                Field::named(DAYS)
-                    .id(format!("{prefix}-repeat-days"))
+            out.push(&render(
+                MultiSelect::new(format!("{prefix}-repeat-days"), DAYS)
                     .label("On")
-                    .kind(InputKind::Select)
-                    .multiple()
                     .values(self.days.clone())
                     .options(choices(
                         &crate::WEEKDAYS
@@ -1016,41 +1015,42 @@ impl Dialog {
                             .map(|(_, code, label)| (*label, *code))
                             .collect::<Vec<_>>(),
                     ))
+                    .wrap_chips()
                     .hint("None chosen: the day it starts on."),
-            );
+            )?);
         }
-        fields.push(
+        out.push(&render(
             self.field(words, prefix, "repeat_end", "Ends")
                 .kind(InputKind::Select)
                 .options(choices(&[
                     ("After a number of times", "count"),
                     ("On a date", "until"),
                 ])),
-        );
+        )?);
         if self.value("repeat_end") == "until" {
-            fields.push(
+            out.push(&render(
                 self.field(words, prefix, "repeat_until", "Last date")
                     .kind(InputKind::Date)
                     .required(),
-            );
+            )?);
         } else {
-            fields.push(
+            out.push(&render(
                 self.field(words, prefix, "repeat_count", "Times")
                     .kind(InputKind::Number)
                     .attr("min", "1")
                     .attr("max", &crate::MAX_OCCURRENCES.to_string())
                     .required(),
-            );
+            )?);
         }
-        fields.push(
+        out.push(&render(
             Field::in_form(FORM, "repeat_working")
                 .id(format!("{prefix}-repeat-working"))
                 .label("Working days only")
                 .kind(InputKind::Switch)
                 .value(if self.value("repeat_working") == "true" { "true" } else { "false" })
                 .hint("Leaves out the days your company's work calendar marks as rest, off or holiday."),
-        );
-        fields
+        )?);
+        Ok(out)
     }
 
     /// The dialog: its fields for the kind, the related-record picker, and
@@ -1136,9 +1136,9 @@ impl Dialog {
                 );
             }
         }
-        let mut details = Vec::new();
+        let mut folded = Html::EMPTY;
         if self.kind == Shape::Task {
-            details.push(
+            folded.push(&render(
                 self.field(words, prefix, "priority", "Priority")
                     .kind(InputKind::Select)
                     .options(choices(
@@ -1147,44 +1147,44 @@ impl Dialog {
                             .map(|p| (p.label(), p.code()))
                             .collect::<Vec<_>>(),
                     )),
-            );
+            )?);
         }
         if self.kind == Shape::Call {
-            details.push(
+            folded.push(&render(
                 self.field(words, prefix, "status", "Status")
                     .kind(InputKind::Select)
                     .options(choices(&[("Held", "held"), ("Planned", "planned")])),
-            );
-            details.push(
+            )?);
+            folded.push(&render(
                 self.field(words, prefix, "direction", "Direction")
                     .kind(InputKind::Select)
                     .options(choices(&[("Outbound", "outbound"), ("Inbound", "inbound")])),
-            );
-            details.push(
+            )?);
+            folded.push(&render(
                 self.field(words, prefix, "outcome", "Outcome")
                     .attr("maxlength", "100"),
-            );
+            )?);
         }
         if self.kind == Shape::Meeting {
-            details.push(
+            folded.push(&render(
                 self.field(words, prefix, "location", "Location")
                     .attr("maxlength", "255"),
-            );
-            details.push(
+            )?);
+            folded.push(&render(
                 self.field(words, prefix, "join_url", "Join link")
                     .kind(InputKind::Url)
                     .attr("maxlength", "2000")
                     .hint("An https:// link to the video call, if there is one."),
-            );
-            details.push(
+            )?);
+            folded.push(&render(
                 self.field(words, prefix, "meeting_type", "Meeting type")
                     .attr("maxlength", "100"),
-            );
+            )?);
         }
         if self.kind != Shape::Note {
-            details.extend(self.repeat_fields(words, prefix));
+            folded.push(&self.repeat_fields(words, prefix)?);
             let options = reminder_choices::options(None, "Default");
-            details.push(
+            folded.push(&render(
                 self.field(words, prefix, "reminders", "Reminders")
                     .kind(InputKind::Select)
                     .options(choices(
@@ -1194,18 +1194,18 @@ impl Dialog {
                             .collect::<Vec<_>>(),
                     ))
                     .hint("Default is your own setting, then the organisation's. Change yours in My settings under Calendar."),
-            );
-            details.push(
+            )?);
+            folded.push(&render(
                 self.field(words, prefix, "reminder_email", "Email reminders")
                     .kind(InputKind::Select)
                     .options(choices(reminder_choices::EMAIL))
                     .hint("Emails the assignee, and guests without an account who were sent the invitation."),
-            );
+            )?);
             let mut assignees = vec![(scope.user_name.as_str(), "me".to_owned())];
             if let Some((user, name)) = &self.assignee {
                 assignees.insert(0, (name.as_str(), user.to_string()));
             }
-            details.push(
+            folded.push(&render(
                 Field::in_form(FORM, "assignee")
                     .id(format!("{prefix}-assignee"))
                     .label(words.field("assignee_user_id", "Assigned to"))
@@ -1217,7 +1217,7 @@ impl Dialog {
                     )
                     .options(choices(&assignees))
                     .errors(self.sentences(words, "assignee")),
-            );
+            )?);
         }
         fields.push(
             self.field(words, prefix, "description", "Description")
@@ -1267,11 +1267,7 @@ impl Dialog {
         for field in fields {
             body.push(&render(field)?);
         }
-        if !details.is_empty() {
-            let mut folded = Html::EMPTY;
-            for field in details {
-                folded.push(&render(field)?);
-            }
+        if !folded.is_empty() {
             let summary = match self.kind {
                 Shape::Task => "Priority, repeats, reminders and assignee.",
                 Shape::Call => "Status, direction, outcome, repeats, reminders and assignee.",

@@ -134,7 +134,7 @@ impl View<'_> {
         })
     }
     /// The mounted page owns search and selection; the control only draws them.
-    fn search_multi(&self) -> askama::Result<Html> {
+    fn server_multi_select(&self) -> askama::Result<Html> {
         let query = self.state.picker_query.to_lowercase();
         let option = |row: state::Company| {
             let value = row.id.to_string();
@@ -162,17 +162,17 @@ impl View<'_> {
             .map(option)
             .collect();
         render(
-            bilibi_ui::MultiSelect::new("design-library-search-multi", "picker[companies]")
+            bilibi_ui::MultiSelect::new("design-library-multi-select-server", "picker[companies]")
                 .label("Companies")
                 .server_search(
-                    "search-multi-query",
-                    "search-multi-pick",
-                    "search-multi-remove",
+                    "multi-select-query",
+                    "multi-select-pick",
+                    "multi-select-remove",
                 )
                 .query(&self.state.picker_query)
                 .selected(selected)
                 .results(results)
-                .create("Create company", "search-multi-create")
+                .create("Create company", "multi-select-create")
                 .wrapper_class("mb-0"),
         )
     }

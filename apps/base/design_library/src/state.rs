@@ -426,25 +426,25 @@ impl State {
                 };
                 self.statuses.put(id, status);
             }
-            "search-multi-query" => {
+            "multi-select-query" => {
                 let values =
                     bilibi_ui::params::string_values_checked(event, bilibi_ui::params::FIELD_LIMIT)
                         .map_err(Error::refused)?;
                 self.picker_query = values.get("query").cloned().unwrap_or_default();
             }
-            "search-multi-pick" | "search-multi-remove" => {
+            "multi-select-pick" | "multi-select-remove" => {
                 if let Some(id) = get("value")
                     .and_then(|v| v.parse::<u64>().ok())
                     .filter(|id| (1..=120).contains(id) && *id != 3)
                 {
                     if self.picker_selected.contains(&id) {
                         self.picker_selected.retain(|item| *item != id);
-                    } else if ty == "search-multi-pick" {
+                    } else if ty == "multi-select-pick" {
                         self.picker_selected.push(id);
                     }
                 }
             }
-            "search-multi-create" => {
+            "multi-select-create" => {
                 let values =
                     bilibi_ui::params::string_values_checked(event, bilibi_ui::params::FIELD_LIMIT)
                         .map_err(Error::refused)?;
