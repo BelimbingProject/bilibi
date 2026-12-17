@@ -145,7 +145,7 @@ Every page uses these distances, from the shared layout, and no others. A page d
 | Between controls on one row | 8 px | `cluster`, header actions |
 | Within a group (a label and its hint, an icon and its text) | 4 px | The component |
 
-`page`, `card`, `form` and `section_heading` discard a caller's `mt-*`, `mb-*`, `space-y-*` and, on `form` and `section_heading`, padding. The page rhythm then sets the group gap, including when a template still carries the class. An unframed table's notch reserves its 16 px inside the card, so a card with a table lines up with one without. `scripts/page-spacing.py` fails the build when a page template outside `apps/base/ui` carries a vertical spacing utility above the within-group and between-controls steps.
+`page`, `card`, `form` and `section_heading` discard a caller's `mt-*`, `mb-*`, `space-y-*` and, on `form` and `section_heading`, padding; `form` also discards conflicting flex-container and cross-axis alignment utilities (`items-*`, `flex`, `flex-row`, `flex-wrap`) while `.ui-form` enforces `align-items: stretch`, so horizontal field groups belong on a child wrapper inside the form. The page rhythm then sets the group gap, including when a template still carries the class. A table placed inside a `Card` drops its outer frame border automatically onto `--color-surface-grid`, and an unframed table's notch reserves its 16 px inside the card, so a card with a table lines up with one without. `scripts/page-spacing.py` fails the build when a page template outside `apps/base/ui` carries a vertical spacing utility above the within-group and between-controls steps.
 
 ## Page layout
 

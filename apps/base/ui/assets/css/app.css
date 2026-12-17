@@ -1070,6 +1070,7 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 .ui-form {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: --spacing(3);
   min-width: 0;
   max-width: 100%;
@@ -2171,9 +2172,19 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 [data-framed="true"] :is([data-connection], [data-updating]) {
   display: none;
 }
-/* Give grids inside cards a dedicated recessed surface token (`surface-grid`). */
+/* Give grids inside cards a dedicated recessed surface token (`surface-grid`)
+ * and drop redundant outer frame borders so tables inside a Card never double-box
+ * even when a caller leaves `framed: true`. */
 [data-card] [data-table-region] {
   background: var(--color-surface-grid);
+  border: 0;
+  border-radius: 0;
+}
+[data-card] [data-table-customize] > [role="group"] {
+  border: 0;
+}
+[data-card] [data-table-frame]:not([data-unframed]) > [data-table-customize] > button[aria-controls] {
+  margin-bottom: 0;
 }
 
 /* Keep the 2px focus indicator on the picker border, clear of the list. */
