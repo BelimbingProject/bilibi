@@ -318,7 +318,7 @@ Responses are fixed: `202 {"status":"accepted"}` (`200` `text/plain` challenge f
 
 Every attempt is one audit action `webhook.delivery` as guest/0 with the
 registered identifier (or `unknown`), `kind` (`delivery` or `challenge`), `method` (`POST` or `GET`), and a host reason (`accepted`,
-`verification_refused`, `handler_refused`, `body_too_large`, `query_too_large`, `body_unreadable`,
+`verification_refused`, `handler_refused`, `handler_retryable`, `body_too_large`, `query_too_large`, `body_unreadable`,
 `host_unavailable`); refusals the limiter absorbs (`rate_limited`,
 `unknown_handler`) become one row per identifier and reason with a `count` when
 the window closes. No body, header, signature, callback error or verified
