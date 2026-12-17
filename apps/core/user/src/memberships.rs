@@ -95,9 +95,8 @@ pub struct OpenInvitation {
     pub company: Option<i64>,
     /// All companies the invitation seats them at on acceptance.
     pub companies: Vec<i64>,
-    /// Whether the invitation's email was accepted by the mail transport:
-    /// `pending`, `sent`, `failed`, or `None` from before this was recorded.
-    pub delivery: Option<InvitationDelivery>,
+    /// Whether the invitation's email was accepted by the mail transport.
+    pub delivery: InvitationDelivery,
     /// When the transport accepted or refused it.
     pub delivery_at: Option<String>,
 }
@@ -106,7 +105,8 @@ pub struct OpenInvitation {
 /// invitation so a page never claims a send that has not happened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvitationDelivery {
-    /// Queued or being sent; no answer yet.
+    /// Queued or being sent; no answer yet (also a row from before this
+    /// record, whose old send could not be confirmed).
     Pending,
     /// The transport accepted the message.
     Sent,
@@ -463,10 +463,12 @@ impl UserService {
         Ok(())
     }
 
-    /// Sends one open invitation again with a new one-time link, keeping
-    /// the account, roles and desks it holds. The earlier link stops
-    /// working. Inside the caller's audited transaction; the email goes
-    /// after it commits and its outcome is recorded on the invitation.
+    /// Sends one open invitation again with a new one-time link for the
+    /// configured invitation days, keeping the account, roles and desks it
+    /// holds. The earlier link stops working. An expired invitation is only
+    /// sent again by someone who may give every role it carries, as Change
+    /// roles requires. Inside the caller's audited transaction; the email
+    /// goes after it commits and its outcome is recorded on the invitation.
     pub async fn resend_member_invitation_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -480,53 +482,81 @@ impl UserService {
         refuse_impersonating_invite(&scope)?;
         bilibi_authz::authorize_key(tx.sql(), &scope, INVITE).await?;
         let tenant = scope.tenant();
+        let days = self
+            .settings
+            .definitions()
+            .lookup(INVITATION_DAYS_KEY)?
+            .setting
+            .definition()
+            .and_then(|definition| (definition.default)().as_i64())
+            .and_then(|days| i32::try_from(days).ok())
+            .filter(|days| (1..=60).contains(days))
+            .ok_or(Error::Internal)
+            .map_err(InvitationError::Access)?;
+        // Hold the invitation while reading it: the roles and expiry checked
+        // here are the ones the update below reissues.
+        let row = tx
+            .sql()
+            .query_opt(
+                "SELECT v.user_id,v.email,u.name,t.name,v.expires_at<=clock_timestamp(),
+                   EXISTS(SELECT 1 FROM user_tenant_owner_bootstraps b
+                     WHERE b.tenant_id=v.tenant_id AND b.user_id=v.user_id AND b.invitation_id=v.id)
+                 FROM user_invitations v
+                 JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id
+                 JOIN tenants t ON t.id=v.tenant_id AND t.status='active' AND t.deleted_at IS NULL
+                 WHERE v.tenant_id=$1 AND v.id=$2 AND v.accepted_at IS NULL AND v.revoked_at IS NULL
+                   AND u.status='invited' AND u.deleted_at IS NULL
+                 FOR UPDATE OF v,u",
+                &[&tenant, &invitation],
+            )
+            .await?
+            .ok_or(InvitationError::Link)?;
+        let user: i64 = row.get(0);
+        let expired: bool = row.get(4);
+        if expired {
+            // A new link revives an expired invitation, so it needs the same
+            // authority as changing its roles.
+            let carried: Vec<i64> = bilibi_authz::roles::assignments(tx.sql(), &scope, user)
+                .await?
+                .into_iter()
+                .map(|assignment| assignment.role.id)
+                .collect();
+            let grantable: Vec<i64> = self
+                .grantable_roles(tx.sql(), &scope)
+                .await?
+                .into_iter()
+                .map(|role| role.id)
+                .collect();
+            if carried.iter().any(|role| !grantable.contains(role)) {
+                return Err(InvitationError::Access(Error::Refused(
+                    "This invitation gives roles you cannot give. Ask someone who can, or revoke it and invite again."
+                        .into(),
+                )));
+            }
+        }
         let raw_token = token().map_err(InvitationError::Access)?;
         let token_hash = digest(&raw_token);
-        let issued = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let row = sql
-                        .query_opt(
-                            "SELECT v.user_id,v.email,v.created_at,v.expires_at,u.name,t.name,\n                               EXISTS(SELECT 1 FROM user_tenant_owner_bootstraps b\n                                 WHERE b.tenant_id=v.tenant_id AND b.user_id=v.user_id AND b.invitation_id=v.id)\n                             FROM user_invitations v\n                             JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id\n                             JOIN tenants t ON t.id=v.tenant_id AND t.status='active' AND t.deleted_at IS NULL\n                             WHERE v.tenant_id=$1 AND v.id=$2 AND v.accepted_at IS NULL AND v.revoked_at IS NULL\n                               AND u.status='invited' AND u.deleted_at IS NULL\n                             FOR UPDATE OF v,u",
-                            &[&tenant, &invitation],
-                        )
-                        .await?
-                        .ok_or(Error::NotFound)?;
-                    let created: SystemTime = row.get(2);
-                    let expires: SystemTime = row.get(3);
-                    let days = expires
-                        .duration_since(created)
-                        .map(|span| span.as_secs() / 86_400)
-                        .unwrap_or(1)
-                        .clamp(1, 60) as i32;
-                    sql.query_one(
-                        "UPDATE user_invitations SET token_hash=$3, created_at=clock_timestamp(), expires_at=clock_timestamp()+make_interval(days=>$4::int), delivery='pending', delivery_at=NULL WHERE tenant_id=$1 AND id=$2 RETURNING id",
-                        &[&tenant, &invitation, &token_hash, &days],
-                    )
-                    .await?;
-                    let details = (
-                        invitation,
-                        row.get::<_, String>(1),
-                        row.get::<_, String>(4),
-                        row.get::<_, String>(5),
-                        row.get::<_, bool>(6),
-                        days,
-                    );
-                    let changes = vec![Change {
-                        kind: "user.invitation".into(),
-                        id: invitation,
-                        old: json!({"status": "pending"}),
-                        new: json!({"status": "pending", "reissued": true, "delivery": "pending"}),
-                    }];
-                    Ok((details, changes))
-                })
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.query_one(
+                    "UPDATE user_invitations SET token_hash=$3, created_at=clock_timestamp(), expires_at=clock_timestamp()+make_interval(days=>$4::int), delivery='pending', delivery_at=NULL WHERE tenant_id=$1 AND id=$2 RETURNING id",
+                    &[&tenant, &invitation, &token_hash, &days],
+                )
+                .await?;
+                let changes = vec![Change {
+                    kind: "user.invitation".into(),
+                    id: invitation,
+                    old: json!({"status": "pending"}),
+                    new: json!({"status": "pending", "reissued": true, "delivery": "pending"}),
+                }];
+                Ok(((), changes))
             })
-            .await
-            .map_err(|error| match error {
-                Error::NotFound => InvitationError::Link,
-                other => InvitationError::Access(other),
-            })?;
-        let (id, email, name, tenant_name, owner, days) = issued;
+        })
+        .await?;
+        let email: String = row.get(1);
+        let name: String = row.get(2);
+        let tenant_name: String = row.get(3);
+        let owner: bool = row.get(5);
         if owner {
             let message = crate::tenant_owner::owner_message(
                 &name,
@@ -537,11 +567,11 @@ impl UserService {
                 days,
             )
             .map_err(|_| InvitationError::Access(Error::Invalid))?;
-            self.send_invitation_mail(tx, tenant, id, message, None);
+            self.send_invitation_mail(tx, tenant, invitation, message, None);
         } else {
             let (message, link) =
                 self.invitation_mail((&name, &email), &tenant_name, None, &raw_token)?;
-            self.send_invitation_mail(tx, tenant, id, message, Some(link));
+            self.send_invitation_mail(tx, tenant, invitation, message, Some(link));
         }
         Ok(())
     }
@@ -945,7 +975,7 @@ impl UserService {
         scope: &Scope,
     ) -> Result<Vec<OpenInvitation>> {
         bilibi_authz::authorize_key(client, scope, crate::contributions::LIST).await?;
-        Ok(client
+        client
             .query(
                 &format!("{OPEN_INVITATION} ORDER BY v.created_at DESC,v.id DESC LIMIT 500"),
                 &[&scope.tenant()],
@@ -953,7 +983,7 @@ impl UserService {
             .await?
             .iter()
             .map(open_invitation)
-            .collect())
+            .collect()
     }
 
     /// One open invitation of the workspace by its ID, for the review of its
@@ -967,14 +997,15 @@ impl UserService {
     ) -> Result<Option<OpenInvitation>> {
         let scope = self.fresh(client, scope).await?;
         bilibi_authz::authorize_key(client, &scope, INVITE).await?;
-        Ok(client
+        client
             .query_opt(
                 &format!("{OPEN_INVITATION} AND v.id=$2"),
                 &[&scope.tenant(), &invitation],
             )
             .await?
             .as_ref()
-            .map(open_invitation))
+            .map(open_invitation)
+            .transpose()
     }
 
     /// Accepts an invitation with the already authenticated platform sign-in.

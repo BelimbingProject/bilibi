@@ -1149,6 +1149,9 @@ impl Index {
                     Err(bilibi_agent_api::Error::InvalidInput(_)) => {
                         self.flash.error("That invitation no longer exists.")
                     }
+                    Err(bilibi_agent_api::Error::Backend(Error::Refused(reason))) => {
+                        self.flash.error(reason)
+                    }
                     Err(bilibi_agent_api::Error::Backend(error)) => return Err(error),
                     Err(_) => self.flash.error(format!(
                         "{}'s invitation was not sent again. Reload the page and try again.",

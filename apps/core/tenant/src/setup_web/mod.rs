@@ -542,6 +542,9 @@ impl SetupPage {
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, MEMBERS_DENIED)
                     }
+                    Err(ContractError::Backend(Error::Refused(reason))) => {
+                        self.flash(StatusKind::Error, reason)
+                    }
                     Err(ContractError::Backend(
                         error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
                     )) => return Err(error),
@@ -573,9 +576,11 @@ impl SetupPage {
                         StatusKind::Success,
                         format!("{}'s invitation is revoked.", revoking.name),
                     ),
-                    Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
-                        self.flash(StatusKind::Error, "That invitation is no longer open.")
-                    }
+                    Err(
+                        ContractError::NotFound
+                        | ContractError::InvalidInput(_)
+                        | ContractError::Backend(Error::NotFound),
+                    ) => self.flash(StatusKind::Error, "That invitation is no longer open."),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, MEMBERS_DENIED)
                     }
