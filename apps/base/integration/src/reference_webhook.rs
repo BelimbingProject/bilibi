@@ -4,8 +4,8 @@
 //! single-use nonce, all decided here, never in the host.
 //!
 //! Signature: `X-Bilibi-Signature` is lowercase hex HMAC-SHA256 with the shared
-//! secret over `"{X-Bilibi-Timestamp}.{X-Bilibi-Nonce}." + body`. The timestamp
-//! is Unix seconds within ±300 s of the host clock. The nonce is claimed
+//! secret over `"{tenant}.{X-Bilibi-Timestamp}.{X-Bilibi-Nonce}." + body`.
+//! The timestamp is Unix seconds within ±300 s of the host clock. The nonce is claimed
 //! atomically in `handle`, so a replay of a valid delivery is refused and a
 //! delivery the host rate-limited after verification may be retried unchanged.
 //!
@@ -35,7 +35,7 @@ pub const SECRET_ENV: &str = "BILIBI_REFERENCE_WEBHOOK_SECRET";
 pub const SIGNATURE_HEADER: &str = "x-bilibi-signature";
 pub const TIMESTAMP_HEADER: &str = "x-bilibi-timestamp";
 pub const NONCE_HEADER: &str = "x-bilibi-nonce";
-pub const TOLERANCE_SECONDS: i64 = 300;
+pub const TOLERANCE_SECONDS: u64 = 300;
 const NONCE_RETENTION: &str = "1 day";
 
 pub struct Reference {
@@ -59,6 +59,7 @@ impl Reference {
 }
 /// What `verify` proved; `handle` claims the nonce.
 struct Claim {
+    tenant: i64,
     nonce: String,
 }
 pub fn valid_nonce(nonce: &str) -> bool {
@@ -68,9 +69,9 @@ pub fn valid_nonce(nonce: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 /// The signature the sender must present for these inputs.
-pub fn sign(secret: &[u8], timestamp: i64, nonce: &str, body: &[u8]) -> String {
+pub fn sign(secret: &[u8], tenant: i64, timestamp: i64, nonce: &str, body: &[u8]) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key length");
-    mac.update(format!("{timestamp}.{nonce}.").as_bytes());
+    mac.update(format!("{tenant}.{timestamp}.{nonce}.").as_bytes());
     mac.update(body);
     data_encoding::HEXLOWER.encode(&mac.finalize().into_bytes())
 }
@@ -79,6 +80,7 @@ impl WebhookHandler for Reference {
         &'a self,
         _db: &'a bilibi_database::Db,
         delivery: &'a Delivery<'a>,
+        tenant: i64,
     ) -> crate::webhooks::WebhookFuture<'a, Verified> {
         Box::pin(async move {
             let secret = self.secret.as_deref().ok_or(DeliveryError::Refused)?;
@@ -88,9 +90,10 @@ impl WebhookHandler for Reference {
                 .ok_or(DeliveryError::Refused)?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_secs()).ok())
                 .unwrap_or(0);
-            if (now - timestamp).abs() > TOLERANCE_SECONDS {
+            if now.abs_diff(timestamp) > TOLERANCE_SECONDS {
                 return Err(DeliveryError::Refused);
             }
             let nonce = delivery
@@ -108,12 +111,13 @@ impl WebhookHandler for Reference {
                 .map_err(|_| DeliveryError::Refused)?;
             let mut mac =
                 Hmac::<Sha256>::new_from_slice(secret).map_err(|_| DeliveryError::Refused)?;
-            mac.update(format!("{timestamp}.{nonce}.").as_bytes());
+            mac.update(format!("{tenant}.{timestamp}.{nonce}.").as_bytes());
             mac.update(delivery.body);
             // Constant-time comparison of the full tag.
             mac.verify_slice(&supplied)
                 .map_err(|_| DeliveryError::Refused)?;
             Ok(Box::new(Claim {
+                tenant,
                 nonce: nonce.to_owned(),
             }) as Verified)
         })
@@ -129,6 +133,9 @@ impl WebhookHandler for Reference {
             let claim = verified
                 .downcast::<Claim>()
                 .map_err(|_| DeliveryError::Refused)?;
+            if claim.tenant != scope.tenant() {
+                return Err(DeliveryError::Refused);
+            }
             let client = db.get_mut().await.map_err(|_| DeliveryError::Retryable)?;
             let mut tx = self
                 .boundary
@@ -202,6 +209,7 @@ fn delivery_error(error: Error) -> DeliveryError {
 }
 inventory::submit! { Contribution::new(WEBHOOKS, "base/integration.reference", Provenance { module: "base/integration", source: file!(), line: line!() }, &Webhook {
     identifier: IDENTIFIER, service: SERVICE, receives_deliveries: true,
+    default_verified_delivery_limit: Some(500),
 }) }
 pub(crate) fn service(boundary: Arc<MutationBoundary>) -> Arc<WebhookService> {
     Arc::new(WebhookService(Arc::new(Reference::from_env(boundary))))

@@ -368,6 +368,17 @@ impl Settings {
     /// runtime claims and keys that cannot hold a global value refuse: a secret
     /// needs an explicit, authorized `get`.
     pub async fn get_global(&self, client: &dyn ReadClient, key: &str) -> Result<Value> {
+        Ok(self.get_global_resolved(client, key).await?.value)
+    }
+
+    /// [`Self::get_global`] with the source and override facts retained. Use
+    /// this when a consumer supplies its own default unless the operator has
+    /// stored an explicit global value.
+    pub async fn get_global_resolved(
+        &self,
+        client: &dyn ReadClient,
+        key: &str,
+    ) -> Result<Resolved> {
         let definition = self.global_definition(key)?;
         let row = client
             .query_opt(
@@ -377,9 +388,24 @@ impl Settings {
                 &[&key],
             )
             .await?;
+        let scope = StorageScope {
+            kind: ScopeKind::Global,
+            tenant: 0,
+            id: 0,
+        };
         match row {
-            Some(row) => global_value(definition, row.get("value"), row.get("is_encrypted")),
-            None => global_value(definition, None, false),
+            Some(row) => Ok(Resolved {
+                value: global_value(definition, row.get("value"), row.get("is_encrypted"))?,
+                source: Some(scope),
+                overridden: true,
+                encrypted: false,
+            }),
+            None => Ok(Resolved {
+                value: global_value(definition, None, false)?,
+                source: None,
+                overridden: false,
+                encrypted: false,
+            }),
         }
     }
 

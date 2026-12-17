@@ -43,10 +43,7 @@ async fn layout(client: &dyn bilibi_tenancy::ReadClient, settings: &Settings) { 
 
 Normal PostgreSQL clients and transactions implement `ReadClient` automatically. A custom `OperationClient` implementation must move its `query` method into an implementation of `ReadClient`; `OperationClient` is now a marker extending that trait. Keep its existing `ProofClient` implementation. Writes still take `MutationTransaction`.
 
-`Settings::get_global` is the ambient read: a non-secret, global-scope value
-for consumers with no session (signed links, workers). Encrypted definitions,
-runtime claims and keys without a global scope refuse; a secret needs an
-explicit, authorized `get`.
+`Settings::get_global` is the ambient read: a non-secret, global-scope value for consumers with no session (signed links, workers). Encrypted definitions, runtime claims and keys without a global scope refuse; a secret needs an explicit, authorized `get`. `get_global_resolved` retains `source` and `overridden` for a consumer that supplies its own default unless the operator stored a value.
 
 Use `Settings::get_global_with_row` when a decision needs a global setting and one record from the same database snapshot. Settings runs the supplied query and reads the setting in one statement on the caller's connection or transaction. It checks the key using the same rules as `get_global` and returns `None` if the query finds no record. When a record exists, Settings returns the validated value or its error alongside the record so the caller can use the record when the decision does not depend on the setting. A missing stored value uses the declared default.
 

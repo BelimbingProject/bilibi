@@ -1,6 +1,7 @@
 //! Inbound webhook contract.
 //!
-//! A module registers `Webhook { identifier, service, receives_deliveries }`
+//! A module registers `Webhook { identifier, service, receives_deliveries,
+//! default_verified_delivery_limit }`
 //! with the `WEBHOOKS` consumer; the service resolves to a
 //! `WebhookService` wrapping its `WebhookHandler`. The host
 //! (`apps/web/src/webhooks.rs`) reads bounded raw bytes for every content type,
@@ -32,6 +33,10 @@ pub struct Webhook {
     /// contribution's module and has only a non-empty standing grant. `false`
     /// is for a challenge-only handler.
     pub receives_deliveries: bool,
+    /// A receiver-specific default for verified POST deliveries per tenant and
+    /// window. An operator's stored `webhooks.rate_limit` always wins, even
+    /// when lower. `None` uses the platform default. Challenges never use it.
+    pub default_verified_delivery_limit: Option<u64>,
 }
 /// Registry service type: contribute its service ID in `Webhook.service`.
 pub struct WebhookService(pub Arc<dyn WebhookHandler>);
@@ -108,25 +113,15 @@ pub trait WebhookHandler: Send + Sync {
     ) -> WebhookFuture<'a, String> {
         Box::pin(async { Err(DeliveryError::Refused) })
     }
-    /// Authenticate the delivery (signature, credential, freshness) without
-    /// business effects. Only `Ok` reaches `handle`. Both callbacks use the
-    /// same unit of work.
+    /// Authenticate the delivery (signature, credential, freshness and the
+    /// resolved receiving tenant) without business effects. Only `Ok` reaches
+    /// verified admission and `handle`. Both callbacks use the same unit.
     fn verify<'a>(
         &'a self,
         db: &'a bilibi_database::Db,
         delivery: &'a Delivery<'a>,
+        tenant: i64,
     ) -> WebhookFuture<'a, Verified>;
-    /// Same as [`Self::verify`], also told which public site `tenant`
-    /// received the request when resolved from the hostname. Defaults to
-    /// [`Self::verify`].
-    fn verify_tenant<'a>(
-        &'a self,
-        db: &'a bilibi_database::Db,
-        delivery: &'a Delivery<'a>,
-        _tenant: Option<i64>,
-    ) -> WebhookFuture<'a, Verified> {
-        self.verify(db, delivery)
-    }
     /// Act on an authenticated delivery, idempotently, on the delivery's unit
     /// of work (ADR 38). The scope is the contribution's declared receiving
     /// principal in the resolved tenant. The handler opens and finishes an
@@ -154,6 +149,11 @@ fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
         let webhook = entry.get::<Webhook>()?;
         if !valid_identifier(webhook.identifier)
             || webhook.service.is_empty()
+            || webhook
+                .default_verified_delivery_limit
+                .is_some_and(|limit| {
+                    !webhook.receives_deliveries || !(1..=1_000_000).contains(&limit)
+                })
             || !seen.insert(webhook.identifier)
         {
             return Err(RegistryError::Contribution(format!(
