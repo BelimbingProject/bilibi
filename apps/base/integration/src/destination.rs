@@ -118,6 +118,23 @@ impl ConnectorPolicy {
         self.admitted(self.names(host, address.port()), address)
     }
 
+    /// Whether an entry of `integration.connector_allowed_destinations`
+    /// explicitly names `host` (or covers a literal IP `host`) on `port`,
+    /// without relying on the public-internet or private-network defaults.
+    /// Link-local, cloud metadata and unspecified addresses are still refused.
+    pub fn allows_explicitly(&self, host: &str, port: u16) -> bool {
+        let host = host.strip_prefix('[').unwrap_or(host);
+        let host = host.strip_suffix(']').unwrap_or(host);
+        if host.is_empty() || port == 0 {
+            return false;
+        }
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            let ip = ip.to_canonical();
+            return !never(ip) && self.allowed.iter().any(|entry| entry.covers(ip, port));
+        }
+        self.names(host, port)
+    }
+
     fn names(&self, host: &str, port: u16) -> bool {
         let host = host.strip_prefix('[').unwrap_or(host);
         let host = host.strip_suffix(']').unwrap_or(host);

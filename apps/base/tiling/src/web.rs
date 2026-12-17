@@ -576,11 +576,16 @@ impl Workspace {
         }
     }
 
-    fn paths(&self) -> Vec<String> {
+    fn tile_refs(&self) -> Vec<crate::show::TileRef> {
         self.layout
             .leaves()
             .iter()
-            .map(|leaf| leaf.path.clone())
+            .map(|leaf| crate::show::TileRef {
+                id: leaf.id.clone(),
+                path: leaf.path.clone(),
+                title: self.titles.get(&leaf.id).cloned().unwrap_or_default(),
+                focused: self.focused.as_deref() == Some(leaf.id.as_str()),
+            })
             .collect()
     }
 
@@ -1351,8 +1356,11 @@ impl Page<Scope, Error> for Pages {
                     let standing = self.0.standing(request.db, scope).await?;
                     let workspace =
                         Workspace::load(&self.0, &standing, &merged(&request), request.framed)?;
-                    let desk =
-                        crate::show::Desk::attach(scope.tenant(), scope.user(), &workspace.paths());
+                    let desk = crate::show::Desk::attach_tiles(
+                        scope.tenant(),
+                        scope.user(),
+                        workspace.tile_refs(),
+                    );
                     Box::new(Mounted {
                         core: self.0.clone(),
                         workspace,
@@ -1434,7 +1442,7 @@ impl LiveState<Scope, Error> for Mounted {
                 }
             }
             let redirect = self.workspace.leave.take();
-            self.desk.sync(&self.workspace.paths());
+            self.desk.sync_tiles(self.workspace.tile_refs());
             let mut events = std::mem::take(&mut self.workspace.pushes);
             if matches!(request.input, LiveInput::Refresh) {
                 if let Some(command) = self.desk.take() {

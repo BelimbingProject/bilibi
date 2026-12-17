@@ -152,7 +152,7 @@ impl AgentAccess {
             .sql()
             .query(
                 "SELECT m.seq, m.id, m.conversation_id, m.body, m.status, \
-                        m.delivery_count, m.created_at \
+                        m.delivery_count, m.created_at, m.page_context \
                  FROM core_agent_chat_messages m \
                  WHERE m.connection_id=$1 AND m.tenant_id=$2 AND m.user_id=$3 \
                    AND m.direction='staff' AND m.status IN ('queued','delivered') \
@@ -179,6 +179,11 @@ impl AgentAccess {
             let old_status: String = row.get(4);
             let old_count: i32 = row.get(5);
             let created_at: SystemTime = row.get(6);
+            let stored_context: Option<Value> = row.get(7);
+            let page_context = self
+                .filter_page_context_for_scope(tx.sql(), scope, stored_context)
+                .await
+                .map_err(ChatError::Backend)?;
             let new_count = old_count.saturating_add(1);
             updates.push((seq, id.clone(), old_status, new_count));
             items.push(json!({
@@ -188,6 +193,7 @@ impl AgentAccess {
                 "created_at": crate::confirmations::utc_rfc3339(created_at),
                 "delivery_count": new_count,
                 "redelivered": new_count > 1,
+                "page_context": page_context,
             }));
         }
         tx.mutate(move |sql| {
@@ -270,7 +276,8 @@ impl AgentAccess {
             let row = tx
                 .sql()
                 .query_opt(
-                    "SELECT seq, tenant_id, status, delivered_at IS NOT NULL FROM core_agent_chat_messages \
+                    "SELECT seq, tenant_id, status, delivered_at IS NOT NULL, push_dispatched_at IS NOT NULL \
+                     FROM core_agent_chat_messages \
                      WHERE id=$1 AND connection_id=$2 AND direction='staff' FOR UPDATE",
                     &[id, &conn_id],
                 )
@@ -306,14 +313,17 @@ impl AgentAccess {
                 )));
             }
             let was_delivered: bool = row.get(3);
-            if status == "queued" || (status == "not_delivered" && !was_delivered) {
+            let push_dispatched: bool = row.get(4);
+            if (status == "queued" && !push_dispatched)
+                || (status == "not_delivered" && !was_delivered)
+            {
                 return Err(ChatError::Refusal(ChatRefusal::new(
                     409,
                     "undelivered_message",
                     "You can only acknowledge a message after it has been delivered.",
                 )));
             }
-            if status == "delivered" {
+            if status == "delivered" || (status == "queued" && push_dispatched) {
                 to_mark.push((seq, id.clone()));
             }
         }
@@ -324,8 +334,11 @@ impl AgentAccess {
                     for (seq, id) in to_mark {
                         sql.execute(
                             "UPDATE core_agent_chat_messages \
-                             SET status='read', acked_at=COALESCE(acked_at, now()) \
-                             WHERE seq=$1 AND tenant_id=$2 AND status='delivered'",
+                             SET status='read', \
+                                 delivered_at=COALESCE(delivered_at, now()), \
+                                 delivery_count=GREATEST(delivery_count, 1), \
+                                 acked_at=COALESCE(acked_at, now()) \
+                             WHERE seq=$1 AND tenant_id=$2 AND status IN ('delivered','queued')",
                             &[&seq, &tenant],
                         )
                         .await?;
@@ -671,7 +684,7 @@ impl ChatTransport for AgentAccess {
                 .sql()
                 .query_opt(
                     "SELECT seq, conversation_id, tenant_id, user_id, direction, status, \
-                            delivered_at IS NOT NULL \
+                            delivered_at IS NOT NULL, push_dispatched_at IS NOT NULL \
                      FROM core_agent_chat_messages WHERE id=$1 AND connection_id=$2 FOR UPDATE",
                     &[&input.message_id, &conn_id],
                 )
@@ -720,8 +733,12 @@ impl ChatTransport for AgentAccess {
                     "That message belongs to a different conversation.",
                 )));
             }
-            if direction != "staff" || matches!(status.as_str(), "queued" | "not_delivered") {
-                let was_delivered: bool = row.get(6);
+            let was_delivered: bool = row.get(6);
+            let push_dispatched: bool = row.get(7);
+            if direction != "staff"
+                || status == "not_delivered"
+                || (status == "queued" && !push_dispatched)
+            {
                 return Err(ChatError::Refusal(ChatRefusal::new(
                     409,
                     "undelivered_message",
@@ -778,6 +795,8 @@ impl ChatTransport for AgentAccess {
                     sql.execute(
                         "UPDATE core_agent_chat_messages \
                          SET status='replied', \
+                             delivered_at=COALESCE(delivered_at, now()), \
+                             delivery_count=GREATEST(delivery_count, 1), \
                              acked_at=COALESCE(acked_at, now()), \
                              replied_at=COALESCE(replied_at, now()) \
                          WHERE seq=$1 AND tenant_id=$2",

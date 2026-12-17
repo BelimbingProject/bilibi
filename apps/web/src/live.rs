@@ -1453,6 +1453,13 @@ impl<S: Side> Session<S> {
                         self.path = path;
                         if S::records_opens() {
                             crate::recents::remember(app, db, S::scope(&scope), &self.path).await;
+                            if !self.framed {
+                                crate::recents::note_page_address(
+                                    S::scope(&scope),
+                                    &self.path,
+                                    &self.query,
+                                );
+                            }
                         }
                         self.route = bound.route.path.to_owned();
                         self.page_route = Some(bound.route);
@@ -1502,13 +1509,16 @@ impl<S: Side> Session<S> {
             ));
             self.step_up = step_up;
             self.path = path;
+            self.query = query.clone();
+            self.address = Some(query);
             if S::records_opens() {
                 crate::recents::remember(app, db, S::scope(&scope), &self.path).await;
+                if !self.framed {
+                    crate::recents::note_page_address(S::scope(&scope), &self.path, &self.query);
+                }
             }
             self.route = bound.route.path.to_owned();
             self.page_route = Some(bound.route);
-            self.query = query.clone();
-            self.address = Some(query);
             self.sync_shell(db, app, &scope).await?;
             let reply = match body_digest.filter(|digest| !digest.is_empty()) {
                 Some(digest) if self.step_up.is_none() => PageReply::InitialMount(Some(digest)),
@@ -1554,6 +1564,9 @@ impl<S: Side> Session<S> {
         self.path = path.to_owned();
         if S::records_opens() {
             crate::recents::remember(app, db, S::scope(&scope), path).await;
+            if !self.framed {
+                crate::recents::note_page_address(S::scope(&scope), path, &self.query);
+            }
         }
         self.route = bound.route.path.to_owned();
         self.page_route = Some(bound.route);
@@ -1708,7 +1721,7 @@ impl<S: Side> Session<S> {
                             && body.events.is_empty()
                             && client_digest == &bilibi_ui::body_digest(&body.html) =>
                     {
-                        let (url, panel_params) = self.finalize_page_url(&mut body)?;
+                        let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
                         messages.push(json!({
                             "type": "page",
                             "target": "app",
@@ -1726,7 +1739,7 @@ impl<S: Side> Session<S> {
                         if can_skip_chrome
                             && S::supports_body_only(app, &self.path, self.framed) =>
                     {
-                        let (url, panel_params) = self.finalize_page_url(&mut body)?;
+                        let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
                         messages.push(json!({
                             "type": "page",
                             "target": "app-content",
@@ -1851,7 +1864,11 @@ impl<S: Side> Session<S> {
         })
         .await
     }
-    fn finalize_page_url(&mut self, body: &mut LiveBody) -> Result<(Option<String>, bool)> {
+    fn finalize_page_url(
+        &mut self,
+        scope: &S::Context,
+        body: &mut LiveBody,
+    ) -> Result<(Option<String>, bool)> {
         let prefixes: Vec<_> = self
             .panels
             .values()
@@ -1868,6 +1885,9 @@ impl<S: Side> Session<S> {
         self.query
             .retain(|key, _| prefixes.iter().any(|prefix| key.starts_with(prefix)));
         self.query.extend(std::mem::take(&mut body.query));
+        if !self.framed && S::records_opens() {
+            crate::recents::note_page_address(S::scope(scope), &self.path, &self.query);
+        }
         let panel_params = !prefixes.is_empty();
         Ok((self.url(), panel_params))
     }
@@ -1897,7 +1917,7 @@ impl<S: Side> Session<S> {
                 json!({"type":"page", "target":"app", "html":html, "url":Value::Null, "panel_params":false, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
             );
         }
-        let (url, panel_params) = self.finalize_page_url(&mut body)?;
+        let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
         Ok(
             json!({"type":"page", "target":"app", "html":html, "url":url, "panel_params":panel_params, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
         )

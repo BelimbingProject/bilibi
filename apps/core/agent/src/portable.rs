@@ -18,7 +18,7 @@ use serde_json::json;
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row, Transaction};
 
-const SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,wt.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id,c.tenant_id,c.user_id,c.identity_id,COALESCE(c.handle,''),lr.reason,lr.occurred_at,lr.tenant_id FROM core_agent_connections c LEFT JOIN tenants wt ON wt.id=COALESCE(c.acting_tenant_id,c.tenant_id) AND COALESCE(c.acting_tenant_id,c.tenant_id)<>$1 LEFT JOIN core_agent_connection_refusals lr ON lr.connection_id=c.id";
+const SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,wt.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id,c.tenant_id,c.user_id,c.identity_id,COALESCE(c.handle,''),lr.reason,lr.occurred_at,lr.tenant_id,c.chat_push_url,c.chat_push_secret IS NOT NULL,c.chat_app_url,c.chat_push_last_status,c.chat_push_last_error,c.chat_push_last_at FROM core_agent_connections c LEFT JOIN tenants wt ON wt.id=COALESCE(c.acting_tenant_id,c.tenant_id) AND COALESCE(c.acting_tenant_id,c.tenant_id)<>$1 LEFT JOIN core_agent_connection_refusals lr ON lr.connection_id=c.id";
 
 /// Which AI connections a verified caller may read and control.
 #[derive(Clone, Copy, Debug)]
@@ -404,6 +404,12 @@ impl AgentAccess {
         let permission = stored_permission.min(permission_cap);
         let label: String = row.get(2);
         let handle: String = row.get(19);
+        let raw_push_url: Option<String> = row.get(23);
+        let has_push_secret: bool = row.get(24);
+        let chat_push_configured = raw_push_url.is_some() && has_push_secret;
+        let chat_push_url = raw_push_url
+            .as_deref()
+            .map(crate::chat_push::sanitize_push_url_display);
         Ok(ConnectionSummary {
             id: row.get(0),
             agent_id: row.get(1),
@@ -431,6 +437,12 @@ impl AgentAccess {
             working_available,
             working_tenant_ai_enabled,
             working_in: row.get(11),
+            chat_push_configured,
+            chat_push_url,
+            chat_app_url: row.get(25),
+            chat_push_last_status: row.get(26),
+            chat_push_last_error: row.get(27),
+            chat_push_last_at: row.get(28),
         })
     }
 

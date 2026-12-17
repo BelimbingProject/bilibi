@@ -2933,6 +2933,725 @@ async fn main() {
         println!("OK 11: AI Chat bot states (zero, active, handle backfill, other-tenant bot reached by sending + tenant in chat_next and MCP + authz refusal, tenant-off precedence, local-bot-while-tenant-off, paused + turn-on, switched-off other-membership, disconnected + reason) and status-bar badge verified");
     }
 
+    // 12. Signed AI Chat push delivery, page context, core.agent.chat.current_page,
+    //     sync chat_reply race, retries, shutoff, redaction, and non-push fallback (#1703).
+    {
+        use hmac::{Hmac, KeyInit, Mac};
+        use sha2::Sha256;
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        ensure(
+            settings.encryption_available(),
+            "Set BILIBI_SETTINGS_KEY (32-byte base64 key) to verify sealed chat push delivery.",
+        );
+
+        #[derive(Clone, Debug)]
+        struct HookHit {
+            event: String,
+            delivery: String,
+            timestamp: String,
+            signature: String,
+            raw_body: Vec<u8>,
+            sync_reply_status: Option<u16>,
+        }
+        #[derive(Clone)]
+        enum HookBehavior {
+            Ok200,
+            SyncReplyThen200 {
+                origin: String,
+                bearer: String,
+                reply_text: String,
+            },
+            Status(u16),
+        }
+        struct HookState {
+            hits: Mutex<Vec<HookHit>>,
+            plan: Mutex<VecDeque<HookBehavior>>,
+        }
+
+        let hook_state = Arc::new(HookState {
+            hits: Mutex::new(Vec::new()),
+            plan: Mutex::new(VecDeque::new()),
+        });
+        let hook_state_srv = hook_state.clone();
+        let hook_router = axum::Router::new().route(
+            "/hook/chat",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                    let st = hook_state_srv.clone();
+                    async move {
+                        let hdr = |name: &str| {
+                            headers
+                                .get(name)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                                .to_owned()
+                        };
+                        let behavior = st
+                            .plan
+                            .lock()
+                            .unwrap()
+                            .pop_front()
+                            .unwrap_or(HookBehavior::Ok200);
+                        let (status, sync_reply_status) = match behavior {
+                            HookBehavior::Ok200 => (axum::http::StatusCode::OK, None),
+                            HookBehavior::Status(code) => (
+                                axum::http::StatusCode::from_u16(code)
+                                    .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+                                None,
+                            ),
+                            HookBehavior::SyncReplyThen200 {
+                                origin,
+                                bearer,
+                                reply_text,
+                            } => {
+                                let parsed: Value =
+                                    serde_json::from_slice(&body).unwrap_or(Value::Null);
+                                let mid = parsed["message_id"].as_str().unwrap_or("").to_owned();
+                                let cid =
+                                    parsed["conversation_id"].as_str().unwrap_or("").to_owned();
+                                let (rst, _rbody) = post_json(
+                                    &format!("{origin}/api/v1/chat/reply"),
+                                    &bearer,
+                                    &json!({
+                                        "message_id": mid,
+                                        "conversation_id": cid,
+                                        "text": reply_text,
+                                    }),
+                                    &[],
+                                )
+                                .await;
+                                (axum::http::StatusCode::OK, Some(rst))
+                            }
+                        };
+                        st.hits.lock().unwrap().push(HookHit {
+                            event: hdr("bilibi-event"),
+                            delivery: hdr("bilibi-delivery"),
+                            timestamp: hdr("bilibi-timestamp"),
+                            signature: hdr("bilibi-signature"),
+                            raw_body: body.to_vec(),
+                            sync_reply_status,
+                        });
+                        (status, "ok")
+                    }
+                },
+            ),
+        );
+        let hook_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind webhook listener");
+        let hook_addr = hook_listener.local_addr().expect("hook local_addr");
+        let hook_server = tokio::spawn(async move {
+            let _ = axum::serve(hook_listener, hook_router).await;
+        });
+
+        // Fresh live browser session for user_a (Step 9 ended the earlier session).
+        let (push_session_token, scope_push) = {
+            use sha2::Digest as _;
+            let client = db.get().await.expect("db");
+            let tok = "ccccccccccccccccccccccccccccccc3";
+            let sid = bilibi_session::session_id(tok);
+            client
+                .execute(
+                    "INSERT INTO sessions(id, tenant_id, user_id, csrf, expires_at, authentication_authority) \
+                     VALUES($1, $2, $3, 'walkthrough-push', now() + interval '1 hour', 'portable')",
+                    &[&sid, &tenant_a, &user_a],
+                )
+                .await
+                .expect("push session");
+            let hash = sha2::Sha256::digest(tok.as_bytes());
+            let scope_p = authentication
+                .authenticate_browser_session(
+                    &**client,
+                    tenant_a,
+                    user_a,
+                    None,
+                    None,
+                    bilibi_tenancy::BrowserSessionEvidence::new("walkthrough-push".into(), &hash),
+                )
+                .await
+                .expect("auth scope_push");
+            (tok, scope_p)
+        };
+
+        // Allow plain http://127.0.0.1:<hook_addr.port()> via ConnectorPolicy global setting.
+        let allowed_entry = format!("127.0.0.1:{}", hook_addr.port());
+        {
+            let c = db.get_mut().await.expect("db");
+            let mut tx = mutations
+                .begin(
+                    c,
+                    scope_push.mutation_context("walkthrough.connector_policy"),
+                )
+                .await
+                .expect("tx");
+            settings
+                .put(
+                    &mut tx,
+                    &scope_push,
+                    Target::Global,
+                    "integration.connector_allowed_destinations",
+                    json!([allowed_entry]),
+                )
+                .await
+                .expect("put connector_allowed_destinations");
+            tx.commit()
+                .await
+                .expect("commit connector_allowed_destinations");
+        }
+
+        // Create two fresh bots in Tenant 1 for push and non-push verification.
+        let (push_conn, push_token) = connect_device_app(
+            &access,
+            &mut db,
+            &scope_push,
+            "Demo Push Bot",
+            Some(&mcp_resource),
+            &mcp_resource,
+        )
+        .await;
+        let (_poll_conn, poll_token) = connect_device_app(
+            &access,
+            &mut db,
+            &scope_push,
+            "Demo Checkin Bot",
+            Some(&mcp_resource),
+            &mcp_resource,
+        )
+        .await;
+
+        let hook_url_with_query = format!("http://{hook_addr}/hook/chat?internal_tag=do-not-leak");
+        let hook_url_sanitized = format!("http://{hook_addr}/hook/chat");
+
+        // 12a. Reject invalid URLs (unlisted http:// and javascript: app_url).
+        let (st, bad_http) = mcp_call(
+            &origin,
+            &push_token,
+            "commit",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": { "push_url": "http://127.0.0.1:9/hook" }
+                }],
+                "without_review": true
+            }),
+        )
+        .await;
+        ensure(
+            st == 200 && bad_http["result"]["isError"] == true,
+            &format!("unlisted http:// push_url must be refused: {bad_http}"),
+        );
+        let (st, bad_app_url) = mcp_call(
+            &origin,
+            &push_token,
+            "commit",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": { "push_url": Value::Null, "app_url": "javascript:alert(1)" }
+                }],
+                "without_review": true
+            }),
+        )
+        .await;
+        ensure(
+            st == 200 && bad_app_url["result"]["isError"] == true,
+            &format!("javascript: app_url must be refused: {bad_app_url}"),
+        );
+
+        // 12b. Register push URL (defaulting id to calling connection) and capture one-time secret.
+        let (st, set_res) = mcp_call(
+            &origin,
+            &push_token,
+            "commit",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": {
+                        "push_url": hook_url_with_query,
+                        "app_url": "https://chat.example/demo-push"
+                    }
+                }],
+                "without_review": true
+            }),
+        )
+        .await;
+        ensure(
+            st == 200 && set_res["result"]["isError"] != true,
+            &format!("set_chat_push commit failed: {st} {set_res}"),
+        );
+        let committed = &set_res["result"]["structuredContent"]["results"][0]["result"]["result"];
+        let signing_secret = committed["signing_secret"]
+            .as_str()
+            .expect("one-time signing_secret")
+            .to_owned();
+        ensure(
+            signing_secret.len() >= 32
+                && committed["chat_push_configured"] == true
+                && committed["chat_push_url"] == hook_url_sanitized
+                && committed["chat_app_url"] == "https://chat.example/demo-push",
+            &format!("unexpected set_chat_push result: {committed}"),
+        );
+
+        // Secret is sealed in DB (not stored as plaintext) and never returned in list or second save.
+        let raw_db_secret: Vec<u8> = db
+            .get()
+            .await
+            .expect("db")
+            .query_one(
+                "SELECT chat_push_secret FROM core_agent_connections WHERE id=$1",
+                &[&push_conn],
+            )
+            .await
+            .expect("read sealed secret")
+            .get(0);
+        ensure(
+            !String::from_utf8_lossy(&raw_db_secret).contains(&signing_secret),
+            "chat_push_secret in DB must be encrypted, never plaintext",
+        );
+        let (st, list_res) = mcp_call(
+            &origin,
+            &push_token,
+            "read",
+            json!({ "key": bilibi_agent::LIST_CONNECTIONS, "input": {} }),
+        )
+        .await;
+        ensure(st == 200, &format!("list connections: {st} {list_res}"));
+        let list_entries = list_res["result"]["structuredContent"]["result"]["entries"]
+            .as_array()
+            .expect("entries");
+        let push_entry = list_entries
+            .iter()
+            .find(|e| e["id"].as_i64() == Some(push_conn))
+            .expect("push_conn entry");
+        ensure(
+            push_entry["chat_push_configured"] == true
+                && push_entry["chat_push_url"] == hook_url_sanitized
+                && push_entry["chat_app_url"] == "https://chat.example/demo-push"
+                && push_entry.get("signing_secret").is_none()
+                && !list_res.to_string().contains(&signing_secret)
+                && !list_res.to_string().contains("do-not-leak"),
+            &format!("list must expose sanitized push URL without secret or query: {push_entry}"),
+        );
+
+        // Saving again without rotate_secret returns signing_secret: null.
+        let (st, keep_res) = mcp_call(
+            &origin,
+            &push_token,
+            "commit",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": { "push_url": hook_url_sanitized }
+                }],
+                "without_review": true
+            }),
+        )
+        .await;
+        ensure(
+            st == 200
+                && keep_res["result"]["structuredContent"]["results"][0]["result"]["result"]
+                    ["signing_secret"]
+                    .is_null(),
+            &format!("saving without rotate_secret must not re-issue secret: {keep_res}"),
+        );
+
+        // 12c. core.agent.chat.current_page (standalone + workspace + authz/tenant boundary).
+        bilibi_tiling::note_page(
+            tenant_a,
+            scope_a.user(),
+            "/companies/1?status=active&return_to=/secret&t=layout123",
+        );
+        let (st, cur_standalone) = mcp_call(
+            &origin,
+            &push_token,
+            "read",
+            json!({ "key": bilibi_agent::CURRENT_PAGE, "input": {} }),
+        )
+        .await;
+        let cp = &cur_standalone["result"]["structuredContent"]["result"];
+        ensure(
+            st == 200
+                && cp["available"] == true
+                && cp["pathname"] == "/companies/1"
+                && cp["record_kind"] == "company"
+                && cp["record_id"] == "1"
+                && cp["filters"]["status"] == "active"
+                && cp["filters"].get("return_to").is_none()
+                && cp["filters"].get("t").is_none()
+                && cp["in_workspace"] == false,
+            &format!("standalone current_page mismatch: {cur_standalone}"),
+        );
+
+        // Workspace tiles override standalone; /ai/chat is excluded from open_tiles.
+        let desk = bilibi_tiling::Desk::attach_tiles(
+            tenant_a,
+            scope_a.user(),
+            vec![
+                bilibi_tiling::TileRef {
+                    id: "t-chat".into(),
+                    path: "/ai/chat".into(),
+                    title: "AI Chat".into(),
+                    focused: false,
+                },
+                bilibi_tiling::TileRef {
+                    id: "t-comp".into(),
+                    path: "/companies/1?q=acme&focus=1".into(),
+                    title: "Company 1".into(),
+                    focused: true,
+                },
+            ],
+        );
+        let (st, cur_ws) = mcp_call(
+            &origin,
+            &push_token,
+            "read",
+            json!({ "key": bilibi_agent::CURRENT_PAGE, "input": {} }),
+        )
+        .await;
+        let cp_ws = &cur_ws["result"]["structuredContent"]["result"];
+        ensure(
+            st == 200
+                && cp_ws["available"] == true
+                && cp_ws["in_workspace"] == true
+                && cp_ws["pathname"] == "/companies/1"
+                && cp_ws["record_kind"] == "company"
+                && cp_ws["record_id"] == "1"
+                && cp_ws["filters"]["q"] == "acme"
+                && cp_ws["filters"].get("focus").is_none()
+                && cp_ws["open_tiles"].as_array().is_some_and(|a| a.len() == 1),
+            &format!("workspace current_page mismatch: {cur_ws}"),
+        );
+
+        // Start fast queue executor to process core/agent-chat-push jobs.
+        let (push_stop_tx, push_stop_rx) = tokio::sync::watch::channel(false);
+        let push_executor = Executor::from_services(
+            &app.services,
+            &pool,
+            QueueConfig {
+                poll_interval: Duration::from_millis(80),
+                ..QueueConfig::default()
+            },
+        )
+        .expect("push executor");
+        let push_workers = tokio::spawn(push_executor.run(push_stop_rx));
+
+        // 12d. Signed push + synchronous chat_reply DURING webhook POST (no 409 race!).
+        let sync_text = "PUSH_SYNC_SECRET_TEXT_1703 please inspect this company";
+        hook_state
+            .plan
+            .lock()
+            .unwrap()
+            .push_back(HookBehavior::SyncReplyThen200 {
+                origin: origin.clone(),
+                bearer: push_token.clone(),
+                reply_text: "Reviewed company 1 from push context.".into(),
+            });
+        let push_conv_id = access
+            .start_conversation(&mut db, &scope_push, &format!("@demo-push-bot {sync_text}"))
+            .await
+            .expect("start push conv");
+
+        // Wait for webhook hit + worker completion.
+        let mut hit_sync = None;
+        for _ in 0..80 {
+            let first_hit = hook_state.hits.lock().unwrap().first().cloned();
+            if let Some(hit) = first_hit {
+                let status: String = db
+                    .get()
+                    .await
+                    .expect("db")
+                    .query_one(
+                        "SELECT status FROM core_agent_chat_messages WHERE id=$1",
+                        &[&hit.delivery],
+                    )
+                    .await
+                    .expect("status")
+                    .get(0);
+                let last_st: Option<i16> = db
+                    .get()
+                    .await
+                    .expect("db")
+                    .query_one(
+                        "SELECT chat_push_last_status FROM core_agent_connections WHERE id=$1",
+                        &[&push_conn],
+                    )
+                    .await
+                    .expect("last_status")
+                    .get(0);
+                if status == "replied" && last_st == Some(200) {
+                    hit_sync = Some(hit);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let hit_sync = hit_sync.expect("signed push webhook hit + sync reply completion");
+        ensure(
+            hit_sync.event == "chat.message" && hit_sync.sync_reply_status == Some(200),
+            &format!("sync chat_reply during push must succeed with 200: {hit_sync:?}"),
+        );
+        // Verify HMAC-SHA256 signature over "{ts}.{delivery_id}." + raw_body.
+        let mut mac =
+            <Hmac<Sha256> as KeyInit>::new_from_slice(signing_secret.as_bytes()).expect("hmac key");
+        mac.update(hit_sync.timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(hit_sync.delivery.as_bytes());
+        mac.update(b".");
+        mac.update(&hit_sync.raw_body);
+        let expected_sig = format!(
+            "v1={}",
+            data_encoding::HEXLOWER.encode(&mac.finalize().into_bytes())
+        );
+        ensure(
+            hit_sync.signature == expected_sig,
+            &format!(
+                "Bilibi-Signature mismatch: got={} expected={}",
+                hit_sync.signature, expected_sig
+            ),
+        );
+        let pushed_json: Value =
+            serde_json::from_slice(&hit_sync.raw_body).expect("parse pushed json");
+        ensure(
+            pushed_json["event"] == "chat.message"
+                && pushed_json["message_id"] == hit_sync.delivery
+                && pushed_json["conversation_id"] == push_conv_id
+                && pushed_json["tenant_id"] == tenant_a
+                && pushed_json["handle"] == "demo-push-bot"
+                && pushed_json["text"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(sync_text))
+                && pushed_json["page_context"]["pathname"] == "/companies/1"
+                && pushed_json["page_context"]["record_kind"] == "company"
+                && pushed_json["page_context"]["record_id"] == "1"
+                && pushed_json["page_context"]["filters"]["q"] == "acme",
+            &format!("pushed JSON payload mismatch: {pushed_json}"),
+        );
+
+        // 12e. Transient 503 retries with identical message_id and then delivers (queued -> delivered).
+        hook_state.hits.lock().unwrap().clear();
+        {
+            let mut plan = hook_state.plan.lock().unwrap();
+            plan.push_back(HookBehavior::Status(503));
+            plan.push_back(HookBehavior::Ok200);
+        }
+        let retry_msg = access
+            .send_chat_message(
+                &mut db,
+                &scope_push,
+                &push_conv_id,
+                "@demo-push-bot retry check",
+            )
+            .await
+            .expect("send retry_msg");
+        // Accelerate retryable backoff so the walkthrough completes promptly.
+        let mut delivered_after_retry = false;
+        for _ in 0..80 {
+            let _ = db
+                .get()
+                .await
+                .expect("db")
+                .execute(
+                    "UPDATE base_queue_jobs SET available_at = now() - interval '1 second' \
+                     WHERE worker_id = $1 AND state = 'retryable'",
+                    &[&"core/agent-chat-push"],
+                )
+                .await;
+            let status: String = db
+                .get()
+                .await
+                .expect("db")
+                .query_one(
+                    "SELECT status FROM core_agent_chat_messages WHERE id=$1",
+                    &[&retry_msg.id],
+                )
+                .await
+                .expect("retry status")
+                .get(0);
+            if status == "delivered" {
+                delivered_after_retry = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        ensure(
+            delivered_after_retry,
+            "transient 503 push must retry and transition queued -> delivered",
+        );
+        let retry_hits = hook_state.hits.lock().unwrap().clone();
+        ensure(
+            retry_hits.len() == 2
+                && retry_hits[0].delivery == retry_msg.id
+                && retry_hits[1].delivery == retry_msg.id,
+            &format!(
+                "retries must carry identical Bilibi-Delivery message_id: {:?}",
+                retry_hits.iter().map(|h| &h.delivery).collect::<Vec<_>>()
+            ),
+        );
+
+        // 12f. Shutoff blocks queued retries (switching off marks not_delivered and stops delivery).
+        hook_state.hits.lock().unwrap().clear();
+        hook_state
+            .plan
+            .lock()
+            .unwrap()
+            .push_back(HookBehavior::Status(503));
+        let shutoff_msg = access
+            .send_chat_message(
+                &mut db,
+                &scope_push,
+                &push_conv_id,
+                "@demo-push-bot shutoff check",
+            )
+            .await
+            .expect("send shutoff_msg");
+        // Wait for first 503 attempt to register, then switch off before retry fires.
+        for _ in 0..40 {
+            if !hook_state.hits.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        access
+            .set_enabled(&mut db, &scope_push, push_conn, false)
+            .await
+            .expect("switch off push_conn");
+        let _ = db
+            .get()
+            .await
+            .expect("db")
+            .execute(
+                "UPDATE base_queue_jobs SET available_at = now() - interval '1 second' \
+                 WHERE worker_id = $1 AND state = 'retryable'",
+                &[&"core/agent-chat-push"],
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let shutoff_status: String = db
+            .get()
+            .await
+            .expect("db")
+            .query_one(
+                "SELECT status FROM core_agent_chat_messages WHERE id=$1",
+                &[&shutoff_msg.id],
+            )
+            .await
+            .expect("shutoff status")
+            .get(0);
+        ensure(
+            shutoff_status == "not_delivered" && hook_state.hits.lock().unwrap().len() == 1,
+            &format!(
+                "shutoff must mark queued push not_delivered and prevent retries (status={shutoff_status}, hits={})",
+                hook_state.hits.lock().unwrap().len()
+            ),
+        );
+
+        // 12g. Privacy: base_integration_exchanges and audit_events contain ZERO message text,
+        //      ZERO signing_secret, and ZERO unredacted Bilibi-Signature.
+        {
+            let c = db.get().await.expect("db");
+            let exchange_leaks: i64 = c
+                .query_one(
+                    "SELECT count(*) FROM base_integration_exchanges \
+                     WHERE system = 'core/agent.chat_push' \
+                       AND (COALESCE(request_body::text, '') LIKE '%' || $1 || '%' \
+                         OR COALESCE(request_headers::text, '') LIKE '%' || $2 || '%' \
+                         OR COALESCE(request_headers::text, '') LIKE '%' || $3 || '%' \
+                         OR COALESCE(request_body::text, '') LIKE '%/companies/1%')",
+                    &[&sync_text, &signing_secret, &hit_sync.signature],
+                )
+                .await
+                .expect("exchange leak check")
+                .get(0);
+            ensure(
+                exchange_leaks == 0,
+                "base_integration_exchanges must contain ZERO chat text, page_context, or signing secret/signature",
+            );
+            let audit_leaks: i64 = c
+                .query_one(
+                    "SELECT count(*) FROM base_audit_mutations \
+                     WHERE COALESCE(old_values::text, '') LIKE '%' || $1 || '%' \
+                        OR COALESCE(new_values::text, '') LIKE '%' || $1 || '%' \
+                        OR COALESCE(old_values::text, '') LIKE '%' || $2 || '%' \
+                        OR COALESCE(new_values::text, '') LIKE '%' || $2 || '%' \
+                        OR COALESCE(new_values::text, '') LIKE '%/companies/1%'",
+                    &[&sync_text, &signing_secret],
+                )
+                .await
+                .expect("audit leak check")
+                .get(0);
+            ensure(
+                audit_leaks == 0,
+                "base_audit_mutations must contain ZERO chat text, page_context, or raw signing_secret",
+            );
+        }
+
+        // 12h. Non-push fallback + honest status copy ("Reads messages when it next checks in", ZERO "Not listening").
+        let (st, app_url_res) = mcp_call(
+            &origin,
+            &poll_token,
+            "commit",
+            json!({
+                "operations": [{
+                    "key": bilibi_agent::SET_CHAT_PUSH,
+                    "input": { "push_url": Value::Null, "app_url": "https://chat.example/checkin" }
+                }],
+                "without_review": true
+            }),
+        )
+        .await;
+        ensure(
+            st == 200 && app_url_res["result"]["isError"] != true,
+            &format!("set app_url on non-push bot: {app_url_res}"),
+        );
+        let poll_msg = access
+            .send_chat_message(
+                &mut db,
+                &scope_push,
+                &push_conv_id,
+                "@demo-checkin-bot fallback with context",
+            )
+            .await
+            .expect("send poll_msg");
+        let cookie_a = format!("{}={push_session_token}", bilibi_web::STAFF_COOKIE);
+        let (st, chat_html) =
+            get_html(&format!("{origin}/ai/chat/{push_conv_id}"), &cookie_a).await;
+        ensure(
+            st == 200
+                && !chat_html.contains("Not listening")
+                && chat_html.contains("Reads messages when it next checks in")
+                && chat_html.contains("https://chat.example/checkin")
+                && chat_html.contains("Open Demo Checkin Bot"),
+            &format!("non-push chat UI must show honest check-in copy and app_url, never 'Not listening' (st={st})"),
+        );
+        let (st, next_res) = post_json(
+            &format!("{origin}/api/v1/chat/next"),
+            &poll_token,
+            &json!({ "wait_seconds": 0 }),
+            &[],
+        )
+        .await;
+        let delivered_msgs = next_res["messages"].as_array().expect("messages");
+        let found_poll = delivered_msgs
+            .iter()
+            .find(|m| m["message_id"] == poll_msg.id)
+            .expect("poll_msg in chat_next");
+        ensure(
+            st == 200
+                && found_poll["page_context"]["pathname"] == "/companies/1"
+                && found_poll["page_context"]["record_kind"] == "company"
+                && found_poll["page_context"]["record_id"] == "1",
+            &format!("chat_next fallback must deliver page_context: {next_res}"),
+        );
+
+        drop(desk);
+        let _ = push_stop_tx.send(true);
+        let _ = push_workers.await;
+        hook_server.abort();
+        println!("OK 12: signed push delivery, HMAC verification, page_context, core.agent.chat.current_page, sync chat_reply race, transient retry, shutoff blocking, exchange/audit redaction, and non-push fallback verified");
+    }
+
     server.abort();
     println!("ALL AI CHAT WALKTHROUGH CHECKS PASSED");
 }

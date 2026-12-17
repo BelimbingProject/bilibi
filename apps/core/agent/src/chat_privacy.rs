@@ -315,6 +315,7 @@ impl Handler for ChatStore {
                         .query(
                             "UPDATE core_agent_chat_messages \
                              SET body=$3, \
+                                 page_context=NULL, \
                                  status=CASE WHEN status='queued' THEN 'not_delivered' ELSE status END, \
                                  failure_reason=CASE WHEN status='queued' THEN 'Erased by privacy request.' ELSE failure_reason END, \
                                  ended_at=CASE WHEN status='queued' THEN clock_timestamp() ELSE ended_at END, \

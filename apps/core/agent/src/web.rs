@@ -1093,6 +1093,7 @@ struct ConnectionsPage {
     role_cap_columns: ListColumns,
     pending: Option<i64>,
     pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
+    pending_chat_push: Option<crate::chat_push_ui::PendingChatPush>,
     rename_statuses: CommitStates,
     pending_role_cap: Option<crate::role_caps_ui::PendingRoleCap>,
     pending_tenant_ai_off: bool,
@@ -1127,6 +1128,18 @@ enum ConnectionsEvent {
     CancelPermission,
     ConfirmPermission {
         level: String,
+    },
+    ChatPush {
+        id: String,
+    },
+    CancelChatPush,
+    SaveChatPush {
+        #[serde(default)]
+        push_url: String,
+        #[serde(default)]
+        app_url: String,
+        #[serde(default)]
+        rotate_secret: Option<Value>,
     },
     RenameConnectionLabel {
         id: String,
@@ -1168,6 +1181,7 @@ pub struct ConnectionRow {
     pub approved_client: String,
     pub enabled: bool,
     pub permission: Html,
+    pub chat_delivery: Html,
     pub status: String,
     /// Other stated IDs, sorted, comma-separated; empty when none.
     pub seen: String,
@@ -1221,6 +1235,7 @@ struct ConnectionsView {
     pending_tenant_ai_off: bool,
     tenant_ai_enabled: bool,
     auto_save_modal: Html,
+    chat_push_modal: Html,
     role_cap_modal: Html,
     tenant_admin: Html,
     /// Impersonation and an agent facet see the table's refusal, not the prompt.
@@ -1263,6 +1278,7 @@ impl ConnectionsPage {
                     BuiltinColumn::new("status", "Status"),
                     BuiltinColumn::new("latest_refusal", "Latest refusal"),
                     BuiltinColumn::new("permission", "Permissions"),
+                    BuiltinColumn::new("chat_delivery", "Chat delivery"),
                 ],
             )
             .map_err(|_| Error::Internal)?
@@ -1285,6 +1301,7 @@ impl ConnectionsPage {
             ]),
             pending: None,
             pending_permission: None,
+            pending_chat_push: None,
             rename_statuses: CommitStates::default(),
             pending_role_cap: None,
             pending_tenant_ai_off: false,
@@ -1421,6 +1438,29 @@ impl ConnectionsPage {
                         })
                         .map_err(|_| Error::Internal)?
                     },
+                    chat_delivery: if row.revoked_at.is_some() {
+                        Html::EMPTY
+                    } else {
+                        let id_text = row.id.to_string();
+                        let control = Html::render(&IconButton {
+                            id: &format!("connection-chat-push-{}", row.id),
+                            title: "Configure chat delivery",
+                            event: "chat_push",
+                            name: "id",
+                            value: &id_text,
+                            ..IconButton::edit("Configure chat delivery")
+                        })
+                        .map_err(|_| Error::Internal)?;
+                        Html::render(&AutoSaveCell {
+                            label: if row.chat_push_configured {
+                                "Push ready"
+                            } else {
+                                "Checks in"
+                            },
+                            control,
+                        })
+                        .map_err(|_| Error::Internal)?
+                    },
                     status: if row.revoked_at.is_some() {
                         crate::end_reason_status(row.end_reason.as_deref())
                     } else {
@@ -1529,6 +1569,7 @@ impl ConnectionsPage {
                     .slot("status", status)
                     .slot("latest_refusal", row.latest_refusal)
                     .slot("permission", row.permission)
+                    .slot("chat_delivery", row.chat_delivery)
                     .slot(
                         "seen",
                         if row.seen.is_empty() {
@@ -1586,7 +1627,7 @@ impl ConnectionsPage {
             "agent",
             "handle",
             "status",
-            "latest_refusal",
+            "chat_delivery",
         ]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -1601,6 +1642,10 @@ impl ConnectionsPage {
             Some(pending) => {
                 crate::save_without_asking_ui::render_modal("connections-permission", pending)?
             }
+            None => Html::EMPTY,
+        };
+        let chat_push_modal = match &self.pending_chat_push {
+            Some(pending) => crate::chat_push_ui::render_modal(pending)?,
             None => Html::EMPTY,
         };
         let role_cap_modal = match &self.pending_role_cap {
@@ -1656,6 +1701,7 @@ impl ConnectionsPage {
             pending_tenant_ai_off: self.pending_tenant_ai_off && can_manage_tenant_switch,
             tenant_ai_enabled,
             auto_save_modal,
+            chat_push_modal,
             role_cap_modal,
             tenant_admin,
             show_setup,
@@ -1770,6 +1816,64 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 Some(crate::save_without_asking_ui::PendingPermission::open(app));
                         }
                         ConnectionsEvent::CancelPermission => self.pending_permission = None,
+                        ConnectionsEvent::ChatPush { id } => {
+                            let id = parse_connection_id(&id)?;
+                            let app = self
+                                .pages
+                                .access
+                                .list_connections(request.db, request.scope)
+                                .await
+                                .map_err(oauth_error)?
+                                .into_iter()
+                                .find(|row| row.id == id && row.revoked_at.is_none())
+                                .ok_or(Error::NotFound)?;
+                            self.pending_chat_push =
+                                Some(crate::chat_push_ui::PendingChatPush::open(app));
+                        }
+                        ConnectionsEvent::CancelChatPush => self.pending_chat_push = None,
+                        ConnectionsEvent::SaveChatPush {
+                            push_url,
+                            app_url,
+                            rotate_secret,
+                        } => {
+                            if let Some(mut pending) = self.pending_chat_push.take() {
+                                let rotate = match rotate_secret.as_ref() {
+                                    Some(Value::Bool(b)) => *b,
+                                    Some(Value::String(s)) => {
+                                        matches!(s.as_str(), "1" | "true" | "on" | "yes")
+                                    }
+                                    _ => false,
+                                };
+                                match crate::chat_push_ui::save(
+                                    request.db,
+                                    request.scope,
+                                    request.credential,
+                                    &mut pending,
+                                    &push_url,
+                                    &app_url,
+                                    rotate,
+                                )
+                                .await?
+                                {
+                                    crate::chat_push_ui::SavePushOutcome::Saved => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Success,
+                                            message: "AI Chat delivery saved.",
+                                        });
+                                    }
+                                    crate::chat_push_ui::SavePushOutcome::ShowSecret
+                                    | crate::chat_push_ui::SavePushOutcome::Retry => {
+                                        self.pending_chat_push = Some(pending);
+                                    }
+                                    crate::chat_push_ui::SavePushOutcome::Gone => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Error,
+                                            message: "That connection is no longer active.",
+                                        });
+                                    }
+                                }
+                            }
+                        }
                         ConnectionsEvent::ConfirmPermission { level } => {
                             if let Some(mut pending) = self.pending_permission.take() {
                                 match crate::save_without_asking_ui::confirm(
