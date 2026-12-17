@@ -27,7 +27,7 @@ use bilibi_ui::{
     ActionLink, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     CommitStates, CommitStatus, ConfirmDialog, CreateButton, Fact, Facts, Field, FilterToolbar,
     FlashGroup, FlexRow, FlexTable, Header, IconButton, InlineChoice, InlineEdit, InlineField,
-    InputKind, ListColumns, PageVariant, SectionHeading, TableEmpty, ToolbarControl,
+    InputKind, ListColumns, MultiSelect, PageVariant, SectionHeading, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,8 +97,7 @@ struct AccessView {
     can_edit_capabilities: bool,
     control: &'static str,
     show_assign: bool,
-    role_search: String,
-    roles: Vec<RoleOption>,
+    roles: Html,
     selected_roles: usize,
     show_effective: bool,
     effective_count: usize,
@@ -107,7 +106,6 @@ struct AccessView {
     effective: Vec<DomainGroup>,
     denied: Vec<DomainGroup>,
     cap_control: &'static str,
-    cap_search: String,
     caps: Html,
     selected_caps: usize,
 }
@@ -126,11 +124,6 @@ impl AssignmentFields {
         purpose: Html::EMPTY,
         schedule_open: false,
     };
-}
-struct RoleOption {
-    id: i64,
-    name: String,
-    checked: bool,
 }
 struct DomainGroup {
     domain: String,
@@ -216,7 +209,6 @@ impl AuthzRule {
 #[derive(Default)]
 struct AccessUi {
     show_assign: bool,
-    role_search: String,
     selected_roles: Vec<String>,
     assignment_company: String,
     /// The grant company's search text; its hits are read for each view.
@@ -226,7 +218,6 @@ struct AccessUi {
     assignment_purpose: String,
     show_effective: bool,
     permission_search: String,
-    cap_search: String,
     selected_caps: Vec<String>,
 }
 
@@ -794,16 +785,26 @@ impl Detail {
         } else {
             "available"
         };
-        let needle = self.access.role_search.trim().to_lowercase();
-        let roles: Vec<RoleOption> = available
+        let role_options: Vec<Choice> = available
             .iter()
-            .filter(|r| needle.is_empty() || r.name.to_lowercase().contains(&needle))
-            .map(|r| RoleOption {
-                id: r.id,
-                name: r.name.clone(),
-                checked: self.access.selected_roles.contains(&r.id.to_string()),
+            .map(|r| {
+                let choice = Choice::new(&r.name, r.id.to_string());
+                if r.description.is_empty() {
+                    choice
+                } else {
+                    choice.detail(&r.description)
+                }
             })
             .collect();
+        let roles = render(
+            &MultiSelect::new("assign-roles-select", "role_ids")
+                .label("Roles")
+                .placeholder("Choose roles")
+                .selection_label(":count role selected|:count roles selected")
+                .options(role_options)
+                .values(self.access.selected_roles.clone())
+                .wrap_chips(),
+        )?;
         // `prefix` names the chip's control: a direct grant and a deny rule
         // are removed, a role-granted capability is denied.
         let group =
@@ -868,16 +869,19 @@ impl Detail {
         } else {
             "available"
         };
-        let cap_needle = self.access.cap_search.trim().to_lowercase();
-        let caps: Vec<bilibi_ui::PermissionChoice> = available_caps
+        let cap_options: Vec<Choice> = available_caps
             .iter()
-            .filter(|key| cap_needle.is_empty() || key.to_lowercase().contains(&cap_needle))
-            .map(|key| bilibi_ui::PermissionChoice {
-                key: (*key).to_owned(),
-                dom_id: dom_id(key),
-                checked: self.access.selected_caps.iter().any(|k| k == key),
-            })
+            .map(|key| Choice::new(*key, *key))
             .collect();
+        let caps = render(
+            &MultiSelect::new("add-capabilities-select", "capability_keys")
+                .label("Capabilities")
+                .placeholder("Choose permissions")
+                .selection_label(":count permission selected|:count permissions selected")
+                .options(cap_options)
+                .values(self.access.selected_caps.clone())
+                .wrap_chips(),
+        )?;
         let heading = render(&SectionHeading {
             id: "user-roles-heading",
             title: "Roles & Permissions",
@@ -915,7 +919,6 @@ impl Detail {
             can_edit_capabilities: loaded.can_edit(),
             control,
             show_assign: self.access.show_assign && self.pending.is_none(),
-            role_search: self.access.role_search.clone(),
             roles,
             selected_roles: self.access.selected_roles.len(),
             show_effective: self.access.show_effective,
@@ -960,13 +963,7 @@ impl Detail {
                 "denied",
             ),
             cap_control,
-            cap_search: self.access.cap_search.clone(),
-            caps: render(&bilibi_ui::PermissionChoices {
-                options: caps,
-                hidden_selected: Vec::new(),
-                search: self.access.cap_search.clone(),
-                selected_count: 0,
-            })?,
+            caps,
             selected_caps: self.access.selected_caps.len(),
         })?;
         render(&Card {
@@ -1605,14 +1602,15 @@ impl Detail {
                 }
                 self.access.show_assign = !self.access.show_assign;
             }
-            "search_roles" => self.access.role_search = text(value, "value"),
             "pick_assignment_company" => {
                 self.access.assignment_company = super::picked_company(value)?.get().to_string();
                 self.access.assignment_query.clear();
             }
             "change_assignment_company" => self.access.assignment_company.clear(),
             "select_roles" => {
-                self.access.selected_roles = list(value, "role_ids[]");
+                if value.get("role_ids[]").is_some() {
+                    self.access.selected_roles = list(value, "role_ids[]");
+                }
                 self.read_assignment(value);
             }
             "assignment_grid" => {
@@ -1637,13 +1635,10 @@ impl Detail {
                     .guard_write(db, scope, UPDATE_ROLE, MANAGE_ROLES_FORBIDDEN)
                     .await?
                 {
-                    let chosen = {
-                        let posted = list(value, "role_ids[]");
-                        if posted.is_empty() {
-                            self.access.selected_roles.clone()
-                        } else {
-                            posted
-                        }
+                    let chosen = if value.get("role_ids[]").is_some() {
+                        list(value, "role_ids[]")
+                    } else {
+                        self.access.selected_roles.clone()
                     };
                     let ids: Vec<i64> = chosen.iter().filter_map(|id| id.parse().ok()).collect();
                     if !ids.is_empty() {
@@ -1764,20 +1759,16 @@ impl Detail {
                 .map_err(Error::refused)?;
                 self.access.permission_search = fields.get("search").cloned().unwrap_or_default();
             }
-            "search_capabilities" => self.access.cap_search = text(value, "value"),
             "select_capabilities" => self.access.selected_caps = list(value, "capability_keys[]"),
             "add_selected_capabilities" => {
                 if self
                     .guard_write(db, scope, UPDATE, MANAGE_CAPS_FORBIDDEN)
                     .await?
                 {
-                    let chosen = {
-                        let posted = list(value, "capability_keys[]");
-                        if posted.is_empty() {
-                            self.access.selected_caps.clone()
-                        } else {
-                            posted
-                        }
+                    let chosen = if value.get("capability_keys[]").is_some() {
+                        list(value, "capability_keys[]")
+                    } else {
+                        self.access.selected_caps.clone()
                     };
                     if !chosen.is_empty() {
                         let client = db.get().await?;
