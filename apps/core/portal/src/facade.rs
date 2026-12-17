@@ -504,7 +504,7 @@ impl PortalService {
             != bilibi_person::PersonKind::Human
         {
             // An agent Person acts through Agent Access, never the portal.
-            errors.push(field("person_id", "is an agent; invite a person"));
+            errors.push(field("person_id", "Choose a person, not an agent."));
         }
         let mut organisation = None;
         if let Some(affiliation) = input.affiliation {
