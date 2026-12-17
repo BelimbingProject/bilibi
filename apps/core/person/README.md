@@ -116,7 +116,7 @@ same record without overwriting edits. Its system key is not a general create
 field, its kind cannot become human, and it cannot retire or use the generic
 account-binding seam. Generic agents are ordinary contacts. Provisioning creates
 no credentials/account, no automatic login and no Authz system-principal grant.
-The bootstrap administrator works in the operator's company through an explicit desk on an ordinary agent Person under its own name. Core User (`bilibi_user::bootstrap`) creates that Person, its business affiliation and its first desk once per bootstrap receipt through `create`; the walkthrough fixture links its AI Agent account the same way.
+The bootstrap administrator works in the operator's company through an explicit desk on an ordinary human Person under its own name. Core User (`bilibi_user::bootstrap`) creates that Person, its business affiliation and its first desk once per bootstrap receipt through `create`; the walkthrough fixture links its AI Agent account the same way.
 The reserved key is globally unique. Moving the operator marker to another
 tenant requires explicit identity/reference reconciliation; provisioning refuses
 to manufacture a replacement in that tenant.

@@ -514,6 +514,29 @@ async fn main() -> Result<(), Error> {
     allow_again(&client, tenant, browser.user(), "admin.user.view").await?;
     allow_again(&client, tenant, 2, "admin.user.view").await?;
 
+    let listed = registry
+        .read(
+            db,
+            &agent_scope,
+            "core.user.account.list",
+            &json!({"search": "Lee Viewer"}),
+        )
+        .await?;
+    checks.check(
+        "AI lists a staff account with its id, name, email and Person link",
+        listed["result"]["entries"]
+            .as_array()
+            .is_some_and(|entries| {
+                entries.len() == 1
+                    && entries[0]["user_id"] == json!(2)
+                    && entries[0]["name"] == json!("Lee Viewer")
+                    && entries[0]["email"].is_string()
+                    && entries[0].get("person_id").is_some()
+                    && entries[0].get("version").is_none()
+            }),
+        &listed,
+    );
+
     let assign = [PlannedOperation {
         key: UPDATE.into(),
         input: json!({"user_id":2,"version":member_version,"person_id":201}),

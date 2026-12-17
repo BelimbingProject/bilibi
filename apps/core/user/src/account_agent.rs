@@ -1,7 +1,7 @@
 //! Reviewed account-administration operations shared by the User page and AI Connect.
 use crate::{
     accounts::{reject_impersonation, validate_name},
-    contributions::{DELETE, UPDATE, VIEW},
+    contributions::{DELETE, LIST, UPDATE, VIEW},
     identity::read_account,
     AccountError, AccountField, LinkError, UserService,
 };
@@ -140,6 +140,53 @@ impl ReadHandler for Read {
                 }
             };
             Ok(json!({"user_id":user,"version":account.version}).into())
+        })
+    }
+}
+
+struct List;
+
+impl ReadHandler for List {
+    fn owner(&self) -> &'static str {
+        "core/user"
+    }
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let search = input["search"]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
+            let page = input["page"].as_i64().unwrap_or(1);
+            let page_size = input["page_size"].as_i64().unwrap_or(50);
+            let (accounts, total) = if let Some(tx) = client.transaction() {
+                let scope = users()?.fresh(tx, scope).await?;
+                crate::identity::list_accounts_on(tx, &scope, search, page, page_size).await?
+            } else {
+                let sql = client.sql_client().await?;
+                let scope = users()?.fresh(sql, scope).await?;
+                crate::identity::list_accounts_on(sql, &scope, search, page, page_size).await?
+            };
+            let entries: Vec<_> = accounts
+                .iter()
+                .map(|account| {
+                    json!({
+                        "user_id": account.id,
+                        "name": account.name,
+                        "email": account.email,
+                        "person_id": account.links.person.map(PersonId::get),
+                    })
+                })
+                .collect();
+            Ok(
+                json!({"entries": entries, "total": total, "page": page, "page_size": page_size})
+                    .into(),
+            )
         })
     }
 }
@@ -491,15 +538,28 @@ fn user_schema() -> Value {
     json!({"type":"object","required":["user_id"],"properties":{"user_id":{"type":"integer","minimum":1}}})
 }
 
+fn list_schema() -> Value {
+    json!({"type":"object","properties":{
+        "search":{"type":"string","maxLength":255,"description":"Part of a member's name or sign-in email."},
+        "page":{"type":"integer","minimum":1,"maximum":1000000},
+        "page_size":{"type":"integer","minimum":1,"maximum":100,"default":50}
+    }})
+}
+
+fn list_output() -> Value {
+    json!({"type":"object","description":"One page of staff accounts: user_id, name, email and linked person_id (null when unlinked), with total, page and page_size."})
+}
+
 fn output() -> Value {
     json!({"type":"object"})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.account-administration",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions {
     operations:&[
+        Operation {key:"core.user.account.list",title:"List member accounts",summary:"Search active staff accounts by name or sign-in email and read their user_id, name, email and linked person_id.",keywords:&["user","member","account","staff","list","email","person"],capability:LIST,input:list_schema,output:list_output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
         Operation {key:"core.user.account.read",title:"Read a member's account version",summary:"Read the current version of a workspace member for editing their name or Person link.",keywords:&["user","member","account","version"],capability:VIEW,input:user_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
         Operation {key:UPDATE_ACCOUNT,title:"Edit a user",summary:"Rename a workspace member, link them to a Person, or unlink that Person. Use the current account version. Change your own Person link in the browser.",keywords:&["user","member","name","person","link","unlink"],capability:UPDATE,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
         Operation {key:REMOVE_MEMBERSHIP,title:"Remove a member",summary:"Remove another person's membership from this workspace while keeping their portable identity and memberships elsewhere. You must hold everything they hold.",keywords:&["user","member","remove","delete","offboard"],capability:DELETE,input:user_schema,output,handler:Handler::SafeWrite(&Remove),channels:Channels::Every,step_up:&[]},
     ],
-    guides:&[Guide {key:"core.user.account_administration",title:"Managing workspace members",summary:"Rename, link or unlink, and remove workspace members through reviewed operations.",keywords:&["user","member","account","person","remove"],capability:UPDATE,body:"Use core.user.account.update with the current version from core.user.account.read to rename a member or set person_id (null unlinks). A Person link changes the account's workplace identity and ends its open sessions. Change the Person for your own account in the browser. Keep account changes and membership removals in a separate plan from other operations. Use core.user.membership.remove to remove another member only when you hold every permission they hold; it keeps their portable identity and other workspace memberships. Neither operation runs while viewing as someone else."}],
+    guides:&[Guide {key:"core.user.account_administration",title:"Managing workspace members",summary:"Rename, link or unlink, and remove workspace members through reviewed operations.",keywords:&["user","member","account","person","remove"],capability:UPDATE,body:"Use core.user.account.list to find a staff account and its linked Person (name, email, user_id, person_id) and core.user.account.read for one account's current version. Use core.user.account.update with that version to rename a member or set person_id (null unlinks). A Person link changes the account's workplace identity and ends its open sessions. Change the Person for your own account in the browser. Keep account changes and membership removals in a separate plan from other operations. Use core.user.membership.remove to remove another member only when you hold every permission they hold; it keeps their portable identity and other workspace memberships. Neither operation runs while viewing as someone else."}],
 }) }

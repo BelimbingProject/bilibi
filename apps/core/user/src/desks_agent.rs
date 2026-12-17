@@ -22,14 +22,16 @@ enum Target {
     User(i64),
 }
 
-fn args(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<(i64, Target, bool)> {
-    let company = bilibi_agent_api::work_company_id(scope, input)?;
-    let assigned = input["assigned"]
+fn assigned(input: &Value) -> bilibi_agent_api::Result<bool> {
+    input["assigned"]
         .as_bool()
-        .ok_or_else(|| bilibi_agent_api::invalid("assigned", "must be true or false"))?;
+        .ok_or_else(|| bilibi_agent_api::invalid("assigned", "must be true or false"))
+}
+
+fn target(input: &Value, assigned: bool) -> bilibi_agent_api::Result<Target> {
     let person = input.get("person_id").filter(|v| !v.is_null());
     let user = input.get("user_id").filter(|v| !v.is_null());
-    let target = match (person, user) {
+    Ok(match (person, user) {
         (Some(value), None) => Target::Person(
             value
                 .as_i64()
@@ -60,8 +62,13 @@ fn args(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<(i64, Target, 
                 "Pass person_id (or user_id when assigning a desk).",
             ));
         }
-    };
-    Ok((company, target, assigned))
+    })
+}
+
+fn args(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<(i64, Target, bool)> {
+    let company = bilibi_agent_api::work_company_id(scope, input)?;
+    let assigned = assigned(input)?;
+    Ok((company, target(input, assigned)?, assigned))
 }
 
 struct Set;
@@ -131,6 +138,59 @@ impl WriteHandler for Set {
             self.page()
         }
     }
+    fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
+        &[("company_id", "company")]
+    }
+    fn preview_dependent<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        references: &'a bilibi_agent_api::PlanReferences,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            references.require(self.accepts_references())?;
+            let assigned = assigned(input)?;
+            if !assigned {
+                return Err(bilibi_agent_api::invalid(
+                    "assigned",
+                    "a company created in this plan has no desk to remove; assign one instead",
+                ));
+            }
+            let target = target(input, assigned)?;
+            let sql = client.transaction().ok_or(Error::Internal)?;
+            // The company is a same-plan reference, so its own reach and
+            // writability are proved at commit; everything else is checked now.
+            // A new company can never be the actor's current one, so commit
+            // will require tenant-wide reach. Check that first: the desk
+            // capability's own reach check would otherwise report itself.
+            if scope.principal().is_none() {
+                bilibi_authz::authorize_key(sql, scope, bilibi_company::TENANT_WIDE).await?;
+            }
+            bilibi_authz::authorize_key(sql, scope, crate::DESK_MANAGE).await?;
+            let preview = match target {
+                Target::Person(person) => {
+                    desks::check_person(sql, scope, person, false, assigned).await?;
+                    json!({
+                        "summary": if assigned { "Give this person a desk in the new company" } else { "Remove this person's desk in the new company" },
+                        "person_id": person,
+                        "company_id": input["company_id"],
+                        "assigned": assigned,
+                    })
+                }
+                Target::User(user_id) => {
+                    desks::check_staff_account(sql, scope, user_id).await?;
+                    json!({
+                        "summary": "Give this staff member a desk in the new company",
+                        "user_id": user_id,
+                        "company_id": input["company_id"],
+                        "assigned": true,
+                    })
+                }
+            };
+            Ok(preview.into())
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -158,6 +218,10 @@ impl WriteHandler for Set {
         Box::pin(async move {
             let (company, target, assigned) = args(scope, input)?;
             let users = USERS.get().ok_or(Error::Internal)?;
+            let path = match &target {
+                Target::Person(person) => format!("/contacts/{person}"),
+                Target::User(user) => format!("/users/{user}"),
+            };
             let result = match target {
                 Target::Person(person) => {
                     users
@@ -168,6 +232,18 @@ impl WriteHandler for Set {
                     users.set_staff_desk_in(tx, scope, company, user_id).await?
                 }
             };
+            let company_name: String = tx
+                .sql()
+                .query_one(
+                    "SELECT name FROM companies WHERE tenant_id=$1 AND id=$2",
+                    &[&scope.tenant(), &company],
+                )
+                .await
+                .map_err(Error::from)?
+                .get(0);
+            let mut result = result;
+            result["company_name"] = json!(company_name);
+            result["path"] = json!(path);
             Ok(result.into())
         })
     }
@@ -186,7 +262,7 @@ fn schema() -> Value {
     })
 }
 fn output() -> Value {
-    json!({"type": "object"})
+    json!({"type": "object", "description": "The desk readback: person_id, company_id and company_name, assigned, user_id when the desk was assigned by account, and path to the Person or User page."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.desks",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions {
