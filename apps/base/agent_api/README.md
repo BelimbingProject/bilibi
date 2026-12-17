@@ -160,6 +160,8 @@ When the connection requires review, the caller shows the dry-run result and wai
 
 **Create a company, its customer role, a person, their affiliation and an office address in one plan and one approval.** Put the creation first. Replace a later ID with `{"$ref":"1.id"}` to use the record created by step 1:
 
+Steps that name an existing record need no reference. A multi-step preview runs its steps in order against the state the previous steps left behind, inside one rolled-back savepoint, so opening a book, applying its starter chart and opening its first fiscal year can be one plan when every step names the same `company_id`. Order the steps as the work must happen; a step never sees a later step's write.
+
 ```json
 [
   {"key":"core.company.create","input":{"name":"Acme Supplies","status":"active"}},

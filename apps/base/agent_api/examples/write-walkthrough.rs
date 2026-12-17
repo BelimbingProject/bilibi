@@ -497,9 +497,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("fenced Path 1 drift conflict must roll back step 1".into());
     }
 
+    // Three dependent steps, the shape of a grouped book, starter chart and
+    // first fiscal year: each step's preview and fence must see the state the
+    // step before it left behind, without a `$ref` or a separate plan.
     let fenced_dependent = [
         fenced_operation(84, Some(version)),
         fenced_operation(85, Some(version + 1)),
+        fenced_operation(86, Some(version + 2)),
     ];
     let fenced_dependent_review = preview(db, &plans, &browser, &fenced_dependent).await?;
     if fenced_dependent_review["valid"] != true
@@ -509,9 +513,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             != json!({"value":84,"version":version + 1})
         || fenced_dependent_review["results"][1]["preview"]["result"]["after"]
             != json!({"value":85,"version":version + 2})
+        || fenced_dependent_review["results"][2]["preview"]["result"]["before"]
+            != json!({"value":85,"version":version + 2})
+        || fenced_dependent_review["results"][2]["preview"]["result"]["after"]
+            != json!({"value":86,"version":version + 3})
     {
         return Err(format!(
-            "expected carried state across fenced dependent preview: {fenced_dependent_review}"
+            "expected carried state across three fenced dependent previews: {fenced_dependent_review}"
         )
         .into());
     }
@@ -523,10 +531,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!("fenced dependent Path 2 write: {fenced_dependent_commit}");
     let version = state(db).await?;
-    if version != after_fenced_single + 2 {
+    if version != after_fenced_single + 3 {
         return Err(format!(
-            "fenced dependent Path 2 commit did not advance version by 2: expected {}, got {version}",
-            after_fenced_single + 2
+            "fenced dependent Path 2 commit did not advance version by 3: expected {}, got {version}",
+            after_fenced_single + 3
         )
         .into());
     }
