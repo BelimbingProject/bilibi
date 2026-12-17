@@ -1,5 +1,5 @@
 //! The installed-principal section of the shared automation administration page.
-use super::*;
+use super::{words, *};
 use crate::principals::{LIST, SET};
 use bilibi_database::Db;
 use bilibi_ui::{Fact, Facts, Modal};
@@ -153,9 +153,12 @@ impl State {
         for item in reply["result"]["entries"].as_array().into_iter().flatten() {
             let principal = text(&item["principal"]);
             let capability = text(&item["capability"]);
+            let principal_name = words::principal(principal);
+            let capability_name = words::capability(capability);
             if !search.is_empty()
-                && !principal.to_lowercase().contains(search)
-                && !capability.to_lowercase().contains(search)
+                && ![principal, capability, &principal_name, &capability_name]
+                    .iter()
+                    .any(|value| value.to_lowercase().contains(search))
             {
                 continue;
             }
@@ -193,22 +196,14 @@ impl State {
             } else {
                 render(Actions { parts: actions })?
             };
-            let effective = if item["granted"] == true {
-                "Granted"
-            } else {
-                "Not granted"
-            };
-            let source = if item["standing"] == true {
-                "Granted by default"
-            } else {
-                "No default access"
-            };
+            let effective =
+                words::effective(item["granted"] == true, item["standing"] == true, current);
             rows.push(
                 FlexRow::new(format!("{principal}:{capability}"))
-                    .slot("principal", Html::text(principal))
-                    .slot("capability", Html::text(capability))
-                    .slot("rule", Html::text(current))
-                    .slot("effective", Html::text(&format!("{effective} · {source}")))
+                    .slot("principal", Html::text(&principal_name))
+                    .slot("capability", Html::text(&capability_name))
+                    .slot("rule", Html::text(words::rule(current)))
+                    .slot("effective", Html::text(effective))
                     .slot("actions", actions),
             );
         }
@@ -249,10 +244,19 @@ impl State {
         body.push(&render(Facts {
             id: "principal-review-facts",
             items: vec![
-                fact("Principal", text(&review.facts["principal"])),
-                fact("Capability", text(&review.facts["capability"])),
-                fact("Stored rule", text(&review.facts["current_rule"])),
-                fact("New rule", text(&review.facts["rule"])),
+                fact(
+                    "Principal",
+                    &words::principal(text(&review.facts["principal"])),
+                ),
+                fact(
+                    "Capability",
+                    &words::capability(text(&review.facts["capability"])),
+                ),
+                fact(
+                    "Stored rule",
+                    words::rule(text(&review.facts["current_rule"])),
+                ),
+                fact("New rule", words::rule(text(&review.facts["rule"]))),
                 fact(
                     "Effective access now",
                     if review.facts["currently_granted"] == true {
