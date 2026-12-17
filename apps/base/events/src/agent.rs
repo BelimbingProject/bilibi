@@ -142,6 +142,18 @@ fn refusal(error: Error) -> AgentError {
         error => error.into(),
     }
 }
+/// A switched-off subscription stays in the routing table for a replay after
+/// both ends are upgraded, but runs nothing now, so a replay would only leave
+/// deliveries waiting with no job.
+fn replayable(events: &Events, subscriber: &str) -> bilibi_agent_api::Result<()> {
+    if events.switched_off(subscriber).is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "subscriber",
+            "is switched off until the publisher and subscriber releases match; replay after both are upgraded",
+        ));
+    }
+    Ok(())
+}
 
 struct Replay;
 impl Replay {
@@ -153,6 +165,7 @@ impl Replay {
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
         let (subscriber, from, limit) = replay_input(input)?;
         let events = events()?;
+        replayable(events, subscriber)?;
         let review = events
             .replay_review(client, scope, subscriber, from, limit)
             .await
@@ -219,7 +232,9 @@ impl WriteHandler for Replay {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let (subscriber, from, limit) = replay_input(input)?;
-            let replay = events()?
+            let events = events()?;
+            replayable(events, subscriber)?;
+            let replay = events
                 .replay_in(tx, scope, subscriber, from, limit)
                 .await
                 .map_err(refusal)?;

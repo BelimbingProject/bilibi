@@ -148,8 +148,6 @@ struct Request {
     missed: i64,
     pending: i64,
     held: i64,
-    /// The reasons this subscription is switched off, when it is.
-    off: Option<String>,
 }
 
 struct Index {
@@ -214,7 +212,9 @@ impl Index {
                 let key = get("key").unwrap_or_default();
                 // Gone or closed since the list was drawn: the redraw shows that.
                 if let Some(row) = self.rows.iter().find(|row| row.subscriber == key) {
-                    if let (true, Some(from)) = (row.mounted, row.gap_from()) {
+                    if let (true, true, Some(from)) =
+                        (row.mounted, row.switched_off.is_empty(), row.gap_from())
+                    {
                         self.flash = None;
                         self.request = Some(Request {
                             subscriber: row.subscriber.clone(),
@@ -222,13 +222,6 @@ impl Index {
                             missed: row.missed,
                             pending: row.pending,
                             held: row.held,
-                            off: (!row.switched_off.is_empty()).then(|| {
-                                row.switched_off
-                                    .iter()
-                                    .map(|off| off.reason.describe())
-                                    .collect::<Vec<_>>()
-                                    .join("; ")
-                            }),
                         });
                     }
                 }
@@ -239,7 +232,6 @@ impl Index {
                     return Ok(());
                 };
                 let key = request.subscriber;
-                let switched_off = request.off.is_some();
                 // The `base.events.replay` contract, as agents call it.
                 let call = Call {
                     scope,
@@ -268,15 +260,9 @@ impl Index {
                         format!("Nothing to replay: every event from #{} on is already delivered to {key}.", request.from),
                     ),
                     Ok((pending, created, next)) => {
-                        let mut message = if switched_off {
-                            format!(
-                                "{pending} events queued for {key} ({created} new deliveries). This subscription is switched off, so they wait until both ends are current."
-                            )
-                        } else {
-                            format!(
-                                "{pending} events handed to {key} ({created} new deliveries). Delivery runs in the background."
-                            )
-                        };
+                        let mut message = format!(
+                            "{pending} events handed to {key} ({created} new deliveries). Delivery runs in the background."
+                        );
                         if let Some(next) = next {
                             message.push_str(&format!(" More events remain from #{next}: replay again."));
                         }
@@ -289,10 +275,14 @@ impl Index {
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, DENIED)
                     }
-                    Err(ContractError::InvalidInput(fields)) if fields.contains_key("subscriber") => self.flash(
-                        StatusKind::Error,
-                        format!("{key} is not mounted, so nothing was replayed."),
-                    ),
+                    Err(ContractError::InvalidInput(fields)) if fields.contains_key("subscriber") => {
+                        let message = if self.pages.events.switched_off(&key).is_some() {
+                            format!("{key} is switched off, so nothing was replayed. Replay after both ends are upgraded.")
+                        } else {
+                            format!("{key} is not mounted, so nothing was replayed.")
+                        };
+                        self.flash(StatusKind::Error, message)
+                    }
                     Err(_) => self.flash(
                         StatusKind::Error,
                         "The event store is unavailable; nothing was replayed.",
@@ -429,20 +419,21 @@ impl Index {
                 count: state.missed,
                 note: missed_note,
             })?;
-            let actions = if can_replay && state.mounted && gap.is_some() {
-                let id = format!("events-replay-{dom}");
-                render(IconButton {
-                    id: &id,
-                    kind: IconKind::Neutral,
-                    event: "request_replay",
-                    name: "key",
-                    value: &state.subscriber,
-                    ..IconButton::new("refresh", "Replay events")
-                })?
-            } else {
-                replay_note |= state.mounted && gap.is_some();
-                Html::EMPTY
-            };
+            let actions =
+                if can_replay && state.mounted && state.switched_off.is_empty() && gap.is_some() {
+                    let id = format!("events-replay-{dom}");
+                    render(IconButton {
+                        id: &id,
+                        kind: IconKind::Neutral,
+                        event: "request_replay",
+                        name: "key",
+                        value: &state.subscriber,
+                        ..IconButton::new("refresh", "Replay events")
+                    })?
+                } else {
+                    replay_note |= state.mounted && state.switched_off.is_empty() && gap.is_some();
+                    Html::EMPTY
+                };
             let mut row = FlexRow::new(state.subscriber.clone())
                 .slot(
                     "subscriber",
@@ -521,11 +512,6 @@ impl Index {
                     detail.push_str(&format!(
                         " Includes {} pre-upgrade deliveries held for review.",
                         request.held
-                    ));
-                }
-                if let Some(off) = &request.off {
-                    detail.push_str(&format!(
-                        " This subscription is switched off ({off}), so replayed deliveries wait until both ends are current."
                     ));
                 }
                 if !delivery_allowed {

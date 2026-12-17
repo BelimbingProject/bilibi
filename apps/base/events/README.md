@@ -161,7 +161,7 @@ Boot refuses to start when:
 - a contributor doesn't depend on `base/events`;
 - a subscriber reads from a mounted publisher that doesn't declare that event, or doesn't record a version the subscriber reads, when the two are in one release or the subscriber depends on the publisher's release: within Base and Core, and from a Domain or Extension to Base or Core.
 
-Between parts that ship separately and do not depend on each other - a Domain or Extension towards another Domain or Extension, and Base or Core towards either - that mismatch does not stop boot: the subscription is **switched off** ([ADR 46](../../../docs/architecture/decisions/46-unmatched-subscriptions-outside-dependencies-are-switched-off.md)). It stays in the routing table, so it is still listed and replayable, but it gets no new deliveries and runs nothing, and the Events page names each event it cannot be served and why (the mounted publisher does not declare it, or records a version it does not read). Once both ends are current, a replay hands over what was missed. There is no "optional" marker: every subscription outside those dependencies is treated alike.
+Between parts that ship separately and do not depend on each other - a Domain or Extension towards another Domain or Extension, and Base or Core towards either - that mismatch does not stop boot: the subscription is **switched off** ([ADR 46](../../../docs/architecture/decisions/46-unmatched-subscriptions-outside-dependencies-are-switched-off.md)). It stays in the routing table, so it is still listed, and it can be replayed once it is switched back on. Meanwhile it gets no new deliveries and runs nothing, and the Events page names each event it cannot be served and why (the mounted publisher does not declare it, or records a version it does not read). The switch-off is per subscriber: when one event it reads cannot be served, the whole subscriber is switched off, so its handler never runs with part of what it reads. Once both ends are current, a replay hands over what was missed. There is no "optional" marker: every subscription outside those dependencies is treated alike.
 
 An unmounted publisher is not an error. Its subscribers simply receive nothing.
 
@@ -223,7 +223,7 @@ A replay creates a delivery only where the subscriber has none (`ON CONFLICT DO 
 - **Batches.** One replay looks at no more than `limit` events (1 to 1,000). `next` tells you where the following batch starts.
 - **Audit.** Each replay writes one `base/events.replay` change, attributed to the operator. It names the subscriber, the first and last event, the deliveries created and the deliveries pending. Each delivery then audits as `domain-events`.
 - **Step-up.** The `base.events.replay` step-up is off by default, because a replay only hands over recorded facts, and never twice. A tenant can turn it on at Administration › Security › Access › Step-up 2FA.
-- **Mounted subscribers only.** A replay to an unmounted subscriber is refused with `NotFound`. Its pending rows wait for the remount.
+- **Mounted subscribers only.** A replay to an unmounted subscriber is refused with `NotFound`, and one to a switched-off subscriber is refused with `InvalidInput` until both ends are upgraded: it stays in the routing table for the replay after that. Its pending rows wait for the remount or the replay.
 
 ### Replaying from code
 

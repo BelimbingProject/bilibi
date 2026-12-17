@@ -491,6 +491,12 @@ impl Events {
             .subscribers
             .get_key_value(subscriber)
             .ok_or(Error::NotFound)?;
+        // It stays in the routing table so a replay works once it is switched
+        // back on, but a switched-off subscription runs nothing, so replaying
+        // it now would only leave deliveries waiting with no job.
+        if self.switched_off(key).is_some() {
+            return Err(Error::Invalid);
+        }
         Ok((key, definition.events.iter().map(|on| on.event).collect()))
     }
 }
