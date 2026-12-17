@@ -115,11 +115,17 @@ struct KeyCell<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% for name in names %}<span class="block font-mono text-xs text-ink-muted">{{ name }}</span>{% endfor %}"#,
+    source = r#"<div class="min-w-0 [overflow-wrap:anywhere]">{% for read in reads %}<span class="block font-mono text-xs text-ink-muted">{{ read.event }}</span>{% if let Some(reason) = read.reason %}<span class="block text-xs text-ink-muted">switched off: {{ reason }}</span>{% endif %}{% endfor %}</div>"#,
     ext = "html"
 )]
 struct NamesCell<'a> {
-    names: &'a [&'a str],
+    reads: &'a [Read<'a>],
+}
+
+/// One event a subscriber reads, with the reason boot switched it off (ADR 46).
+struct Read<'a> {
+    event: &'a str,
+    reason: Option<String>,
 }
 
 #[derive(Template)]
@@ -142,6 +148,8 @@ struct Request {
     missed: i64,
     pending: i64,
     held: i64,
+    /// The reasons this subscription is switched off, when it is.
+    off: Option<String>,
 }
 
 struct Index {
@@ -214,6 +222,13 @@ impl Index {
                             missed: row.missed,
                             pending: row.pending,
                             held: row.held,
+                            off: (!row.switched_off.is_empty()).then(|| {
+                                row.switched_off
+                                    .iter()
+                                    .map(|off| off.reason.describe())
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            }),
                         });
                     }
                 }
@@ -330,6 +345,8 @@ impl Index {
             let gap = state.gap_from();
             let status = if !state.mounted {
                 render(Badge::status(BadgeKind::Neutral, "Not mounted"))?
+            } else if !state.switched_off.is_empty() {
+                render(Badge::status(BadgeKind::Warning, "Switched off"))?
             } else if !delivery_allowed && (state.pending > state.held || state.failing > 0) {
                 render(Badge::status(BadgeKind::Danger, "Blocked"))?
             } else if !delivery_allowed {
@@ -430,7 +447,18 @@ impl Index {
                 .slot(
                     "events",
                     render(NamesCell {
-                        names: &state.events,
+                        reads: &state
+                            .events
+                            .iter()
+                            .map(|event| Read {
+                                event,
+                                reason: state
+                                    .switched_off
+                                    .iter()
+                                    .find(|off| off.event == *event)
+                                    .map(|off| off.reason.describe()),
+                            })
+                            .collect::<Vec<_>>(),
                     })?,
                 )
                 .slot("last_delivered", last)
@@ -486,6 +514,11 @@ impl Index {
                     detail.push_str(&format!(
                         " Includes {} pre-upgrade deliveries held for review.",
                         request.held
+                    ));
+                }
+                if let Some(off) = &request.off {
+                    detail.push_str(&format!(
+                        " This subscription is switched off ({off}), so replayed deliveries wait until both ends are current."
                     ));
                 }
                 if !delivery_allowed {

@@ -35,6 +35,10 @@ fn subscriber_json(state: &SubscriberState) -> Value {
     json!({
         "subscriber": state.subscriber,
         "mounted": state.mounted,
+        "switched_off": state.switched_off.iter().map(|off| json!({
+            "event": off.event,
+            "reason": off.reason.describe(),
+        })).collect::<Vec<_>>(),
         "events": state.events,
         "last_delivered": state.last_delivered.map(|last| json!({
             "event_id": last.event_id,
@@ -245,7 +249,7 @@ fn replay_schema() -> Value {
     }})
 }
 fn subscribers_output() -> Value {
-    json!({"type":"object","description":"Whether cross-domain event delivery is currently allowed in this tenant (delivery_allowed, plus warning when paused) and each subscriber: key, mounted, event names it reads, last delivered event, pending, held (pre-upgrade deliveries waiting for explicit replay while new events flow normally) and failing deliveries, last_error (bounded code of the earliest failing delivery such as actor_refused), missed events (no delivery at all; missed_more when the count stopped early, so there are at least that many) and gap_from, the event a replay closing the gap starts at."})
+    json!({"type":"object","description":"Whether cross-domain event delivery is currently allowed in this tenant (delivery_allowed, plus warning when paused) and each subscriber: key, mounted, switched_off (each event boot cannot serve because the mounted publisher does not offer it as this subscriber reads it, with the reason), event names it reads, last delivered event, pending, held (pre-upgrade deliveries waiting for explicit replay while new events flow normally) and failing deliveries, last_error (bounded code of the earliest failing delivery such as actor_refused), missed events (no delivery at all; missed_more when the count stopped early, so there are at least that many) and gap_from, the event a replay closing the gap starts at."})
 }
 fn deliveries_output() -> Value {
     json!({"type":"object","description":"Deliveries in event then subscriber order: event, version, subject, key, subscriber, mounted, attempts, last failure code, hold time and receipt time."})

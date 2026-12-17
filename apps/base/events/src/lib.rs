@@ -76,9 +76,38 @@ const DELIVERY_ENDED: &str = "base/events.delivery-ended";
 /// A publisher's declaration of one event type it records. The contribution ID
 /// is the event name, in the publisher's own namespace. Raise `version` when
 /// the payload shape changes incompatibly; subscribers list the versions they
-/// read, and boot refuses one that does not read the mounted publisher's.
+/// read. Boot refuses a mismatch inside the Platform's release, and switches
+/// the subscription off between parts that ship separately (ADR 46).
 pub struct EventType {
     pub version: u16,
+}
+
+/// Why a subscription is switched off instead of refused (ADR 46): the mounted
+/// publisher does not offer the event as the subscriber reads it, and the two
+/// do not depend on each other's release.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OffReason {
+    /// The mounted publisher declares no event of that name.
+    Undeclared,
+    /// The mounted publisher records this version, which the subscriber does not read.
+    UnreadVersion(u16),
+}
+impl OffReason {
+    /// One sentence for the Events page and the subscriber list.
+    pub fn describe(self) -> String {
+        match self {
+            Self::Undeclared => "the mounted publisher does not declare this event".to_owned(),
+            Self::UnreadVersion(version) => format!(
+                "the mounted publisher records version {version}, which this subscription does not read"
+            ),
+        }
+    }
+}
+/// One event a switched-off subscription lists and cannot be served.
+#[derive(Clone, Copy, Debug)]
+pub struct SwitchedOff {
+    pub event: &'static str,
+    pub reason: OffReason,
 }
 
 /// One event name a subscriber reads, and the versions of it it understands.
@@ -188,6 +217,9 @@ pub struct Events {
     /// Event name → (publisher module, current version).
     types: BTreeMap<&'static str, (&'static str, u16)>,
     subscribers: BTreeMap<&'static str, &'static Subscriber>,
+    /// Subscriptions boot switched off (ADR 46): they stay in the routing
+    /// table, so they are listed and replayable, but get no deliveries.
+    switched_off: BTreeMap<&'static str, Vec<SwitchedOff>>,
 }
 /// The transaction setting [`Events::cause`] writes and `record` reads.
 const CAUSE: &str = "bilibi.events.cause";
@@ -276,10 +308,16 @@ impl Events {
         self.subscribers.keys().copied()
     }
     fn subscribers_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'static str> + 'a {
+        let off = &self.switched_off;
         self.subscribers
             .iter()
+            .filter(move |(key, _)| !off.contains_key(*key))
             .filter(move |(_, s)| s.events.iter().any(|on| on.event == name))
             .map(|(key, _)| *key)
+    }
+    /// Why this subscription is switched off, if it is (ADR 46).
+    pub(crate) fn switched_off(&self, subscriber: &str) -> Option<&[SwitchedOff]> {
+        self.switched_off.get(subscriber).map(Vec::as_slice)
     }
 }
 /// A subject or key: 1–200 bytes without control characters.
@@ -337,7 +375,8 @@ inventory::submit! { Contribution::new(STANDING_GRANTS, MONITOR, provenance!(), 
 fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Events> {
     let modules = bilibi_module_registry::discover()?;
     let catalog = Catalog::discover(&modules)?;
-    let (types, subscribers) = catalog::routes(&catalog, &modules)?;
+    let (types, subscribers, switched_off) = catalog::routes(&catalog, &modules)
+        .map(|routes| (routes.types, routes.subscribers, routes.switched_off))?;
     Ok(Events {
         boundary: services.get("base/database.mutations")?,
         queue: services.get("base/queue.store")?,
@@ -346,6 +385,7 @@ fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Events> 
         authentication: services.get("base/tenancy.authentication")?,
         types,
         subscribers,
+        switched_off,
     })
 }
 bilibi_step_up::declare!(

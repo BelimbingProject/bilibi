@@ -159,7 +159,9 @@ Boot refuses to start when:
 - a module subscribes to an event from its own Domain or Extension;
 - a subscriber lists no event and reads none through its catalog (`Subscribe::reads` answers `None`);
 - a contributor doesn't depend on `base/events`;
-- a subscriber reads from a mounted publisher that doesn't declare that event, or doesn't record a version the subscriber reads.
+- a subscriber reads from a mounted publisher that doesn't declare that event, or doesn't record a version the subscriber reads, when the two are in one release or the subscriber depends on the publisher's release: within Base and Core, and from a Domain or Extension to Base or Core.
+
+Between parts that ship separately and do not depend on each other - a Domain or Extension towards another Domain or Extension, and Base or Core towards either - that mismatch does not stop boot: the subscription is **switched off** ([ADR 46](../../../docs/architecture/decisions/46-unmatched-subscriptions-outside-dependencies-are-switched-off.md)). It stays in the routing table, so it is still listed and replayable, but it gets no new deliveries and runs nothing, and the Events page names each event it cannot be served and why (the mounted publisher does not declare it, or records a version it does not read). Once both ends are current, a replay hands over what was missed. There is no "optional" marker: every subscription outside those dependencies is treated alike.
 
 An unmounted publisher is not an error. Its subscribers simply receive nothing.
 
@@ -264,7 +266,7 @@ The missed count starts at the watermark, so it never reads the events before it
 
 Open **Administration › System › Events** (`/system/events`, which needs `admin.events.view`). When event delivery is paused for the organisation, a warning banner at the top explains why events are waiting and links to **Automation access** for administrators who can restore it. Each subscriber gets one row:
 
-- its status: Up to date, Gap, Held (when only pre-upgrade deliveries held for review remain), Failing, Paused, Blocked (when paused with waiting deliveries or refused with `actor_refused`), Not mounted, or Not checked when the missed count stopped early before it found anything;
+- its status: Up to date, Gap, Held (when only pre-upgrade deliveries held for review remain), Failing, Paused, Blocked (when paused with waiting deliveries or refused with `actor_refused`), Switched off (when a mounted publisher does not offer an event it reads as it reads it; the row names each event and why), Not mounted, or Not checked when the missed count stopped early before it found anything;
 - the events it reads;
 - its last delivered event, and when it was delivered;
 - its pending deliveries, how many are failing or blocked, and the earliest failure code;

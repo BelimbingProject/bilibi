@@ -63,6 +63,7 @@ async fn deliver(
     db.release();
     for subscriber in pending
         .iter()
+        .filter(|key| events.switched_off(key).is_none())
         .filter_map(|key| events.subscribers.get_key_value(key.as_str()))
     {
         walk(db, events, execution, subscriber, &publisher, &subject, id).await?;
@@ -90,6 +91,7 @@ async fn pending_mounted(
         .await?
         .iter()
         .filter(|key| events.subscribers.contains_key(key.as_str()))
+        .filter(|key| events.switched_off(key).is_none())
         .count())
 }
 
