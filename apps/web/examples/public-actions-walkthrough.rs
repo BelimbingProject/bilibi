@@ -125,6 +125,7 @@ impl Page<PublicScope, Error> for ContactPage {
                 intro: "",
                 success,
                 error: &error,
+                summary: bilibi_ui::ErrorSummary::default(),
                 fields,
                 submit: "Send",
                 working: "Sending…",

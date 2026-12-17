@@ -3,7 +3,7 @@
 //! company switcher or status bar; the tenant's title and logo, the portal
 //! menu and the account's links. The card
 //! follows the credential layout (`auth.html`) and the top bar the shell's.
-use crate::Html;
+use crate::{ErrorSummary, Html};
 use askama::Template;
 
 /// One entry of the portal menu, flattened by the host from
@@ -80,9 +80,10 @@ pub struct PortalCardLink<'a> {
 
 /// The body of a portal credential card (sign-in, forgotten password, reset,
 /// invitation), inside a [`PortalCard`]: heading, intro, the outcome notice,
-/// the form posting back to its own address and the links under it. The host
-/// renders the fields from the shared form models; a password is never
-/// echoed back. With no fields the card is a notice only.
+/// the error summary of a refused form, the form posting back to its own
+/// address and the links under it. The host renders the fields from the
+/// shared form models; a password is never echoed back. With no fields the
+/// card is a notice only.
 #[derive(Template)]
 #[template(path = "portal_form.html")]
 pub struct PortalForm<'a> {
@@ -92,6 +93,9 @@ pub struct PortalForm<'a> {
     pub intro: &'a str,
     pub success: &'a str,
     pub error: &'a str,
+    /// The refused form's field errors, each linking to its field; empty
+    /// renders nothing.
+    pub summary: ErrorSummary,
     pub fields: Vec<Html>,
     pub submit: &'a str,
     pub working: &'a str,

@@ -61,18 +61,12 @@ impl PasswordView {
                         errors
                             .iter()
                             .map(|message| {
-                                if label == "New password"
-                                    && message == "should be at least 8 character(s)"
-                                {
-                                    "Password must be 8 characters or more.".into()
+                                let error_label = if label == "Confirm new password" {
+                                    "Confirm password"
                                 } else {
-                                    let error_label = if label == "Confirm new password" {
-                                        "Confirm password"
-                                    } else {
-                                        label
-                                    };
-                                    bilibi_ui::error_sentence(error_label, message)
-                                }
+                                    label
+                                };
+                                bilibi_ui::error_sentence(error_label, message)
                             })
                             .collect(),
                     )
