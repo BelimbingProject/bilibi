@@ -720,14 +720,17 @@ async fn main() -> Result<(), Failure> {
     println!("-- many fields");
     // Number fields up to the default limit: each one's filter takes two
     // address names, more than a list's 64 hold. The page still opens, and
-    // filters only the first fields while the rest stay columns.
+    // filters only the first fields while the rest stay columns and sorts.
+    // The added fields are archived after the check, so the served app keeps
+    // the walkthrough's own fields and the tenant stays under its limit.
     let active = fields.active(&**client, admin, "person").await?.len();
     let added = (bilibi_custom_fields::MAX_FIELDS_DEFAULT as usize).saturating_sub(active);
     let mut tx = boundary
         .begin(&mut client, admin.mutation_context("person.custom.define"))
         .await?;
+    let mut defined = Vec::with_capacity(added);
     for n in 1..=added {
-        fields
+        let field = fields
             .define(
                 &mut tx,
                 admin,
@@ -741,6 +744,7 @@ async fn main() -> Result<(), Failure> {
             )
             .await?
             .map_err(|e| format!("{e:?}"))?;
+        defined.push(field);
     }
     tx.commit().await?;
     let pages = app
@@ -758,6 +762,44 @@ async fn main() -> Result<(), Failure> {
     if let Err(error) = &listed {
         println!("     {error:?}");
     }
+    // The last field, past the filters, is still a column and a sort: shown
+    // and sorted by it, its heading says the list is sorted by it.
+    let last_key = format!("cf_amount_{added:02}");
+    let sorted = render_list(
+        &pages,
+        db,
+        manager,
+        &[("cols", &format!("name,{last_key}")), ("sort", &last_key)],
+    )
+    .await;
+    let title = format!("title=\"Amount {added:02}\"");
+    proof.check(
+        "the last field, without a filter, still sorts the list",
+        matches!(&sorted, Ok(html) if html.split("<th ").skip(1).any(|th| {
+            let tag = &th[..th.find('>').unwrap_or(th.len())];
+            tag.contains(&title)
+                && (tag.contains("aria-sort=\"ascending\"")
+                    || tag.contains("aria-sort=\"descending\""))
+        })),
+    );
+    if let Err(error) = &sorted {
+        println!("     {error:?}");
+    }
+    let mut tx = boundary
+        .begin(&mut client, admin.mutation_context("person.custom.archive"))
+        .await?;
+    for field in &defined {
+        fields
+            .archive(&mut tx, admin, "person", &field.key, field.version)
+            .await?
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    tx.commit().await?;
+    let active = fields.active(&**client, admin, "person").await?.len();
+    proof.check(
+        "the added fields are archived again, leaving the tenant under its limit",
+        active < bilibi_custom_fields::MAX_FIELDS_DEFAULT as usize,
+    );
     drop(client);
 
     println!("-- {} checks failed", proof.failed.len());

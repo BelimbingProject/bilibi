@@ -1206,10 +1206,13 @@ async fn main() -> Result<(), Failure> {
         .count() as i64;
     let checked = run.preview.error;
     let expected = (checked - 1) % 25 + 1;
+    // A full last page has as many rows as any other, so the last row proves
+    // it is the last.
+    let last = html.contains(&format!("id=\"import-row-{checked}\""));
     println!(
-        "/imports/{{id}}?page=99 shows {shown} of {checked} checked rows (expected {expected})"
+        "/imports/{{id}}?page=99 shows {shown} of {checked} checked rows (expected {expected}), row {checked} shown: {last}"
     );
-    if checked == 0 || shown != expected {
+    if checked == 0 || shown != expected || !last {
         return Err("the import's rows did not move to the last page".into());
     }
 
