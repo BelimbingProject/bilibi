@@ -390,6 +390,7 @@ pub async fn dispatch(
     path: HashMap<String, String>,
     query: HashMap<String, String>,
     body: Bytes,
+    posted: bool,
 ) -> std::result::Result<Response, HttpError> {
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
@@ -441,6 +442,14 @@ pub async fn dispatch(
             return Ok(step_up_page(db, &app, &bound, &path, &portal, &uri).await?);
         }
         Admission::Onboarding(_) | Admission::StepUp => return Err(Error::Forbidden.into()),
+    }
+    if posted && get {
+        origin(&app, &headers)?;
+        #[rustfmt::skip]
+        let acted = crate::form_post::accept_portal(db, &app, &bound, &uri, &path, &query, &headers, &body, &portal, &credential).await?;
+        if let crate::form_post::Posted::Acted(response) = acted {
+            return Ok(response);
+        }
     }
     let (rendered, early) = if get {
         crate::render_fields(db, Some(portal.scope()), async |db| {
@@ -578,7 +587,11 @@ async fn portal_on(db: &Db, app: &App, portal: &PortalScope) -> Result<bool> {
 
 /// The portal's title (the tenant's name until its site names another) and
 /// its logo link, if it has one.
-async fn site_brand(db: &Db, app: &App, portal: &PortalScope) -> Result<(String, Option<String>)> {
+pub(crate) async fn site_brand(
+    db: &Db,
+    app: &App,
+    portal: &PortalScope,
+) -> Result<(String, Option<String>)> {
     let access: std::sync::Arc<bilibi_portal::PortalService> =
         app.services.get(bilibi_portal::SERVICE)?;
     Ok(match access.site_of(db, portal).await? {
@@ -591,7 +604,7 @@ async fn site_brand(db: &Db, app: &App, portal: &PortalScope) -> Result<(String,
 /// menu the customer may see (decided like the staff menu, against the
 /// customer's effective capabilities, which hold portal keys only) and the
 /// account's links, with the portal's logo when it has one.
-async fn layout(
+pub(crate) async fn layout(
     db: &Db,
     app: &App,
     portal: &PortalScope,
