@@ -1,15 +1,15 @@
 {% import "dialog.html" as dialog %}
 {% call dialog::modal(id=id, title=title, cancel_event="cancel_chat_push", width=bilibi_ui::ModalWidth::Narrow, description=description) %}
 {% if show_secret %}
-<div class="space-y-4">
+<div class="ui-form">
 {{ body }}
-<div class="flex flex-wrap justify-end gap-2">{{ actions }}</div>
+<div data-form-actions class="flex flex-wrap justify-end gap-2">{{ actions }}</div>
 </div>
 {% else %}
 <form id="{{ form_id }}" data-event="save_chat_push" class="ui-form">
 {{ error }}
 {{ body }}
-<div class="flex flex-wrap justify-end gap-2">{{ actions }}</div>
+<div data-form-actions class="flex flex-wrap justify-end gap-2">{{ actions }}</div>
 </form>
 {% endif %}
 {% endcall %}

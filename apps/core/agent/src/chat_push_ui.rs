@@ -60,7 +60,7 @@ struct ModalView<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div data-hook="ClipboardCopy" class="space-y-3">{{ notice }}<div class="flex flex-wrap items-center gap-2 rounded-md border border-control-line bg-surface-muted px-2.5 py-2"><code id="chat-push-issued-secret" class="min-w-0 flex-1 break-all text-xs">{{ secret }}</code>{{ copy }}</div></div>"#,
+    source = r#"<div data-hook="ClipboardCopy" class="space-y-2">{{ notice }}<div class="flex flex-wrap items-center gap-2 rounded-md border border-control-line bg-surface-muted px-2.5 py-2"><code id="chat-push-issued-secret" class="min-w-0 flex-1 break-all text-xs">{{ secret }}</code>{{ copy }}</div></div>"#,
     ext = "html"
 )]
 struct IssuedSecretBody<'a> {
