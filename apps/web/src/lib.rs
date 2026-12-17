@@ -21,6 +21,7 @@ mod pdf;
 mod perf;
 mod portal;
 mod portal_auth;
+mod portal_outcome;
 mod provision;
 mod proxies;
 mod public;
@@ -514,7 +515,7 @@ pub fn public_router(app: App) -> Router {
         .route("/assets/{name}", get(embedded_asset))
         .route("/favicon.svg", get(embedded_asset))
         .route("/favicon.ico", get(embedded_asset))
-        .fallback(portal::unrouted);
+        .fallback(portal_outcome::unrouted);
     finish_router(router, app, perf)
 }
 

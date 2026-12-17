@@ -477,9 +477,15 @@ pub async fn dispatch(
                 // A record or part that is not there (or a part its tenant
                 // turned off) is drawn inside the portal layout.
                 Err(Error::NotFound) if crate::errors::accepts_html(&headers) => {
-                    let response = not_found_page(db, &app, &portal, &credential, uri.path())
-                        .await
-                        .map_err(|_| Error::NotFound)?;
+                    let response = crate::portal_outcome::not_found_page(
+                        db,
+                        &app,
+                        &portal,
+                        &credential,
+                        uri.path(),
+                    )
+                    .await
+                    .map_err(|_| Error::NotFound)?;
                     return Ok((None, Some(response)));
                 }
                 page => page?,
@@ -581,94 +587,10 @@ pub async fn dispatch(
     Ok(response)
 }
 
-/// The 404 card inside the portal layout, with the portal menu and a way back
-/// to the portal home, for a signed-in customer's page request.
-async fn not_found_page(
-    db: &mut Db,
-    app: &App,
-    portal: &PortalScope,
-    credential: &str,
-    path: &str,
-) -> Result<Response> {
-    let status = StatusCode::NOT_FOUND;
-    let copy = bilibi_ui::portal_copy_for(status.as_u16(), true);
-    let title = format!("{} {}", status.as_u16(), copy.heading);
-    let card = bilibi_ui::error_card(copy, status.as_u16()).map_err(|_| Error::Internal)?;
-    let body = Html::render(&bilibi_ui::Page {
-        id: "portal-error",
-        variant: bilibi_ui::PageVariant::Detail,
-        class: "",
-        body: card,
-    })
-    .map_err(|_| Error::Internal)?;
-    let (site, logo) = site_brand(db, app, portal).await?;
-    let html = layout(
-        db,
-        app,
-        portal,
-        &site,
-        logo.as_deref(),
-        path,
-        crate::shell::LiveMode::Static,
-        body.as_str(),
-    )
-    .await?;
-    let client = db.get().await.map_err(Error::from)?;
-    app.security
-        .sessions
-        .touch(&**client, credential, portal.scope())
-        .await?;
-    let html = Html::render(&PortalDocument {
-        title: &title,
-        site: &site,
-        logo: logo.as_deref(),
-        body: &html,
-    })
-    .map_err(|_| Error::Internal)?;
-    let mut response = axum::response::Html(html.as_str().to_owned()).into_response();
-    *response.status_mut() = status;
-    crate::perf::mark_signed_in(&mut response);
-    Ok(response)
-}
-
-/// The public router's fallback. A signed-in customer who opens a `/portal`
-/// address no route matches sees the 404 card inside the portal layout;
-/// anything else answers a bare 404 for `errors::pages` to draw.
-pub(crate) async fn unrouted(
-    State(app): State<App>,
-    method: axum::http::Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    let not_found = StatusCode::NOT_FOUND.into_response();
-    if !bilibi_module_registry::contributions::in_portal(uri.path())
-        || (method != axum::http::Method::GET && method != axum::http::Method::HEAD)
-        || !crate::errors::accepts_html(&headers)
-    {
-        return not_found;
-    }
-    // This request's unit of work (ADR 38).
-    let mut unit = app.pool.open();
-    let db = &mut unit;
-    let Ok(credential) = token(&headers) else {
-        return not_found;
-    };
-    let Ok(portal) = session(db, &app, &credential).await else {
-        return not_found;
-    };
-    // A portal that is off stays a bare 404 for its customers too.
-    if !portal_on(db, &app, &portal).await.unwrap_or(false) {
-        return not_found;
-    }
-    not_found_page(db, &app, &portal, &credential, uri.path())
-        .await
-        .unwrap_or(not_found)
-}
-
 /// The title of the customer's portal: its site's (Core Portal),
 /// or the tenant's name while the tenant has none.
 /// Whether the customer's portal site is on.
-async fn portal_on(db: &Db, app: &App, portal: &PortalScope) -> Result<bool> {
+pub(crate) async fn portal_on(db: &Db, app: &App, portal: &PortalScope) -> Result<bool> {
     let access: std::sync::Arc<bilibi_portal::PortalService> =
         app.services.get(bilibi_portal::SERVICE)?;
     Ok(access
