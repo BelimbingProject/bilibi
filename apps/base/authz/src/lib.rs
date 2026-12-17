@@ -538,8 +538,7 @@ impl SystemScope {
         };
         context
     }
-    /// Rehydrate a system identity at a trusted execution edge (persisted worker
-    /// metadata, or a verified webhook's registered principal). Every
+    /// Rehydrate a worker's or verified webhook's system identity. Every
     /// decision still checks the live tenant, declaration and durable grant.
     pub async fn rehydrate(
         client: &impl GenericClient,
