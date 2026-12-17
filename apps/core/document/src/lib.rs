@@ -14,6 +14,7 @@ mod email;
 mod events;
 mod expiry;
 mod files;
+mod filing;
 mod library;
 mod model;
 mod privacy;
@@ -112,7 +113,10 @@ pub struct Document {
     /// The latest revision's number.
     pub revision: i32,
     pub last_revision_at: Timestamp,
+    /// The account that filed it. `0` when a system principal did: the account
+    /// column is null and [`Self::created_by_principal`] is set.
     pub created_by: i64,
+    pub created_by_principal: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     /// Set while Artifacts handles every revision's bytes before metadata is removed.
@@ -138,7 +142,9 @@ pub struct Revision {
     pub label: Option<String>,
     pub replaces_revision_id: Option<i64>,
     pub scan_status: ScanStatus,
+    /// The account that added it. `0` when a system principal did.
     pub created_by: i64,
+    pub created_by_principal: Option<String>,
     pub created_at: Timestamp,
 }
 
@@ -199,7 +205,9 @@ pub struct ShareInput {
 pub struct Link {
     pub id: i64,
     pub record: Reference,
+    /// The account that linked it. `0` when a system principal did.
     pub linked_by: i64,
+    pub linked_by_principal: Option<String>,
     pub linked_at: Timestamp,
 }
 
@@ -561,6 +569,34 @@ impl Documents {
         .await
     }
 
+    /// [`store_file`](Self::store_file) for a system principal, stored under
+    /// `company`. The principal must hold `core.document.manage`, and that grant
+    /// must name `company`. A person is refused. There is no desk fallback.
+    pub async fn store_file_for_company(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        upload: Upload<'_>,
+    ) -> WriteResult<StoredFile> {
+        let scope = {
+            let client = db.get().await.map_err(Error::from)?;
+            self.fresh(&**client, scope).await?
+        };
+        files::store_with_company(
+            db,
+            &scope,
+            &self.boundary,
+            &self.artifacts,
+            &self.media,
+            &self.settings,
+            &self.queue,
+            Some(company),
+            upload,
+        )
+        .await
+    }
+
     /// [`store_file`](Self::store_file) for a body read from `upload.reader`
     /// as it arrives, so a large AI upload is never held whole in memory.
     /// Media checks and hashes it while writing it to disk; the same type,
@@ -583,6 +619,35 @@ impl Documents {
             &self.media,
             &self.settings,
             &self.queue,
+            upload.file_name,
+            upload.reader,
+        )
+        .await
+    }
+
+    /// [`store_file_stream`](Self::store_file_stream) for a system principal,
+    /// stored under `company`. Refuses a person and requires `company` in the
+    /// principal's `core.document.manage` grant.
+    pub async fn store_file_stream_for_company<R: AsyncRead + Unpin + Send>(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        upload: StreamUpload<R>,
+    ) -> WriteResult<StoredFile> {
+        let scope = {
+            let client = db.get().await.map_err(Error::from)?;
+            self.fresh(&**client, scope).await?
+        };
+        files::store_stream_with_company(
+            db,
+            &scope,
+            &self.boundary,
+            &self.artifacts,
+            &self.media,
+            &self.settings,
+            &self.queue,
+            Some(company),
             upload.file_name,
             upload.reader,
         )
@@ -661,7 +726,7 @@ impl Documents {
     }
 
     /// Creates a document from `draft` with its first revision and links.
-    /// Needs `core.document.manage`.
+    /// Needs `core.document.manage`. The filing company is the actor's desk.
     pub async fn create(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -670,6 +735,22 @@ impl Documents {
     ) -> WriteResult<Document> {
         let scope = self.fresh(tx.sql(), scope).await?;
         self.store().create(tx, &scope, draft).await
+    }
+
+    /// [`Self::create`] for a system principal, filed under `company`.
+    /// The principal must hold `core.document.manage`, and that grant must
+    /// name `company`. A person is refused. There is no desk fallback.
+    pub async fn create_for_company(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        draft: &Draft,
+    ) -> WriteResult<Document> {
+        let scope = self.fresh(tx.sql(), scope).await?;
+        self.store()
+            .create_for_company(tx, &scope, company, draft)
+            .await
     }
 
     /// Protects one exact revision for a related record. A protected revision
@@ -1072,7 +1153,21 @@ impl Documents {
     ) -> WriteResult<Draft> {
         Ok(self
             .store()
-            .prepare_create(On::Preview(client), scope, draft)
+            .prepare_create(On::Preview(client), scope, draft, None)
+            .await?
+            .draft())
+    }
+    /// What [`Self::create_for_company`] would store, with no write.
+    pub async fn preview_create_for_company(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        company: i64,
+        draft: &Draft,
+    ) -> WriteResult<Draft> {
+        Ok(self
+            .store()
+            .prepare_create(On::Preview(client), scope, draft, Some(company))
             .await?
             .draft())
     }
@@ -1578,6 +1673,7 @@ inventory::submit! { Module {
         ("core-document-018-search-normalize", include_str!("../migrations/018-search-normalize.sql")),
         ("core-document-019-upload-links", include_str!("../migrations/019-upload-links.sql")),
         ("core-document-020-duplicate-lookups", include_str!("../migrations/020-duplicate-lookups.sql")),
+        ("core-document-021-system-filer", include_str!("../migrations/021-system-filer.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         files::bind(s.get("base/tenancy.parties")?)?;

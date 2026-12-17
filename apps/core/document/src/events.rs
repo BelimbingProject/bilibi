@@ -31,6 +31,9 @@ pub(crate) async fn record_linked(
         "reason": reason,
         "occurred_at": link.linked_at.to_string(),
     });
+    if let Some(name) = scope.principal() {
+        payload["actor_principal"] = json!(name);
+    }
     if link.record.kind == "person" {
         payload["person_id"] = json!(link.record.id);
     }

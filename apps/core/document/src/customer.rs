@@ -231,6 +231,9 @@ impl Store<'_> {
         scope: &Scope,
         id: i64,
     ) -> WriteResult<Document> {
+        if scope.principal().is_some() {
+            return Err(WriteError::Forbidden);
+        }
         let document = self.editable(on, scope, id, None, MANAGE).await?;
         if !store::permission(on.client(), scope, id, "share").await? {
             return Err(WriteError::Forbidden);

@@ -41,7 +41,9 @@ impl Store<'_> {
         }
         let mut activity = None;
         if let Some(expires_on) = document.expires_on {
-            if bilibi_authz::holds_proof(tx.sql(), scope, bilibi_activity::MANAGE).await? {
+            if scope.principal().is_none()
+                && bilibi_authz::holds_proof(tx.sql(), scope, bilibi_activity::MANAGE).await?
+            {
                 let days = self
                     .settings
                     .get(tx.sql(), scope, Target::Tenant, REMINDER_DAYS)

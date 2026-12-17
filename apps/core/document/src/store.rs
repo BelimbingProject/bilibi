@@ -13,7 +13,7 @@ use crate::{
     LIST_SUB_CATEGORY, LIST_TYPE, MANAGE, RECORD, REVISION_RECORD, VIEW,
 };
 use bilibi_activity::Activities;
-use bilibi_authz::authorize_proof;
+use bilibi_authz::{authorize_proof, decide_proof};
 use bilibi_custom_fields::CustomFields;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_datetime::DisplayPolicy;
@@ -34,9 +34,32 @@ use std::{
 };
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
-pub(crate) const COLUMNS: &str = "d.id,d.company_id,d.name,d.publish_date::text AS publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on::text AS expires_on,d.expiry_activity_id,d.expiry_user_id,d.custom_fields,d.sync_id,d.related_document_id,d.related_revision_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_at,d.updated_at,d.deleting_at,d.version";
-pub(crate) const REVISION_COLUMNS: &str = "r.id,r.document_id,r.revision,r.name,r.artifact_id,r.file_name,r.content_type,r.byte_size,r.sha256,r.external_url,r.change_log,r.label,r.replaces_revision_id,r.scan_status,r.created_by,r.created_at";
-pub(crate) const LINK_COLUMNS: &str = "l.id,l.record_kind,l.record_id,l.linked_by,l.linked_at";
+pub(crate) const COLUMNS: &str = "d.id,d.company_id,d.name,d.publish_date::text AS publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on::text AS expires_on,d.expiry_activity_id,d.expiry_user_id,d.custom_fields,d.sync_id,d.related_document_id,d.related_revision_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_by_principal,d.created_at,d.updated_at,d.deleting_at,d.version";
+pub(crate) const REVISION_COLUMNS: &str = "r.id,r.document_id,r.revision,r.name,r.artifact_id,r.file_name,r.content_type,r.byte_size,r.sha256,r.external_url,r.change_log,r.label,r.replaces_revision_id,r.scan_status,r.created_by,r.created_by_principal,r.created_at";
+pub(crate) const LINK_COLUMNS: &str =
+    "l.id,l.record_kind,l.record_id,l.linked_by,l.linked_by_principal,l.linked_at";
+
+/// Who filed, linked, protected or granted: one account, or one system
+/// principal. Never both, and never account 0.
+#[derive(Clone, Debug)]
+pub(crate) struct Filer {
+    pub(crate) user: Option<i64>,
+    pub(crate) principal: Option<String>,
+}
+impl Filer {
+    pub(crate) fn of(scope: &Scope) -> Self {
+        match scope.principal() {
+            Some(name) => Self {
+                user: None,
+                principal: Some(name.to_owned()),
+            },
+            None => Self {
+                user: Some(scope.user()),
+                principal: None,
+            },
+        }
+    }
+}
 
 fn time(value: SystemTime) -> Result<Timestamp> {
     Timestamp::try_from(value).map_err(|_| Error::Internal)
@@ -73,7 +96,8 @@ pub(crate) fn from_row(row: &Row) -> Result<Document> {
         relation: row.get("relation"),
         revision: row.get("revision"),
         last_revision_at: time(row.get("last_revision_at"))?,
-        created_by: row.get("created_by"),
+        created_by: row.get::<_, Option<i64>>("created_by").unwrap_or(0),
+        created_by_principal: row.get("created_by_principal"),
         created_at: time(row.get("created_at"))?,
         updated_at: time(row.get("updated_at"))?,
         deleting_at: row
@@ -99,7 +123,8 @@ pub(crate) fn revision_from_row(row: &Row) -> Result<Revision> {
         label: row.get("label"),
         replaces_revision_id: row.get("replaces_revision_id"),
         scan_status: ScanStatus::parse(row.get("scan_status")).ok_or(Error::Internal)?,
-        created_by: row.get("created_by"),
+        created_by: row.get::<_, Option<i64>>("created_by").unwrap_or(0),
+        created_by_principal: row.get("created_by_principal"),
         created_at: time(row.get("created_at"))?,
     })
 }
@@ -121,7 +146,8 @@ fn link_from_row(row: &Row) -> Result<Link> {
             row.get::<_, String>("record_kind"),
             row.get::<_, String>("record_id"),
         ),
-        linked_by: row.get("linked_by"),
+        linked_by: row.get::<_, Option<i64>>("linked_by").unwrap_or(0),
+        linked_by_principal: row.get("linked_by_principal"),
         linked_at: time(row.get("linked_at"))?,
     })
 }
@@ -149,6 +175,7 @@ pub(crate) fn audit_values(d: &Document) -> Value {
         "revision": d.revision,
         "deleting": d.deleting_at.is_some(),
         "version": d.version,
+        "created_by_principal": d.created_by_principal,
     })
 }
 pub(crate) fn revision_values(r: &Revision) -> Value {
@@ -166,10 +193,11 @@ pub(crate) fn revision_values(r: &Revision) -> Value {
         "label": r.label,
         "replaces_revision_id": r.replaces_revision_id,
         "scan_status": r.scan_status.code(),
+        "created_by_principal": r.created_by_principal,
     })
 }
 pub(crate) fn link_values(document: i64, l: &Link) -> Value {
-    json!({"document_id": document, "record": {"kind": l.record.kind, "id": l.record.id}})
+    json!({"document_id": document, "record": {"kind": l.record.kind, "id": l.record.id}, "linked_by_principal": l.linked_by_principal})
 }
 
 /// Who is reading, and how far their reach goes.
@@ -215,6 +243,13 @@ pub(crate) async fn permission(
     document: i64,
     permission: &str,
 ) -> Result<bool> {
+    if scope.principal().is_some() {
+        if !matches!(permission, "view" | "download" | "manage" | "share") {
+            return Err(Error::Internal);
+        }
+        authorize_proof(client, scope, VIEW).await?;
+        return Ok(principal_grant(client, scope, document).await?.is_some());
+    }
     reader(client, scope)
         .await?
         .permission(client, document, permission)
@@ -244,6 +279,10 @@ async fn own_grant(
     scope: &Scope,
     document: i64,
 ) -> Result<Option<AccessGrant>> {
+    if scope.principal().is_some() {
+        authorize_proof(client, scope, VIEW).await?;
+        return principal_grant(client, scope, document).await;
+    }
     reader(client, scope).await?;
     client
         .query_opt(
@@ -253,6 +292,63 @@ async fn own_grant(
         .await?
         .map(|row| grant(&row))
         .transpose()
+}
+
+/// A filing principal's authority on a document it filed, while its grant
+/// still names that company. Not an access row: the principal has none.
+async fn principal_grant(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    document: i64,
+) -> Result<Option<AccessGrant>> {
+    let name = scope.principal().ok_or(Error::Internal)?;
+    if !decide_proof(client, scope, MANAGE).await?.allowed {
+        return Ok(None);
+    }
+    let Some(document) = select(client, scope, document, false).await? else {
+        return Ok(None);
+    };
+    if document.created_by_principal.as_deref() != Some(name) {
+        return Ok(None);
+    }
+    match crate::filing::admit_filed(client, scope, document.company_id, false).await {
+        Ok(()) => Ok(Some(AccessGrant {
+            id: 0,
+            user_id: 0,
+            can_view: true,
+            can_download: true,
+            can_manage: true,
+            can_share: true,
+            expires_at: None,
+        })),
+        Err(WriteError::Access(error)) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+async fn take_for_company(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    artifact: &str,
+    company: Option<i64>,
+    lock: bool,
+    errors: &mut Vec<FieldError>,
+) -> WriteResult<Option<TakenFile>> {
+    match files::take(client, scope, artifact, "artifact_id", lock).await {
+        Ok(taken) if company.is_none_or(|id| taken.company_id() == id) => Ok(Some(taken)),
+        Ok(_) => {
+            errors.push(FieldError::new(
+                "artifact_id",
+                "must be uploaded under the document’s filing company",
+            ));
+            Ok(None)
+        }
+        Err(WriteError::Invalid(mut refused)) => {
+            errors.append(&mut refused);
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The document, whoever may see it; `lock` holds it for a write.
@@ -273,13 +369,14 @@ pub(crate) async fn select(
         .transpose()
 }
 
-/// Whether the reader has explicit view access, for `base/records`.
+/// Whether the reader has explicit view access (or is the filing principal),
+/// for `base/records`.
 pub(crate) async fn filed_proof(client: &dyn ProofClient, scope: &Scope, id: i64) -> Result<()> {
-    let reader = reader(client, scope).await?;
+    authorize_proof(client, scope, VIEW).await?;
     let document = select(client, scope, id, false)
         .await?
         .ok_or(Error::NotFound)?;
-    if document.deleting_at.is_none() && reader.permission(client, id, "view").await? {
+    if document.deleting_at.is_none() && permission(client, scope, id, "view").await? {
         Ok(())
     } else {
         Err(Error::Forbidden)
@@ -471,11 +568,11 @@ impl Store<'_> {
         scope: &Scope,
         id: i64,
     ) -> Result<Document> {
-        let reader = reader(client, scope).await?;
+        authorize_proof(client, scope, VIEW).await?;
         let document = select(client, scope, id, false)
             .await?
             .ok_or(Error::NotFound)?;
-        if self.visible(client, scope, &reader, &document).await? {
+        if document.deleting_at.is_none() && permission(client, scope, document.id, "view").await? {
             Ok(document)
         } else {
             Err(Error::Forbidden)
@@ -511,6 +608,12 @@ impl Store<'_> {
         input: &ShareInput,
     ) -> WriteResult<(Document, Option<Timestamp>)> {
         let document = self.editable(on, scope, id, None, MANAGE).await?;
+        if input.email && scope.principal().is_some() {
+            return Err(WriteError::field(
+                "email",
+                "a system principal cannot email document links",
+            ));
+        }
         let client = on.client();
         let own = match own_grant(client, scope, id).await? {
             Some(own) if own.can_share => own,
@@ -528,7 +631,10 @@ impl Store<'_> {
                 "is you: ask another person who can share to change your own access",
             ));
         }
-        if input.user_id == document.created_by && scope.user() != document.created_by {
+        if document.created_by > 0
+            && input.user_id == document.created_by
+            && scope.user() != document.created_by
+        {
             return Err(WriteError::field(
                 "user_id",
                 "created this document: only they can change their own access",
@@ -603,7 +709,8 @@ impl Store<'_> {
         let (document, expires_at) = self
             .check_share(On::Commit(tx.sql()), scope, id, input)
             .await?;
-        let (tenant, actor) = (scope.tenant(), scope.user());
+        let tenant = scope.tenant();
+        let filer = Filer::of(scope);
         let input = *input;
         let grant = tx.mutate(move |sql| Box::pin(async move {
             let before = sql.query_opt(
@@ -611,8 +718,8 @@ impl Store<'_> {
                 &[&tenant,&id,&input.user_id],
             ).await?;
             let row = sql.query_one(
-                "INSERT INTO core_document_access(tenant_id,document_id,user_id,can_view,can_download,can_manage,can_share,expires_at,granted_by) VALUES($1,$2,$3,true,$4,$5,$6,$7,$8) ON CONFLICT(tenant_id,document_id,user_id) DO UPDATE SET can_view=true,can_download=EXCLUDED.can_download,can_manage=EXCLUDED.can_manage,can_share=EXCLUDED.can_share,expires_at=EXCLUDED.expires_at,granted_by=EXCLUDED.granted_by,granted_at=now() RETURNING id,user_id,can_view,can_download,can_manage,can_share,expires_at",
-                &[&tenant,&id,&input.user_id,&input.can_download,&input.can_manage,&input.can_share,&expires_at.map(SystemTime::from),&actor],
+                "INSERT INTO core_document_access(tenant_id,document_id,user_id,can_view,can_download,can_manage,can_share,expires_at,granted_by,granted_by_principal) VALUES($1,$2,$3,true,$4,$5,$6,$7,$8,$9) ON CONFLICT(tenant_id,document_id,user_id) DO UPDATE SET can_view=true,can_download=EXCLUDED.can_download,can_manage=EXCLUDED.can_manage,can_share=EXCLUDED.can_share,expires_at=EXCLUDED.expires_at,granted_by=EXCLUDED.granted_by,granted_by_principal=EXCLUDED.granted_by_principal,granted_at=now() RETURNING id,user_id,can_view,can_download,can_manage,can_share,expires_at",
+                &[&tenant,&id,&input.user_id,&input.can_download,&input.can_manage,&input.can_share,&expires_at.map(SystemTime::from),&filer.user,&filer.principal],
             ).await?;
             let grant = grant(&row)?;
             let old = before.map(|row| json!({"document_id":id,"user_id":input.user_id,"view":row.get::<_,bool>(1),"download":row.get::<_,bool>(2),"manage":row.get::<_,bool>(3),"share":row.get::<_,bool>(4),"expires_at":row.get::<_,Option<SystemTime>>(5).and_then(|t| time(t).ok()).map(|t| t.to_string())})).unwrap_or_else(|| json!({}));
@@ -647,7 +754,10 @@ impl Store<'_> {
             .ok_or(WriteError::NotFound)?
             .get(0);
         // Only the creator removes the creator's access.
-        if grantee == document.created_by && scope.user() != document.created_by {
+        if document.created_by > 0
+            && grantee == document.created_by
+            && scope.user() != document.created_by
+        {
             return Err(WriteError::Forbidden);
         }
         if grantee != scope.user() {
@@ -689,7 +799,9 @@ impl Store<'_> {
         let result = self::grant(&row)?;
         // Nobody removes their own access; only the creator removes theirs.
         if result.user_id == scope.user()
-            || (result.user_id == document.created_by && scope.user() != document.created_by)
+            || (document.created_by > 0
+                && result.user_id == document.created_by
+                && scope.user() != document.created_by)
         {
             return Err(WriteError::Forbidden);
         }
@@ -944,16 +1056,26 @@ impl Store<'_> {
     ) -> WriteResult<Document> {
         let client = on.client();
         authorize_proof(client, scope, capability).await?;
-        let reader = reader(client, scope).await?;
+        if scope.principal().is_some() {
+            authorize_proof(client, scope, VIEW).await?;
+        }
         let document = select(client, scope, id, on.locks())
             .await?
             .ok_or(WriteError::NotFound)?;
-        if !reader.permission(client, document.id, "manage").await? {
-            return Err(if self.visible(client, scope, &reader, &document).await? {
-                WriteError::Forbidden
-            } else {
-                WriteError::NotFound
-            });
+        if scope.principal().is_some() {
+            if document.created_by_principal.as_deref() != scope.principal() {
+                return Err(WriteError::NotFound);
+            }
+            crate::filing::admit_filed(client, scope, document.company_id, on.locks()).await?;
+        } else {
+            let reader = reader(client, scope).await?;
+            if !reader.permission(client, document.id, "manage").await? {
+                return Err(if self.visible(client, scope, &reader, &document).await? {
+                    WriteError::Forbidden
+                } else {
+                    WriteError::NotFound
+                });
+            }
         }
         if version.is_some_and(|v| v != document.version) {
             return Err(WriteError::Stale);
@@ -1191,6 +1313,14 @@ impl Store<'_> {
 
     /// Today in the actor's own zone.
     async fn today(&self, tx: &Transaction<'_>, scope: &Scope) -> Result<Date> {
+        // A system principal has no desk and no saved zone. The filing
+        // company's zone is not this principal's setting, so the date is UTC.
+        if scope.principal().is_some() {
+            return Timestamp::now()
+                .in_tz("UTC")
+                .map(|now| now.date())
+                .map_err(|_| Error::Internal);
+        }
         let display = self
             .display
             .display(tx, scope, scope.current_company(), "en")
@@ -1225,7 +1355,7 @@ impl Store<'_> {
             ..Draft::default()
         };
         Ok(self
-            .create_with_reason(tx, scope, &draft, "attached")
+            .create_with_reason(tx, scope, &draft, None, "attached")
             .await?
             .id)
     }
@@ -1236,14 +1366,26 @@ impl Store<'_> {
         on: On<'_>,
         scope: &Scope,
         draft: &Draft,
+        named: Option<i64>,
     ) -> WriteResult<CreatePlan> {
         let client = on.client();
+        // A person never files through the named-company door, and that
+        // refusal happens before the company is read.
+        if named.is_some() && scope.principal().is_none() {
+            return Err(WriteError::Forbidden);
+        }
         authorize_proof(client, scope, MANAGE).await?;
         let mut errors = Vec::new();
-        let company = scope.current_company();
-        if company.is_none() {
-            errors.push(FieldError::new("company", model::NO_DESK));
-        }
+        let company = if let Some(id) = named {
+            let proved = crate::filing::admit_create(client, scope, id, on.locks()).await?;
+            Some(OrganisationId::new(proved).map_err(|_| Error::Internal)?)
+        } else {
+            let company = scope.current_company();
+            if company.is_none() {
+                errors.push(FieldError::new("company", model::NO_DESK));
+            }
+            company
+        };
         let name = model::text(&mut errors, "name", draft.name.as_deref(), model::NAME_MAX);
         let external_url = match draft.source {
             Source::External => {
@@ -1304,14 +1446,15 @@ impl Store<'_> {
             bilibi_ui::params::blank_to_none(draft.artifact_id.as_deref()),
         ) {
             (Source::Internal, Some(artifact)) => {
-                match files::take(client, scope, &artifact, "artifact_id", on.locks()).await {
-                    Ok(file) => Some(file),
-                    Err(WriteError::Invalid(mut refused)) => {
-                        errors.append(&mut refused);
-                        None
-                    }
-                    Err(error) => return Err(error),
-                }
+                take_for_company(
+                    client,
+                    scope,
+                    &artifact,
+                    company.map(|c| c.get()),
+                    on.locks(),
+                    &mut errors,
+                )
+                .await?
             }
             (Source::Internal, None) => {
                 errors.push(FieldError::new("artifact_id", "needs a file"));
@@ -1420,7 +1563,19 @@ impl Store<'_> {
         scope: &Scope,
         draft: &Draft,
     ) -> WriteResult<Document> {
-        self.create_with_reason(tx, scope, draft, "created").await
+        self.create_with_reason(tx, scope, draft, None, "created")
+            .await
+    }
+
+    pub(crate) async fn create_for_company(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        draft: &Draft,
+    ) -> WriteResult<Document> {
+        self.create_with_reason(tx, scope, draft, Some(company), "created")
+            .await
     }
 
     async fn create_with_reason(
@@ -1428,12 +1583,14 @@ impl Store<'_> {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         draft: &Draft,
+        named: Option<i64>,
         reason: &str,
     ) -> WriteResult<Document> {
         let plan = self
-            .prepare_create(On::Commit(tx.sql()), scope, draft)
+            .prepare_create(On::Commit(tx.sql()), scope, draft, named)
             .await?;
-        let (tenant, user) = (scope.tenant(), scope.user());
+        let tenant = scope.tenant();
+        let filer = Filer::of(scope);
         let attached = plan
             .file
             .as_ref()
@@ -1444,30 +1601,32 @@ impl Store<'_> {
                 let CreatePlan { company, values, source, external_url, change_log, file, related, revision_label, .. } = plan;
                 let row = sql
                     .query_one(
-                        &format!("INSERT INTO core_documents AS d (tenant_id,company_id,name,publish_date,source,external_url,category,sub_category,document_type,status,expires_on,custom_fields,sync_id,related_document_id,related_revision_id,relation,revision,last_revision_at,created_by)
-                                  VALUES ($1,$2,$3,$4::text::date,$5,$6,$7,$8,$9,$10,$12::text::date,$13,$14,$15,$16,$17,1,now(),$11) RETURNING {COLUMNS}"),
+                        &format!("INSERT INTO core_documents AS d (tenant_id,company_id,name,publish_date,source,external_url,category,sub_category,document_type,status,expires_on,custom_fields,sync_id,related_document_id,related_revision_id,relation,revision,last_revision_at,created_by,created_by_principal)
+                                  VALUES ($1,$2,$3,$4::text::date,$5,$6,$7,$8,$9,$10,$12::text::date,$13,$14,$15,$16,$17,1,now(),$11,$18) RETURNING {COLUMNS}"),
                         &[&tenant, &company, &values.name, &values.publish_date.to_string(), &source.code(), &external_url,
-                          &values.category, &values.sub_category, &values.document_type, &values.status, &user,
-                          &values.expires_on.map(|d| d.to_string()), &Value::Object(values.custom.clone()), &values.sync_id, &values.related_document_id, &values.related_revision_id, &values.relation],
+                          &values.category, &values.sub_category, &values.document_type, &values.status, &filer.user,
+                          &values.expires_on.map(|d| d.to_string()), &Value::Object(values.custom.clone()), &values.sync_id, &values.related_document_id, &values.related_revision_id, &values.relation, &filer.principal],
                     )
                     .await?;
                 let document = from_row(&row)?;
                 let mut changes = vec![Change { kind: RECORD.into(), id: document.id, old: json!({}), new: audit_values(&document) }];
-                let access = sql
-                    .query_one(
-                        "INSERT INTO core_document_access(tenant_id,document_id,user_id,can_view,can_download,can_manage,can_share,granted_by) VALUES($1,$2,$3,true,true,true,true,$3) RETURNING id",
-                        &[&tenant, &document.id, &user],
-                    )
-                    .await?;
-                changes.push(Change { kind: crate::ACCESS_RECORD.into(), id: access.get(0), old: json!({}), new: json!({"document_id":document.id,"user_id":user,"view":true,"download":true,"manage":true,"share":true}) });
-                let revision = insert_revision(sql, tenant, user, &document, 1, file.as_ref(), external_url.as_deref(), &change_log, revision_label.as_deref(), None).await?;
+                if let Some(user) = filer.user {
+                    let access = sql
+                        .query_one(
+                            "INSERT INTO core_document_access(tenant_id,document_id,user_id,can_view,can_download,can_manage,can_share,granted_by) VALUES($1,$2,$3,true,true,true,true,$3) RETURNING id",
+                            &[&tenant, &document.id, &user],
+                        )
+                        .await?;
+                    changes.push(Change { kind: crate::ACCESS_RECORD.into(), id: access.get(0), old: json!({}), new: json!({"document_id":document.id,"user_id":user,"view":true,"download":true,"manage":true,"share":true}) });
+                }
+                let revision = insert_revision(sql, tenant, &filer, &document, 1, file.as_ref(), external_url.as_deref(), &change_log, revision_label.as_deref(), None).await?;
                 changes.push(Change { kind: REVISION_RECORD.into(), id: revision.id, old: json!({}), new: revision_values(&revision) });
                 if let Some(file) = &file {
                     changes.push(file.attach(sql, tenant).await?);
                 }
                 let mut links = Vec::with_capacity(related.len());
                 for record in &related {
-                    let link = insert_link(sql, tenant, user, document.id, record).await?.ok_or(Error::Conflict)?;
+                    let link = insert_link(sql, tenant, &filer, document.id, record).await?.ok_or(Error::Conflict)?;
                     changes.push(Change { kind: LINK_RECORD.into(), id: link.id, old: json!({}), new: link_values(document.id, &link) });
                     links.push(link);
                 }
@@ -1724,19 +1883,15 @@ impl Store<'_> {
                 match bilibi_ui::params::blank_to_none(input.artifact_id.as_deref()) {
                     None => errors.push(FieldError::new("artifact_id", "needs a file")),
                     Some(artifact) => {
-                        match files::take(on.client(), scope, &artifact, "artifact_id", on.locks())
-                            .await
-                        {
-                            Ok(taken) if taken.company_id() == before.company_id => {
-                                file = Some(taken);
-                            }
-                            Ok(_) => errors.push(FieldError::new(
-                                "artifact_id",
-                                "must be uploaded under the document’s filing company",
-                            )),
-                            Err(WriteError::Invalid(mut refused)) => errors.append(&mut refused),
-                            Err(error) => return Err(error),
-                        }
+                        file = take_for_company(
+                            on.client(),
+                            scope,
+                            &artifact,
+                            Some(before.company_id),
+                            on.locks(),
+                            &mut errors,
+                        )
+                        .await?;
                     }
                 }
             }
@@ -1835,7 +1990,7 @@ impl Store<'_> {
             return Err(WriteError::NotFound);
         }
         let tenant = scope.tenant();
-        let user = scope.user();
+        let filer = Filer::of(scope);
         let reason = reason.trim().to_owned();
         if tx
             .sql()
@@ -1852,8 +2007,8 @@ impl Store<'_> {
             Box::pin(async move {
                 let row = sql
                     .query_one(
-                        "INSERT INTO core_document_revision_protections(tenant_id,document_id,revision,record_kind,record_id,reason,protected_by) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
-                        &[&tenant, &document.id, &revision, &owner.kind, &owner.id, &reason, &user],
+                        "INSERT INTO core_document_revision_protections(tenant_id,document_id,revision,record_kind,record_id,reason,protected_by,protected_by_principal) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+                        &[&tenant, &document.id, &revision, &owner.kind, &owner.id, &reason, &filer.user, &filer.principal],
                     )
                     .await?;
                 let protection_id: i64 = row.get(0);
@@ -1867,7 +2022,8 @@ impl Store<'_> {
                         "record_kind": owner.kind,
                         "record_id": owner.id,
                         "reason": reason,
-                        "protected_by": user,
+                        "protected_by": filer.user,
+                        "protected_by_principal": filer.principal,
                     }),
                 }]))
             })
@@ -1887,7 +2043,8 @@ impl Store<'_> {
         let plan = self
             .prepare_revision(On::Commit(tx.sql()), scope, id, version, input)
             .await?;
-        let (tenant, user) = (scope.tenant(), scope.user());
+        let tenant = scope.tenant();
+        let filer = Filer::of(scope);
         let attached = plan
             .file
             .as_ref()
@@ -1905,7 +2062,7 @@ impl Store<'_> {
                     .await?
                     .ok_or(Error::Conflict)?;
                 let document = from_row(&row)?;
-                let revision = insert_revision(sql, tenant, user, &document, number, file.as_ref(), external_url.as_deref(), &change_log, label.as_deref(), replaces_revision_id).await?;
+                let revision = insert_revision(sql, tenant, &filer, &document, number, file.as_ref(), external_url.as_deref(), &change_log, label.as_deref(), replaces_revision_id).await?;
                 let mut changes = vec![
                     Change { kind: RECORD.into(), id: document.id, old: audit_values(&before), new: audit_values(&document) },
                     Change { kind: REVISION_RECORD.into(), id: revision.id, old: json!({}), new: revision_values(&revision) },
@@ -1977,11 +2134,12 @@ impl Store<'_> {
         if let Some(link) = existing {
             return Ok(link);
         }
-        let (tenant, user) = (scope.tenant(), scope.user());
+        let tenant = scope.tenant();
+        let filer = Filer::of(scope);
         let link = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    let link = insert_link(sql, tenant, user, id, &record)
+                    let link = insert_link(sql, tenant, &filer, id, &record)
                         .await?
                         .ok_or(Error::Conflict)?;
                     let change = Change {
@@ -2120,7 +2278,7 @@ pub(crate) fn write_error(error: Error) -> WriteError {
 async fn insert_revision(
     sql: &Transaction<'_>,
     tenant: i64,
-    user: i64,
+    filer: &Filer,
     document: &Document,
     number: i32,
     file: Option<&TakenFile>,
@@ -2131,12 +2289,12 @@ async fn insert_revision(
 ) -> Result<Revision> {
     let row = sql
         .query_one(
-            &format!("INSERT INTO core_document_revisions AS r (tenant_id,document_id,source,revision,name,file_id,artifact_id,file_name,content_type,byte_size,sha256,external_url,change_log,label,replaces_revision_id,scan_status,created_by)
-                      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING {REVISION_COLUMNS}"),
+            &format!("INSERT INTO core_document_revisions AS r (tenant_id,document_id,source,revision,name,file_id,artifact_id,file_name,content_type,byte_size,sha256,external_url,change_log,label,replaces_revision_id,scan_status,created_by,created_by_principal)
+                      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING {REVISION_COLUMNS}"),
             &[&tenant, &document.id, &document.source.code(), &number, &document.name,
               &file.map(TakenFile::id), &file.and_then(TakenFile::artifact_id), &file.map(TakenFile::file_name), &file.map(TakenFile::content_type),
               &file.map(TakenFile::byte_size), &file.map(TakenFile::sha256), &external_url, &change_log, &label, &replaces_revision_id,
-              &file.map(|f| f.scan_status().code()).unwrap_or("not_scanned"), &user],
+              &file.map(|f| f.scan_status().code()).unwrap_or("not_scanned"), &filer.user, &filer.principal],
         )
         .await?;
     revision_from_row(&row)
@@ -2146,13 +2304,13 @@ async fn insert_revision(
 pub(crate) async fn insert_link(
     sql: &Transaction<'_>,
     tenant: i64,
-    user: i64,
+    filer: &Filer,
     document: i64,
     record: &Reference,
 ) -> Result<Option<Link>> {
     sql.query_opt(
-        &format!("INSERT INTO core_document_links AS l (tenant_id,document_id,record_kind,record_id,linked_by) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,document_id,record_kind,record_id) DO NOTHING RETURNING {LINK_COLUMNS}"),
-        &[&tenant, &document, &record.kind, &record.id, &user],
+        &format!("INSERT INTO core_document_links AS l (tenant_id,document_id,record_kind,record_id,linked_by,linked_by_principal) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (tenant_id,document_id,record_kind,record_id) DO NOTHING RETURNING {LINK_COLUMNS}"),
+        &[&tenant, &document, &record.kind, &record.id, &filer.user, &filer.principal],
     )
     .await?
     .map(|row| link_from_row(&row))

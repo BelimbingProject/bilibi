@@ -675,9 +675,26 @@ impl WriteHandler for Write {
                         Some("deny") => Some(false),
                         _ => None,
                     };
-                    grants
-                        .set_system_in(tx, scope, principal, key, allowed)
-                        .await?;
+                    match facts.get("company_ids") {
+                        None | Some(serde_json::Value::Null) => {
+                            grants
+                                .set_system_in(tx, scope, principal, key, allowed)
+                                .await?;
+                        }
+                        Some(serde_json::Value::Array(items)) => {
+                            let companies: Vec<i64> =
+                                items.iter().filter_map(serde_json::Value::as_i64).collect();
+                            if companies.len() != items.len() {
+                                return Err(Error::Internal.into());
+                            }
+                            grants
+                                .set_system_for_companies_in(
+                                    tx, scope, principal, key, allowed, &companies,
+                                )
+                                .await?;
+                        }
+                        Some(_) => return Err(Error::Internal.into()),
+                    }
                 }
                 Self::AutomationConsent => {
                     let kind = consent::Kind::from_input(input)?;
@@ -813,7 +830,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/authz_agent", Provenan
         Operation { key:"base.authz_agent.role_capability.set", title:"Change a role's capabilities", summary:"Grant or remove one capability on a custom role, or change how far it reaches (own, team or all records). System roles are refused. Step-up: base.authz.role_capability.set.", keywords:&["role","capability","grant"], capability:UPDATE, input:role_capability_schema, output:review_output, handler:Handler::SafeWrite(&Write::RoleCapability),channels:Channels::Every,step_up:&[STEP_UP_ROLE_CAPABILITY] },
     ],
     guides: &[Guide { key:"base.authz_agent", title:"Roles, capability grants and automation consent", summary:"Who may do what in this tenant, including whether scheduled work and event subscriptions may act here.", keywords:&["role","capability","grant","access","core_admin","schedule","events","automation","consent"], capability:LIST,
-        body:"Read base.authz_agent.system_principal.list to inspect installed system principals and their declared capability bounds. Change a pair through reviewed base.authz_agent.system_principal.set with principal, capability, rule (allow, deny or clear), and expected_rule copied from the latest read. Allow requires grant authority and the capability without a company bound; deny requires grant authority; clear requires revoke authority and restores any standing grant. A deny wins. Declaration grants nothing. List roles with base.authz_agent.role.list to find a role id. Create a custom role with base.authz_agent.role.create: give a name (the code follows from it), an optional description, and either copy_from_role_id to start from another role's capabilities or capabilities to list them; base.authz_agent.capability.list names the ones you may grant. For everyday access without administration, copy a role that already gives it (such as Staff, when base.authz_agent.role.list lists it) rather than choosing keys by their names. Then give it to people with base.authz_agent.principal_role.set or with the roles of a core.user.invitation.create. Rename a custom role, change its description or replace its capabilities with base.authz_agent.role.update; delete one nobody holds with base.authz_agent.role.delete. Read base.authz_agent.automation_consent.list before changing whether installation-wide scheduled work or event subscriptions may act in this tenant; change either group through one reviewed base.authz_agent.automation_consent.set plan. Changes are reviewed plans: plan, show the review to the person, then commit. You can only grant what your person holds; a full-access role such as Core Administrator only if your person has full access. Every change is a two-factor (step-up) operation: a commit may answer step_up_required naming the operation; then ask the person for the current code from their authenticator app and commit the same plan again with step_up_code. A code is used once and opens a window for this connection, so further changes soon after may pass without one, unless the tenant asks every time. Impersonation is never available to agents." }],
+        body:"Read base.authz_agent.system_principal.list to inspect installed system principals and their declared capability bounds. Change a pair through reviewed base.authz_agent.system_principal.set with principal, capability, rule (allow, deny or clear), and expected_rule copied from the latest read. Allow requires grant authority and the capability without a company bound. An allow may also pass company_ids, the companies a principal may file a document under: omit it to leave the stored list, and an empty list names no company. company_ids is refused on deny or clear. Naming companies does not narrow other authorization decisions. Deny requires grant authority; clear requires revoke authority and restores any standing grant. A deny wins. Declaration grants nothing. List roles with base.authz_agent.role.list to find a role id. Create a custom role with base.authz_agent.role.create: give a name (the code follows from it), an optional description, and either copy_from_role_id to start from another role's capabilities or capabilities to list them; base.authz_agent.capability.list names the ones you may grant. For everyday access without administration, copy a role that already gives it (such as Staff, when base.authz_agent.role.list lists it) rather than choosing keys by their names. Then give it to people with base.authz_agent.principal_role.set or with the roles of a core.user.invitation.create. Rename a custom role, change its description or replace its capabilities with base.authz_agent.role.update; delete one nobody holds with base.authz_agent.role.delete. Read base.authz_agent.automation_consent.list before changing whether installation-wide scheduled work or event subscriptions may act in this tenant; change either group through one reviewed base.authz_agent.automation_consent.set plan. Changes are reviewed plans: plan, show the review to the person, then commit. You can only grant what your person holds; a full-access role such as Core Administrator only if your person has full access. Every change is a two-factor (step-up) operation: a commit may answer step_up_required naming the operation; then ask the person for the current code from their authenticator app and commit the same plan again with step_up_code. A code is used once and opens a window for this connection, so further changes soon after may pass without one, unless the tenant asks every time. Impersonation is never available to agents." }],
 }) }
 
 inventory::submit! { Contribution::new(

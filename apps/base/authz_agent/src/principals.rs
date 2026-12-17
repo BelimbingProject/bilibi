@@ -6,6 +6,7 @@ use bilibi_authz::{
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::GenericClient;
 
 pub const LIST: &str = "base.authz_agent.system_principal.list";
@@ -31,13 +32,37 @@ pub(crate) async fn list(
     authorize_key(client, scope, SYSTEM_LIST).await?;
     let actor = effective_capabilities_in_company(client, scope, scope.user(), None).await?;
     let vocabulary = bound.grants.vocabulary();
+    let mut companies = HashMap::<(String, String), Vec<i64>>::new();
+    let mut all_ids = Vec::new();
+    for row in client
+        .query(
+            "SELECT principal, capability, company_ids FROM authz_system_grants WHERE tenant_id=$1",
+            &[&scope.tenant()],
+        )
+        .await?
+    {
+        let ids: Vec<i64> = row.get(2);
+        all_ids.extend_from_slice(&ids);
+        companies.insert((row.get(0), row.get(1)), ids);
+    }
+    let names = bound.grants.company_names(client, scope, &all_ids).await?;
     let mut entries = Vec::new();
     for principal in vocabulary.system_principals.values() {
         let current = effective_system(client, scope.tenant(), principal.name).await?;
         for key in principal.capabilities {
+            let company_ids = companies
+                .get(&(principal.name.to_owned(), (*key).to_owned()))
+                .cloned()
+                .unwrap_or_default();
+            let company_names: Vec<String> = company_ids
+                .iter()
+                .map(|id| names.get(id).cloned().unwrap_or_else(|| format!("#{id}")))
+                .collect();
             entries.push(json!({
                 "principal": principal.name, "capability": key,
                 "rule": rule(&current, key), "granted": current.allowed.contains(key),
+                "company_ids": company_ids,
+                "company_names": company_names,
                 "standing": vocabulary.standing(principal.name, key),
                 "can_allow": actor.allowed.contains(GRANT) && actor.reaches(key, Reach::All),
                 "can_deny": actor.allowed.contains(GRANT),
@@ -99,17 +124,129 @@ pub(crate) async fn review(
     {
         return Err(Error::Forbidden.into());
     }
+    let requested = company_ids(input, next)?;
+    let normalized = match requested {
+        Some(ids) => Some(
+            bound
+                .grants
+                .prove_system_companies(client, scope, &ids)
+                .await
+                .map_err(|error| match error {
+                    Error::NotFound => bilibi_agent_api::invalid(
+                        "company_ids",
+                        "names a company that is not in this tenant",
+                    ),
+                    Error::Forbidden => {
+                        bilibi_agent_api::invalid("company_ids", "names an archived company")
+                    }
+                    Error::Invalid => bilibi_agent_api::invalid(
+                        "company_ids",
+                        "must be at most 100 positive company ids",
+                    ),
+                    other => other.into(),
+                })?,
+        ),
+        None => None,
+    };
     let current = effective_system(client, scope.tenant(), principal).await?;
     if rule(&current, key) != expected {
         return Err(Error::Conflict.into());
     }
+    let mut current_company_ids: Vec<i64> = client
+        .query_opt(
+            "SELECT company_ids FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3",
+            &[&scope.tenant(), &principal, &key],
+        )
+        .await
+        .map_err(Error::from)?
+        .map(|row| row.get(0))
+        .unwrap_or_default();
+    current_company_ids.sort_unstable();
+    if let Some(mut expected_companies) = optional_company_ids(input, "expected_company_ids")? {
+        expected_companies.sort_unstable();
+        expected_companies.dedup();
+        if current_company_ids != expected_companies {
+            return Err(Error::Conflict.into());
+        }
+    }
+    let mut name_ids = current_company_ids.clone();
+    if let Some(ids) = &normalized {
+        name_ids.extend_from_slice(ids);
+    }
+    let names = bound.grants.company_names(client, scope, &name_ids).await?;
+    let resolve = |ids: &[i64]| -> Vec<String> {
+        ids.iter()
+            .map(|id| names.get(id).cloned().unwrap_or_else(|| format!("#{id}")))
+            .collect()
+    };
+    let company_names = normalized.as_deref().map(resolve);
+    let current_company_names = resolve(&current_company_ids);
+    let summary = match (&company_names, next) {
+        (Some(names), "allow") if names.is_empty() => format!(
+            "Set {key} on system principal {principal} to {next} in this tenant (no named companies)"
+        ),
+        (Some(names), "allow") => format!(
+            "Set {key} on system principal {principal} to {next} in this tenant (companies: {})",
+            names.join(", ")
+        ),
+        (_, rule) if rule != "allow" && !current_company_names.is_empty() => format!(
+            "Set {key} on system principal {principal} to {next} in this tenant (clears named companies: {})",
+            current_company_names.join(", ")
+        ),
+        _ => format!("Set {key} on system principal {principal} to {next} in this tenant"),
+    };
     Ok(json!({
-        "summary": format!("Set {key} on system principal {principal} to {next} in this tenant"),
+        "summary": summary,
         "principal": principal, "capability": key, "rule": next,
         "current_rule": expected, "currently_granted": current.allowed.contains(key),
+        "company_ids": normalized,
+        "company_names": company_names,
+        "current_company_ids": current_company_ids,
+        "current_company_names": current_company_names,
         "standing": bound.grants.vocabulary().standing(principal, key),
         "step_up": [crate::STEP_UP_SYSTEM],
     }))
+}
+
+/// `None` leaves the stored list. A present list, including an empty one,
+/// replaces it, and only an allow may pass one.
+fn company_ids(input: &Value, rule: &str) -> bilibi_agent_api::Result<Option<Vec<i64>>> {
+    let Some(ids) = optional_company_ids(input, "company_ids")? else {
+        return Ok(None);
+    };
+    if rule != "allow" {
+        return Err(bilibi_agent_api::invalid(
+            "company_ids",
+            "is only set when the rule is allow",
+        ));
+    }
+    Ok(Some(ids))
+}
+
+fn optional_company_ids(input: &Value, field: &str) -> bilibi_agent_api::Result<Option<Vec<i64>>> {
+    let Some(value) = input.get(field) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(items) = value.as_array() else {
+        return Err(bilibi_agent_api::invalid(
+            field,
+            "must be a list of company ids",
+        ));
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item.as_i64() else {
+            return Err(bilibi_agent_api::invalid(
+                field,
+                "must be a list of company ids",
+            ));
+        };
+        ids.push(id);
+    }
+    Ok(Some(ids))
 }
 
 pub(crate) fn input_schema() -> Value {
@@ -118,9 +255,11 @@ pub(crate) fn input_schema() -> Value {
         "principal":{"type":"string","maxLength":200},
         "capability":{"type":"string","maxLength":255},
         "rule":rule,"expected_rule":rule,
+        "expected_company_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"Optional concurrency guard from the latest read: refuses Conflict if the stored company_ids changed."},
+        "company_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"On allow only. Up to 100 companies this principal may file a document under. Omit, or pass null, to leave the stored list. An empty list names no company. Refused on deny or clear. Naming companies does not narrow other authorization decisions."},
     }})
 }
 
 pub(crate) fn output_schema() -> Value {
-    json!({"type":"object","description":"Installed principal/capability pairs with stored rule (allow, deny or clear), effective access, standing grant and this administrator's allowed actions. Use the stored rule as expected_rule when planning a change."})
+    json!({"type":"object","description":"Installed principal/capability pairs with stored rule (allow, deny or clear), effective access, company_ids (companies an allow names for filing; empty names none), standing grant and this administrator's allowed actions. Use the stored rule as expected_rule when planning a change."})
 }
