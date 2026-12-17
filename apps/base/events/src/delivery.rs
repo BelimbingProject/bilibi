@@ -337,7 +337,12 @@ impl Ending for DeliveryEnded {
                 return Ok(());
             };
             let (publisher, subject): (String, String) = (event_row.get(0), event_row.get(1));
-            let mounted: Vec<String> = self.events.subscribers().map(str::to_owned).collect();
+            let mounted: Vec<String> = self
+                .events
+                .subscribers()
+                .filter(|key| self.events.switched_off(key).is_none())
+                .map(str::to_owned)
+                .collect();
             if mounted.is_empty() {
                 return Ok(());
             }

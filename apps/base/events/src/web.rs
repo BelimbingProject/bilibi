@@ -239,6 +239,7 @@ impl Index {
                     return Ok(());
                 };
                 let key = request.subscriber;
+                let switched_off = request.off.is_some();
                 // The `base.events.replay` contract, as agents call it.
                 let call = Call {
                     scope,
@@ -267,9 +268,15 @@ impl Index {
                         format!("Nothing to replay: every event from #{} on is already delivered to {key}.", request.from),
                     ),
                     Ok((pending, created, next)) => {
-                        let mut message = format!(
-                            "{pending} events handed to {key} ({created} new deliveries). Delivery runs in the background."
-                        );
+                        let mut message = if switched_off {
+                            format!(
+                                "{pending} events queued for {key} ({created} new deliveries). This subscription is switched off, so they wait until both ends are current."
+                            )
+                        } else {
+                            format!(
+                                "{pending} events handed to {key} ({created} new deliveries). Delivery runs in the background."
+                            )
+                        };
                         if let Some(next) = next {
                             message.push_str(&format!(" More events remain from #{next}: replay again."));
                         }

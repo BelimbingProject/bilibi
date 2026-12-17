@@ -455,11 +455,13 @@ impl Events {
             Ok(((created, pending, erased), vec![change]))
         })).await?;
         // Delivering a subject's last pending event walks its earlier ones first.
+        // A switched-off subscription runs nothing, so its deliveries wait for
+        // a replay once both ends are current.
         let mut last = BTreeMap::new();
         for (id, publisher, subject) in &pending {
             last.insert((publisher.as_str(), subject.as_str()), *id);
         }
-        if !last.is_empty() {
+        if !last.is_empty() && self.switched_off(key).is_none() {
             let system = SystemScope::rehydrate(tx.sql(), tenant, Some(PRINCIPAL)).await?;
             for id in last.values() {
                 self.queue

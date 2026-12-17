@@ -303,6 +303,10 @@ impl Events {
     pub fn event_types(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.types.keys().copied()
     }
+    /// The version a mounted publisher records for `name`, if it declares it.
+    pub fn event_version(&self, name: &str) -> Option<u16> {
+        self.types.get(name).map(|(_, version)| *version)
+    }
     /// Every mounted subscriber key, sorted.
     pub fn subscribers(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.subscribers.keys().copied()

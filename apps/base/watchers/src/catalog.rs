@@ -157,6 +157,21 @@ impl Offers {
             if !declared.contains(&trigger.on.event) {
                 return Err(refuse(entry, "the event is not a declared event type"));
             }
+            // A trigger is its contributor's own event, so it must read the
+            // version that contributor records now: otherwise one owner's
+            // version bump switches off every watcher, since the watchers
+            // subscriber in Base does not depend on that Domain or Extension.
+            let version = events
+                .event_version(trigger.on.event)
+                .ok_or_else(|| refuse(entry, "the event is not a declared event type"))?;
+            if !trigger.on.versions.contains(&version) {
+                return Err(refuse(
+                    entry,
+                    format!(
+                        "does not read version {version} of its own event; list it in the trigger"
+                    ),
+                ));
+            }
             let Some(table) = grid.table(trigger.table) else {
                 return Err(refuse(
                     entry,
