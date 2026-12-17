@@ -127,7 +127,11 @@ pub async fn list(
     let client = db.get().await?;
     let query = format!(
         "%{}%",
-        search.trim().replace('%', "\\%").replace('_', "\\_")
+        search
+            .trim()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
     );
     let total: i64 = client
         .query_one(
