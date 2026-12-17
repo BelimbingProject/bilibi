@@ -8,6 +8,7 @@ mod delivery;
 mod facade;
 mod gates;
 mod invitation_privacy;
+mod menu_visibility;
 mod operations;
 mod panel;
 mod portal;
@@ -27,6 +28,10 @@ pub use facade::{
 pub use gates::{
     evaluate_portal_gates, portal_gates, safe_portal_return, with_portal_return, GateFuture,
     PortalGate, PortalGateCheck, RegisteredPortalGate, PORTAL_GATES,
+};
+pub use menu_visibility::{
+    hidden_portal_items, portal_menu_checks, PortalMenuCheck, PortalMenuVisibility,
+    RegisteredPortalMenuCheck, PORTAL_MENU_VISIBILITY,
 };
 pub use registration::{RegisterError, Registration, RegistrationStatus, COMPANY_MAX};
 pub use roles::AccountRoleChange;

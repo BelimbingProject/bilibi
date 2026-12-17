@@ -286,6 +286,7 @@ WALKTHROUGHS=(
   'web|credential-refusals|apps/web|credential-reference|none||--refusals'
   'web|portal-refusals|apps/web|portal-reference|none||--refusals'
   'web|portal-gates|apps/web|portal-gates-walkthrough|migrate||-'
+  'web|portal-menu|apps/web|portal-menu-walkthrough|migrate||-'
   'web|portal-home-embeds|apps/web|portal-reference|migrate||--home-embeds'
   'web|portal-notifications|apps/web|portal-notifications-walkthrough|migrate|BILIBI_PORTAL_NOTIFICATIONS_DEMO=disposable|-'
   'web|portal-password|apps/web|portal-password-walkthrough|migrate|BILIBI_PORTAL_PASSWORD_DEMO=disposable|-'

@@ -22,7 +22,7 @@ use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
     download::DownloadRequest, page::PageRequest, Html, PortalDocument, PortalLayout, PortalLink,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// The portal home, where a customer lands after signing in.
 pub const HOME: &str = "/portal";
@@ -474,6 +474,14 @@ pub async fn dispatch(
                         Some(Box::pin(step_up_page(db, &app, &bound, &path, &portal, &uri)).await?),
                     ));
                 }
+                // A record or part that is not there (or a part its tenant
+                // turned off) is drawn inside the portal layout.
+                Err(Error::NotFound) if crate::errors::accepts_html(&headers) => {
+                    let response = not_found_page(db, &app, &portal, &credential, uri.path())
+                        .await
+                        .map_err(|_| Error::NotFound)?;
+                    return Ok((None, Some(response)));
+                }
                 page => page?,
             };
             if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
@@ -573,6 +581,90 @@ pub async fn dispatch(
     Ok(response)
 }
 
+/// The 404 card inside the portal layout, with the portal menu and a way back
+/// to the portal home, for a signed-in customer's page request.
+async fn not_found_page(
+    db: &mut Db,
+    app: &App,
+    portal: &PortalScope,
+    credential: &str,
+    path: &str,
+) -> Result<Response> {
+    let status = StatusCode::NOT_FOUND;
+    let copy = bilibi_ui::portal_copy_for(status.as_u16(), true);
+    let title = format!("{} {}", status.as_u16(), copy.heading);
+    let card = bilibi_ui::error_card(copy, status.as_u16()).map_err(|_| Error::Internal)?;
+    let body = Html::render(&bilibi_ui::Page {
+        id: "portal-error",
+        variant: bilibi_ui::PageVariant::Detail,
+        class: "",
+        body: card,
+    })
+    .map_err(|_| Error::Internal)?;
+    let (site, logo) = site_brand(db, app, portal).await?;
+    let html = layout(
+        db,
+        app,
+        portal,
+        &site,
+        logo.as_deref(),
+        path,
+        crate::shell::LiveMode::Static,
+        body.as_str(),
+    )
+    .await?;
+    let client = db.get().await.map_err(Error::from)?;
+    app.security
+        .sessions
+        .touch(&**client, credential, portal.scope())
+        .await?;
+    let html = Html::render(&PortalDocument {
+        title: &title,
+        site: &site,
+        logo: logo.as_deref(),
+        body: &html,
+    })
+    .map_err(|_| Error::Internal)?;
+    let mut response = axum::response::Html(html.as_str().to_owned()).into_response();
+    *response.status_mut() = status;
+    crate::perf::mark_signed_in(&mut response);
+    Ok(response)
+}
+
+/// The public router's fallback. A signed-in customer who opens a `/portal`
+/// address no route matches sees the 404 card inside the portal layout;
+/// anything else answers a bare 404 for `errors::pages` to draw.
+pub(crate) async fn unrouted(
+    State(app): State<App>,
+    method: axum::http::Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let not_found = StatusCode::NOT_FOUND.into_response();
+    if !bilibi_module_registry::contributions::in_portal(uri.path())
+        || (method != axum::http::Method::GET && method != axum::http::Method::HEAD)
+        || !crate::errors::accepts_html(&headers)
+    {
+        return not_found;
+    }
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let Ok(credential) = token(&headers) else {
+        return not_found;
+    };
+    let Ok(portal) = session(db, &app, &credential).await else {
+        return not_found;
+    };
+    // A portal that is off stays a bare 404 for its customers too.
+    if !portal_on(db, &app, &portal).await.unwrap_or(false) {
+        return not_found;
+    }
+    not_found_page(db, &app, &portal, &credential, uri.path())
+        .await
+        .unwrap_or(not_found)
+}
+
 /// The title of the customer's portal: its site's (Core Portal),
 /// or the tenant's name while the tenant has none.
 /// Whether the customer's portal site is on.
@@ -626,8 +718,24 @@ pub(crate) async fn layout(
     let tree = app
         .menu
         .visible_portal_tree(&|key| capabilities.contains(key));
+    // The owners' own visibility checks (a part the tenant turned off) are
+    // asked only for the items the customer's capabilities already show.
+    let hidden = if app.portal_menu_checks.is_empty() {
+        BTreeSet::new()
+    } else {
+        let mut shown = BTreeSet::new();
+        ids(&tree, &mut shown);
+        bilibi_portal::hidden_portal_items(
+            &app.portal_menu_checks,
+            db,
+            &app.services,
+            portal,
+            &shown,
+        )
+        .await?
+    };
     let mut links = Vec::new();
-    flatten(&tree, &mut links);
+    flatten(&tree, &hidden, &mut links);
     // The longest route that is the page or an ancestor of it is current, so
     // a record under a menu page keeps that page marked.
     let current = links
@@ -659,14 +767,26 @@ pub(crate) async fn layout(
     .map_err(|_| Error::Internal)
 }
 
-/// Depth-first, the pages of the portal menu as one row of links. A portal
+/// Every item ID in `nodes` and under them.
+fn ids(nodes: &[menu::Node], into: &mut BTreeSet<&'static str>) {
+    for node in nodes {
+        into.insert(node.item.item.id);
+        ids(&node.children, into);
+    }
+}
+
+/// Depth-first, the pages of the portal menu as one list of links. A portal
 /// menu is a short list its owners arrange, so siblings follow their
-/// `order` (then label), not the staff menu's alphabetical rule.
-fn flatten(nodes: &[menu::Node], links: &mut Vec<PortalLink>) {
+/// `order` (then label), not the staff menu's alphabetical rule. A `hidden`
+/// item is left out with the items under it.
+fn flatten(nodes: &[menu::Node], hidden: &BTreeSet<&str>, links: &mut Vec<PortalLink>) {
     let mut nodes: Vec<&menu::Node> = nodes.iter().collect();
     nodes.sort_by_key(|node| (node.item.item.order, node.item.item.label.to_lowercase()));
     for node in nodes {
         let item = node.item.item;
+        if hidden.contains(item.id) {
+            continue;
+        }
         if let Some(route) = node.route {
             links.push(PortalLink {
                 id: item.id.replace('.', "-"),
@@ -676,7 +796,7 @@ fn flatten(nodes: &[menu::Node], links: &mut Vec<PortalLink>) {
                 active: false,
             });
         }
-        flatten(&node.children, links);
+        flatten(&node.children, hidden, links);
     }
 }
 
