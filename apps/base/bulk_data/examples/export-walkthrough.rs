@@ -1247,7 +1247,15 @@ async fn main() -> Result<(), Failure> {
         &[],
     )
     .await?;
-    let listed = bulk.exports(&mut client, &manager.scope, 1000).await?.len();
+    // The whole history, not one read's rows: a read returns at most 100.
+    let listed: i64 = sql
+        .query_one(
+            "SELECT count(*) FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2",
+            &[&manager.scope.tenant(), &manager.scope.user()],
+        )
+        .await?
+        .get(0);
+    let listed = usize::try_from(listed)?;
     // Each row once, by its own id.
     let shown = |html: &str| {
         html.split("id=\"exports-")

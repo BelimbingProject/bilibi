@@ -509,7 +509,8 @@ pub(super) async fn chosen(
 }
 
 /// The list offers the first of the tenant's fields (in their order) as
-/// columns, sorts and filters.
+/// columns and sorts; they are also filters in their order while their keys
+/// fit the list's address (see `spec`).
 pub(super) const LIST_MAX: usize = 50;
 
 /// One filter control's URL key and the condition it makes: a text, choice
