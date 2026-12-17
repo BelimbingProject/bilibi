@@ -126,9 +126,9 @@ inventory::submit! { Contribution::new(ROUTES, "portal_menu.other", provenance!(
     access: Access::Portal(PORTAL_ACCOUNT), framed: false,
 }) }
 inventory::submit! { Contribution::new(ITEMS, PART_ITEM, provenance!(), &MenuItem::page(PART_ITEM, "Part", PART_PATH)
-    .under(PORTAL_ROOT).icon("document").requires(Requirement::Capability(PORTAL_ACCOUNT)).order(500)) }
+.under(PORTAL_ROOT).icon("document").requires(Requirement::Capability(PORTAL_ACCOUNT)).order(500)) }
 inventory::submit! { Contribution::new(ITEMS, "portal.menu_walkthrough_other", provenance!(), &MenuItem::page("portal.menu_walkthrough_other", "Other", OTHER_PATH)
-    .under(PORTAL_ROOT).icon("document").requires(Requirement::Capability(PORTAL_ACCOUNT)).order(510)) }
+.under(PORTAL_ROOT).icon("document").requires(Requirement::Capability(PORTAL_ACCOUNT)).order(510)) }
 inventory::submit! { Contribution::new(PORTAL_MENU_VISIBILITY, "portal_menu.part", provenance!(), &PortalMenuVisibility {
     item: PART_ITEM, check: &PART_CHECK,
 }) }
@@ -252,7 +252,10 @@ fn assert_collapses(html: &str) {
     let button = &nav[..nav[toggle..].find("</button>").unwrap() + toggle];
     assert!(button.contains("aria-expanded=\"false\""));
     assert!(button.contains("aria-controls=\"portal-nav-items\""));
-    assert!(button.contains("sm:hidden"), "the button is for phones only");
+    assert!(
+        button.contains("sm:hidden"),
+        "the button is for phones only"
+    );
     assert!(button.contains("<span>Menu</span>"));
     let list = nav
         .find("id=\"portal-nav-items\"")
@@ -353,7 +356,9 @@ async fn main() -> Result<std::process::ExitCode> {
     assert_eq!(status, 200, "{html}");
     assert_collapses(&html);
     assert!(
-        nav(&html).contains("id=\"portal-nav-current\" class=\"min-w-0 truncate text-ink-muted\">· Other</span>"),
+        nav(&html).contains(
+            "id=\"portal-nav-current\" class=\"min-w-0 truncate text-ink-muted\">· Other</span>"
+        ),
         "the Menu button names the current page"
     );
     println!("ok   below sm the portal menu is one Menu button that opens every item");
