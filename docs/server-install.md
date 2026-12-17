@@ -388,7 +388,7 @@ Use a separate email address for each first owner. The address must be unused by
 
 The audit log records `user.tenant_owner.invited` as **System · tenant-provision**. The part of the email address before `@` supplies the initial Person name.
 
-Record the tenant ID reported by the command. If delivery fails after commit, the command exits unsuccessfully and reports the same ID. To recover from failed delivery or an expired link, reissue using that ID.
+Record the tenant ID reported by the command. If delivery fails after commit, the command exits unsuccessfully and reports the same ID; the invitation records the outcome, so the tenant's setup page (Administration → Tenancy → Tenants, then the tenant) shows a failed email and offers **Send again**. To recover from failed delivery or an expired link, reissue using that ID.
 
 ```sh
 sudo scripts/install-server.sh tenant-provision production \

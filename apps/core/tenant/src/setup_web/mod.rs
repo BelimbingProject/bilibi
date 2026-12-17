@@ -60,6 +60,7 @@ const SETTING_RESTORE: &str = "base.settings_editor.tenant.restore";
 const SETTINGS_LIST: &str = "base.settings_editor.tenant.list";
 const INVITATION_CREATE: &str = "core.user.invitation.create";
 const INVITATION_REVOKE: &str = "core.user.invitation.revoke";
+const INVITATION_RESEND: &str = "core.user.invitation.resend";
 const COMPANY_UPDATE: &str = "core.company.update";
 const COMPANY_LIST: &str = "core.company.list";
 
@@ -121,6 +122,13 @@ struct Revoking {
     name: String,
 }
 
+/// An invitation whose email waits to be sent again.
+struct Resending {
+    invitation: i64,
+    name: String,
+    email: String,
+}
+
 struct SetupPage {
     pages: Pages,
     tenant: i64,
@@ -132,6 +140,7 @@ struct SetupPage {
     company_columns: ListColumns,
     inviting: Option<InviteDraft>,
     revoking: Option<Revoking>,
+    resending: Option<Resending>,
     moving: Option<MoveDraft>,
     statuses: CommitStates,
     flash: Option<(StatusKind, String)>,
@@ -181,6 +190,7 @@ impl SetupPage {
             company_columns: mount("tenant-setup-companies", company_columns)?,
             inviting: None,
             revoking: None,
+            resending: None,
             moving: None,
             statuses: CommitStates::default(),
             flash: None,
@@ -397,6 +407,7 @@ impl SetupPage {
         }
         page.push(&self.invite_dialog(db, &setup).await?);
         page.push(&self.revoke_dialog()?);
+        page.push(&self.resend_dialog()?);
         let mut body = self.flash_html()?;
         body.push(&render(bilibi_ui::Page {
             id: "tenant-setup",
@@ -471,6 +482,78 @@ impl SetupPage {
                 }
             }
             "cancel_revoke" => self.revoking = None,
+            "request_resend" => {
+                let invitation = params::positive_id(get("id")).ok_or(Error::Invalid)?;
+                if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
+                    self.flash(StatusKind::Error, MEMBERS_DENIED);
+                    return Ok(());
+                }
+                // The name and address come from the tenant's own list.
+                let setup = self.setup(db, scope).await?;
+                let page = self
+                    .members(db, &setup, Vec::new(), self.members.page)
+                    .await?;
+                match page
+                    .entries
+                    .into_iter()
+                    .find(|entry| entry.invitation == Some(invitation))
+                {
+                    Some(entry) => {
+                        self.resending = Some(Resending {
+                            invitation,
+                            name: entry.name,
+                            email: entry.email,
+                        })
+                    }
+                    None => self.flash(StatusKind::Error, "That invitation is no longer open."),
+                }
+            }
+            "cancel_resend" => self.resending = None,
+            "confirm_resend" => {
+                let Some(resending) = self.resending.take() else {
+                    return Ok(());
+                };
+                let setup = self.setup(db, scope).await?;
+                let call = Call {
+                    scope: &setup,
+                    credential,
+                    service: SETUP_PAGES,
+                    event: "confirm_resend",
+                    contract: INVITATION_RESEND,
+                };
+                match self
+                    .pages
+                    .contracts
+                    .submit(db, &call, json!({"invitation_id":resending.invitation}))
+                    .await
+                {
+                    Ok(_) => self.flash(
+                        StatusKind::Success,
+                        format!(
+                            "A new invitation link was made for {}. The Members list shows when its email is sent.",
+                            resending.email
+                        ),
+                    ),
+                    Err(
+                        ContractError::NotFound
+                        | ContractError::InvalidInput(_)
+                        | ContractError::Backend(Error::NotFound),
+                    ) => self.flash(StatusKind::Error, "That invitation is no longer open."),
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                        self.flash(StatusKind::Error, MEMBERS_DENIED)
+                    }
+                    Err(ContractError::Backend(Error::Refused(reason))) => {
+                        self.flash(StatusKind::Error, reason)
+                    }
+                    Err(ContractError::Backend(
+                        error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                    )) => return Err(error),
+                    Err(_) => self.flash(
+                        StatusKind::Error,
+                        "The invitation was not sent again. Try again.",
+                    ),
+                }
+            }
             "confirm_revoke" => {
                 let Some(revoking) = self.revoking.take() else {
                     return Ok(());
@@ -493,9 +576,11 @@ impl SetupPage {
                         StatusKind::Success,
                         format!("{}'s invitation is revoked.", revoking.name),
                     ),
-                    Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
-                        self.flash(StatusKind::Error, "That invitation is no longer open.")
-                    }
+                    Err(
+                        ContractError::NotFound
+                        | ContractError::InvalidInput(_)
+                        | ContractError::Backend(Error::NotFound),
+                    ) => self.flash(StatusKind::Error, "That invitation is no longer open."),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, MEMBERS_DENIED)
                     }

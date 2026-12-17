@@ -402,18 +402,7 @@ impl UserService {
             true,
         )
         .await?;
-        let (mailer, id, background) =
-            (self.mailer.clone(), invitation.id, self.background.clone());
-        tx.after_commit(move || {
-            background.spawn("a tenant owner invitation email", move |mut db| async move {
-                if let Err(error) = mailer.deliver_for(&mut db, tenant, &message).await {
-                    bilibi_module_registry::server_log!(
-                        Warning,
-                        "mail: tenant owner invitation {id} for tenant {tenant} was not delivered: {error}. Reissue it with tenant-provision --tenant-id {tenant} --owner-email."
-                    );
-                }
-            });
-        });
+        self.send_invitation_mail(tx, tenant, invitation.id, message, None);
         Ok(PreparedOwner {
             user: invitation.user,
             kind: "invitation",

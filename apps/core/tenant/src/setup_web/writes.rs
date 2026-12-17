@@ -48,7 +48,10 @@ impl SetupPage {
                 self.inviting = None;
                 self.flash(
                     StatusKind::Success,
-                    format!("Invitation sent to {}.", draft.email.trim()),
+                    format!(
+                        "Invitation created for {}. The Members list shows when its email is sent.",
+                        draft.email.trim()
+                    ),
                 );
             }
             Err(ContractError::InvalidInput(errors)) => {

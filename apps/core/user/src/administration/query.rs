@@ -34,6 +34,7 @@ const STATEMENT: &str = "WITH filtered_users AS (
   SELECT u.id,u.name,COALESCE(i.email,v.email) AS email,u.created_at,
     u.status AS membership,
     v.id AS invitation_id,
+    v.delivery AS invitation_delivery,
     CASE WHEN eligibility.can_reset THEN (SELECT max(r.requested_at) FROM user_two_factor_reset_requests r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id AND r.closed_at IS NULL) END AS reset_requested_at,
     EXISTS(SELECT 1 FROM user_two_factor f WHERE f.identity_id=u.identity_id AND f.confirmed_at IS NOT NULL) AS two_factor_enabled,
     eligibility.can_reset,
@@ -66,7 +67,7 @@ const STATEMENT: &str = "WITH filtered_users AS (
   GROUP BY pr.user_id
 )
 SELECT t.total, p.id, p.name, p.email, p.created_at, p.desks,
-       p.membership,p.invitation_id,p.reset_requested_at,p.two_factor_enabled,p.can_reset,
+       p.membership,p.invitation_id,p.invitation_delivery,p.reset_requested_at,p.two_factor_enabled,p.can_reset,
        g.role_ids, g.role_names, g.role_codes, g.role_system
 FROM user_total t
 LEFT JOIN page_users p ON true
@@ -134,12 +135,12 @@ pub async fn list(
         let Some(id) = row.get::<_, Option<i64>>(1) else {
             continue;
         };
-        let roles = match row.get::<_, Option<Vec<i64>>>(11) {
+        let roles = match row.get::<_, Option<Vec<i64>>>(12) {
             None => Vec::new(),
             Some(ids) => {
-                let names: Vec<String> = row.get(12);
-                let codes: Vec<Option<String>> = row.get(13);
-                let system: Vec<bool> = row.get(14);
+                let names: Vec<String> = row.get(13);
+                let codes: Vec<Option<String>> = row.get(14);
+                let system: Vec<bool> = row.get(15);
                 ids.into_iter()
                     .zip(names)
                     .zip(codes)
@@ -162,9 +163,13 @@ pub async fn list(
             roles,
             membership: Membership::parse(row.get(6)).ok_or(Error::Internal)?,
             invitation: row.get(7),
-            reset_requested_at: row.get(8),
-            two_factor_enabled: row.get(9),
-            can_reset: row.get(10),
+            invitation_delivery: row
+                .get::<_, Option<String>>(8)
+                .as_deref()
+                .and_then(crate::InvitationDelivery::parse),
+            reset_requested_at: row.get(9),
+            two_factor_enabled: row.get(10),
+            can_reset: row.get(11),
         });
     }
     Ok(Page {
@@ -203,6 +208,7 @@ pub(super) async fn recovery_entry(
                 desks: row.get(5),
                 roles: Vec::new(),
                 invitation: None,
+                invitation_delivery: None,
                 reset_requested_at: row.get(6),
                 two_factor_enabled: row.get(7),
                 can_reset: true,

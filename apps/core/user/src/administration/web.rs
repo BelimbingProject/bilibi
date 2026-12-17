@@ -288,7 +288,7 @@ struct CreatedCell<'a> {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex items-center justify-end gap-1">{{ add_to }}{{ reset }}{{ impersonate }}{{ change_roles }}{{ revoke }}{{ delete }}</div>"#,
+    source = r#"<div class="flex items-center justify-end gap-1">{{ add_to }}{{ reset }}{{ impersonate }}{{ change_roles }}{{ resend }}{{ revoke }}{{ delete }}</div>"#,
     ext = "html"
 )]
 struct Actions {
@@ -300,6 +300,8 @@ struct Actions {
     /// An invited row's "Change roles": Invite User sends its open invitation
     /// again with other roles (an invited account has no page of its own yet).
     change_roles: Html,
+    /// An invited row's "Send again": a fresh link for the same invitation.
+    resend: Html,
     revoke: Html,
     delete: Html,
 }
@@ -348,6 +350,8 @@ struct Index {
     pending_delete: Option<Entry>,
     /// The listed invitation a revoke dialog is open for.
     pending_revoke: Option<Entry>,
+    /// The listed invitation a resend dialog is open for.
+    pending_resend: Option<Entry>,
     pending_reset: Option<(Entry, i64)>,
     reset_error: Option<String>,
     /// The entries last drawn, so a `request_delete` names only a listed row.
@@ -376,6 +380,7 @@ impl Index {
             flash: Flash::default(),
             pending_delete: None,
             pending_revoke: None,
+            pending_resend: None,
             pending_reset: None,
             reset_error: None,
             listed: Vec::new(),
@@ -572,6 +577,19 @@ impl Index {
         } else {
             Html::EMPTY
         };
+        let resend = if grants.invite && pending && user.invitation.is_some() {
+            let label = format!("Send {}'s invitation again", user.name);
+            render(&IconButton {
+                id: &format!("user-{}-resend", user.id),
+                title: "Send invitation again",
+                event: "request_resend",
+                name: "id",
+                value: &user.id.to_string(),
+                ..IconButton::new("paper-airplane", &label)
+            })?
+        } else {
+            Html::EMPTY
+        };
         let delete = if grants.delete && !pending {
             let label = format!("Remove {}", user.name);
             let id = format!("user-{}-delete", user.id);
@@ -601,6 +619,7 @@ impl Index {
             reset,
             impersonate,
             change_roles,
+            resend,
             revoke,
             delete,
         })
@@ -694,8 +713,26 @@ impl Index {
                     name,
                 })?,
             );
-            row.slots
-                .insert("email".into(), render(&Muted { text: &user.email })?);
+            let mut email_cell = render(&Muted { text: &user.email })?;
+            if let Some((text, kind)) = match user.invitation_delivery {
+                Some(crate::InvitationDelivery::Pending) => {
+                    Some(("Email pending", BadgeKind::Warning))
+                }
+                Some(crate::InvitationDelivery::Failed) => {
+                    Some(("Email failed", BadgeKind::Danger))
+                }
+                Some(crate::InvitationDelivery::Sent) => Some(("Email sent", BadgeKind::Neutral)),
+                None => None,
+            } {
+                email_cell.push(&Html::text(" "));
+                email_cell.push(&render(&Badge {
+                    kind,
+                    dot: false,
+                    class: "",
+                    body: Html::text(text),
+                })?);
+            }
+            row.slots.insert("email".into(), email_cell);
             row.slots.insert(
                 "desks".into(),
                 Html::text(user.desks.as_deref().unwrap_or("—")),
@@ -705,15 +742,13 @@ impl Index {
                 Membership::Disabled => ("Disabled", BadgeKind::Neutral),
                 Membership::Invited => ("Invited", BadgeKind::Success),
             };
-            row.slots.insert(
-                "membership".into(),
-                render(&Badge {
-                    kind,
-                    dot: false,
-                    class: "",
-                    body: Html::text(membership),
-                })?,
-            );
+            let membership_cell = render(&Badge {
+                kind,
+                dot: false,
+                class: "",
+                body: Html::text(membership),
+            })?;
+            row.slots.insert("membership".into(), membership_cell);
             let mut badges = Vec::with_capacity(user.roles.len());
             for role in &user.roles {
                 badges.push(render(&Badge {
@@ -874,8 +909,13 @@ impl Index {
             })?,
             ..Card::default()
         })?;
-        let dialog = match (&self.pending_delete, &self.pending_revoke, &self.pending_reset) {
-            (Some(entry), _, _) => render(&(ConfirmDialog{ id: "delete-user-confirm",
+        let dialog = match (
+            &self.pending_delete,
+            &self.pending_revoke,
+            &self.pending_resend,
+            &self.pending_reset,
+        ) {
+            (Some(entry), _, _, _) => render(&(ConfirmDialog{ id: "delete-user-confirm",
                 consequence: &format!("{}'s membership in this workspace will be removed.", entry.name),
                 detail: "Their portable identity and access to other workspaces remain available.",
                 confirm: "Remove",
@@ -883,7 +923,7 @@ impl Index {
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
             }.destructive()))?,
-            (_, Some(entry), _) => render(&(ConfirmDialog{ id: "revoke-invitation-confirm",
+            (_, Some(entry), _, _) => render(&(ConfirmDialog{ id: "revoke-invitation-confirm",
                 consequence: &format!("{}'s invitation will be revoked.", entry.name),
                 detail: "The invitation link will stop working and the pending membership will be removed.",
                 confirm: "Revoke",
@@ -891,8 +931,17 @@ impl Index {
                 confirm_event: "revoke",
                 cancel_event: "cancel_revoke",
             }.destructive()))?,
-            (_, _, Some((entry, _))) => self.pages.users.two_factor_reset_dialog(scope, &entry.name, crate::PATH, self.reset_error.as_deref()).await?,
-            (None, None, None) => Html::EMPTY,
+            (_, _, Some(entry), _) => render(&ConfirmDialog {
+                id: "resend-invitation-confirm",
+                consequence: &format!("{} gets a new invitation link.", entry.name),
+                detail: "The earlier link stops working. If mail is not set up, this fails again and the list says so.",
+                confirm: "Send again",
+                working: "Sending…",
+                confirm_event: "resend",
+                cancel_event: "cancel_resend",
+            })?,
+            (_, _, _, Some((entry, _))) => self.pages.users.two_factor_reset_dialog(scope, &entry.name, crate::PATH, self.reset_error.as_deref()).await?,
+            (None, None, None, None) => Html::EMPTY,
         };
         let rows = page.entries.len();
         self.listed = page.entries;
@@ -1018,6 +1067,7 @@ impl Index {
                 } else if let Some(entry) = self.listed(value).cloned() {
                     self.pending_delete = Some(entry);
                     self.pending_revoke = None;
+                    self.pending_resend = None;
                     self.pending_reset = None;
                 } else {
                     self.flash.error("That user no longer exists.");
@@ -1038,12 +1088,77 @@ impl Index {
                 {
                     self.pending_revoke = Some(entry);
                     self.pending_delete = None;
+                    self.pending_resend = None;
                     self.pending_reset = None;
                 } else {
                     self.flash.error("That invitation no longer exists.");
                 }
             }
             "cancel_revoke" => self.pending_revoke = None,
+            "request_resend" => {
+                self.flash.0 = None;
+                if !self.pages.allowed(db, scope, contributions::INVITE).await? {
+                    self.flash
+                        .error("You do not have permission to send invitations.");
+                } else if let Some(entry) = self
+                    .listed(value)
+                    .filter(|entry| {
+                        entry.membership == Membership::Invited && entry.invitation.is_some()
+                    })
+                    .cloned()
+                {
+                    self.pending_resend = Some(entry);
+                    self.pending_delete = None;
+                    self.pending_revoke = None;
+                    self.pending_reset = None;
+                } else {
+                    self.flash.error("That invitation no longer exists.");
+                }
+            }
+            "cancel_resend" => self.pending_resend = None,
+            "resend" => {
+                let Some(entry) = self.pending_resend.take() else {
+                    return Ok(());
+                };
+                let Some(invitation) = entry.invitation else {
+                    return Ok(());
+                };
+                let call = bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: super::SERVICE,
+                    event: "resend",
+                    contract: crate::invitations_agent::RESEND,
+                };
+                match self
+                    .pages
+                    .contracts
+                    .submit(db, &call, serde_json::json!({"invitation_id": invitation}))
+                    .await
+                {
+                    Ok(_) => self.flash.success(format!(
+                        "A new invitation link was made for {}. The list shows when its email is sent.",
+                        entry.email
+                    )),
+                    Err(
+                        bilibi_agent_api::Error::Forbidden
+                        | bilibi_agent_api::Error::Backend(Error::Forbidden),
+                    ) => self
+                        .flash
+                        .error("You do not have permission to send invitations."),
+                    Err(bilibi_agent_api::Error::InvalidInput(_)) => {
+                        self.flash.error("That invitation no longer exists.")
+                    }
+                    Err(bilibi_agent_api::Error::Backend(Error::Refused(reason))) => {
+                        self.flash.error(reason)
+                    }
+                    Err(bilibi_agent_api::Error::Backend(error)) => return Err(error),
+                    Err(_) => self.flash.error(format!(
+                        "{}'s invitation was not sent again. Reload the page and try again.",
+                        entry.name
+                    )),
+                }
+            }
             "request_reset_two_factor" => {
                 self.flash.0 = None;
                 if !self
@@ -1066,6 +1181,7 @@ impl Index {
                     self.reset_error = None;
                     self.pending_delete = None;
                     self.pending_revoke = None;
+                    self.pending_resend = None;
                 } else {
                     self.flash.error("That user no longer exists.");
                 }

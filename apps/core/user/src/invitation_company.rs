@@ -324,15 +324,15 @@ pub(crate) async fn seat(
 }
 
 /// Shared SELECT for open staff invitations with their stored operating companies.
-pub(crate) const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp(),v.company_id,ARRAY(SELECT c.company_id FROM user_invitation_companies c WHERE c.tenant_id=v.tenant_id AND c.invitation_id=v.id ORDER BY c.company_id) FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
+pub(crate) const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp(),v.company_id,ARRAY(SELECT c.company_id FROM user_invitation_companies c WHERE c.tenant_id=v.tenant_id AND c.invitation_id=v.id ORDER BY c.company_id),v.delivery,to_char(v.delivery_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
 
-pub(crate) fn open_invitation(row: &tokio_postgres::Row) -> crate::OpenInvitation {
+pub(crate) fn open_invitation(row: &tokio_postgres::Row) -> crate::Result<crate::OpenInvitation> {
     let company: Option<i64> = row.get(7);
     let mut companies: Vec<i64> = row.get(8);
     if companies.is_empty() {
         companies.extend(company);
     }
-    crate::OpenInvitation {
+    Ok(crate::OpenInvitation {
         id: row.get(0),
         user: row.get(1),
         name: row.get(2),
@@ -342,7 +342,10 @@ pub(crate) fn open_invitation(row: &tokio_postgres::Row) -> crate::OpenInvitatio
         expired: row.get(6),
         company,
         companies,
-    }
+        delivery: crate::InvitationDelivery::parse(&row.get::<_, String>(9))
+            .ok_or(Error::Internal)?,
+        delivery_at: row.get(10),
+    })
 }
 
 fn reissue() -> Error {

@@ -101,6 +101,8 @@ pub struct Entry {
     pub roles: Vec<Role>,
     pub membership: Membership,
     pub invitation: Option<i64>,
+    /// The open invitation's email delivery, once the transport answered.
+    pub invitation_delivery: Option<crate::InvitationDelivery>,
     pub reset_requested_at: Option<SystemTime>,
     pub two_factor_enabled: bool,
     pub can_reset: bool,
@@ -172,6 +174,6 @@ inventory::submit! {
 // the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, SERVICE, bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: SERVICE,
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("reset_two_factor", crate::two_factor::recovery::RESET), ("revoke", crate::invitations_agent::REVOKE), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ],
+    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("reset_two_factor", crate::two_factor::recovery::RESET), ("revoke", crate::invitations_agent::REVOKE), ("resend", crate::invitations_agent::RESEND), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

@@ -385,9 +385,12 @@ impl Invite {
                 .map(|(user, _, _)| ("user".to_owned(), user.to_string()))
                 .collect(),
             redirect: self.invited.then(|| "/users?membership=invited".into()),
-            flash: self
-                .invited
-                .then(|| (StatusKind::Success, "Invitation sent.".into())),
+            flash: self.invited.then(|| {
+                (
+                    StatusKind::Success,
+                    "Invitation created. The Users list shows when its email is sent.".into(),
+                )
+            }),
             ..LiveBody::default()
         })
     }
