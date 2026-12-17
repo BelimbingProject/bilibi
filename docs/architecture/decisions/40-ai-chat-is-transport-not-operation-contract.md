@@ -2,19 +2,21 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted; implemented
-**Agents:** antigravity/gemini-4-neon-medium (author), grok/4.7 (revision)
-**Scope:** AI Connect Phase 2 staff-to-AI chat (`chat_next`, `chat_reply`, `/ai/chat`)
-**Last Updated:** 2026-12-08
+**Agents:** antigravity/gemini-4-neon-medium (author), grok/4.7 (revision), antigravity/gemini-4-neon-high (push delivery and page context amendment)
+**Scope:** AI Connect Phase 2 staff-to-AI chat (`chat_next`, `chat_reply`, optional signed push webhooks, `core.agent.chat.current_page`, `/ai/chat`)
+**Last Updated:** 2026-12-17
 
 ## Decision
 
 Staff chat with their own connected AI apps is exposed as two generic transport tools on `/mcp` and `/api/v1` — `chat_next` and `chat_reply` — alongside `hello`, `review_status` and `review_outcome`, rather than as a module operation contract (`plan`/`commit`/`review_entries`). The thinking stays in the person's AI bot: Bilibi runs no agent loop for this chat ([ADR 41](./41-in-app-ai-chat-is-a-thin-interface.md)).
 
 - Staff start conversations and send plain-text messages (up to 4,000 characters) from `/ai/chat` addressing one of their own switched-on AI apps by `@handle`, or omitting `@` to follow up with the app that last replied. AI apps cannot start conversations.
-- Apps collect messages over outbound HTTPS by calling `chat_next` (which waits up to 25 seconds on a PostgreSQL `LISTEN/NOTIFY` channel while holding no pooled database connection, delivers at least once with stable IDs, and accepts `ack`) and answer one delivered message with `chat_reply`. Bilibi never opens an outbound connection to the app.
+- Connections may optionally configure a signed push webhook URL (`core.agent.connection.set_chat_push` or `/settings/ai-connections`) sealed with `BILIBI_SETTINGS_KEY`. When configured, sending a staff message enqueues a durable `core/agent-chat-push` job that resolves and pins the host through `base/integration`'s `ConnectorPolicy`, stamps `push_dispatched_at` before releasing the database connection (so an immediate synchronous `chat_reply` is accepted without `409 undelivered_message`), and POSTs raw signed JSON bytes (`Bilibi-Event: chat.message`, `Bilibi-Delivery: <message_id>`, `Bilibi-Timestamp`, `Bilibi-Signature: v1=<HMAC-SHA256>`) with `retain_payload: false` so message text and page context never enter `base_integration_exchanges`. Transient errors (408, 429, 5xx, timeout, connect) retry with the same `message_id`; non-retryable 4xx/redirects or exhausted retries settle the message as `Not delivered` via `Queue`'s `EndingBinding`.
+- Connections without a push address collect messages over outbound HTTPS by calling `chat_next` (which waits up to 25 seconds on a PostgreSQL `LISTEN/NOTIFY` channel while holding no pooled database connection, delivers at least once with stable IDs, and accepts `ack`) and answer one delivered message with `chat_reply`. Laptop and NAT-hosted apps keep working without opening an inbound port.
+- Staff messages capture sanitized, route-authorized `page_context` (`path`, `pathname`, `record_kind`, `record_id`, bounded query `filters`, `in_workspace`, and `open_tiles`) from the person's active workspace or standalone tab (never untrusted DOM text or record body), re-checked via `admit_page` against the bot's live `Scope` on both push delivery and `chat_next`. The read operation `core.agent.chat.current_page` returns the same route-authorized current-page context when a person messages their AI from outside Bilibi.
 - Every business read or write the app performs in response to a chat message still goes through the existing `read`, `plan`, `commit`, `review_entries`, role caps and 2FA confirmation contracts (ADR 01, ADR 21, ADR 37). An `@handle` mention grants no authority. Showing the person a page in the workspace is not a chat message: it is the read `core.agent.chat.show` ([ADR 42](./42-ai-bot-chat-window.md)).
-- Messages are bound to the tenant in which they were written. Sending to one of the person's portable apps that works in another of their tenants moves it into the tenant the message is written in, in the same transaction, so the person never switches it by hand; `chat_next` answers name that tenant (`tenant_id`, `tenant_name`). Every delivery rechecks the tenant AI Connect switch, the connection's live and switched-on state, owner identity, and working tenant; later calls carrying a message ID are refused with `tenant_moved` if the connection now works elsewhere.
-- Message text stays out of Audit and the API exchange log. Messages live in `core_agent_chat_messages` as a registered personal-data store (`core/agent.chat`) subject to legal holds and a per-tenant retention setting (`agent_chat.retention_days`, default 90 days).
+- Messages are bound to the tenant in which they were written. Sending to one of the person's portable apps that works in another of their tenants moves it into the tenant the message is written in, in the same transaction, so the person never switches it by hand; `chat_next` answers and push events name that tenant (`tenant_id`, `tenant_name`). Every delivery rechecks the tenant AI Connect switch, the connection's live and switched-on state, owner identity, and working tenant; later calls carrying a message ID are refused with `tenant_moved` if the connection now works elsewhere.
+- Message text and `page_context` stay out of Audit and the API exchange log. Messages live in `core_agent_chat_messages` as a registered personal-data store (`core/agent.chat`) subject to legal holds, erasure (clearing both `body` and `page_context`), and a per-tenant retention setting (`agent_chat.retention_days`, default 90 days).
 
 ## Context
 
@@ -34,5 +36,5 @@ Under ADR 01, business writes go through operation contracts so every caller get
 ## Rejected alternatives
 
 - **Modeling `chat_reply` as a `SafeWrite` operation contract:** unusable at Ask before saving because every reply would trigger a review card, and would leak message text into review receipts and Audit.
-- **Bilibi calling the AI app over a webhook or open port:** breaks laptop and NAT-hosted apps (such as Claude Code and Codex) and widens the server's outbound attack surface.
+- **Requiring webhooks for every AI app:** breaks laptop and NAT-hosted apps (such as Claude Code and Codex), so push webhooks are strictly optional per connection while `chat_next` polling stays the fallback and SSRF is bounded by `base/integration`'s `ConnectorPolicy` and pinned delivery with redirects disabled.
 - **Reusing `base/visitor`:** `base/visitor` serves unauthenticated website visitors for Domains, not authenticated staff talking to their own OAuth AI connections.

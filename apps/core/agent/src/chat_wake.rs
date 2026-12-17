@@ -60,11 +60,14 @@ impl Wake {
     }
 }
 
-/// One line for each app that has chat waiting and is not listening; empty
-/// when there is none.
+/// One calm line for each non-push app that has chat waiting and is not
+/// actively polling; empty when there is none.
 pub(crate) fn lines(apps: &[AddressableApp]) -> Result<Html> {
     let mut html = Html::EMPTY;
-    for app in apps.iter().filter(|app| app.waiting > 0 && !app.listening) {
+    for app in apps
+        .iter()
+        .filter(|app| app.waiting > 0 && !app.has_push && !app.listening)
+    {
         html.push(&line(app)?);
     }
     Ok(html)
@@ -73,10 +76,10 @@ pub(crate) fn lines(apps: &[AddressableApp]) -> Result<Html> {
 fn line(app: &AddressableApp) -> Result<Html> {
     let id = format!("chat-wake-{}", app.connection_id);
     let mut parts = vec![Html::text(&format!(
-        "{} is not listening. Open it and ask it to check Bilibi chat.",
+        "{} reads messages when it next checks in.",
         app.label
     ))];
-    if let Some(href) = app.wake.href() {
+    if let Some(href) = app.app_url.clone().or_else(|| app.wake.href()) {
         parts.push(
             Html::render(&Button {
                 id: &format!("{id}-open"),
@@ -98,7 +101,7 @@ fn line(app: &AddressableApp) -> Result<Html> {
     );
     let body = Html::render(&Cluster { parts }).map_err(|_| Error::Internal)?;
     Html::render(&Alert {
-        kind: StatusKind::Warning,
+        kind: StatusKind::Info,
         id: &id,
         class: "mb-2",
         body,

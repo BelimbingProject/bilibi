@@ -665,9 +665,9 @@ fn render_thread(
     before_seq: Option<i64>,
     base_path: &str,
 ) -> Result<Html> {
-    let listening: HashMap<i64, bool> = apps
+    let delivery: HashMap<i64, (bool, bool)> = apps
         .iter()
-        .map(|app| (app.connection_id, app.listening))
+        .map(|app| (app.connection_id, (app.listening, app.has_push)))
         .collect();
     let oldest_seq = raw_messages.first().map(|m| m.seq);
     // The newest reply shown, for the open tab's notification (`ReplyNotifier`).
@@ -681,10 +681,11 @@ fn render_thread(
         .map(|msg| {
             let from_staff = msg.direction == "staff";
             let badge = if from_staff {
-                status_badge(
-                    &msg.status,
-                    listening.get(&msg.connection_id).copied().unwrap_or(false),
-                )?
+                let (listening, has_push) = delivery
+                    .get(&msg.connection_id)
+                    .copied()
+                    .unwrap_or((false, false));
+                status_badge(&msg.status, listening, has_push)?
             } else {
                 Html::EMPTY
             };
@@ -792,16 +793,22 @@ fn render_composer(
     let send_actions = Html::render(&SendActions).map_err(|_| Error::Internal)?;
     let mut lines = Vec::new();
     for app in apps {
-        let state = if app.listening {
+        let state = if app.has_push {
+            "Push ready"
+        } else if app.listening {
             "Listening"
         } else {
-            "Not listening"
+            "Reads messages when it next checks in"
         };
         let mut line = Html::text(&format!("@{} · {state}", app.handle));
-        if let Some(at) = app.heard_at {
-            line.push(&Html::text(" · "));
-            let when = instant(display, format!("chat-heard-{}", app.connection_id), at)?;
-            line.push(&Html::render(&ChatInstant { instant: when }).map_err(|_| Error::Internal)?);
+        if !app.has_push {
+            if let Some(at) = app.heard_at {
+                line.push(&Html::text(" · "));
+                let when = instant(display, format!("chat-heard-{}", app.connection_id), at)?;
+                line.push(
+                    &Html::render(&ChatInstant { instant: when }).map_err(|_| Error::Internal)?,
+                );
+            }
         }
         lines.push(line);
     }
@@ -836,11 +843,12 @@ fn render_composer(
     Ok(composer)
 }
 
-fn status_badge(code: &str, listening: bool) -> Result<Html> {
+fn status_badge(code: &str, listening: bool, has_push: bool) -> Result<Html> {
     let (kind, label) = match code {
-        "queued" if !listening => (BadgeKind::Warning, "Not listening"),
-        "queued" => (BadgeKind::Neutral, "Queued"),
-        "delivered" => (BadgeKind::Warning, "Delivered"),
+        "queued" if has_push => (BadgeKind::Neutral, "Sending"),
+        "queued" if listening => (BadgeKind::Neutral, "Queued"),
+        "queued" => (BadgeKind::Neutral, "Waiting"),
+        "delivered" => (BadgeKind::Plain, "Delivered"),
         "read" => (BadgeKind::Plain, "Read"),
         "replied" => (BadgeKind::Success, "Replied"),
         "not_delivered" => (BadgeKind::Danger, "Not delivered"),

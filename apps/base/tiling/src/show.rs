@@ -10,12 +10,15 @@ use bilibi_ui::page::{Change, Subscription};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 /// The existing tile's share when the chat opens beside a page.
 pub(crate) const BESIDE_SHARE: f64 = 0.68;
 
 const MAX_QUEUED: usize = 8;
+const STANDALONE_TTL: Duration = Duration::from_secs(30 * 60);
+const STANDALONE_CAP: usize = 4_096;
 
 /// Where the bot asked the page to appear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,12 +70,39 @@ struct Command {
     anchor: String,
 }
 
+/// One tile currently mounted in a person's tiled workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileRef {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+    pub focused: bool,
+}
+
+/// The page a person is currently viewing, either in an open workspace or on a
+/// standalone browser tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentView {
+    pub path: String,
+    pub company: Option<i64>,
+    pub in_workspace: bool,
+    pub open_tiles: Vec<TileRef>,
+}
+
 struct Window {
     generation: u64,
+    company: Option<i64>,
     paths: Vec<String>,
+    tiles: Vec<TileRef>,
     commands: VecDeque<Command>,
     offers: VecDeque<Offer>,
     next_offer: u64,
+}
+
+struct StandalonePage {
+    path: String,
+    company: Option<i64>,
+    at: Instant,
 }
 
 /// The workspace tab that registered. Dropping it removes the window only
@@ -88,10 +118,15 @@ pub struct Desk {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static WINDOWS: OnceLock<Mutex<HashMap<(i64, i64), Window>>> = OnceLock::new();
+static STANDALONE: OnceLock<Mutex<HashMap<(i64, i64), StandalonePage>>> = OnceLock::new();
 static WAKE: OnceLock<broadcast::Sender<Change>> = OnceLock::new();
 
 fn windows() -> &'static Mutex<HashMap<(i64, i64), Window>> {
     WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn standalone() -> &'static Mutex<HashMap<(i64, i64), StandalonePage>> {
+    STANDALONE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn wake() -> &'static broadcast::Sender<Change> {
@@ -102,6 +137,100 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<(i64, i64), Window>> {
     windows()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn lock_standalone() -> std::sync::MutexGuard<'static, HashMap<(i64, i64), StandalonePage>> {
+    standalone()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn ignored_context_page(path: &str) -> bool {
+    let pathname = path.split(['?', '#']).next().unwrap_or(path);
+    [
+        "/workspace",
+        "/ai/chat",
+        "/oauth",
+        "/ai/reviews",
+        "/ai/confirm",
+    ]
+    .iter()
+    .any(|prefix| under_anchor(pathname, prefix))
+}
+
+/// Records the standalone page `(tenant, user, company)` is currently viewing.
+/// Workspace, chat, OAuth, review and confirmation pages are ignored so the
+/// last real work page stays known.
+pub fn note_page(tenant: i64, user: i64, company: Option<i64>, path_with_query: &str) {
+    if !page_target(path_with_query) || ignored_context_page(path_with_query) {
+        return;
+    }
+    let now = Instant::now();
+    let mut guard = lock_standalone();
+    if guard.len() >= STANDALONE_CAP && !guard.contains_key(&(tenant, user)) {
+        guard.retain(|_, entry| now.saturating_duration_since(entry.at) <= STANDALONE_TTL);
+        if guard.len() >= STANDALONE_CAP {
+            if let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, entry)| entry.at)
+                .map(|(key, _)| *key)
+            {
+                guard.remove(&oldest);
+            }
+        }
+    }
+    guard.insert(
+        (tenant, user),
+        StandalonePage {
+            path: path_with_query.to_owned(),
+            company,
+            at: now,
+        },
+    );
+}
+
+/// The page `(tenant, user)` is currently viewing. Prefers the focused
+/// non-chat tile of an open workspace (falling back to the first non-chat
+/// tile), then the latest standalone page seen in this process.
+pub fn current_view(tenant: i64, user: i64, anchor: &str) -> Option<CurrentView> {
+    {
+        let guard = lock();
+        if let Some(window) = guard.get(&(tenant, user)) {
+            let open_tiles: Vec<TileRef> = window
+                .tiles
+                .iter()
+                .filter(|tile| {
+                    page_target(&tile.path)
+                        && !under_anchor(&tile.path, anchor)
+                        && !ignored_context_page(&tile.path)
+                })
+                .cloned()
+                .collect();
+            if let Some(chosen) = open_tiles
+                .iter()
+                .find(|tile| tile.focused)
+                .or_else(|| open_tiles.first())
+            {
+                return Some(CurrentView {
+                    path: chosen.path.clone(),
+                    company: window.company,
+                    in_workspace: true,
+                    open_tiles,
+                });
+            }
+        }
+    }
+    let guard = lock_standalone();
+    let entry = guard.get(&(tenant, user))?;
+    if entry.at.elapsed() > STANDALONE_TTL {
+        return None;
+    }
+    Some(CurrentView {
+        path: entry.path.clone(),
+        company: entry.company,
+        in_workspace: false,
+        open_tiles: Vec::new(),
+    })
 }
 
 /// A tile path is the chat page, or a conversation under it.
@@ -149,12 +278,31 @@ impl Desk {
     /// `paths` are the tile paths. A window is a chat window when one path is
     /// `/ai/chat` or a page under it.
     pub fn attach(tenant: i64, user: i64, paths: &[String]) -> Self {
+        let tiles = paths
+            .iter()
+            .enumerate()
+            .map(|(idx, path)| TileRef {
+                id: format!("t{idx}"),
+                path: path.clone(),
+                title: String::new(),
+                focused: idx == 0,
+            })
+            .collect();
+        Self::attach_tiles(tenant, user, None, tiles)
+    }
+
+    /// Registers this tab with full tile metadata (ids, paths, titles and focus)
+    /// and the active company scope.
+    pub fn attach_tiles(tenant: i64, user: i64, company: Option<i64>, tiles: Vec<TileRef>) -> Self {
         let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        let paths = tiles.iter().map(|tile| tile.path.clone()).collect();
         lock().insert(
             (tenant, user),
             Window {
                 generation,
-                paths: paths.to_vec(),
+                company,
+                paths,
+                tiles,
                 commands: VecDeque::new(),
                 offers: VecDeque::new(),
                 next_offer: 1,
@@ -166,11 +314,13 @@ impl Desk {
         }
     }
 
-    pub(crate) fn sync(&self, paths: &[String]) {
+    pub(crate) fn sync_tiles(&self, company: Option<i64>, tiles: Vec<TileRef>) {
         let mut guard = lock();
         if let Some(window) = guard.get_mut(&self.key) {
             if window.generation == self.generation {
-                window.paths = paths.to_vec();
+                window.company = company;
+                window.paths = tiles.iter().map(|tile| tile.path.clone()).collect();
+                window.tiles = tiles;
             }
         }
     }

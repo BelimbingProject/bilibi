@@ -280,7 +280,11 @@ pub struct AddressableApp {
     pub listening: bool,
     /// Staff messages queued for this app that it has not collected yet.
     pub waiting: i64,
-    /// How the page offers to wake this app when it is not listening.
+    /// Whether this connection has a push webhook URL and secret configured.
+    pub has_push: bool,
+    /// Optional deep link configured for opening this AI app directly.
+    pub app_url: Option<String>,
+    /// How the page offers to open this app when it is not using push.
     pub(crate) wake: crate::chat_wake::Wake,
     /// The portable identity of an app working in another of the person's
     /// tenants: sending to it moves it here first. `None` when it works here.
@@ -476,7 +480,9 @@ impl AgentAccess {
                             AND m.user_id = $2 AND m.direction = 'staff' \
                             AND m.status = 'queued' AND m.erased_at IS NULL), \
                         COALESCE(c.acting_tenant_id, c.tenant_id) = $1 \
-                          AND COALESCE(c.acting_user_id, c.user_id) = $2 \
+                          AND COALESCE(c.acting_user_id, c.user_id) = $2, \
+                        c.chat_push_url IS NOT NULL AND c.chat_push_secret IS NOT NULL, \
+                        c.chat_app_url \
                  FROM core_agent_connections c \
                  WHERE c.revoked_at IS NULL \
                    AND c.handle IS NOT NULL \
@@ -502,6 +508,8 @@ impl AgentAccess {
             let agent_id: String = row.get(8);
             let waiting: i64 = row.get(9);
             let here: bool = row.get(10);
+            let has_push: bool = row.get(11);
+            let app_url: Option<String> = row.get(12);
             if !self
                 .holder_live(
                     &**client,
@@ -522,6 +530,8 @@ impl AgentAccess {
                 listening: chat_app_listening(heard_at, now),
                 heard_at,
                 waiting,
+                has_push,
+                app_url,
                 wake: crate::chat_wake::Wake::of(&agent_id),
                 moves_from_elsewhere: if here { None } else { conn_identity },
             });
@@ -958,7 +968,8 @@ impl AgentAccess {
         let conn_row = tx
             .sql()
             .query_opt(
-                "SELECT c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id \
+                "SELECT c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id, \
+                        c.chat_push_url IS NOT NULL AND c.chat_push_secret IS NOT NULL \
                  FROM core_agent_connections c \
                  WHERE c.id=$1 AND c.revoked_at IS NULL \
                    AND COALESCE(c.acting_tenant_id, c.tenant_id)=$2 \
@@ -968,21 +979,23 @@ impl AgentAccess {
             )
             .await
             .map_err(pg_err)?;
-        let conn_ok = match conn_row {
+        let (conn_ok, push_enabled) = match conn_row {
             Some(row) => {
                 let enabled_session: Option<String> = row.get(0);
                 let conn_tenant: i64 = row.get(1);
                 let conn_user: i64 = row.get(2);
                 let conn_identity: Option<i64> = row.get(3);
-                match enabled_session.as_deref() {
+                let has_push: bool = row.get(4);
+                let ok = match enabled_session.as_deref() {
                     Some(session_id) => self
                         .holder_live(tx.sql(), conn_tenant, conn_user, conn_identity, session_id)
                         .await
                         .map_err(db_err)?,
                     None => false,
-                }
+                };
+                (ok, has_push)
             }
-            None => false,
+            None => (false, false),
         };
         if !conn_ok {
             return Err(no_longer_on(&target.handle));
@@ -1016,6 +1029,12 @@ impl AgentAccess {
                 ),
             )));
         }
+        let page_context = self
+            .capture_page_context(tx.sql(), scope)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|ctx| serde_json::to_value(ctx).ok());
         let msg_id = random_hex_id();
         let conv_id = conversation_id.to_owned();
         let conn_id = target.connection_id;
@@ -1029,10 +1048,10 @@ impl AgentAccess {
                     let row = sql
                         .query_one(
                             "INSERT INTO core_agent_chat_messages \
-                             (id, conversation_id, tenant_id, user_id, direction, connection_id, body, status) \
-                             VALUES ($1, $2, $3, $4, 'staff', $5, $6, 'queued') \
+                             (id, conversation_id, tenant_id, user_id, direction, connection_id, body, status, page_context) \
+                             VALUES ($1, $2, $3, $4, 'staff', $5, $6, 'queued', $7) \
                              RETURNING seq, created_at",
-                            &[&msg_id_for_mut, &conv_id_for_mut, &tenant, &user, &conn_id, &body_owned],
+                            &[&msg_id_for_mut, &conv_id_for_mut, &tenant, &user, &conn_id, &body_owned, &page_context],
                         )
                         .await?;
                     let seq: i64 = row.get(0);
@@ -1045,7 +1064,7 @@ impl AgentAccess {
                     let payload = format!("conn:{conn_id}");
                     sql.execute("SELECT pg_notify($1, $2)", &[&CHAT_NOTIFY_CHANNEL, &payload])
                         .await?;
-                    // Audit carries metadata only; message text stays out of audit.
+                    // Audit carries metadata only; message text and page context stay out of audit.
                     Ok((
                         (seq, created_at),
                         vec![Change {
@@ -1065,6 +1084,17 @@ impl AgentAccess {
                 })
             })
             .await?;
+        if push_enabled {
+            self.queue
+                .enqueue_for(
+                    tx,
+                    scope,
+                    crate::chat_push::PUSH_WORKER,
+                    json!({ "message_seq": seq }),
+                )
+                .await
+                .map_err(ChatError::Backend)?;
+        }
         let chat_changes = self.chat_changes.clone();
         tx.after_commit(move || {
             let _ = chat_changes.send(bilibi_ui::page::Change {

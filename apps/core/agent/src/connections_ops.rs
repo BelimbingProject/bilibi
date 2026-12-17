@@ -210,6 +210,9 @@ fn summary_json(
         "end_reason": summary.end_reason,
         "working_in": summary.working_in,
         "working_available": summary.working_available,
+        "chat_push_configured": summary.chat_push_configured,
+        "chat_push_url": summary.chat_push_url,
+        "chat_app_url": summary.chat_app_url,
         "seen_agent_ids": observed_entries(&summary.seen_agent_ids),
         "self_reported_agents": observed_entries(&summary.self_reported_agents),
         "observed_clients": observed_entries(&summary.observed_clients),
@@ -474,6 +477,9 @@ fn list_output_schema() -> Value {
                         "end_reason",
                         "working_in",
                         "working_available",
+                        "chat_push_configured",
+                        "chat_push_url",
+                        "chat_app_url",
                         "seen_agent_ids",
                         "self_reported_agents",
                         "observed_clients"
@@ -498,6 +504,9 @@ fn list_output_schema() -> Value {
                         "end_reason": { "type": ["string", "null"] },
                         "working_in": { "type": ["string", "null"] },
                         "working_available": { "type": "boolean" },
+                        "chat_push_configured": { "type": "boolean" },
+                        "chat_push_url": { "type": ["string", "null"] },
+                        "chat_app_url": { "type": ["string", "null"] },
                         "seen_agent_ids": observed_array_schema(),
                         "self_reported_agents": observed_array_schema(),
                         "observed_clients": observed_array_schema()
@@ -613,6 +622,10 @@ inventory::submit! {
             contracts: &[
                 (CONFIRM_REVOKE_EVENT, REVOKE_CONNECTION),
                 (SWITCH_OFF_EVENT, SWITCH_OFF_CONNECTION),
+                (
+                    crate::chat_push_ops::SAVE_CHAT_PUSH_EVENT,
+                    crate::chat_push_ops::SET_CHAT_PUSH,
+                ),
                 (crate::role_caps::CONFIRM_ROLE_CAP_EVENT, crate::SET_ROLE_CAP),
                 (
                     crate::tenant_switch::CONFIRM_TENANT_OFF_EVENT,
@@ -631,6 +644,8 @@ inventory::submit! {
                     "permission",
                     "cancel_permission",
                     "confirm_permission",
+                    "chat_push",
+                    "cancel_chat_push",
                     "rename_connection_label",
                     "rename_connection_handle",
                     "start_conversation",

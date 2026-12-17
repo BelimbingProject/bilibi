@@ -1,7 +1,10 @@
 //! Operator settings (Administration → Settings → Operator, P3), the platform
 //! capability that edits them, and audit redaction for the stored digests.
 use bilibi_audit::{Redaction, REDACTIONS};
-use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{
+    CapabilityDefinition, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
+    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+};
 use bilibi_module_registry::{
     contributions::{Access, Embed, EmbedContext, Method, Moved, Route, EMBEDS, MOVED, ROUTES},
     Contribution, Provenance,
@@ -16,6 +19,11 @@ pub const MANAGE: &str = "admin.system.agent-access.manage";
 /// the menu item and status-bar link, and the `/ai/chat` routes,
 /// `start_conversation` and `send_chat_message` enforce it.
 pub const CHAT_VIEW: &str = "agent.chat.view";
+/// Tenant capability held by the `agent-chat-push` system principal to settle
+/// AI chat messages whose push delivery job ended without finishing.
+pub const CHAT_PUSH_SETTLE: &str = "agent.chat.push.settle";
+/// System principal Queue's ending hook runs as for `core/agent-chat-push`.
+pub const CHAT_PUSH_PRINCIPAL: &str = "agent-chat-push";
 macro_rules! provenance {
     () => {
         Provenance {
@@ -34,6 +42,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), 
         CapabilityDefinition::tenant(crate::MANAGE_PERMISSION_CAPS),
         CapabilityDefinition::tenant(crate::MANAGE_TENANT_SWITCH),
         CapabilityDefinition::tenant(CHAT_VIEW),
+        CapabilityDefinition::tenant(CHAT_PUSH_SETTLE),
     ],
     domains: &["agent"], verbs: &[],
     roles: &[
@@ -50,7 +59,15 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), 
         },
         RoleDefinition::staff(&[CHAT_VIEW]),
     ],
-    system_principals: &[],
+    system_principals: &[SystemPrincipalDefinition {
+        name: CHAT_PUSH_PRINCIPAL,
+        capabilities: &[CHAT_PUSH_SETTLE],
+    }],
+}) }
+
+inventory::submit! { Contribution::new(STANDING_GRANTS, CHAT_PUSH_PRINCIPAL, provenance!(), &StandingGrant {
+    principal: CHAT_PUSH_PRINCIPAL,
+    capabilities: &[CHAT_PUSH_SETTLE],
 }) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, crate::TENANT_AI_ENABLED, provenance!(), &Setting::Definition(Definition {
@@ -109,9 +126,9 @@ inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_MAX_CONVERSATION
 // field names should a later change capture a whole row.
 inventory::submit! { Contribution::new(REDACTIONS, "core/agent.devices", provenance!(), &Redaction { kind: "agent_device", fields: &["device_hash", "user_hash"] }) }
 inventory::submit! { Contribution::new(REDACTIONS, "core/agent.tokens", provenance!(), &Redaction { kind: "agent_token", fields: &["token_hash"] }) }
-inventory::submit! { Contribution::new(REDACTIONS, "core/agent.provider", provenance!(), &Redaction { kind: "agent_connection", fields: &["provider_token_hash", "enabled_session_id"] }) }
+inventory::submit! { Contribution::new(REDACTIONS, "core/agent.provider", provenance!(), &Redaction { kind: "agent_connection", fields: &["provider_token_hash", "enabled_session_id", "chat_push_secret", "signing_secret"] }) }
 inventory::submit! { Contribution::new(REDACTIONS, "core/agent.codes", provenance!(), &Redaction { kind: "agent_authorization_code", fields: &["code_hash", "code_challenge", "enabled_session_id"] }) }
-inventory::submit! { Contribution::new(REDACTIONS, "core/agent.chat_messages", provenance!(), &Redaction { kind: "agent_chat_message", fields: &["body", "text"] }) }
+inventory::submit! { Contribution::new(REDACTIONS, "core/agent.chat_messages", provenance!(), &Redaction { kind: "agent_chat_message", fields: &["body", "text", "page_context"] }) }
 
 // The three pages (E4). Every signed-in person may open them; `AgentAccess`
 // keeps the self-service gate. The consent pages are never framed.

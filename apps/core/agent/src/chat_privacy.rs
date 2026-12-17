@@ -178,7 +178,7 @@ impl Handler for ChatStore {
             }
             let rows = client
                 .query(
-                    "SELECT seq, id, conversation_id, direction, status, body, created_at::text \
+                    "SELECT seq, id, conversation_id, direction, status, body, created_at::text, page_context \
                      FROM core_agent_chat_messages \
                      WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL \
                      ORDER BY seq",
@@ -196,6 +196,7 @@ impl Handler for ChatStore {
                         "status": row.get::<_, String>(4),
                         "body": row.get::<_, String>(5),
                         "created_at": row.get::<_, String>(6),
+                        "page_context": row.get::<_, Option<Value>>(7),
                     })
                 })
                 .collect();
@@ -315,6 +316,7 @@ impl Handler for ChatStore {
                         .query(
                             "UPDATE core_agent_chat_messages \
                              SET body=$3, \
+                                 page_context=NULL, \
                                  status=CASE WHEN status='queued' THEN 'not_delivered' ELSE status END, \
                                  failure_reason=CASE WHEN status='queued' THEN 'Erased by privacy request.' ELSE failure_reason END, \
                                  ended_at=CASE WHEN status='queued' THEN clock_timestamp() ELSE ended_at END, \
