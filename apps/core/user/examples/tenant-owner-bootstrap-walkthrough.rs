@@ -455,7 +455,7 @@ async fn main() -> Result<()> {
     let failed_delivery = provision(retry_workspace, Some(retry_email), Some(&blocked))?;
     let original = retry_state(client, retry_workspace).await?;
     expect_output(failed_delivery, Some(&format!(
-        "Owner invitation delivery failed after commit for tenant {}. Reissue with --tenant-id {} and --owner-email.", original.tenant, original.tenant
+        "Owner invitation delivery failed after commit for tenant {}. Fix mail, then send it again from the tenant's setup page, or reissue with --tenant-id {} and --owner-email.", original.tenant, original.tenant
     )))?;
     if !original.unexpired || original.reissues != 0 || count(&mailbox)? != mail_before_retry {
         return Err(Error::Internal);
