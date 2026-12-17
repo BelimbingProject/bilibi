@@ -1086,15 +1086,16 @@ impl LiveState<Scope, Error> for TenantDesks {
                         }
                         "tenant_assign" => 'assign: {
                             let assign = self.assign.as_mut().ok_or(Error::Invalid)?;
+                            // Keep the chosen company before the staff check: the
+                            // accepted form is reset to what the server renders.
+                            assign.company = params::positive_id(value["company_id"].as_str());
                             let Some(target) = assign.target.clone() else {
                                 assign.staff_missing = true;
                                 break 'assign;
                             };
-                            let company = params::positive_id(value["company_id"].as_str())
-                                .ok_or_else(|| {
-                                    Error::Refused("Choose a company for the desk.".into())
-                                })?;
-                            assign.company = Some(company);
+                            let company = assign.company.ok_or_else(|| {
+                                Error::Refused("Choose a company for the desk.".into())
+                            })?;
                             let payload = match target.person {
                                 Some(person) => {
                                     json!({"company_id": company, "person_id": person, "assigned": true})
