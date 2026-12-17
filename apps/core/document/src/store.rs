@@ -13,7 +13,7 @@ use crate::{
     LIST_SUB_CATEGORY, LIST_TYPE, MANAGE, RECORD, REVISION_RECORD, VIEW,
 };
 use bilibi_activity::Activities;
-use bilibi_authz::authorize_proof;
+use bilibi_authz::{authorize_proof, decide_proof};
 use bilibi_custom_fields::CustomFields;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_datetime::DisplayPolicy;
@@ -302,6 +302,9 @@ async fn principal_grant(
     document: i64,
 ) -> Result<Option<AccessGrant>> {
     let name = scope.principal().ok_or(Error::Internal)?;
+    if !decide_proof(client, scope, MANAGE).await?.allowed {
+        return Ok(None);
+    }
     let Some(document) = select(client, scope, document, false).await? else {
         return Ok(None);
     };

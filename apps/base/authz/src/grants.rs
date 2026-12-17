@@ -145,6 +145,31 @@ impl Grants {
             .selectable_organisations(client, scope, "admin.authz.role.update", search)
             .await
     }
+    /// Live company names for `ids` in the actor's tenant, via `PartyProofs`.
+    pub async fn company_names(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        ids: &[i64],
+    ) -> Result<std::collections::BTreeMap<i64, String>> {
+        let mut parsed = ids
+            .iter()
+            .copied()
+            .filter_map(|id| OrganisationId::new(id).ok())
+            .collect::<Vec<_>>();
+        parsed.sort_unstable();
+        parsed.dedup();
+        if parsed.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        Ok(self
+            .parties
+            .organisations_named(client, scope, &parsed)
+            .await?
+            .into_iter()
+            .map(|company| (company.id.get(), company.name))
+            .collect())
+    }
     fn known(&self, key: &str) -> Result<()> {
         if self.vocabulary.capabilities.contains_key(key) {
             Ok(())

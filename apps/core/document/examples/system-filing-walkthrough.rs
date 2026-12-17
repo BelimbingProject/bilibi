@@ -416,6 +416,28 @@ async fn main() -> Result<()> {
         );
         tx.rollback().await?;
     }
+    let person_company_op = plans
+        .preview(
+            db,
+            &Browser {
+                app: &app,
+                token: &manager_login.token,
+            },
+            &[PlannedOperation {
+                key: "core.document.create".into(),
+                input: json!({
+                    "company_id": 1,
+                    "name": "Person must not pass company_id",
+                    "source": "external",
+                    "external_url": "https://esign.example.test/envelopes/person/signed.pdf",
+                }),
+            }],
+        )
+        .await?;
+    assert!(
+        person_company_op["valid"] != true,
+        "person calling core.document.create with company_id must be refused, got {person_company_op:?}"
+    );
 
     // 5. Allowed case: create_for_company(1), protect_revision, add_revision, share.
     assert_eq!(doc_count(db, 1).await?, 0);
@@ -423,7 +445,7 @@ async fn main() -> Result<()> {
         let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(client, principal.mutation_context("cx.contracts.execute"))
+            .begin(client, principal.mutation_context("core.document.create"))
             .await?;
         let doc = documents
             .create_for_company(&mut tx, &principal, 1, &draft)
@@ -485,6 +507,25 @@ async fn main() -> Result<()> {
                 },
             )
             .await?;
+        let viewer_shared = documents
+            .share(
+                &mut tx,
+                &principal,
+                doc.id,
+                &ShareInput {
+                    user_id: viewer.user(),
+                    ..ShareInput::default()
+                },
+            )
+            .await?;
+        documents
+            .unshare(&mut tx, &principal, doc.id, viewer_shared.grant.id)
+            .await?;
+        let extra_link = documents
+            .link(&mut tx, &principal, doc.id, &Reference::new("company", "2"))
+            .await?;
+        assert_eq!(extra_link.linked_by, 0);
+        assert_eq!(extra_link.linked_by_principal.as_deref(), Some(PRINCIPAL));
         tx.commit().await?;
         doc
     };
@@ -566,6 +607,15 @@ async fn main() -> Result<()> {
             .await?
             .get(0);
         assert!(audit_count >= 1);
+
+        let linked_payload: serde_json::Value = client
+            .query_one(
+                "SELECT payload FROM base_events WHERE tenant_id=1 AND name='core/document.linked' AND subject=$1 ORDER BY id DESC LIMIT 1",
+                &[&format!("core.document.document:{}", doc.id)],
+            )
+            .await?
+            .get(0);
+        assert_eq!(linked_payload["actor_principal"], PRINCIPAL);
     }
 
     // 6. Refusal for another company:
@@ -612,7 +662,7 @@ async fn main() -> Result<()> {
         let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(client, principal.mutation_context("cx.contracts.execute"))
+            .begin(client, principal.mutation_context("core.document.create"))
             .await?;
         let outcome = documents
             .create_for_company(&mut tx, &principal, company_id, &draft)
@@ -680,7 +730,7 @@ async fn main() -> Result<()> {
         let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(client, principal.mutation_context("cx.contracts.execute"))
+            .begin(client, principal.mutation_context("core.document.create"))
             .await?;
         let doc2 = documents
             .create_for_company(
@@ -847,7 +897,7 @@ async fn main() -> Result<()> {
         let client = db.get_mut().await?;
         let mut tx = app
             .mutations
-            .begin(client, principal.mutation_context("cx.contracts.execute"))
+            .begin(client, principal.mutation_context("core.document.create"))
             .await?;
         let created = documents
             .create_for_company(

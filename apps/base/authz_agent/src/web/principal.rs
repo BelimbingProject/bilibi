@@ -32,6 +32,7 @@ impl PrincipalState {
                     BuiltinColumn::new("principal", "System principal"),
                     BuiltinColumn::new("capability", "Declared capability"),
                     BuiltinColumn::new("rule", "Stored rule"),
+                    BuiltinColumn::new("companies", "Named companies"),
                     BuiltinColumn::new("effective", "Effective access"),
                     BuiltinColumn::new("actions", "Actions"),
                 ],
@@ -50,9 +51,21 @@ fn fact<'a>(title: &'a str, value: &str) -> Fact<'a> {
     }
 }
 
-fn token(principal: &str, capability: &str, rule: &str, expected: &str) -> String {
-    json!({"principal":principal,"capability":capability,"rule":rule,"expected_rule":expected})
-        .to_string()
+fn token(
+    principal: &str,
+    capability: &str,
+    rule: &str,
+    expected: &str,
+    expected_companies: &[i64],
+) -> String {
+    json!({
+        "principal": principal,
+        "capability": capability,
+        "rule": rule,
+        "expected_rule": expected,
+        "expected_company_ids": expected_companies,
+    })
+    .to_string()
 }
 
 impl State {
@@ -155,10 +168,33 @@ impl State {
             let capability = text(&item["capability"]);
             let principal_name = words::principal(principal);
             let capability_name = words::capability(capability);
+            let company_ids: Vec<i64> = item["company_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_i64)
+                .collect();
+            let company_names: Vec<&str> = item["company_names"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let companies_text = if company_names.is_empty() {
+                "—".to_owned()
+            } else {
+                company_names.join(", ")
+            };
             if !search.is_empty()
-                && ![principal, capability, &principal_name, &capability_name]
-                    .iter()
-                    .any(|value| value.to_lowercase().contains(search))
+                && ![
+                    principal,
+                    capability,
+                    &principal_name,
+                    &capability_name,
+                    &companies_text,
+                ]
+                .iter()
+                .any(|value| value.to_lowercase().contains(search))
             {
                 continue;
             }
@@ -177,7 +213,7 @@ impl State {
                 } else {
                     label
                 };
-                let value = token(principal, capability, rule, current);
+                let value = token(principal, capability, rule, current, &company_ids);
                 actions.push(render(Button {
                     event: "request-principal",
                     name: "change",
@@ -203,6 +239,7 @@ impl State {
                     .slot("principal", Html::text(&principal_name))
                     .slot("capability", Html::text(&capability_name))
                     .slot("rule", Html::text(words::rule(current)))
+                    .slot("companies", Html::text(&companies_text))
                     .slot("effective", Html::text(effective))
                     .slot("actions", actions),
             );
@@ -240,6 +277,21 @@ impl State {
         let Some(review) = &self.principals.pending else {
             return Ok(Html::EMPTY);
         };
+        let next_rule = text(&review.facts["rule"]);
+        let current_companies: Vec<&str> = review.facts["current_company_names"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let cleared = next_rule != "allow" && !current_companies.is_empty();
+        let companies_fact = if current_companies.is_empty() {
+            "None".to_owned()
+        } else if cleared {
+            format!("{} — cleared by this change", current_companies.join(", "))
+        } else {
+            current_companies.join(", ")
+        };
         let mut body = Html::EMPTY;
         body.push(&render(Facts {
             id: "principal-review-facts",
@@ -256,7 +308,8 @@ impl State {
                     "Stored rule",
                     words::rule(text(&review.facts["current_rule"])),
                 ),
-                fact("New rule", words::rule(text(&review.facts["rule"]))),
+                fact("New rule", words::rule(next_rule)),
+                fact("Named companies", &companies_fact),
                 fact(
                     "Effective access now",
                     if review.facts["currently_granted"] == true {
@@ -291,9 +344,22 @@ impl State {
                 })?,
             ],
         })?);
-        render(Modal { id:"principal-review", title:"Change system principal access?", cancel_event:"cancel-principal",
-            description:"This changes access for your organisation; clearing a rule restores the installation's default.",
-            flash:Some(FlashMap { error:&review.error, ..NO_FLASH }), body, ..Modal::default()
+        let description = if cleared {
+            "This changes access for your organisation and clears the named companies listed below."
+        } else {
+            "This changes access for your organisation; clearing a rule restores the installation's default."
+        };
+        render(Modal {
+            id: "principal-review",
+            title: "Change system principal access?",
+            cancel_event: "cancel-principal",
+            description,
+            flash: Some(FlashMap {
+                error: &review.error,
+                ..NO_FLASH
+            }),
+            body,
+            ..Modal::default()
         })
     }
 }
