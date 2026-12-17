@@ -44,6 +44,37 @@ fn step_up_keys(roles: &[bilibi_authz::roles::RoleSummary], selected: &[i64]) ->
     keys
 }
 
+/// The line under Roles: what each chosen role lets the person do. A built-in
+/// role's contributed description is authoritative, since its stored row may
+/// still hold the old placeholder; a custom role shows its own description.
+fn describe_roles(roles: &[bilibi_authz::roles::RoleSummary], selected: &[i64]) -> String {
+    let vocabulary = bilibi_authz::vocabulary().ok();
+    let mut described = Vec::new();
+    for role in roles.iter().filter(|role| selected.contains(&role.id)) {
+        let canonical = vocabulary
+            .filter(|_| role.is_system)
+            .and_then(|vocabulary| {
+                role.code
+                    .as_deref()
+                    .and_then(|code| vocabulary.roles.get(code))
+            })
+            .map(|system| system.definition.description);
+        let description = canonical.unwrap_or(&role.description).trim();
+        let mut sentence = match description.is_empty() {
+            true => role.name.clone(),
+            false => format!("{}: {description}", role.name),
+        };
+        if !sentence.ends_with(['.', '!', '?']) {
+            sentence.push('.');
+        }
+        described.push(sentence);
+    }
+    if described.is_empty() {
+        return "No roles chosen: the person can sign in, but cannot open anything until someone gives them a role.".to_owned();
+    }
+    described.join(" ")
+}
+
 fn render_step_up(prompt: &InlinePrompt, error: &str) -> Result<Html> {
     let slot = match prompt {
         InlinePrompt::Hidden => StepUpSlot::Hidden,
@@ -276,11 +307,7 @@ impl Invite {
             .label("Roles")
             .placeholder("No roles preassigned")
             .selection_label(":count role selected|:count roles selected");
-        if staff.is_some() && self.replacing.is_none() {
-            roles_field = roles_field.hint(
-                "Staff can work in Finance, Commerce and the other business areas, but not in Administration.",
-            );
-        }
+        roles_field = roles_field.hint(describe_roles(&roles, &selected));
         roles_field = roles_field
             .options(
                 roles
