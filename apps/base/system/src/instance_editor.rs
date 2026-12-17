@@ -39,7 +39,7 @@ pub struct InstanceSettings {
     pub role: Role,
 }
 impl Instances {
-    async fn core_administrator(
+    pub async fn core_administrator(
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
     ) -> Result<bool> {

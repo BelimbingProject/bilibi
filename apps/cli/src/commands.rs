@@ -507,8 +507,8 @@ impl Cli {
             .put("committed", true)
             .put_some("instance", committed.pointer("/instance/notice").cloned());
         Ok(Reply {
-            doc: fields(doc, &committed, &["results"]).help(&[
-                "Tell the person what was saved, naming the instance, with the links in the results".to_owned(),
+            doc: fields(doc, &committed, &["links", "results"]).help(&[
+                "Tell the person what was saved, naming the instance, and include the returned Bilibi links in your reply without waiting to be asked; never invent a URL".to_owned(),
             ]),
             raw: committed,
         })

@@ -389,6 +389,10 @@ For reviews after AI switches workspace, see [browser review access](#editable-w
 
 MCP initialization and generated plugin workflow skills use `BUSINESS_CONTEXT` from [src/lib.rs](src/lib.rs): Bilibi is the person's business system, and agents search its operations and guides before answering or claiming a field or action is missing. `REVIEW_INSTRUCTIONS` supplies the same review and approval rule to initialization, plan/commit descriptions and the plugin workflow. MCP `serverInfo.name` is `Instance::server_name` (the address with hyphens, the name the connection prompt and the plugin use) and `serverInfo.title` names the address. Plan and commit results carry no instance identity.
 
+## Where to see completed work
+
+Every `WriteHandler` declares where its committed result can be seen via `page()` (static `ResultPage::fixed`, `ResultPage::record`, `ResultPage::record_input`, `ResultPage::record_either`, or `ResultPage::new`) or `resolve_page(input, output)` when the page depends on the submitted payload. Boot (`Registry::from_catalog`) verifies that every static `ResultPage` points to a mounted staff `GET` route whose path parameters match the declared params. At commit time (`Plans::commit*`, MCP `commit`, `review_status`), `base/agent_api` resolves each committed step against mounted routes and the caller's live access (`ViewerAccess`) and attaches verified `links` plus `next` instructing the agent to share them in its reply without being asked.
+
 ## Tenant provisioning
 
 [Core Tenant](../../core/tenant/README.md) registers `core.tenant.tenant.list`, `.get` and `.create`. The Tenants page uses `PageContracts` for its directory reads and create event, with no pending write allowance. Search and describe discover these contracts through the same registry as the ChatGPT plugin; the plugin contains no tenant-specific logic.

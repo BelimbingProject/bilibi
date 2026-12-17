@@ -129,6 +129,11 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/authz/field-restrictions",
+        ))
+    }
     fn audit_event<'a>(&self, _operation: &'a str) -> Option<&'a str> {
         Some(if self.0 { REMOVED_EVENT } else { SET_EVENT })
     }

@@ -65,6 +65,9 @@ impl WriteHandler for Discard {
     fn owner(&self) -> &'static str {
         "base/watchers"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/watchers"))
+    }
 
     fn preview<'a>(
         &'a self,

@@ -34,6 +34,12 @@ impl WriteHandler for CreatePersonGuest {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/activities/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -152,6 +158,9 @@ struct SetDefaults;
 impl WriteHandler for SetDefaults {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/activities"))
     }
     fn preview<'a>(
         &'a self,

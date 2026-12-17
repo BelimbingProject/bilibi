@@ -264,6 +264,11 @@ impl WriteHandler for SwitchOffConnection {
     fn owner(&self) -> &'static str {
         ID
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/settings/ai-connections",
+        ))
+    }
 
     fn preview<'a>(
         &'a self,
@@ -336,6 +341,11 @@ struct RevokeConnection;
 impl WriteHandler for RevokeConnection {
     fn owner(&self) -> &'static str {
         ID
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/settings/ai-connections",
+        ))
     }
 
     fn preview<'a>(

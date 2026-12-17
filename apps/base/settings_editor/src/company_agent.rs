@@ -371,6 +371,15 @@ impl Change {
 }
 
 impl WriteHandler for Change {
+    fn owner(&self) -> &'static str {
+        "base/settings_editor"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/companies/{id}",
+            "/company_id",
+        ))
+    }
     fn check_review_draft<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -440,10 +449,6 @@ impl WriteHandler for Change {
             review_schema["properties"]["value"]["x-bilibi-review-requires-choice"] = json!("key");
             Ok(())
         })
-    }
-
-    fn owner(&self) -> &'static str {
-        "base/settings_editor"
     }
 
     fn scrub_input(&self, input: &mut Value) {

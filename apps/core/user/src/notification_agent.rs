@@ -74,6 +74,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/notifications"))
+    }
 
     fn audit_as_operation(&self) -> bool {
         true

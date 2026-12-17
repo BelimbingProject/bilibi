@@ -958,7 +958,7 @@ impl Plans {
             claimed,
             save_without_review,
         } = session;
-        let (committed, mut audit_events) = match async {
+        let (committed, links, mut audit_events) = match async {
             let mut owners = std::collections::BTreeSet::new();
             let mut ordered_locks: Vec<(
                 &str,
@@ -999,6 +999,7 @@ impl Plans {
                 reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
             }
             let mut committed = Vec::new();
+            let mut resolved_inputs = Vec::with_capacity(operations.len());
             let mut audit_events = Vec::new();
             let step_reservations = crate::PreviewReservations::default();
             for (index, op) in operations.iter().enumerate() {
@@ -1054,6 +1055,7 @@ impl Plans {
                     audit_events.push(event);
                 }
                 committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
+                resolved_inputs.push((registered.definition.title, owner, input));
             }
             // Reprove the credential and workplace after owner execution, including
             // eligibility changes made by operations in this write.
@@ -1105,12 +1107,43 @@ impl Plans {
             }
             if binding
                 != self::binding(&PlanIdentity {
-                    scope: final_scope,
+                    scope: final_scope.clone(),
                     credential_binding: final_identity.credential_binding,
                 })?
             {
                 return Err(bilibi_database::Error::Unauthorized.into());
             }
+            let steps: Vec<crate::result_page::CommittedStep<'_>> = operations
+                .iter()
+                .zip(&committed)
+                .zip(&resolved_inputs)
+                .map(
+                    |((op, entry), (title, owner, input))| crate::result_page::CommittedStep {
+                        key: &op.key,
+                        title,
+                        owner: *owner,
+                        input,
+                        output: &entry["result"]["result"],
+                    },
+                )
+                .collect();
+            let resolved_links = crate::result_page::resolve_committed(
+                tx.sql(),
+                &self.registry.routes,
+                &self.settings,
+                &self.parties,
+                &final_scope,
+                &instance.origin,
+                &steps,
+            )
+            .await?;
+            for (entry, resolved) in committed.iter_mut().zip(&resolved_links) {
+                if let Some(link) = resolved {
+                    entry["path"] = json!(link.path);
+                    entry["url"] = json!(link.url);
+                }
+            }
+            let links = crate::result_page::collect_links(&resolved_links);
             if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
                 crate::review_batches::record_batch(
                     tx.sql(),
@@ -1122,7 +1155,7 @@ impl Plans {
                 )
                 .await?;
             }
-            Ok::<_, DoorError>((committed, audit_events))
+            Ok::<_, DoorError>((committed, links, audit_events))
         }
         .await
         {
@@ -1149,7 +1182,14 @@ impl Plans {
             }
             return Err(error.into());
         }
-        let mut answer = json!({"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
+        let mut answer = json!({
+            "results": committed,
+            "next": crate::result_page::next_instruction(&links),
+            "meta": {"content_notice": CONTENT_NOTICE},
+        });
+        if !links.is_empty() {
+            answer["links"] = json!(links);
+        }
         if save_without_review {
             if let Some(permission) = work_scope.agent().map(|agent| agent.permission()) {
                 answer["agent_permission"] = json!(permission.code());

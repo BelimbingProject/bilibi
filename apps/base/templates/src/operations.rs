@@ -155,6 +155,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(crate::web::INDEX))
+    }
 
     fn preview<'a>(
         &'a self,

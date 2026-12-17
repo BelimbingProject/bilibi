@@ -27,6 +27,12 @@ impl WriteHandler for Create {
     fn owner(&self) -> &'static str {
         "core/tenant"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/tenancy/tenants/{id}",
+            "/tenant/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -48,6 +54,12 @@ struct AddOwner;
 impl WriteHandler for AddOwner {
     fn owner(&self) -> &'static str {
         "core/tenant"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/tenancy/tenants/{id}",
+            "/tenant_id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -98,6 +110,12 @@ struct Rename;
 impl WriteHandler for Rename {
     fn owner(&self) -> &'static str {
         "core/tenant"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/tenancy/tenants/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,
@@ -174,6 +192,12 @@ struct MoveWrite(&'static str);
 impl WriteHandler for MoveWrite {
     fn owner(&self) -> &'static str {
         "core/tenant"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/tenancy/tenants/{id}",
+            "/tenant/id",
+        ))
     }
     fn preview<'a>(
         &'a self,

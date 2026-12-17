@@ -287,6 +287,16 @@ impl WriteHandler for Write {
             id_pointer: "/id",
         })
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::Create | Self::Update | Self::Retire => {
+                bilibi_agent_api::ResultPage::record("/contacts/{id}", "/id")
+            }
+            Self::ImportUndo => {
+                bilibi_agent_api::ResultPage::record_input("/imports/{id}", "/run_id")
+            }
+        })
+    }
     fn owner(&self) -> &'static str {
         "core/person"
     }

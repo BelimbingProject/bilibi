@@ -217,6 +217,14 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(match self {
+            Self::SetAppearance => "/settings/appearance",
+            Self::SetPins | Self::RestorePins | Self::SetLanding | Self::RestoreLanding => {
+                "/workspace"
+            }
+        }))
+    }
     fn requires_work_company(&self) -> bool {
         !matches!(self, Self::SetAppearance)
     }

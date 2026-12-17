@@ -588,6 +588,23 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/authz_agent"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::CreateRole => {
+                bilibi_agent_api::ResultPage::record("/authz/roles/{id}", "/role_id")
+            }
+            Self::UpdateRole | Self::RoleCapability => {
+                bilibi_agent_api::ResultPage::record_input("/authz/roles/{id}", "/role_id")
+            }
+            Self::DeleteRole => bilibi_agent_api::ResultPage::fixed("/authz/roles"),
+            Self::PrincipalRole | Self::GrantAllRole | Self::PrincipalCapability => {
+                bilibi_agent_api::ResultPage::record_input("/users/{id}", "/user_id")
+            }
+            Self::AutomationConsent | Self::SystemPrincipal => {
+                bilibi_agent_api::ResultPage::fixed(crate::web::PATH)
+            }
+        })
+    }
 
     fn preview<'a>(
         &'a self,

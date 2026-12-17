@@ -41,6 +41,7 @@ fn refusal(error: QueryError) -> AgentError {
 fn receipt(query: &queries::SavedQuery) -> Value {
     json!({
         "id": query.id,
+        "slug": query.slug,
         "version": query.version,
         "name": query.name,
         "path": format!("{}/{}", crate::query_ui::ROOT, query.slug),
@@ -143,6 +144,15 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::Create | Self::Update | Self::Duplicate => bilibi_agent_api::ResultPage::new(
+                "/admin/system/database-queries/{slug}",
+                &[("slug", bilibi_agent_api::PageParam::Result("/slug"))],
+            ),
+            Self::Delete => bilibi_agent_api::ResultPage::fixed(crate::query_ui::ROOT),
+        })
+    }
 
     fn preview<'a>(
         &'a self,
@@ -185,6 +195,7 @@ impl WriteHandler for Write {
             let result = if matches!(self, Self::Create | Self::Update) {
                 json!({
                     "id": saved.id,
+                    "slug": saved.slug,
                     "version": saved.version,
                     "path": format!("{}/{}", crate::query_ui::ROOT, saved.slug),
                     "draft": saved.input(),

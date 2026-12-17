@@ -333,6 +333,23 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/privacy"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        match self {
+            Self::Receive
+            | Self::Verify
+            | Self::Approve
+            | Self::Submit
+            | Self::Refuse
+            | Self::RunAgain => Some(bilibi_agent_api::ResultPage::record(
+                "/privacy/requests/{id}",
+                "/id",
+            )),
+            Self::PlaceHold | Self::ReleaseHold => {
+                Some(bilibi_agent_api::ResultPage::fixed(crate::web::HOLDS_PATH))
+            }
+            Self::Reveal => None,
+        }
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

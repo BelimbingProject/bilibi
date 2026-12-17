@@ -19,6 +19,12 @@ impl WriteHandler for PrimaryDesignate {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/companies/{id}",
+            "/company_id",
+        ))
+    }
     fn uses_selected_work_company(&self) -> bool {
         true
     }
@@ -88,6 +94,12 @@ impl WriteHandler for PrimaryCreate {
     }
     fn owner(&self) -> &'static str {
         "core/company"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/companies/{id}",
+            "/company_id",
+        ))
     }
     fn preview<'a>(
         &'a self,

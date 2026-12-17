@@ -96,6 +96,12 @@ impl WriteHandler for Share {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -130,6 +136,12 @@ struct Unshare;
 impl WriteHandler for Unshare {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/documents/{id}",
+            "/id",
+        ))
     }
     fn preview<'a>(
         &'a self,

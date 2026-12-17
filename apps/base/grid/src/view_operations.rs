@@ -110,6 +110,12 @@ pub(crate) async fn page_for_reader(
         .ok_or_else(|| bilibi_agent_api::invalid("page", "choose a registered list page"))
 }
 
+pub(crate) fn list_path(page: &str) -> Option<&'static str> {
+    let meta = metadata(page).ok()??;
+    let table = crate::installed().ok()?.table(meta.page);
+    table.and_then(crate::Table::list_address).or(meta.path)
+}
+
 pub(crate) async fn page_for_commit(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -298,6 +304,15 @@ enum Write {
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/grid"
+    }
+    fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        match self {
+            Self::Save => input["page"]
+                .as_str()
+                .and_then(list_path)
+                .map(bilibi_agent_api::ResultPage::fixed),
+            Self::Delete => None,
+        }
     }
     fn preview<'a>(
         &'a self,

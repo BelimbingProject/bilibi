@@ -561,6 +561,26 @@ impl WriteHandler for Action {
     fn owner(&self) -> &'static str {
         "core/address"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::Create | Self::Update => {
+                bilibi_agent_api::ResultPage::record("/addresses/{id}", "/id")
+            }
+            Self::CreateAttached(_) => {
+                bilibi_agent_api::ResultPage::record("/addresses/{id}", "/address/id")
+            }
+            Self::Attach(_) => {
+                bilibi_agent_api::ResultPage::record_input("/addresses/{id}", "/address_id")
+            }
+            Self::UpdateAttachment(OwnerKind::Company) | Self::Detach(OwnerKind::Company) => {
+                bilibi_agent_api::ResultPage::record_input("/companies/{id}", "/company_id")
+            }
+            Self::UpdateAttachment(OwnerKind::Person) | Self::Detach(OwnerKind::Person) => {
+                bilibi_agent_api::ResultPage::record_input("/contacts/{id}", "/person_id")
+            }
+            Self::Delete => bilibi_agent_api::ResultPage::fixed("/addresses"),
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

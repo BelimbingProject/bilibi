@@ -84,6 +84,17 @@ impl WriteHandler for Remove {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/audit/actions"))
+    }
+    fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        ledger(input).ok().map(|ledger| {
+            bilibi_agent_api::ResultPage::fixed(match ledger {
+                AuditLedger::Actions => "/audit/actions",
+                AuditLedger::Mutations => "/audit/mutations",
+            })
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

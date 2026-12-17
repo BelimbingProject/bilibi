@@ -42,6 +42,12 @@ impl WriteHandler for Set {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/companies/{id}",
+            "/company_id",
+        ))
+    }
 
     fn preview<'a>(
         &'a self,

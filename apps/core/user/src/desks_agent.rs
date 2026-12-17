@@ -113,6 +113,24 @@ impl WriteHandler for Set {
     fn owner(&self) -> &'static str {
         "core/user"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/tenant"))
+    }
+    fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
+        if input.get("person_id").and_then(Value::as_i64).is_some() {
+            Some(bilibi_agent_api::ResultPage::record_input(
+                "/contacts/{id}",
+                "/person_id",
+            ))
+        } else if input.get("user_id").and_then(Value::as_i64).is_some() {
+            Some(bilibi_agent_api::ResultPage::record_input(
+                "/users/{id}",
+                "/user_id",
+            ))
+        } else {
+            self.page()
+        }
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

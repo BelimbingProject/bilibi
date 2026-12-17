@@ -419,6 +419,21 @@ impl WriteHandler for Write {
             _ => None,
         }
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::Contact => bilibi_agent_api::ResultPage::record("/contacts/{id}", "/person/id"),
+            Self::Create | Self::Update | Self::End | Self::Unlink => {
+                bilibi_agent_api::ResultPage::record_either(
+                    "/contacts/{id}",
+                    "/person_id",
+                    "/person_id",
+                )
+            }
+            Self::ImportUndo => {
+                bilibi_agent_api::ResultPage::record_input("/imports/{id}", "/run_id")
+            }
+        })
+    }
     fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Create => &[("organisation_id", "company"), ("person_id", "person")],

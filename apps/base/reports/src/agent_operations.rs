@@ -322,6 +322,20 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/reports"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::Create | Self::Update | Self::Copy | Self::Share => {
+                bilibi_agent_api::ResultPage::record("/reports/{id}", "/id")
+            }
+            Self::Subscribe => bilibi_agent_api::ResultPage::record_input("/reports/{id}", "/id"),
+            Self::PrepareExport => {
+                bilibi_agent_api::ResultPage::record("/exports/{id}", "/export/id")
+            }
+            Self::Delete | Self::Pause | Self::Unsubscribe => {
+                bilibi_agent_api::ResultPage::fixed("/reports")
+            }
+        })
+    }
     /// The review: what will be saved, checked against the caller's catalog,
     /// and the version a later commit must still match.
     fn preview<'a>(

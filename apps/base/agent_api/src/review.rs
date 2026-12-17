@@ -435,9 +435,17 @@ impl Reviews {
             if !row.get::<_, bool>(2) {
                 return Err(Error::Forbidden);
             }
-            Ok::<Value, Error>(
-                json!({"review_id":id,"status":row.get::<_,String>(0),"outcome":row.get::<_,Option<Value>>(1)}),
-            )
+            let status: String = row.get(0);
+            let outcome: Option<Value> = row.get(1);
+            let mut answer = json!({"review_id": id, "status": status, "outcome": outcome});
+            if matches!(status.as_str(), "saved" | "edited_and_saved") {
+                let links = outcome_links(answer.get("outcome"));
+                answer["next"] = json!(crate::result_page::next_instruction(&links));
+                if !links.is_empty() {
+                    answer["links"] = json!(links);
+                }
+            }
+            Ok::<Value, Error>(answer)
         }
         let mut receiver = self.changed.subscribe();
         let first = read(db, scope, id, agent.connection(), session).await?;
@@ -498,6 +506,64 @@ impl bilibi_notifications::TodoSource for Reviews {
             })
         })
     }
+}
+
+fn outcome_links(outcome: Option<&Value>) -> Vec<Value> {
+    let Some(outcome) = outcome else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut links = Vec::new();
+    if let Some(items) = outcome.get("links").and_then(Value::as_array) {
+        for item in items {
+            let Some(url) = item
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|url| !url.trim().is_empty())
+            else {
+                continue;
+            };
+            if seen.insert(url.to_owned()) {
+                links.push(item.clone());
+            }
+        }
+        if !links.is_empty() {
+            return links;
+        }
+    }
+    let ops = outcome.get("final_operations").and_then(Value::as_array);
+    let Some(results) = outcome.get("results").and_then(Value::as_array) else {
+        return links;
+    };
+    for (index, item) in results.iter().enumerate() {
+        let Some(url) = item
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|url| !url.trim().is_empty())
+        else {
+            continue;
+        };
+        if !seen.insert(url.to_owned()) {
+            continue;
+        }
+        let mut entry = json!({"url": url});
+        if let Some(path) = item
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|path| !path.trim().is_empty())
+        {
+            entry["path"] = json!(path);
+        }
+        if let Some(key) = ops
+            .and_then(|list| list.get(index))
+            .and_then(|op| op.get("key"))
+            .and_then(Value::as_str)
+        {
+            entry["operation"] = json!(key);
+        }
+        links.push(entry);
+    }
+    links
 }
 
 pub(crate) fn valid_review_id(id: &str) -> bool {
@@ -937,7 +1003,7 @@ inventory::submit! { Contribution::new(APPS, "agent-api.review", Provenance {mod
     source: AppSource::ReviewEntries,
     html: include_str!("../card/review-entries-v1.html"),
     connect_domains: &[], resource_domains: &[],
-    skill: "# Review entries\n\nDiscover and describe the write. State the exact `permission_label` from `hello` or `plan` and never claim a higher level. For Ask before saving, use this shared card for one record or a batch; never generate a separate form. Save without asking and Full access may instead plan each group, commit with `without_review: true`, and report the result. Actions that always need 2FA still ask for it. To change Permissions, plan and commit `core.agent.permission.set`; raising returns a Bilibi `confirm_url`, lowering applies immediately.\n\nOne key with one or more records is `{\"key\",\"entries\"}`. Ordered or linked writes are `{\"operations\":[{\"key\",\"input\"},...]}` with one record per step. `{\"$ref\":\"N.id\"}` refers to an earlier created record. Keep linked steps in one atomic review and never split them to obtain IDs. A review holds at most 1,000 entries.\n\nSend only those arguments and optional `agent_self_report`. The person can edit and approve the checked operations. Pass `replaces` when a new review supersedes an earlier one. A schema-marked secret is entered in the card. Keep the instance visible and do not call commit while the card owns the review. Use review_status until the review is saved, cancelled, uncertain or replaced. A refused review stays open for correction. Read records to verify an uncertain outcome; never retry it automatically.\n",
+    skill: "# Review entries\n\nDiscover and describe the write. State the exact `permission_label` from `hello` or `plan` and never claim a higher level. For Ask before saving, use this shared card for one record or a batch; never generate a separate form. Save without asking and Full access may instead plan each group, commit with `without_review: true`, and report the result. Whenever a write or review completes, immediately tell the person what was saved and include the returned Bilibi links (`url` / `links`) in your reply without waiting to be asked so they can open and examine the result; never invent a URL. Actions that always need 2FA still ask for it. To change Permissions, plan and commit `core.agent.permission.set`; raising returns a Bilibi `confirm_url`, lowering applies immediately.\n\nOne key with one or more records is `{\"key\",\"entries\"}`. Ordered or linked writes are `{\"operations\":[{\"key\",\"input\"},...]}` with one record per step. `{\"$ref\":\"N.id\"}` refers to an earlier created record. Keep linked steps in one atomic review and never split them to obtain IDs. A review holds at most 1,000 entries.\n\nSend only those arguments and optional `agent_self_report`. The person can edit and approve the checked operations. Pass `replaces` when a new review supersedes an earlier one. A schema-marked secret is entered in the card. Keep the instance visible and do not call commit while the card owns the review. Use review_status until the review is saved, cancelled, uncertain or replaced. A refused review stays open for correction. Read records to verify an uncertain outcome; never retry it automatically.\n",
 }) }
 
 inventory::submit! { Contribution::new(bilibi_ui::PUBLIC_ASSETS, "agent-api.review-card", Provenance {module:"base/agent_api",source:file!(),line:line!()}, &bilibi_ui::PublicAsset {

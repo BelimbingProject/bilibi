@@ -1,0 +1,518 @@
+//! End-to-end walkthrough proving AI Connect completed writes return verified
+//! Bilibi page links (`path`, `url`, `links`, and unprompted `next` / text
+//! instructions), omit pages the user cannot open, and open in the browser.
+//!
+//! Environment: BILIBI_DISPOSABLE_AI_CONNECT_WHERE_TO_SEE=yes and DATABASE_URL.
+use bilibi_core::agent::{AgentAccess, Decision, CLIENT_ID};
+use bilibi_database::{Db, Error, Result};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpStream};
+
+fn internal(error: impl std::fmt::Display) -> Error {
+    eprintln!("walkthrough error: {error}");
+    Error::Internal
+}
+
+struct Run {
+    failures: usize,
+}
+
+impl Run {
+    fn check(&mut self, label: &str, ok: bool, detail: impl std::fmt::Display) {
+        if ok {
+            println!("OK   {label}: {detail}");
+        } else {
+            eprintln!("FAIL {label}: {detail}");
+            self.failures += 1;
+        }
+    }
+}
+
+struct HttpReply {
+    status: u16,
+    body: String,
+}
+
+impl HttpReply {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+async fn send_http(
+    addr: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Result<HttpReply> {
+    let mut stream = TcpStream::connect(addr).await.map_err(internal)?;
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        req.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !body.is_empty() {
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.map_err(internal)?;
+    if !body.is_empty() {
+        stream.write_all(body).await.map_err(internal)?;
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.map_err(internal)?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    let decoded_body = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        decode_chunked(body)
+    } else {
+        body.to_owned()
+    };
+    Ok(HttpReply {
+        status,
+        body: decoded_body,
+    })
+}
+
+fn decode_chunked(mut input: &str) -> String {
+    let mut out = String::new();
+    while let Some((len_line, rest)) = input.split_once("\r\n") {
+        let len = usize::from_str_radix(len_line.trim(), 16).unwrap_or(0);
+        if len == 0 || rest.len() < len {
+            break;
+        }
+        out.push_str(&rest[..len]);
+        input = rest[len..].strip_prefix("\r\n").unwrap_or("");
+    }
+    out
+}
+
+async fn mcp_call(addr: &str, auth: &str, method: &str, params: Value) -> Result<HttpReply> {
+    let body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params,
+    }))
+    .map_err(internal)?;
+    send_http(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", auth),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        &body,
+    )
+    .await
+}
+
+async fn connect_device(
+    db: &mut Db,
+    grants: &AgentAccess,
+    actor: &Scope,
+    label: &str,
+    mcp_resource: &str,
+) -> Result<(i64, String)> {
+    let start = grants
+        .start_device_for(db, CLIENT_ID, Some(label), Some(mcp_resource), mcp_resource)
+        .await
+        .map_err(internal)?;
+    grants
+        .decide(db, actor, &start.user_code, Decision::Approve)
+        .await
+        .map_err(internal)?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
+            &[],
+        )
+        .await?;
+    let tokens = grants
+        .exchange(db, CLIENT_ID, &start.device_code)
+        .await
+        .map_err(internal)?;
+    let id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT max(id) FROM core_agent_connections WHERE agent_id=$1",
+            &[&label],
+        )
+        .await?
+        .get(0);
+    Ok((id, tokens.access_token))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    if std::env::var("BILIBI_DISPOSABLE_AI_CONNECT_WHERE_TO_SEE").as_deref() != Ok("yes") {
+        eprintln!("Set BILIBI_DISPOSABLE_AI_CONNECT_WHERE_TO_SEE=yes: this writes to the database it is given.");
+        return Err(Error::Invalid);
+    }
+    bilibi_base::link();
+    bilibi_core::link();
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let modules = bilibi_web::modules()?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(internal)?;
+    let addr = listener.local_addr().map_err(internal)?.to_string();
+    let origin = format!("http://{addr}");
+    let app = bilibi_web::App::new(&pool, &origin)?;
+    let grants = app.services.get::<AgentAccess>("core/agent.grants")?;
+    let sessions = app
+        .services
+        .get::<bilibi_base::session::Sessions>("base/session.sessions")?;
+    let authz_grants = std::sync::Arc::new(());
+    let server_app = app.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            bilibi_web::staff_router(server_app)
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+
+    let session_raw = "1111111111111111111111111111111a";
+    let session_id = bilibi_base::session::session_id(session_raw);
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,1,1,'csrf-wt',now()+interval '24 hours','portable') ON CONFLICT (id) DO NOTHING",
+                &[&session_id],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'admin.person.create',true),(1,1,'admin.person.view',true) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+                &[],
+            )
+            .await?;
+    }
+    let browser_admin = {
+        let client = db.get().await?;
+        sessions.check(&**client, session_raw).await?
+    };
+
+    let mcp_resource = format!("{origin}/mcp");
+    let (conn_id, token) =
+        connect_device(db, &grants, &browser_admin, "WhereToSeeBot", &mcp_resource).await?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE core_agent_connections SET enabled_session_id=$1, permission_level='skip_review' WHERE id=$2",
+                &[&session_id, &conn_id],
+            )
+            .await?;
+    }
+
+    let auth = format!("Bearer {token}");
+    let cookie = format!("{}={session_raw}", bilibi_web::STAFF_COOKIE);
+    let mut run = Run { failures: 0 };
+
+    // 1. MCP initialize & setup prompt include unprompted link instructions.
+    let init = mcp_call(
+        &addr,
+        &auth,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "wt", "version": "1"}}),
+    )
+    .await?;
+    let init_json = init.json();
+    let instructions = init_json["result"]["instructions"]
+        .as_str()
+        .unwrap_or_default();
+    run.check(
+        "MCP initialize instructions require sharing completed-work links without waiting to be asked",
+        instructions.contains("without waiting to be asked") && instructions.contains("`links`"),
+        instructions,
+    );
+
+    let _ = authz_grants;
+    let setup_page = send_http(
+        &addr,
+        "GET",
+        "/settings/ai-connections",
+        &[("Cookie", &cookie)],
+        &[],
+    )
+    .await?;
+    run.check(
+        "AI Connect page setup prompt tells the AI to share completed-work links without waiting to be asked",
+        setup_page.status == 200 && setup_page.body.contains("without waiting to be asked"),
+        format!("status={}", setup_page.status),
+    );
+
+    // 2. Direct MCP commit (core.person.create) -> returns path, url, links, next & text block, and opens in browser.
+    let person_ops = json!([{"key": "core.person.create", "input": {"name": "Ada Walkthrough", "kind": "human", "email": "ada.wt@example.test"}}]);
+    let mcp_commit = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name": "commit", "arguments": {"operations": person_ops, "without_review": true}}),
+    )
+    .await?;
+    let mcp_json = mcp_commit.json();
+    let structured = &mcp_json["result"]["structuredContent"];
+    let person_path = structured["results"][0]["path"]
+        .as_str()
+        .unwrap_or_default();
+    let person_url = structured["results"][0]["url"].as_str().unwrap_or_default();
+    let link_url = structured["links"][0]["url"].as_str().unwrap_or_default();
+    let content_text = mcp_json["result"]["content"][1]["text"]
+        .as_str()
+        .unwrap_or_default();
+    run.check(
+        "MCP commit returns verified /contacts/{id} path, url, links and unprompted next",
+        person_path.starts_with("/contacts/")
+            && person_url == format!("{origin}{person_path}")
+            && link_url == person_url
+            && structured["next"]
+                .as_str()
+                .is_some_and(|n| n.contains("without waiting to be asked"))
+            && content_text.contains(person_url),
+        format!(
+            "path={person_path} url={person_url} next={:?} sc={structured}",
+            structured["next"]
+        ),
+    );
+
+    let opened_person = send_http(&addr, "GET", person_path, &[("Cookie", &cookie)], &[]).await?;
+    run.check(
+        "opening returned /contacts/{id} in browser succeeds and shows created contact",
+        opened_person.status == 200 && opened_person.body.contains("Ada Walkthrough"),
+        format!("status={}", opened_person.status),
+    );
+
+    // 3. Editable review flow (review_entries -> commit -> review_outcome -> review_status) for core.company.create.
+    let review_open = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name": "review_entries", "arguments": {"key": "core.company.create", "entries": [{"name": "Walkthrough Widgets Sdn Bhd", "code": "WalkWidgets"}]}}),
+    )
+    .await?;
+    let open_sc = &review_open.json()["result"]["structuredContent"];
+    let review_id = open_sc["review_id"].as_str().unwrap_or_default().to_owned();
+    let review_ops = json!([{"key": "core.company.create", "input": open_sc["entries"][0]}]);
+    let reviewed_commit = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({
+            "name": "commit",
+            "arguments": {
+                "operations": review_ops,
+                "review_id": review_id,
+                "review_rows": [0],
+            }
+        }),
+    )
+    .await?;
+    let reviewed_json = reviewed_commit.json();
+    let rc_sc = &reviewed_json["result"]["structuredContent"];
+    run.check(
+        "review_entries commit succeeds",
+        !reviewed_json["result"]["isError"].as_bool().unwrap_or(true),
+        format!("reviewed_commit={reviewed_json}"),
+    );
+    let company_path = rc_sc["results"][0]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let company_url = rc_sc["results"][0]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let company_id = rc_sc["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .unwrap_or_default();
+    let company_version = rc_sc["results"][0]["result"]["result"]["record"]["version"]
+        .as_i64()
+        .unwrap_or(1);
+
+    let outcome_reply = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({
+            "name": "review_outcome",
+            "arguments": {
+                "review_id": review_id,
+                "status": "saved",
+                "outcome": {"results": [{"ok": true, "result": rc_sc["results"][0]["result"], "path": company_path, "url": company_url}]},
+            }
+        }),
+    )
+    .await?;
+    let outcome_status = outcome_reply.json()["result"]["structuredContent"]["status"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    run.check(
+        "review_outcome recorded terminal saved status",
+        outcome_reply.status == 200
+            && (outcome_status == "saved" || outcome_status == "edited_and_saved"),
+        format!(
+            "status={} body={}",
+            outcome_reply.status, outcome_reply.body
+        ),
+    );
+
+    let status_reply = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name": "review_status", "arguments": {"review_id": review_id, "wait_seconds": 0}}),
+    )
+    .await?;
+    let status_json = status_reply.json();
+    let status_sc = &status_json["result"]["structuredContent"];
+    let status_text = status_json["result"]["content"][1]["text"]
+        .as_str()
+        .unwrap_or_default();
+    run.check(
+        "review_status returns saved links, unprompted next, and content text",
+        company_path.starts_with("/companies/")
+            && status_sc["links"][0]["url"].as_str() == Some(company_url.as_str())
+            && status_sc["next"]
+                .as_str()
+                .is_some_and(|n| n.contains("without waiting to be asked"))
+            && status_text.contains(&company_url),
+        format!("links={:?} sc={status_sc}", status_sc["links"]),
+    );
+
+    let opened_company =
+        send_http(&addr, "GET", &company_path, &[("Cookie", &cookie)], &[]).await?;
+    run.check(
+        "opening returned /companies/{id} in browser succeeds and shows created company",
+        opened_company.status == 200 && opened_company.body.contains("Walkthrough Widgets Sdn Bhd"),
+        format!("status={}", opened_company.status),
+    );
+
+    // 4. /api/v1/plans -> /api/v1/plans/commit returns links, url, path, next.
+    let update_ops = json!([{
+        "key": "core.company.update",
+        "input": {"company_id": company_id, "version": company_version, "fields": {"website": "https://walkthrough.example.test"}}
+    }]);
+    let api_plan_body = serde_json::to_vec(&json!({"operations": update_ops})).map_err(internal)?;
+    let api_plan = send_http(
+        &addr,
+        "POST",
+        "/api/v1/plans",
+        &[
+            ("Authorization", &auth),
+            ("Content-Type", "application/json"),
+        ],
+        &api_plan_body,
+    )
+    .await?;
+    run.check(
+        "/api/v1/plans validates update plan",
+        api_plan.status == 200,
+        format!("status={} body={}", api_plan.status, api_plan.body),
+    );
+    let api_commit_body = serde_json::to_vec(&json!({
+        "operations": update_ops,
+        "without_review": true
+    }))
+    .map_err(internal)?;
+    let api_commit = send_http(
+        &addr,
+        "POST",
+        "/api/v1/plans/commit",
+        &[
+            ("Authorization", &auth),
+            ("Content-Type", "application/json"),
+        ],
+        &api_commit_body,
+    )
+    .await?;
+    let api_json = api_commit.json();
+    run.check(
+        "/api/v1/plans/commit returns path, url, links and unprompted next",
+        api_commit.status == 200
+            && api_json["results"][0]["path"].as_str() == Some(company_path.as_str())
+            && api_json["links"][0]["url"].as_str() == Some(company_url.as_str())
+            && api_json["next"]
+                .as_str()
+                .is_some_and(|n| n.contains("without waiting to be asked")),
+        format!("status={} body={api_json}", api_commit.status),
+    );
+
+    // 5. Fail-closed permission filtering: deny admin.company.view, commit core.company.create -> link is omitted.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'admin.company.view',false) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[],
+        )
+        .await?;
+    let hidden_ops = json!([{"key": "core.company.create", "input": {"name": "Hidden Company Sdn Bhd", "code": "HiddenCo"}}]);
+    let hidden_commit = mcp_call(
+        &addr,
+        &auth,
+        "tools/call",
+        json!({"name": "commit", "arguments": {"operations": hidden_ops, "without_review": true}}),
+    )
+    .await?;
+    let hidden_json = hidden_commit.json();
+    let hidden_sc = &hidden_json["result"]["structuredContent"];
+    let has_hidden_link_text = hidden_json["result"]["content"]
+        .as_array()
+        .is_some_and(|items| {
+            items.iter().skip(1).any(|item| {
+                item["text"].as_str().is_some_and(|text| {
+                    text.contains("Where to see") || text.contains("/companies/")
+                })
+            })
+        });
+    run.check(
+        "unauthorized detail route is withheld from links and committed url when viewer lacks admin.company.view",
+        !hidden_json["result"]["isError"].as_bool().unwrap_or(true)
+            && hidden_sc.get("links").is_none()
+            && hidden_sc["results"][0].get("url").is_none()
+            && hidden_sc["results"][0].get("path").is_none()
+            && !has_hidden_link_text,
+        format!("structured={hidden_sc}"),
+    );
+
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=1 AND capability IN ('admin.company.view','admin.person.create','admin.person.view')",
+            &[],
+        )
+        .await?;
+
+    if run.failures > 0 {
+        eprintln!("FAILURES: {}", run.failures);
+        return Err(Error::Invalid);
+    }
+    println!("ALL CHECKS PASSED");
+    Ok(())
+}

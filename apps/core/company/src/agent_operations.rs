@@ -460,6 +460,12 @@ impl WriteHandler for Create {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/companies/{id}",
+            "/record/id",
+        ))
+    }
     fn check_review_draft<'a>(
         &'a self,
         _client: &'a dyn OperationClient,
@@ -716,6 +722,12 @@ impl WriteHandler for Update {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/companies/{id}",
+            "/company_id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -922,6 +934,12 @@ impl WriteHandler for Parent {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/companies/{id}",
+            "/company_id",
+        ))
+    }
     fn uses_selected_work_company(&self) -> bool {
         true
     }
@@ -1073,6 +1091,12 @@ struct Lifecycle;
 impl WriteHandler for Lifecycle {
     fn owner(&self) -> &'static str {
         "core/company"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/companies/{id}",
+            "/company_id",
+        ))
     }
     fn uses_selected_work_company(&self) -> bool {
         true
@@ -1553,6 +1577,12 @@ struct ImportUndo;
 impl WriteHandler for ImportUndo {
     fn owner(&self) -> &'static str {
         "core/company"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/imports/{id}",
+            "/run_id",
+        ))
     }
     fn preview<'a>(
         &'a self,

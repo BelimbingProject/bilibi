@@ -335,6 +335,12 @@ impl WriteHandler for Record {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record(
+            "/contacts/{id}",
+            "/person_id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -368,6 +374,9 @@ struct Suppress;
 impl WriteHandler for Suppress {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/consent/suppressions"))
     }
     fn preview<'a>(
         &'a self,
@@ -409,6 +418,9 @@ struct Lift;
 impl WriteHandler for Lift {
     fn owner(&self) -> &'static str {
         crate::MODULE
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed("/consent/suppressions"))
     }
     fn preview<'a>(
         &'a self,

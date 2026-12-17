@@ -97,6 +97,12 @@ impl WriteHandler for Contract {
     fn owner(&self) -> &'static str {
         "base/workflow"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record_input(
+            "/workflow/reference/{id}",
+            "/id",
+        ))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

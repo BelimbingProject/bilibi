@@ -501,6 +501,24 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/bulk_data"
     }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(match self {
+            Self::Preview
+            | Self::Start
+            | Self::Pause
+            | Self::Resume
+            | Self::Cancel
+            | Self::Undo
+            | Self::SaveMapping => {
+                bilibi_agent_api::ResultPage::record_input("/imports/{id}", "/run_id")
+            }
+            Self::DeleteMapping => bilibi_agent_api::ResultPage::fixed("/imports"),
+            Self::Export => bilibi_agent_api::ResultPage::record("/exports/{id}", "/id"),
+            Self::Update | Self::CancelUpdate => {
+                bilibi_agent_api::ResultPage::record("/updates/{id}", "/id")
+            }
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -638,6 +656,9 @@ fn load_request(input: &Value) -> bilibi_agent_api::Result<LoadRequest> {
 impl WriteHandler for LoadWrite {
     fn owner(&self) -> &'static str {
         "base/bulk_data"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::record("/imports/{id}", "/id"))
     }
     fn prepares(&self) -> bool {
         true
