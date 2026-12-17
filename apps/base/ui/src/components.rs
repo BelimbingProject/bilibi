@@ -333,12 +333,32 @@ pub fn section_heading_class(class: &str) -> String {
     })
 }
 
-/// Classes on `form`. The form owns the 12 px field gap and the 16 px before
-/// its actions; a caller's `space-y-*`, vertical margin or padding (`p-4`
-/// inside a card) would add a second one.
+/// `.ui-form` owns its vertical column layout (`display: flex; flex-direction:
+/// column; align-items: stretch`). Horizontal flex-container or cross-axis
+/// alignment utilities (`items-end`, `flex-row`, `flex-wrap`) belong on a
+/// child wrapper inside the form, never on the form itself.
+fn is_form_layout_conflict(token: &str) -> bool {
+    let utility = bare_utility(token);
+    utility.starts_with("items-")
+        || matches!(
+            utility,
+            "flex"
+                | "inline-flex"
+                | "flex-row"
+                | "flex-row-reverse"
+                | "flex-wrap"
+                | "flex-wrap-reverse"
+                | "flex-nowrap"
+        )
+}
+
+/// Classes on `form`. The form owns its vertical column stack, the 12 px field
+/// gap and the 16 px before its actions; a caller's `space-y-*`, vertical
+/// margin, padding (`p-4` inside a card), or conflicting flex-container /
+/// alignment classes (`items-*`, `flex`, `flex-row`, `flex-wrap`) are discarded.
 pub fn form_class(class: &str) -> String {
     keep_classes(class, |token| {
-        is_vertical_margin(token) || is_padding(token)
+        is_vertical_margin(token) || is_padding(token) || is_form_layout_conflict(token)
     })
 }
 
