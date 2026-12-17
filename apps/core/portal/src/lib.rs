@@ -76,9 +76,10 @@ pub const REGISTRATION_DAYS_KEY: &str = "customer_portal.registration_days";
 
 pub const STAFF_PATH: &str = "/customer-portal";
 pub const HOME_PATH: &str = "/portal";
-pub const ACCOUNT_PATH: &str = "/portal/account";
-/// The customer's own password change, linked from My account.
-pub const PASSWORD_PATH: &str = "/portal/account/password";
+/// The customer's account and its password page. Core User names them,
+/// because its password page goes back to My account.
+pub const ACCOUNT_PATH: &str = bilibi_user::PORTAL_ACCOUNT_PATH;
+pub const PASSWORD_PATH: &str = bilibi_user::PORTAL_PASSWORD_PATH;
 /// The customer's own notifications; the list is Core User's.
 pub const NOTIFICATIONS_PATH: &str = bilibi_user::PORTAL_NOTIFICATIONS_PATH;
 /// The customer's authenticator page and step-up prompt. Core User names
