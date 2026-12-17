@@ -290,7 +290,7 @@ WALKTHROUGHS=(
   'web|portal-roles|apps/web|portal-roles-walkthrough|migrate|BILIBI_PORTAL_ROLES_DEMO=disposable|-'
   'web|activity-todo|apps/web|activity-todo-walkthrough|fixture-seed|BILIBI_DISPOSABLE_ACTIVITY_TODO=yes|-'
   'web|public-site-refusals|apps/web|public-site-reference|none||--refusals'
-  'web|public-sender-admission|apps/web|public-site-reference|migrate||--sender-admission'
+  'web|public-sender-admission|apps/web|public-site-reference|migrate|BILIBI_REFERENCE_WEBHOOK_SECRET=@/reference-webhook|--sender-admission'
   'web|public-actions|apps/web|public-actions-walkthrough|migrate||-'
   'web|public-challenge-refusals|apps/web|public-challenge-walkthrough|none||--refusals'
   'web|public-challenge|apps/web|public-challenge-walkthrough|migrate||-'

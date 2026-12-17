@@ -14,8 +14,8 @@ use bilibi_ui::{
     forms::{Field, InputKind},
     page::{LiveInput, LiveRequest, Uploads},
     ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, Fact, Facts,
-    FlexRow, FlexTable, Fold, Form, Html, IconButton, IconContext, IconKind, ListColumns,
-    SectionHeading, StatusKind, TableEmpty, UploadSpec,
+    FlexRow, FlexTable, Fold, Form, Html, IconButton, ListColumns, SectionHeading, StatusKind,
+    TableEmpty, UploadSpec,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -570,10 +570,8 @@ impl ReleaseFiles {
                     event: "discard_upload",
                     name: "value",
                     value: &bundle,
-                    kind: IconKind::Danger,
-                    context: IconContext::Table,
                     title: "Remove upload",
-                    ..IconButton::new("delete", "Remove upload")
+                    ..IconButton::delete("Remove upload")
                 })?
             } else {
                 Html::default()

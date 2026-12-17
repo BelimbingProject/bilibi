@@ -11,5 +11,5 @@
               {{ self.control("pattern_search")? }}
             </form>
             {% call ui::card(id=crate::sections::COMPONENT_INDEX_PATTERN.anchor, inner_class="p-0") %}{{ self.card_surface_56()? }}{% endcall %}
-            {% call ui::card(id=crate::sections::COMPONENT_FILTER_TOOLBAR.anchor, title=crate::sections::COMPONENT_FILTER_TOOLBAR.title, inner_class="ui-surface") %}{{ self.card_component_filter_toolbar()? }}{% endcall %}
+            {% call ui::card(id=crate::sections::COMPONENT_FILTER_TOOLBAR.anchor, title=crate::sections::COMPONENT_FILTER_TOOLBAR.title, inner_class="ui-surface", in_section=true) %}{{ self.card_component_filter_toolbar()? }}{% endcall %}
           </section>

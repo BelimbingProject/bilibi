@@ -5,9 +5,10 @@
 //! bounded raw bytes for every content type before any decoding, admitting the
 //! sender and the handler within a fixed window, calling the owner's `verify`
 //! then `handle` (or `challenge`), and answering one fixed response per
-//! outcome: `202 {"status":"accepted"}` (or `200 <challenge>` for `GET`) or
-//! `403 {"error":"delivery_refused"}`. No cookie, CSRF or Origin check applies:
-//! this reserved namespace carries signed machine traffic only.
+//! outcome: `202 {"status":"accepted"}` (or `200 <challenge>` for `GET`),
+//! `403 {"error":"delivery_refused"}`, or the retryable
+//! `503 {"error":"delivery_unavailable"}`. No cookie, CSRF or Origin check
+//! applies: this reserved namespace carries signed machine traffic only.
 //!
 //! Admission is per node. A window opens on the first delivery after the
 //! previous one closed, reads the `webhooks.*` settings once and holds them
@@ -28,16 +29,20 @@ use axum::{
     routing::get,
     Router,
 };
+use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_base::{
     audit::{record_action, Attribution, RequestInfo},
     integration::{
-        webhooks::{Challenge, Delivery, Refused, Verified, Webhook, WebhookService, WEBHOOKS},
+        webhooks::{
+            Challenge, Delivery, DeliveryError, Verified, Webhook, WebhookService, WEBHOOKS,
+        },
         WebhookLimits, WEBHOOK_SETTINGS,
     },
     settings::Settings,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
+use bilibi_tenancy::Authentication;
 use http_body_util::BodyExt;
 use serde_json::json;
 use std::{
@@ -76,6 +81,7 @@ enum Outcome {
     BodyUnreadable,
     VerificationRefused,
     HandlerRefused,
+    HandlerRetryable,
     HostUnavailable,
     AuditUnavailable,
 }
@@ -90,9 +96,20 @@ impl Outcome {
             Self::BodyUnreadable => "body_unreadable",
             Self::VerificationRefused => "verification_refused",
             Self::HandlerRefused => "handler_refused",
+            Self::HandlerRetryable => "handler_retryable",
             Self::HostUnavailable => "host_unavailable",
             Self::AuditUnavailable => "audit_unavailable",
         }
+    }
+    fn retryable(self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited
+                | Self::BodyUnreadable
+                | Self::HandlerRetryable
+                | Self::HostUnavailable
+                | Self::AuditUnavailable
+        )
     }
 }
 /// Whether an attempt gets its own audit row or joins the window's aggregate.
@@ -103,18 +120,26 @@ enum Record {
 }
 
 type Limits = WebhookLimits<u64>;
+#[derive(Clone)]
+struct BoundHandler {
+    service: Arc<WebhookService>,
+    principal: Option<&'static str>,
+    default_verified_delivery_limit: Option<u64>,
+}
 struct Window {
     generation: u64,
     opened: Instant,
     limits: Limits,
+    rate_limit_overridden: bool,
     counts: HashMap<String, u64>,
     refused: BTreeMap<(String, &'static str), u64>,
 }
 pub struct Boundary {
-    handlers: HashMap<&'static str, Arc<WebhookService>>,
+    handlers: HashMap<&'static str, BoundHandler>,
     window: Mutex<Option<Window>>,
     generation: AtomicU64,
     settings: Arc<Settings>,
+    authentication: Arc<Authentication>,
     /// For the window's closing flush, which runs after the request that
     /// opened the window ended, on a unit of its own (ADR 38).
     pool: bilibi_database_pool::Pool,
@@ -123,6 +148,7 @@ impl Boundary {
     /// Every registration must resolve to its service now, not at first delivery.
     pub fn bind(services: &Services, pool: &bilibi_database_pool::Pool) -> Result<Self> {
         let mut handlers = HashMap::new();
+        let vocabulary = bilibi_authz::Vocabulary::from_catalog(services.catalog()?)?;
         for entry in services.catalog()?.entries::<Webhook>(WEBHOOKS)? {
             let webhook = entry.get::<Webhook>()?;
             let service = services
@@ -136,13 +162,31 @@ impl Boundary {
                         webhook.service
                     ))
                 })?;
-            handlers.insert(webhook.identifier, service);
+            let principal = webhook.receives_deliveries.then_some(webhook.identifier);
+            if principal.is_some_and(|principal| {
+                !vocabulary.is_standing_principal(entry.provenance.module, principal)
+            }) {
+                return Err(bilibi_module_registry::RegistryError::Contribution(format!(
+                    "webhook {} at {}:{} needs a principal of the same name, declared by its module and bounded to one standing grant",
+                    webhook.identifier, entry.provenance.source, entry.provenance.line
+                ))
+                .into());
+            }
+            handlers.insert(
+                webhook.identifier,
+                BoundHandler {
+                    service,
+                    principal,
+                    default_verified_delivery_limit: webhook.default_verified_delivery_limit,
+                },
+            );
         }
         Ok(Self {
             handlers,
             window: Mutex::new(None),
             generation: AtomicU64::new(0),
             settings: services.get("base/settings.store")?,
+            authentication: services.get("base/tenancy.authentication")?,
             pool: pool.clone(),
         })
     }
@@ -156,10 +200,11 @@ impl Boundary {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-    async fn read_limits(&self, db: &Db) -> Result<Limits> {
+    async fn read_limits(&self, db: &Db) -> Result<(Limits, bool)> {
         let client = db.get().await?;
         let mut values = [0_u64; 5];
         let keys = WEBHOOK_SETTINGS;
+        let mut rate_limit_overridden = false;
         for (slot, key) in values.iter_mut().zip([
             keys.max_bytes,
             keys.rate_limit,
@@ -167,20 +212,22 @@ impl Boundary {
             keys.window_ms,
             keys.read_timeout_ms,
         ]) {
-            *slot = self
-                .settings
-                .get_global(&**client, key)
-                .await?
-                .as_u64()
-                .ok_or(Error::Invalid)?;
+            let resolved = self.settings.get_global_resolved(&**client, key).await?;
+            *slot = resolved.value.as_u64().ok_or(Error::Invalid)?;
+            if key == keys.rate_limit {
+                rate_limit_overridden = resolved.overridden;
+            }
         }
-        Ok(Limits {
-            max_bytes: values[0],
-            rate_limit: values[1],
-            sender_rate_limit: values[2],
-            window_ms: values[3],
-            read_timeout_ms: values[4],
-        })
+        Ok((
+            Limits {
+                max_bytes: values[0],
+                rate_limit: values[1],
+                sender_rate_limit: values[2],
+                window_ms: values[3],
+                read_timeout_ms: values[4],
+            },
+            rate_limit_overridden,
+        ))
     }
     /// The open window's limits, opening one when none is open. Settings are
     /// read once per window; a closing window flushes its aggregated refusals.
@@ -196,7 +243,7 @@ impl Boundary {
         if let Some(refused) = expired {
             self.flush(db, refused).await;
         }
-        let limits = self.read_limits(db).await?;
+        let (limits, rate_limit_overridden) = self.read_limits(db).await?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut state = self.state();
@@ -207,6 +254,7 @@ impl Boundary {
                 generation,
                 opened: Instant::now(),
                 limits,
+                rate_limit_overridden,
                 counts: HashMap::new(),
                 refused: BTreeMap::new(),
             });
@@ -232,10 +280,20 @@ impl Boundary {
         }
     }
     /// Count one attempt against `key` within the open window.
-    fn take(&self, key: String, limit: fn(&Limits) -> u64, handler: &str) -> Option<bool> {
+    fn take(
+        &self,
+        key: String,
+        limit: fn(&Limits) -> u64,
+        handler_default: Option<u64>,
+        handler: &str,
+    ) -> Option<bool> {
         let mut state = self.state();
         let window = state.as_mut().filter(|window| !closed(window))?;
-        let allowed = limit(&window.limits);
+        let allowed = if window.rate_limit_overridden {
+            limit(&window.limits)
+        } else {
+            handler_default.unwrap_or_else(|| limit(&window.limits))
+        };
         let count = match window.counts.get(&key) {
             Some(count) => *count,
             None if window.counts.len() >= MAX_COUNTERS => allowed,
@@ -254,12 +312,13 @@ impl Boundary {
         db: &Db,
         key: String,
         limit: fn(&Limits) -> u64,
+        handler_default: Option<u64>,
         handler: &str,
     ) -> Result<Option<Limits>> {
         // The timer may close the window between reading limits and counting.
         for _ in 0..3 {
             let limits = self.limits(db).await?;
-            if let Some(admitted) = self.take(key.clone(), limit, handler) {
+            if let Some(admitted) = self.take(key.clone(), limit, handler_default, handler) {
                 return Ok(admitted.then_some(limits));
             }
         }
@@ -363,36 +422,59 @@ async fn verify(
     db: &mut Db,
     handler: &WebhookService,
     owned: &Owned,
-) -> std::result::Result<Verified, Refused> {
-    db.isolated(async |db| {
-        handler
-            .0
-            .verify_tenant(db, &owned.delivery(), owned.tenant)
-            .await
-    })
-    .await
-    .unwrap_or(Err(Refused))
+) -> std::result::Result<Verified, DeliveryError> {
+    let tenant = owned.tenant.ok_or(DeliveryError::Refused)?;
+    db.isolated(async |db| handler.0.verify(db, &owned.delivery(), tenant).await)
+        .await
+        .unwrap_or(Err(DeliveryError::Retryable))
 }
 async fn handle(
     db: &mut Db,
-    handler: &WebhookService,
+    boundary: &Boundary,
+    handler: &BoundHandler,
     owned: &Owned,
     verified: Verified,
-) -> std::result::Result<(), Refused> {
+) -> std::result::Result<(), DeliveryError> {
+    let tenant = owned.tenant.ok_or(DeliveryError::Refused)?;
+    let principal = handler.principal.ok_or(DeliveryError::Refused)?;
     // On the delivery's own unit, with a handler's panic caught there: a
     // spawned task would need a second unit while this one waits (ADR 38).
-    db.isolated(async |db| handler.0.handle(db, &owned.delivery(), verified).await)
-        .await
-        .unwrap_or(Err(Refused))
+    db.isolated(async |db| {
+        let scope = {
+            let client = db.get().await.map_err(|_| DeliveryError::Retryable)?;
+            let system = SystemScope::rehydrate(&**client, tenant, Some(principal))
+                .await
+                .map_err(|_| DeliveryError::Retryable)?;
+            boundary
+                .authentication
+                .for_system(&**client, &system)
+                .await
+                .map_err(|_| DeliveryError::Retryable)?
+        };
+        handler
+            .service
+            .0
+            .handle(db, &scope, &owned.delivery(), verified)
+            .await
+    })
+    .await
+    .unwrap_or(Err(DeliveryError::Retryable))
 }
 async fn verify_challenge(
     db: &mut Db,
     handler: &WebhookService,
     owned: &OwnedChallenge,
-) -> std::result::Result<String, Refused> {
+) -> std::result::Result<String, DeliveryError> {
     db.isolated(async |db| handler.0.challenge(db, &owned.challenge()).await)
         .await
-        .unwrap_or(Err(Refused))
+        .unwrap_or(Err(DeliveryError::Retryable))
+}
+
+fn verification_failure(error: DeliveryError) -> Outcome {
+    match error {
+        DeliveryError::Refused => Outcome::VerificationRefused,
+        DeliveryError::Retryable => Outcome::HandlerRetryable,
+    }
 }
 
 /// Exact bytes up to the limit, whatever Content-Length claims, within the read timeout.
@@ -468,12 +550,12 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
             Ok(()) => (Outcome::UnknownHandler, Record::Aggregated, None),
             Err(_) => (Outcome::HostUnavailable, Record::Audit, None),
         },
-        Some((id, service)) if is_challenge => {
-            attempt_challenge(db, &boundary, id, service.clone(), &sender, tenant, request).await
+        Some((id, handler)) if is_challenge => {
+            attempt_challenge(db, &boundary, id, handler.clone(), &sender, tenant, request).await
         }
-        Some((id, service)) => {
+        Some((id, handler)) => {
             let (outcome, record) =
-                attempt(db, &boundary, id, service.clone(), &sender, tenant, request).await;
+                attempt(db, &boundary, id, handler.clone(), &sender, tenant, request).await;
             (outcome, record, None)
         }
     };
@@ -489,6 +571,13 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
         });
         match boundary.record(db, ip, payload).await {
             Ok(_) => outcome,
+            Err(error) if outcome == Outcome::Accepted && !is_challenge => {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "warning: accepted webhook {handler} was committed but its host action was not audited: {error}"
+                );
+                outcome
+            }
             Err(_) => Outcome::AuditUnavailable,
         }
     };
@@ -499,7 +588,7 @@ async fn attempt_challenge(
     db: &mut Db,
     boundary: &Arc<Boundary>,
     id: &'static str,
-    service: Arc<WebhookService>,
+    handler: BoundHandler,
     sender: &str,
     tenant: Option<i64>,
     request: Request,
@@ -509,6 +598,7 @@ async fn attempt_challenge(
             db,
             sender_key(id, tenant, sender),
             |limits| limits.sender_rate_limit,
+            None,
             id,
         )
         .await
@@ -540,8 +630,9 @@ async fn attempt_challenge(
         ip: sender.parse().ok(),
         tenant,
     };
-    let Ok(answer) = verify_challenge(db, &service, &owned).await else {
-        return (Outcome::VerificationRefused, Record::Audit, None);
+    let answer = match verify_challenge(db, &handler.service, &owned).await {
+        Ok(answer) => answer,
+        Err(error) => return (verification_failure(error), Record::Audit, None),
     };
     if answer.is_empty()
         || answer.len() > MAX_CHALLENGE_ANSWER_BYTES
@@ -550,7 +641,13 @@ async fn attempt_challenge(
         return (Outcome::VerificationRefused, Record::Audit, None);
     }
     match boundary
-        .admit(db, verified_key(id, tenant), |limits| limits.rate_limit, id)
+        .admit(
+            db,
+            verified_key(id, tenant),
+            |limits| limits.rate_limit,
+            None,
+            id,
+        )
         .await
     {
         Ok(Some(_)) => (Outcome::Accepted, Record::Audit, Some(answer)),
@@ -563,7 +660,7 @@ async fn attempt(
     db: &mut Db,
     boundary: &Arc<Boundary>,
     id: &'static str,
-    service: Arc<WebhookService>,
+    handler: BoundHandler,
     sender: &str,
     tenant: Option<i64>,
     request: Request,
@@ -573,6 +670,7 @@ async fn attempt(
             db,
             sender_key(id, tenant, sender),
             |limits| limits.sender_rate_limit,
+            None,
             id,
         )
         .await
@@ -600,20 +698,28 @@ async fn attempt(
         ip: sender.parse().ok(),
         tenant,
     };
-    let Ok(verified) = verify(db, &service, &owned).await else {
-        return (Outcome::VerificationRefused, Record::Audit);
+    let verified = match verify(db, &handler.service, &owned).await {
+        Ok(verified) => verified,
+        Err(error) => return (verification_failure(error), Record::Audit),
     };
     match boundary
-        .admit(db, verified_key(id, tenant), |limits| limits.rate_limit, id)
+        .admit(
+            db,
+            verified_key(id, tenant),
+            |limits| limits.rate_limit,
+            handler.default_verified_delivery_limit,
+            id,
+        )
         .await
     {
         Ok(Some(_)) => {}
         Ok(None) => return (Outcome::RateLimited, Record::Aggregated),
         Err(_) => return (Outcome::HostUnavailable, Record::Audit),
     }
-    match handle(db, &service, &owned, verified).await {
+    match handle(db, boundary, &handler, &owned, verified).await {
         Ok(()) => (Outcome::Accepted, Record::Audit),
-        Err(Refused) => (Outcome::HandlerRefused, Record::Audit),
+        Err(DeliveryError::Refused) => (Outcome::HandlerRefused, Record::Audit),
+        Err(DeliveryError::Retryable) => (Outcome::HandlerRetryable, Record::Audit),
     }
 }
 
@@ -637,6 +743,17 @@ fn respond(outcome: Outcome, challenge_answer: Option<String>) -> Response {
                 HeaderValue::from_static("application/json"),
             )],
             r#"{"status":"accepted"}"#,
+        )
+            .into_response();
+    }
+    if outcome.retryable() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )],
+            r#"{"error":"delivery_unavailable"}"#,
         )
             .into_response();
     }

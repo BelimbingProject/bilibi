@@ -650,6 +650,330 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .is_empty());
     println!("PASS: owners without sharing permission can discover and delete their views; other owners need sharing permission; queued saves use the latest server filters.");
+
+    // Personal views ("Only me"), portal-role exclusion, and Save view modal draft/error flow (#1651).
+    {
+        let client = db.get().await?;
+        assert!(!bilibi_authz::effective_capabilities(&**client, &reader)
+            .await?
+            .contains(SHARE_VIEWS));
+    }
+    let reader_call = |contract| Call {
+        scope: &reader,
+        credential: &reader_token,
+        service: "core/company.pages",
+        event: "grid",
+        contract,
+    };
+    let personal_input = json!({
+        "page": "companies",
+        "view": View::new("companies").to_json().to_string(),
+        "params": "{}",
+        "name": "Monday",
+        "audience": {"only_me": true}
+    });
+    let personal_preview = contracts
+        .preview(
+            db,
+            &reader_call("base.grid.view.save"),
+            personal_input.clone(),
+        )
+        .await?;
+    assert_eq!(personal_preview["valid"], true, "{personal_preview}");
+    assert_eq!(
+        personal_preview["results"][0]["preview"]["result"]["audience_preview"]["audience"],
+        json!({"only_me": true, "name": "Only me"})
+    );
+    let personal_saved = contracts
+        .submit(
+            db,
+            &reader_call("base.grid.view.save"),
+            personal_input.clone(),
+        )
+        .await?;
+    let reader_personal_id = personal_saved["result"]["id"]
+        .as_i64()
+        .ok_or("missing reader personal view id")?;
+    assert_eq!(
+        personal_saved["result"]["view"]["audience"],
+        json!({"only_me": true})
+    );
+    assert!(views
+        .shared(db, &reader, "companies")
+        .await?
+        .iter()
+        .any(|view| view.id == reader_personal_id
+            && view.owned
+            && view.audience == bilibi_grid::Audience::OnlyMe));
+    assert!(
+        views
+            .shared(db, &admin, "companies")
+            .await?
+            .iter()
+            .all(|view| view.id != reader_personal_id),
+        "another user (even with SHARE_VIEWS) must not see a personal view"
+    );
+    assert!(matches!(
+        contracts
+            .read(
+                db,
+                &admin,
+                "base.grid.view.get",
+                &json!({"page": "companies", "id": reader_personal_id}),
+            )
+            .await,
+        Err(bilibi_agent_api::Error::Backend(
+            bilibi_database::Error::NotFound
+        ))
+    ));
+    let non_owner_delete_preview = contracts
+        .preview(
+            db,
+            &call("base.grid.view.delete"),
+            json!({"id": reader_personal_id}),
+        )
+        .await?;
+    assert_eq!(non_owner_delete_preview["valid"], false);
+    assert!(matches!(
+        contracts
+            .submit(
+                db,
+                &call("base.grid.view.delete"),
+                json!({"id": reader_personal_id}),
+            )
+            .await,
+        Err(bilibi_agent_api::Error::Backend(
+            bilibi_database::Error::NotFound
+        ))
+    ));
+    // Two users can both save personal "Monday" without colliding; a personal view is excluded from Company customisations.
+    let admin_personal = contracts
+        .submit(db, &call("base.grid.view.save"), personal_input)
+        .await?;
+    let admin_personal_id = admin_personal["result"]["id"]
+        .as_i64()
+        .ok_or("missing admin personal view id")?;
+    let dup_personal = contracts
+        .submit(
+            db,
+            &call("base.grid.view.save"),
+            json!({
+                "page": "companies",
+                "view": View::new("companies").to_json().to_string(),
+                "params": "{}",
+                "name": "monday",
+                "audience": {"only_me": true}
+            }),
+        )
+        .await;
+    assert!(matches!(
+        dup_personal,
+        Err(bilibi_agent_api::Error::Backend(
+            bilibi_database::Error::Refused(_)
+        ))
+    ));
+    let customisations = contracts
+        .read(
+            db,
+            &admin,
+            "base.labels.customisations.discover",
+            &json!({"on_page": "/companies", "purpose": "shared list views"}),
+        )
+        .await?;
+    assert!(
+        customisations["result"]["choices"]
+            .as_array()
+            .ok_or("missing customisations choices")?
+            .iter()
+            .all(|choice| choice["subject"] != format!("companies:{admin_personal_id}")),
+        "personal views must be excluded from Company customisations"
+    );
+    // Portal roles are excluded from share_roles and refused by save_shared / preview.
+    let portal_role_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND code='portal_customer'",
+            &[],
+        )
+        .await?
+        .get(0);
+    let staff_share_roles = views
+        .share_roles(db, &admin)
+        .await?
+        .ok_or("admin should see staff roles")?;
+    assert!(
+        staff_share_roles
+            .iter()
+            .all(|(id, _)| *id != portal_role_id),
+        "share_roles must exclude portal roles"
+    );
+    assert!(
+        staff_share_roles.iter().any(|(id, _)| *id == role),
+        "share_roles must include staff roles"
+    );
+    let portal_input = json!({
+        "page": "companies",
+        "view": View::new("companies").to_json().to_string(),
+        "params": "{}",
+        "name": "Portal leak attempt",
+        "audience": {"roles": [portal_role_id]}
+    });
+    let portal_preview = contracts
+        .preview(db, &call("base.grid.view.save"), portal_input.clone())
+        .await?;
+    assert_eq!(portal_preview["valid"], false);
+    assert!(matches!(
+        contracts
+            .submit(db, &call("base.grid.view.save"), portal_input)
+            .await,
+        Err(bilibi_agent_api::Error::InvalidInput(_))
+    ));
+    {
+        let client = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(client, admin.mutation_context("grid.shared_view.save"))
+            .await?;
+        let direct_portal = views
+            .save_shared(
+                &mut tx,
+                &admin,
+                &View::new("companies"),
+                &std::collections::BTreeMap::new(),
+                "Direct portal attempt",
+                &bilibi_grid::Audience::Roles(vec![portal_role_id]),
+            )
+            .await;
+        drop(tx);
+        assert!(matches!(
+            direct_portal,
+            Err(bilibi_database::Error::Refused(_))
+        ));
+    }
+    // PageColumns::handle with only_me, role+role_id, and blank role_id inline error preserving draft.
+    let mut modal_columns = PageColumns::mount(
+        views.clone(),
+        "reference_items",
+        vec![BuiltinColumn::new("name", "Name")],
+    )?;
+    modal_columns
+        .from_params(db, &admin, &HashMap::new())
+        .await?;
+    let before_seq = modal_columns
+        .flex_table("modal-test", vec![])
+        .views
+        .ok_or("missing views bar")?
+        .save_seq;
+    modal_columns
+        .handle(
+            db,
+            &admin,
+            &HashMap::from([
+                ("op".into(), "save_view".into()),
+                ("name".into(), "Draft name".into()),
+                ("audience".into(), "role".into()),
+                ("role_id".into(), "".into()),
+            ]),
+            ViewCaller {
+                contracts: &contracts,
+                credential: &token,
+                service: "core/company.pages",
+                event: "grid",
+                query: HashMap::new(),
+            },
+        )
+        .await?;
+    {
+        let bar = modal_columns
+            .flex_table("modal-test", vec![])
+            .views
+            .ok_or("missing views bar after blank role")?;
+        assert_eq!(bar.save_seq, before_seq);
+        assert_eq!(bar.save_error.as_deref(), Some("Choose a role."));
+        assert_eq!(bar.save_draft.name, "Draft name");
+        assert_eq!(bar.save_draft.audience, "role");
+        assert_eq!(bar.save_draft.role_id, "");
+    }
+    modal_columns
+        .handle(
+            db,
+            &admin,
+            &HashMap::from([
+                ("op".into(), "save_view".into()),
+                ("name".into(), "Staff role view".into()),
+                ("audience".into(), "role".into()),
+                ("role_id".into(), role.to_string()),
+            ]),
+            ViewCaller {
+                contracts: &contracts,
+                credential: &token,
+                service: "core/company.pages",
+                event: "grid",
+                query: HashMap::new(),
+            },
+        )
+        .await?;
+    modal_columns
+        .handle(
+            db,
+            &admin,
+            &HashMap::from([
+                ("op".into(), "save_view".into()),
+                ("name".into(), "Only me page view".into()),
+                ("audience".into(), "only_me".into()),
+            ]),
+            ViewCaller {
+                contracts: &contracts,
+                credential: &token,
+                service: "core/company.pages",
+                event: "grid",
+                query: HashMap::new(),
+            },
+        )
+        .await?;
+    {
+        let bar = modal_columns
+            .flex_table("modal-test", vec![])
+            .views
+            .ok_or("missing views bar after saves")?;
+        assert_eq!(bar.save_seq, before_seq + 2);
+        assert!(bar.save_error.is_none());
+        assert_eq!(bar.save_draft, bilibi_ui::SaveViewDraft::default());
+        let role_link = bar
+            .links
+            .iter()
+            .find(|link| link.name == "Staff role view")
+            .ok_or("missing role link")?;
+        assert_eq!(role_link.audience, "Shared view readers");
+        let personal_link = bar
+            .links
+            .iter()
+            .find(|link| link.name == "Only me page view")
+            .ok_or("missing personal link")?;
+        assert_eq!(personal_link.audience, "Only me");
+    }
+    // Clean up test views so subsequent sections see a clean slate.
+    for view in views.shared(db, &admin, "reference_items").await? {
+        contracts
+            .submit(db, &call("base.grid.view.delete"), json!({"id": view.id}))
+            .await?;
+    }
+    contracts
+        .submit(
+            db,
+            &reader_call("base.grid.view.delete"),
+            json!({"id": reader_personal_id}),
+        )
+        .await?;
+    contracts
+        .submit(
+            db,
+            &call("base.grid.view.delete"),
+            json!({"id": admin_personal_id}),
+        )
+        .await?;
+    println!("PASS: personal Only me views, portal-role exclusion, and Save view modal draft/error flow.");
     let label_call = |contract| Call {
         scope: &admin,
         credential: &token,

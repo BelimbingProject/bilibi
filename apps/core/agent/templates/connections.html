@@ -20,7 +20,7 @@
 {{ role_cap_modal }}
 {% if show_setup %}
 <div id="ai-setup" class="ui-before ui-surface">
-{% call ui::card(id="ai-connect", title="How to connect your AI bot to Bilibi") %}
+{% call ui::card(id="ai-connect", title="How to connect your AI bot to Bilibi", in_section=true) %}
 <div class="ui-surface" data-hook="ClipboardCopy">
 <p class="text-ink-muted">Give this prompt to your AI bot. If it needs approval, open the link it gives you on this device.</p>
 {% call ui::copy_box(id="ai-prompt", label="Connection prompt", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}

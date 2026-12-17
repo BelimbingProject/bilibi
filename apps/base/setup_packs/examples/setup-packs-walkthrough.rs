@@ -225,6 +225,28 @@ async fn shared_views(
         )])
         .await?;
     let id = outcome["results"][0]["result"]["result"]["id"].clone();
+    let personal_outcome = source
+        .write(db, &[op(
+            "base.grid.view.save",
+            json!({
+                "page":"companies","name":"My personal companies",
+                "view":json!({"columns":["name"],"lenses":{},"zoom":18,"since":null}).to_string(),
+                "params":"{}","audience":{"only_me":true}
+            }),
+        )])
+        .await?;
+    let personal_id = personal_outcome["results"][0]["result"]["result"]["id"].clone();
+    check(
+        "Export refuses personal Only me views",
+        source
+            .read(
+                db,
+                EXPORT,
+                &json!({"labels":[],"custom_fields":[],"views":[{"page":"companies","id":personal_id}]}),
+            )
+            .await
+            .is_err(),
+    )?;
     let pack = source
         .read(
             db,

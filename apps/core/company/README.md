@@ -40,8 +40,7 @@ The production seed `company-legal-entity-types-v1` inserts Belimbing's eleven c
 `contributions.rs` declares Belimbing's keys: `admin.company.view`, `.list`,
 `.create`, `.update`, `.delete` and `admin.company.tenant-wide.manage`, and
 extends `tenant_owner` and `staff` (both all, so staff keep every customer and supplier company; giving a desk asks `admin.user.desk.manage` too, which Staff lacks). The walkthrough fixture grants its `manager`
-(all), `clerk` (view, list, update) and `viewer` (view, list) the same keys;
-`bilibi-web authz-reconcile` reconciles an older database. A write to a company
+(all), `clerk` (view, list, update) and `viewer` (view, list) the same keys. A write to a company
 record is authorized with `bilibi_company::authorize_target`: the capability
 now, and either `Scope::current_company()` or the tenant-wide reach for any
 other company of the tenant. Operational records owned by a workplace use

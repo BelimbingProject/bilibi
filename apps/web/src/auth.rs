@@ -32,7 +32,7 @@ const PASSWORD_RESET_AND_AI_DISCONNECTED: &str =
 
 const BLANK: &str = "can't be blank";
 const EMAIL_FORMAT: &str = "must be a valid email address";
-const CONFIRMATION_MISMATCH: &str = "does not match confirmation";
+const CONFIRMATION_MISMATCH: &str = "Type the same password again.";
 /// Where a signed-in visitor to a credential page is sent: the dashboard.
 const WORKSPACE: &str = "/dashboard";
 

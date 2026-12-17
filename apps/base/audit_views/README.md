@@ -62,20 +62,25 @@ in SQL; the URL keeps the search, the filters, the period, the order and `page_s
 | Actor type, Actor ID | `actor_type`, `actor_id` | One actor, as on Actions; actor type alone is every actor of that type |
 
 A record ID without a kind, or an actor ID without a type, lists nothing and says what is missing. The facade contract is `apps/base/audit/README.md` (Exact filters). The
-table is the shared FlexTable over `ListColumns`. Each row's Details cell names
-the changed fields (at most four, then a count) and opens the field diff on a
-press: the values stay on the server until the row is open, as in the source.
-A value shaped like an instant renders through the page's clock with seconds;
-a key naming a password, secret, token, key or hash is capture-redacted and
-reads muted.
+table is the shared FlexTable over `ListColumns`.
+
+**A row names what changed in words; the recorded kind and ID stay underneath for the exact filters.**
+
+| Part | Reads |
+| --- | --- |
+| Subject | The kind in words and the record's name: "Role · QA Test Role", "Company · Company 002". The name is the record's current name from `base/records` when the reader may see it, else the name the change recorded or holds (`name`, `title`, `label`); a withheld field never names it. Under it, the kind and ID as recorded (`authz.role #7`) |
+| Kind in words | The noun `base/records` registers for the kind, else the last segment of the recorded kind in words (`authz.field_restriction` is "Field restriction") |
+| Details | The changed fields by label (at most four, then a count); a press opens the diff. The values stay on the server until the row is open, as in the source |
+| Field label | The Grid field's label when a Grid table holds the kind, else the key in words (`grant_all` is "Grant all", `scope_id` is "Scope ID", `custom_fields.segment` is "Custom fields › Segment"); an id that points at a registered kind of record is named for it (`company_id` is "Company") |
+| Value | A flag reads Yes or No. An id that points at a registered kind of record (`company_id`) reads as that record's name when the reader may see it, else as the number. A value shaped like an instant renders through the page's clock with seconds. A key naming a password, secret, token, key or hash is capture-redacted and reads muted |
 
 `src/diff.rs` is the one diff model both this screen and the history panel
-render, so a change reads the same on both. Actor labels are the person's
+render, so a change reads the same on both, field labels and named values included. Actor labels are the person's
 directory name, or the durable `User 7` / `Employee 3` / `Customer 3` when
 the directory has none (`System · name`, `… · impersonated by User 5`).
 An AI Connect permission, client identity or self-report adds the existing
 AI Connect badge beside that person. A subject whose record resolves is a
-link to that record. Labels are `src/present.rs`, shared with Actions.
+link to that record. Actor labels are `src/present.rs`, shared with Actions.
 
 ### Withheld fields
 

@@ -208,6 +208,7 @@ inventory::submit! {
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                     directory: services.get("base/principal_directory.directory")?,
+                    records: services.get(bilibi_records::SERVICE)?,
                     extensions: Arc::new(extensions::by_record()?),
                 }))))
             } },

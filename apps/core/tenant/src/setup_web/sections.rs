@@ -155,12 +155,11 @@ impl SetupPage {
                 Some(invitation) if entry.membership == Membership::Invited => {
                     render(IconButton {
                         id: &format!("{ID}-{}-revoke", entry.id),
-                        kind: IconKind::Danger,
                         title: "Revoke invitation",
                         event: "request_revoke",
                         name: "id",
                         value: &invitation.to_string(),
-                        ..IconButton::new("delete", &format!("Revoke {}'s invitation", entry.name))
+                        ..IconButton::delete(&format!("Revoke {}'s invitation", entry.name))
                     })?
                 }
                 _ => Html::EMPTY,

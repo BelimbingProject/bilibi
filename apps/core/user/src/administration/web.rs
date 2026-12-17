@@ -31,9 +31,9 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     params, Badge, BadgeKind, BuiltinColumn, Card, ColumnType, ConfirmDialog, CreateButton,
-    FilterToolbar, FlashGroup, FlashMap, FlexRow, Header, Html, IconButton, IconKind, Instant,
-    ListSpec, ListState, MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir,
-    StatusKind, TableEmpty, ToolbarControl,
+    FilterToolbar, FlashGroup, FlashMap, FlexRow, Header, Html, IconButton, Instant, ListSpec,
+    ListState, MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, StatusKind,
+    TableEmpty, ToolbarControl,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -288,7 +288,7 @@ struct CreatedCell<'a> {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex items-center justify-end">{{ add_to }}{{ reset }}{{ impersonate }}{{ change_roles }}{{ revoke }}{{ delete }}</div>"#,
+    source = r#"<div class="flex items-center justify-end gap-1">{{ add_to }}{{ reset }}{{ impersonate }}{{ change_roles }}{{ revoke }}{{ delete }}</div>"#,
     ext = "html"
 )]
 struct Actions {
@@ -553,7 +553,7 @@ impl Index {
                 id: &format!("user-{}-change-roles", user.id),
                 href: &format!("/users/invite?user={}", user.id),
                 title: "Change roles",
-                ..IconButton::new("edit", &label)
+                ..IconButton::edit(&label)
             })?
         } else {
             Html::EMPTY
@@ -563,12 +563,11 @@ impl Index {
             let id = format!("user-{}-revoke", user.id);
             render(&IconButton {
                 id: &id,
-                kind: IconKind::Danger,
                 title: "Revoke invitation",
                 event: "request_revoke",
                 name: "id",
                 value: &user.id.to_string(),
-                ..IconButton::new("delete", &label)
+                ..IconButton::delete(&label)
             })?
         } else {
             Html::EMPTY
@@ -580,20 +579,18 @@ impl Index {
             if !own {
                 render(&IconButton {
                     id: &id,
-                    kind: IconKind::Danger,
                     title: "Remove user",
                     event: "request_delete",
                     name: "id",
                     value: &value,
-                    ..IconButton::new("delete", &label)
+                    ..IconButton::delete(&label)
                 })?
             } else {
                 render(&IconButton {
                     id: &id,
-                    kind: IconKind::Danger,
                     disabled: true,
                     title: "You cannot remove your own membership",
-                    ..IconButton::new("delete", &label)
+                    ..IconButton::delete(&label)
                 })?
             }
         } else {

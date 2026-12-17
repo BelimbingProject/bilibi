@@ -886,8 +886,8 @@ async fn main() -> Result<(), Failure> {
         !after.contains("Enterprise-SECRET"),
     );
     proof.check(
-        "and names the change as a withheld custom_fields.segment",
-        after.contains("custom_fields.segment"),
+        "and names the change as a withheld Custom fields › Segment",
+        after.contains("Custom fields › Segment"),
     );
     proof.check(
         "while the unrestricted Partner value stays in History",

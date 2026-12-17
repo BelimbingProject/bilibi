@@ -14,11 +14,13 @@ pub const MAX_LENGTH: usize = 1024;
 /// A valid hash of a random secret, verified against when no account matched.
 const UNKNOWN_ACCOUNT_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRmb3J0ZXN0aW5n$0A3fpxjnP4JPN0QSxhKQJNfBQYkxMvEQvEhu0Zp5H8c";
 
+/// Each message is a sentence that tells the person what to do, so a form
+/// shows it under the password field as it is (`error_sentence`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum PolicyViolation {
-    #[error("should be at least 8 character(s)")]
+    #[error("Use at least 8 characters.")]
     TooShort,
-    #[error("should be at most 1024 byte(s)")]
+    #[error("Use at most 1024 bytes.")]
     TooLong,
 }
 

@@ -27,8 +27,10 @@
 //     the remount after a drop of any length shows no loading bar, so a proxy
 //     closing an idle socket goes unnoticed.
 //     Intents that were in flight when the socket dropped cannot be confirmed;
-//     when one of them was an event, the shared flash asks the person to check
-//     that their last change was saved. A
+//     when one of them was an event, the shared flash says that click was not
+//     confirmed, and the same words are repeated inside a dialog the server
+//     still has open. The toast rail sits outside the dialog's top layer, so
+//     on a phone the dialog covers it and the click looks ignored. A
 //     reconnect no longer reloads the page for fresh assets (the old
 //     development reload is gone): a resumed socket patches the DOM in place,
 //     so scroll, focus and drafts stay, and a dialog the server still renders
@@ -68,6 +70,9 @@
   let stopped = false; // the server cleared the page: no reconnect
   let tenantReconnectTimer = null;
   let unconfirmed = false; // an in-flight event was lost to a dropped socket
+  // Kept until the next click the person asks for, so a later patch of an
+  // open dialog puts the note back. The toast alone is outside the top layer.
+  let showUnconfirmedNote = false;
   const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
   let retryTimer = null;
@@ -178,10 +183,11 @@
     if (resumed) window.dispatchEvent(new CustomEvent('bilibi:remounted'));
     for (const entry of held) { queued.push(entry); }
     if (resumed) {
-      const lost = unconfirmed ? 'Reconnected. Check that your last change was saved.' : '';
+      const lost = unconfirmed ? UNCONFIRMED_CLICK : '';
       // Through the shared flash where the page has one: as plain text in
       // #feedback, after the shell, the line pushed the whole page up.
       feedback.textContent = lost && !showFlash('info', lost) ? lost : '';
+      showUnconfirmedNote = unconfirmed;
       unconfirmed = false;
     }
     flush();
@@ -328,6 +334,8 @@
       prepareOriginal: meta.prepareOriginal, asked: !!meta.asked,
       history: meta.history === 'replace' ? 'replace' : null};
     entry.ownerForm = entry.form || (entry.source?.tagName === 'FORM' ? entry.source : entry.source?.closest('form'));
+    // A new click replaces the note about the one the drop ate.
+    if (entry.asked) showUnconfirmedNote = false;
     entry.id = ++sequence;
     if (!entry.prepareOriginal && !encode(entry)) return;
     if (entry.source) busy(entry.source);
@@ -637,6 +645,7 @@
     }
     entry?.onReply?.(message);
     if (message.type === 'page' && entry?.intent.type === 'mount') reportReturn();
+    if (showUnconfirmedNote && (message.type === 'page' || message.type === 'fragment')) noteUnconfirmedDialogs();
     if (entry?.prepareOriginal) flush();
     loading();
   }
@@ -1049,6 +1058,32 @@
   // before the patch, then send them once that target's reply is patched and
   // only into a dialog the server kept open: a closed dialog is gone, so
   // nothing a page closed on purpose is sent again.
+  // What a person reads when a click was sent and the socket dropped before
+  // the server's answer arrived. The same words go in the toast and, when a
+  // dialog is still open, inside that dialog: the toast is not in the top
+  // layer, so a phone dialog covers it and the confirmation looks unchanged.
+  const UNCONFIRMED_CLICK = 'That click was not confirmed. Check whether it went through, then try again if it did not.';
+  function noteUnconfirmedDialogs() {
+    for (const dialog of document.querySelectorAll('dialog[open]')) {
+      if (dialog.querySelector('[data-unconfirmed-click]')) continue;
+      const source = dialog.querySelector('[data-connection]');
+      if (!source) continue;
+      const note = source.cloneNode(true);
+      note.removeAttribute('id');
+      note.removeAttribute('data-connection');
+      note.removeAttribute('data-event');
+      note.removeAttribute('data-value-key');
+      note.setAttribute('data-local-flash', '');
+      note.setAttribute('data-unconfirmed-click', '');
+      note.setAttribute('role', 'alert');
+      note.hidden = false;
+      const title = note.querySelector('p.font-semibold');
+      if (title) title.textContent = 'Not confirmed';
+      const message = note.querySelector('[data-flash-message]');
+      if (message) message.textContent = UNCONFIRMED_CLICK;
+      source.after(note);
+    }
+  }
   const heldDialogs = new Map();
   function holdDialogs() {
     heldDialogs.clear();

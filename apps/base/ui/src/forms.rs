@@ -1347,6 +1347,11 @@ pub struct Combobox {
     pub create_prefix: String,
     /// The words before the typed name in that choice, such as "Create contact".
     pub create_label: String,
+    /// A second typed-text choice, for a box that can create either of two
+    /// kinds (a company or a person). Submitted as this prefix plus the text.
+    pub also_create_prefix: String,
+    /// The words before the typed name in that second choice.
+    pub also_create_label: String,
     pub attrs: Attrs,
     /// Whether each option's detail takes its own line under the name.
     pub detail_below: bool,
@@ -1415,6 +1420,15 @@ impl Combobox {
     pub fn create(mut self, prefix: impl Into<String>, label: impl Into<String>) -> Self {
         self.create_prefix = prefix.into();
         self.create_label = label.into();
+        self
+    }
+
+    /// A second typed-text choice, submitted as `prefix` + text. Use it when
+    /// the same box can create either of two kinds, such as a company or a
+    /// person. Call `create` for the first kind.
+    pub fn also_create(mut self, prefix: impl Into<String>, label: impl Into<String>) -> Self {
+        self.also_create_prefix = prefix.into();
+        self.also_create_label = label.into();
         self
     }
 

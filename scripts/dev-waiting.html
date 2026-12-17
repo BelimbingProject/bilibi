@@ -17,8 +17,8 @@
 </template>
 <script>
 (function () {
-  var labels = {prepare:'Preparing', discovery:'Discovering modules', css:'Building CSS', build:'Building', migrate:'Migrating the database', seed:'Preparing the development account', start:'Starting', serve:'Starting'};
-  var failures = {discovery:'Module discovery failed', css:'CSS build failed', build:'Rust build failed', migrate:'Database migration failed', seed:'Development account setup failed', start:'App failed to start', serve:'App stopped'};
+  var labels = {prepare:'Preparing', discovery:'Discovering modules', css:'Building CSS', build:'Building', migrate:'Migrating the database', seed:'Preparing the development account', authz:'Updating built-in roles', start:'Starting', serve:'Starting'};
+  var failures = {discovery:'Module discovery failed', css:'CSS build failed', build:'Rust build failed', migrate:'Database migration failed', seed:'Development account setup failed', authz:'Built-in role update failed', start:'App failed to start', serve:'App stopped'};
   var latest = null, received = 0, unavailable = false, busy = false;
   var waiting = document.documentElement;
   var template = document.getElementById('dev-status-template');

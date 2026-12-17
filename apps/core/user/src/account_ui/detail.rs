@@ -661,7 +661,7 @@ impl Detail {
                     event: "request_remove_role",
                     name: "role_id",
                     value: &key,
-                    ..IconButton::new("trash", "Remove this role assignment")
+                    ..IconButton::delete("Remove this role assignment")
                 })?;
             }
             rows.push(row);

@@ -30,9 +30,9 @@ use bilibi_ui::{
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     ColumnType, ColumnsOutcome, CommitStates, CommitStatus, ConfirmDialog, CreateButton,
     EmptyState, Field, FlashGroup, FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton,
-    IconKind, InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, LivePanelStack,
-    Modal, MultiSelect, PageCounts, PageVariant, Pagination, Restricted, SectionHeading,
-    StatusKind, TableEmpty, NO_FLASH,
+    InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState, LivePanelStack, Modal,
+    MultiSelect, PageCounts, PageVariant, Pagination, Restricted, SectionHeading, StatusKind,
+    TableEmpty, NO_FLASH,
 };
 use bilibi_user::Membership;
 use serde_json::{json, Value};
@@ -395,6 +395,8 @@ impl SetupPage {
         if let Some(draft) = &self.moving {
             page.push(&draft.render()?);
         }
+        page.push(&self.invite_dialog(db, &setup).await?);
+        page.push(&self.revoke_dialog()?);
         let mut body = self.flash_html()?;
         body.push(&render(bilibi_ui::Page {
             id: "tenant-setup",
@@ -402,8 +404,6 @@ impl SetupPage {
             body: page,
             ..bilibi_ui::Page::default()
         })?);
-        body.push(&self.invite_dialog(db, &setup).await?);
-        body.push(&self.revoke_dialog()?);
         Ok((body.to_string(), setup.tenant_name.clone()))
     }
 

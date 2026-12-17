@@ -11,8 +11,8 @@ use bilibi_ui::{
     list_state::{InvalidPageSize, ParamNames, FILTERS_FORM},
     lists::RecordLink,
     Badge, BadgeKind, BuiltinColumn, Button, Card, ConfirmDialog, CreateButton, EmptyState,
-    FilterToolbar, Header, IconButton, IconKind, ListSpec, ListState, NoticeKind, PageCounts,
-    Pagination, PanelNotice, SortDir, TableEmpty, ToolbarControl,
+    FilterToolbar, Header, IconButton, ListSpec, ListState, NoticeKind, PageCounts, Pagination,
+    PanelNotice, SortDir, TableEmpty, ToolbarControl,
 };
 use std::{collections::HashSet, sync::LazyLock};
 
@@ -562,12 +562,11 @@ impl Index {
                 let label = format!("Delete {}", a.label.as_deref().unwrap_or("address"));
                 let value = id.to_string();
                 row.actions = render(IconButton {
-                    kind: IconKind::Danger,
                     id: &format!("address-delete-{id}"),
                     event: "request_delete",
                     name: "id",
                     value: &value,
-                    ..IconButton::new("delete", &label)
+                    ..IconButton::delete(&label)
                 })?;
             }
         }

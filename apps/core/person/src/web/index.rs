@@ -1006,14 +1006,7 @@ fn agent_filter_details<'a>(
     client: &'a tokio_postgres::Client,
     scope: &'a Scope,
 ) -> bilibi_grid::PageDetailsFuture<'a> {
-    Box::pin(async move {
-        let definitions = crate::custom::fields()?
-            .active(client, scope, crate::custom::RECORD_TYPE)
-            .await?;
-        Ok(definitions.iter().take(super::custom::LIST_MAX).flat_map(|field| {
-            super::custom::filter_keys(field).into_iter().map(move |(key, operator)| json!({"key":key,"type":"string","label":field.label,"operator":operator}))
-        }).collect())
-    })
+    Box::pin(super::custom::filter_details(client, scope, &SPEC))
 }
 
 fn agent_columns<'a>(

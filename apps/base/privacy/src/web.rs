@@ -10,6 +10,7 @@
 //! a Step-up refusal goes to the host, which asks for the code and comes back.
 use crate::{
     names::{Names, Who},
+    person_choice::PersonChoice,
     ClassView, ConfirmedRecord, Hold, HoldTarget, Privacy, RequestKind, RequestView,
     RetentionAction, HOLD_MANAGE, REQUEST_APPROVE, REQUEST_RECEIVE, RETENTION_MANAGE,
 };
@@ -25,10 +26,11 @@ use bilibi_locale::Locales;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::{Identifier, Located};
 use bilibi_principal_directory::PrincipalDirectory;
+use bilibi_records::Records;
 use bilibi_tenancy::{OrganisationSearch, PartyProofs, Scope};
 use bilibi_ui::{
     download::{Download, DownloadFuture, DownloadRequest, FileBody},
-    forms::{Choice, Field, Form, InputKind},
+    forms::{error_sentence, Choice, Field, Form, InputKind},
     list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
@@ -69,6 +71,27 @@ fn get_company(value: &Value) -> Result<OrganisationId> {
         .and_then(|id| OrganisationId::new(id).ok())
         .ok_or(Error::Invalid)
 }
+/// A field's refusals as sentences that name it (`error_sentence`).
+fn sentences(errors: &BTreeMap<String, Vec<String>>, key: &str, label: &str) -> Vec<String> {
+    errors
+        .get(key)
+        .map(|messages| {
+            messages
+                .iter()
+                .map(|message| error_sentence(label, message))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+/// Drops the refusals of the fields whose value changed, so an error line
+/// never stays under a field the person has already fixed.
+fn drop_changed(
+    errors: &mut BTreeMap<String, Vec<String>>,
+    before: &HashMap<String, String>,
+    after: &HashMap<String, String>,
+) {
+    errors.retain(|key, _| before.get(key) == after.get(key));
+}
 const HOLD_FORM: &str = "hold";
 const NOTE_FORM: &str = "note";
 const REVEAL_FORM: &str = "reveal";
@@ -94,6 +117,7 @@ pub(crate) struct Pages {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<PrincipalDirectory>,
+    pub records: Arc<Records>,
 }
 
 fn render(fragment: impl Template) -> Result<Html> {
@@ -263,6 +287,7 @@ struct RequestDialog {
     company: Option<OrganisationId>,
     /// The company search text; its hits are read on each view.
     company_query: String,
+    person: PersonChoice,
 }
 
 struct Requests {
@@ -327,10 +352,16 @@ impl Requests {
                 let values = params::form_values_checked(value, REQUEST_FORM, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 dialog.company_query = values.get("company_id_search").cloned().unwrap_or_default();
+                let person_query = values.get("person_id_search").cloned().unwrap_or_default();
+                dialog
+                    .person
+                    .search(&self.pages.records, db, scope, &person_query)
+                    .await?;
                 dialog.company = values
                     .get("company_id")
                     .and_then(|id| id.parse().ok())
                     .and_then(|id| OrganisationId::new(id).ok());
+                drop_changed(&mut dialog.errors, &dialog.values, &values);
                 dialog.values = values;
             }
             "pick_request_company" => {
@@ -344,6 +375,22 @@ impl Requests {
             "change_request_company" => {
                 if let Some(dialog) = self.dialog.as_mut() {
                     dialog.company = None;
+                }
+            }
+            "pick_request_person" => {
+                if let Some(dialog) = self.dialog.as_mut() {
+                    dialog
+                        .person
+                        .pick(&self.pages.records, db, scope, value)
+                        .await?;
+                    if dialog.person.is_chosen() {
+                        dialog.errors.remove("person_id");
+                    }
+                }
+            }
+            "change_request_person" => {
+                if let Some(dialog) = self.dialog.as_mut() {
+                    dialog.person.clear();
                 }
             }
             "close_modal" => self.dialog = None,
@@ -362,23 +409,39 @@ impl Requests {
                             .collect()
                     })
                 };
-                let number = |key: &str| {
-                    values
-                        .get(key)
-                        .and_then(|v| v.trim().parse::<i64>().ok())
-                        .unwrap_or(0)
-                };
+                let kind = values.get("kind").cloned().unwrap_or_default();
                 let input = json!({
-                    "kind": values.get("kind").cloned().unwrap_or_default(),
-                    "person_id": number("person_id"), "company_id": number("company_id"),
+                    "kind": kind,
+                    "person_id": dialog.person.id().unwrap_or(0),
+                    "company_id": dialog.company.map_or(0, |id| id.get()),
                     "emails": list("emails"), "phones": list("phones"),
                 });
                 dialog.values = values;
-                if dialog.company.is_none() {
-                    dialog.errors.insert(
-                        "company_id".into(),
-                        vec!["Choose the company that keeps the export or certificate.".into()],
-                    );
+                // Every missing choice is named at once, under its own box.
+                dialog.errors.clear();
+                for (key, missing, message) in [
+                    (
+                        "kind",
+                        kind.trim().is_empty(),
+                        "Choose what the person asks for.",
+                    ),
+                    (
+                        "person_id",
+                        !dialog.person.is_chosen(),
+                        "Choose the person the request is about.",
+                    ),
+                    (
+                        "company_id",
+                        dialog.company.is_none(),
+                        "Choose the company that keeps the export or certificate.",
+                    ),
+                ] {
+                    if missing {
+                        dialog.errors.insert(key.into(), vec![message.into()]);
+                    }
+                }
+                if !dialog.errors.is_empty() {
+                    self.flash = None;
                     return Ok(());
                 }
                 match self
@@ -610,7 +673,7 @@ impl Requests {
                         .id(format!("privacy-request-{}", key.replace('_', "-")))
                         .label(label)
                         .value(dialog.values.get(key).cloned().unwrap_or_default())
-                        .errors(dialog.errors.get(key).cloned().unwrap_or_default())
+                        .errors(sentences(&dialog.errors, key, label))
                 };
                 let mut fields = render(
                     field("kind", "Kind")
@@ -626,26 +689,29 @@ impl Requests {
                         ])
                         .required(),
                 )?;
-                fields.push(&render(
-                    field("person_id", "Person ID")
-                        .kind(InputKind::Number)
-                        .hint("The person's ID from Contacts.")
-                        .required(),
-                )?);
-                fields.push(&render(RecordPicker::named(
-                    COMPANY,
-                    "privacy-request-company-id",
+                fields.push(&render(dialog.person.picker(
+                    "privacy-request-person-id",
                     REQUEST_FORM,
-                    "company_id",
-                    "Filed under company (keeps the export or certificate)",
-                    &dialog.company_query,
-                    &company_hits,
-                    company_chosen
-                        .as_ref()
-                        .map(|(id, name)| (*id, name.as_str())),
-                    ("pick_request_company", "change_request_company"),
-                    dialog.errors.get("company_id").cloned().unwrap_or_default(),
+                    ("pick_request_person", "change_request_person"),
+                    sentences(&dialog.errors, "person_id", "Person"),
                 ))?);
+                fields.push(&render(
+                    RecordPicker::named(
+                        COMPANY,
+                        "privacy-request-company-id",
+                        REQUEST_FORM,
+                        "company_id",
+                        "Filed under company (keeps the export or certificate)",
+                        &dialog.company_query,
+                        &company_hits,
+                        company_chosen
+                            .as_ref()
+                            .map(|(id, name)| (*id, name.as_str())),
+                        ("pick_request_company", "change_request_company"),
+                        sentences(&dialog.errors, "company_id", "Company"),
+                    )
+                    .required(),
+                )?);
                 fields.push(&render(
                     field("emails", "Emails the person gave").hint("Separate several with commas."),
                 )?);
@@ -674,7 +740,7 @@ impl Requests {
                     actions,
                     ..Form::default()
                 }
-                .submit_event("create")
+                .submit_event_unvalidated("create")
                 .map_err(|_| Error::Internal)?;
                 render(Modal {
                     id: "privacy-request-modal",
@@ -1660,12 +1726,12 @@ impl RequestPage {
             Some(Dialog::RunAgain) => {
                 let (consequence, detail) = if request.kind == RequestKind::Erasure {
                     (
-                        format!("Continue erasing person {}'s data?", request.person.get()),
+                        format!("Continue erasing {}'s data?", names.person(request.person.get())),
                         "Every store that has not answered erases what is approved, in the background, as you. Records under a legal hold are kept. This cannot be undone.".to_owned(),
                     )
                 } else {
                     (
-                        format!("Ask again for person {}'s data?", request.person.get()),
+                        format!("Ask again for {}'s data?", names.person(request.person.get())),
                         "Every store that has not answered adds its records, in the background, as you.".to_owned(),
                     )
                 };
@@ -1687,11 +1753,11 @@ impl RequestPage {
             Some(Dialog::Approve) => {
                 let (consequence, detail) = if request.kind == RequestKind::Erasure {
                     (
-                        format!("Erase person {}'s data in every store?", request.person.get()),
+                        format!("Erase {}'s data in every store?", names.person(request.person.get())),
                         "Personal fields are replaced with [erased], files are removed and earlier audit values are cleared. Records under a legal hold are kept. This cannot be undone.".to_owned(),
                     )
                 } else {
-                    (format!("Export person {}'s data from every store?", request.person.get()), "Each store adds its records to one export, downloadable for a limited time.".to_owned())
+                    (format!("Export {}'s data from every store?", names.person(request.person.get())), "Each store adds its records to one export, downloadable for a limited time.".to_owned())
                 };
                 let dialog = ConfirmDialog {
                     id: "privacy-approve-confirm",
@@ -1745,6 +1811,7 @@ enum HoldDialog {
     Place {
         values: HashMap<String, String>,
         errors: BTreeMap<String, Vec<String>>,
+        person: PersonChoice,
     },
     Release {
         hold: i64,
@@ -1812,6 +1879,7 @@ impl Holds {
                 self.dialog = Some(HoldDialog::Place {
                     values: HashMap::new(),
                     errors: BTreeMap::new(),
+                    person: PersonChoice::default(),
                 });
             }
             "open_release" => {
@@ -1836,26 +1904,88 @@ impl Holds {
             }
             "close_modal" => self.dialog = None,
             "hold_change" => {
-                let Some(HoldDialog::Place { values, .. }) = self.dialog.as_mut() else {
+                let Some(HoldDialog::Place {
+                    values,
+                    errors,
+                    person,
+                }) = self.dialog.as_mut()
+                else {
+                    return Ok(());
+                };
+                let changed = params::form_values_checked(value, HOLD_FORM, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                drop_changed(errors, values, &changed);
+                *values = changed;
+                let query = values.get("person_id_search").cloned().unwrap_or_default();
+                person
+                    .search(&self.pages.records, db, scope, &query)
+                    .await?;
+            }
+            "pick_hold_person" => {
+                if let Some(HoldDialog::Place { errors, person, .. }) = self.dialog.as_mut() {
+                    person.pick(&self.pages.records, db, scope, value).await?;
+                    if person.is_chosen() {
+                        errors.remove("person_id");
+                    }
+                }
+            }
+            "change_hold_person" => {
+                if let Some(HoldDialog::Place { person, .. }) = self.dialog.as_mut() {
+                    person.clear();
+                }
+            }
+            "place" => {
+                let Some(HoldDialog::Place {
+                    values,
+                    errors,
+                    person,
+                }) = self.dialog.as_mut()
+                else {
                     return Ok(());
                 };
                 *values = params::form_values_checked(value, HOLD_FORM, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-            }
-            "place" => {
-                let values = params::form_values_checked(value, HOLD_FORM, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                let number = |key: &str| {
+                let text = |key: &str| {
                     values
                         .get(key)
-                        .and_then(|v| v.trim().parse::<i64>().ok())
-                        .unwrap_or(0)
+                        .map(|v| v.trim().to_owned())
+                        .unwrap_or_default()
                 };
-                let reason = values.get("reason").cloned().unwrap_or_default();
-                let input = if values.get("target").map(String::as_str) == Some("record") {
-                    json!({"record_kind": values.get("record_kind").cloned().unwrap_or_default(), "record_id": number("record_id"), "reason": reason})
+                let record_id = text("record_id").parse::<i64>().ok().filter(|id| *id > 0);
+                let reason = text("reason");
+                let on_record = text("target") == "record";
+                // Every missing value is named at once, under its own box.
+                errors.clear();
+                for (key, missing, message) in [
+                    (
+                        "person_id",
+                        !on_record && !person.is_chosen(),
+                        "Choose the person whose data the hold keeps.",
+                    ),
+                    (
+                        "record_kind",
+                        on_record && text("record_kind").is_empty(),
+                        "Enter the record's kind.",
+                    ),
+                    (
+                        "record_id",
+                        on_record && record_id.is_none(),
+                        "Enter the record's ID, a whole number such as 12.",
+                    ),
+                    ("reason", reason.is_empty(), "Enter a case reference."),
+                ] {
+                    if missing {
+                        errors.insert(key.into(), vec![message.into()]);
+                    }
+                }
+                if !errors.is_empty() {
+                    self.flash = None;
+                    return Ok(());
+                }
+                let input = if on_record {
+                    json!({"record_kind": text("record_kind"), "record_id": record_id, "reason": reason})
                 } else {
-                    json!({"person_id": number("person_id"), "reason": reason})
+                    json!({"person_id": person.id(), "reason": reason})
                 };
                 match self
                     .pages
@@ -1875,13 +2005,24 @@ impl Holds {
                         ));
                     }
                     Err(error) => {
-                        let errors = field_errors(&error);
+                        if let Some(HoldDialog::Place { errors, .. }) = self.dialog.as_mut() {
+                            *errors = field_errors(&error);
+                            // A person or record holds one active hold at a
+                            // time: say so under the field that names it.
+                            if errors.remove("version").is_some() {
+                                let (key, message) = if on_record {
+                                    ("record_kind", "This record is already on hold. Release that hold to place a new one.")
+                                } else {
+                                    ("person_id", "This person is already on hold. Release that hold to place a new one.")
+                                };
+                                errors.insert(key.into(), vec![message.into()]);
+                            }
+                        }
                         self.flash = Some(refusal(
                             error,
                             "You do not have permission to place legal holds.",
                             "The hold could not be placed.",
                         )?);
-                        self.dialog = Some(HoldDialog::Place { values, errors });
                     }
                 }
             }
@@ -2086,13 +2227,17 @@ impl Holds {
             })
         };
         let dialog = match &self.dialog {
-            Some(HoldDialog::Place { values, errors }) => {
+            Some(HoldDialog::Place {
+                values,
+                errors,
+                person,
+            }) => {
                 let field = |key: &str, label: &str| {
                     Field::in_form(HOLD_FORM, key)
                         .id(format!("privacy-hold-{}", key.replace('_', "-")))
                         .label(label)
                         .value(values.get(key).cloned().unwrap_or_default())
-                        .errors(errors.get(key).cloned().unwrap_or_default())
+                        .errors(sentences(errors, key, label))
                 };
                 let mut fields = render(
                     field("target", "Hold")
@@ -2104,21 +2249,23 @@ impl Holds {
                         .required(),
                 )?;
                 if values.get("target").map(String::as_str) == Some("record") {
-                    fields.push(&render(field("record_kind", "Record kind").hint(
-                        "The record's audit kind, such as person, user or affiliation.",
-                    ))?);
+                    fields.push(&render(
+                        field("record_kind", "Record kind")
+                            .hint("The record's audit kind, such as person, user or affiliation.")
+                            .required(),
+                    )?);
                     fields.push(&render(
                         field("record_id", "Record ID")
                             .kind(InputKind::Number)
                             .required(),
                     )?);
                 } else {
-                    fields.push(&render(
-                        field("person_id", "Person ID")
-                            .kind(InputKind::Number)
-                            .hint("The person's ID from Contacts.")
-                            .required(),
-                    )?);
+                    fields.push(&render(person.picker(
+                        "privacy-hold-person-id",
+                        HOLD_FORM,
+                        ("pick_hold_person", "change_hold_person"),
+                        sentences(errors, "person_id", "Person"),
+                    ))?);
                 }
                 fields.push(&render(
                     field("reason", "Reason")
@@ -2140,7 +2287,7 @@ impl Holds {
                     actions,
                     ..Form::default()
                 }
-                .submit_event("place")
+                .submit_event_unvalidated("place")
                 .map_err(|_| Error::Internal)?;
                 render(Modal {
                     id: "privacy-hold-modal",

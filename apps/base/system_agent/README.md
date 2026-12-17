@@ -24,3 +24,5 @@ On a migrated disposable database seeded with `BILIBI_ENV=development cargo run 
 ```sh
 BILIBI_DISPOSABLE_SYSTEM_AGENT_DEMO=yes cargo run -p bilibi-system-agent --example system-agent-walkthrough --locked
 ```
+
+It also checks the Feedback list (`/system/feedback`): a page past the end shows the last page, a search that matches nothing says so and offers Clear search and filters, and a search for `\` finds the entry that contains it.

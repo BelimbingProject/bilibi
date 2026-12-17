@@ -11,7 +11,7 @@ use bilibi_ui::{
     flex_table::{Cell, Instant},
     forms::Choice,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BadgeKind, BuiltinColumn, Card, CopyButton, EmptyState, Filter, FilterToolbar,
+    params, BadgeKind, BuiltinColumn, Button, Card, CopyButton, EmptyState, Filter, FilterToolbar,
     FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, ListColumns, ListSpec,
     ListState, PageCounts, Pagination, StatusKind, TableEmpty, ToolbarControl,
 };
@@ -61,7 +61,7 @@ struct AreaCell<'a> {
 
 /// The row's own status commands as icon buttons on one line: event, the
 /// status it sets, icon, the name shown on a phone, and the tooltip.
-const ACTIONS: [(&str, &str, &str, &str, &str); 3] = [
+const ACTIONS: [(&str, &str, &str, &str, &str); 2] = [
     ("triage", "triaged", "confirm", "Triage", "Mark as triaged"),
     (
         "promote",
@@ -70,7 +70,6 @@ const ACTIONS: [(&str, &str, &str, &str, &str); 3] = [
         "GitHub",
         "Mark as filed on GitHub",
     ),
-    ("dismiss", "dismissed", "archive", "Dismiss", "Dismiss"),
 ];
 
 fn instant(display: &DisplayContext, at: std::time::SystemTime) -> Result<Instant> {
@@ -141,17 +140,26 @@ impl Inbox {
                 .display(&**client, scope, None, locale)
                 .await?
         };
-        let status_filter = self.list.filters.get("status").map_or("", String::as_str);
-        let source_filter = self.list.filters.get("source").map_or("", String::as_str);
-        let (entries, total) = feedback::list(
-            db,
-            status_filter,
-            source_filter,
-            &self.list.search,
-            self.list.page_size as i64,
-            self.list.offset().min(i64::MAX as u64) as i64,
-        )
-        .await?;
+        let status_filter = self.list.filters.get("status").cloned().unwrap_or_default();
+        let source_filter = self.list.filters.get("source").cloned().unwrap_or_default();
+        let (entries, total) = loop {
+            let (entries, total) = feedback::list(
+                db,
+                &status_filter,
+                &source_filter,
+                &self.list.search,
+                self.list.page_size as i64,
+                self.list.offset().min(i64::MAX as u64) as i64,
+            )
+            .await?;
+            // A page past the end (a stale link, Back) reads the last page.
+            if !self
+                .list
+                .clamp_to_last_page(total.div_ceil(self.list.page_size), true)
+            {
+                break (entries, total);
+            }
+        };
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
 
         let mut rows = Vec::with_capacity(entries.len());
@@ -197,6 +205,17 @@ impl Inbox {
                     })?);
                 }
             }
+            if entry.status != "dismissed" {
+                action_html.push(&render(&IconButton {
+                    id: &format!("feedback-dismiss-{id}"),
+                    event: "dismiss",
+                    name: "value",
+                    value: &id,
+                    title: "Dismiss",
+                    class: "ui-named-action",
+                    ..IconButton::archive("Dismiss")
+                })?);
+            }
             let mut row = FlexRow::new(entry.id.to_string())
                 .slot("source", Html::text(&source_label))
                 .slot("kind", kind_badge)
@@ -231,7 +250,7 @@ impl Inbox {
                     "feedback-status",
                     "status",
                     "Status",
-                    status_filter,
+                    &status_filter,
                     vec![
                         Choice::new("All statuses", ""),
                         Choice::new("New", "new"),
@@ -244,7 +263,7 @@ impl Inbox {
                     "feedback-source",
                     "source",
                     "Source",
-                    source_filter,
+                    &source_filter,
                     vec![
                         Choice::new("All sources", ""),
                         Choice::new("Human", "human"),
@@ -263,10 +282,24 @@ impl Inbox {
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         if table.rows.is_empty() {
-            table.empty = Some(TableEmpty::State(EmptyState::missing(
-                "No feedback yet",
-                "Submissions from users (hover the version badge) and AI bots appear here.",
-            )));
+            table.empty = Some(TableEmpty::State(if self.list.has_filters() {
+                EmptyState::missing(
+                    "No feedback matches",
+                    "Clear the search and filters to see all feedback.",
+                )
+                .action(render(&Button {
+                    id: "feedback-clear",
+                    button_type: "button",
+                    event: "clear_filters",
+                    body: Html::text("Clear search and filters"),
+                    ..Button::default()
+                })?)
+            } else {
+                EmptyState::missing(
+                    "No feedback yet",
+                    "Submissions from users (hover the version badge) and AI bots appear here.",
+                )
+            }));
         }
 
         let pagination = render(Pagination::new("feedback-pages", counts, &SIZES))?;
@@ -329,6 +362,9 @@ impl LiveState<Scope, Error> for Inbox {
                                     .map_err(Error::refused)?;
                             self.list.apply_filters(&values);
                         }
+                        "clear_filters" => self.list.apply_filters(&HashMap::from(
+                            ["search", "status", "source"].map(|key| (key.into(), String::new())),
+                        )),
                         "page" => self.list.put_page(v.get("page").and_then(Value::as_str)),
                         "triage" | "promote" | "dismiss" => {
                             let id = params::positive_id(v.get("value").and_then(Value::as_str))

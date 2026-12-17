@@ -45,7 +45,7 @@ impl SavedView {
             page: self.setup.page.clone(),
             name: self.setup.name.clone(),
             role_ids: match &self.audience {
-                Audience::Everyone => Vec::new(),
+                Audience::OnlyMe | Audience::Everyone => Vec::new(),
                 Audience::Roles(roles) => roles.clone(),
             },
         }
@@ -121,6 +121,7 @@ impl SetupPacks {
                 Ok(ViewTransfer::Add(audience)) => {
                     *earlier += 1;
                     let reviewed = match &audience {
+                        Audience::OnlyMe => AudiencePreview::only_me(),
                         Audience::Everyone => AudiencePreview::everyone(),
                         Audience::Roles(roles) => {
                             AudiencePreview::roles(tx, scope, roles.clone()).await?

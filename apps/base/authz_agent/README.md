@@ -13,6 +13,8 @@ This module gives pages and agents the same reviewed doors for authorization cha
 | `base.authz_agent.role.list` (read) | `admin.authz.role.list` | `roles::list` | — |
 | `base.authz_agent.capability.list` (read) | `admin.authz.role.list` | installed vocabulary and the actor's effective capabilities | — |
 | `base.authz_agent.role.create` | `admin.authz.role.create`, plus `admin.authz.role.update` when it starts with capabilities | `check_role_create` at review, `create_role_in` at commit | `base.authz.role_capability.set` when it starts with capabilities |
+| `base.authz_agent.role.update` | `admin.authz.role.update` | `check_role_update` and `check_role_capabilities` at review, `update_role_in` and `set_role_capabilities_in` at commit | `base.authz.role_capability.set` when its capabilities change |
+| `base.authz_agent.role.delete` | `admin.authz.role.delete` | `check_role_delete` at review, `delete_role_in` at commit | — |
 | `base.authz_agent.field_restriction.read` (read) | `admin.authz.field.manage` | Authz field catalog and restriction snapshot | — |
 | `base.authz_agent.field_restriction.set` / `.remove` | `admin.authz.field.manage` | `put_many_mode_in` / `remove_in` | — |
 | `base.authz_agent.step_up_policy.read` (read) | `admin.authz.step-up.manage` | Step-up policy and window snapshot | — |
@@ -29,6 +31,8 @@ This module gives pages and agents the same reviewed doors for authorization cha
 `base.authz_agent.role_capability.set` takes an optional `reach` (`own`, `team` or `all`, the default) for a key that supports record reach; the review names the reach before and after, and the actor must hold the key at least that far (`apps/base/authz/README.md`, "Record reach").
 
 `base.authz_agent.role.create` takes `name`, optional `code` (else the one the Roles page suggests from the name), `description` and `company_id` (else the current company), and starts the role with `copy_from_role_id`'s capabilities at their own reach, the listed `capabilities` at all records, or nothing. A full-access role cannot be copied, and a portal or installation-owner capability is refused. `base.authz_agent.capability.list` lists what the person may grant (the Roles page's permission picker). A key's name does not say whether it is administration, so for "everything except administration" the guide steers an agent to copy a role that already draws that line rather than filter keys.
+
+`base.authz_agent.role.update` takes `role_id` and any of `name` (the label; the code stays as created), `description` and `capabilities`, the complete list the role grants afterwards: added keys reach all records, kept keys keep their reach, and the review lists `capabilities_added` and `capabilities_removed`. `base.authz_agent.role.delete` takes `role_id` and deletes a custom role that no user, team or sign-in provider gives anyone and no shared list view, shared report or report subscription names. Both refuse a system role. The role page calls both contracts.
 
 `base.authz_agent.principal_capability.set` takes the same optional `reach` for rule `allow` only: it is the account's reach for the key, capping its roles and team roles. The review shows `current_reach` and `reach`, and the actor must hold the key at least that far. Direct capability changes are tenant-wide and require no working desk. The User record and AI Connect both record the operation key in Audit.
 
@@ -50,7 +54,7 @@ An agent can review and change automation consent and system-principal rules wit
 
 ## Installed system principals
 
-The same Automation access page lists every installed system principal/capability pair, its stored rule, effective access and standing grant. This administration door grants nothing when a module is installed or a tenant is provisioned.
+The same Automation access page lists every installed system principal/capability pair, its stored rule, effective access and standing grant. The page names modules, subscriptions, principals and capabilities in plain words and the stored rule as "No saved rule", "Granted" or "Denied"; the keys stay the contract for agents and search. This administration door grants nothing when a module is installed or a tenant is provisioned.
 
 Read `base.authz_agent.system_principal.list`, then review `base.authz_agent.system_principal.set` with `principal`, `capability`, `rule` and `expected_rule` (the stored rule returned by the read). Both rule fields use `allow`, `deny` or `clear`. The browser previews and confirms the same operation with unchanged input.
 

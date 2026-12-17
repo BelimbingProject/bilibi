@@ -26,19 +26,26 @@ fn bound() -> bilibi_agent_api::Result<&'static PageViews> {
     BOUND.get().map(AsRef::as_ref).ok_or(Error::Internal.into())
 }
 fn audience(input: &Value) -> bilibi_agent_api::Result<Audience> {
-    if input["everyone"].as_bool() == Some(true) && input.get("roles").is_none() {
+    let has_only_me = input.get("only_me").is_some();
+    let has_everyone = input.get("everyone").is_some();
+    let has_roles = input.get("roles").is_some();
+    if input["only_me"].as_bool() == Some(true) && !has_everyone && !has_roles {
+        return Ok(Audience::OnlyMe);
+    }
+    if input["everyone"].as_bool() == Some(true) && !has_only_me && !has_roles {
         return Ok(Audience::Everyone);
     }
     let roles: Vec<i64> =
         serde_json::from_value(input["roles"].clone()).map_err(|_| Error::Invalid)?;
-    if input.get("everyone").is_some()
+    if has_only_me
+        || has_everyone
         || roles.is_empty()
         || roles.len() > crate::shared_views::MAX_ROLES
         || roles.iter().any(|id| *id <= 0)
     {
         return Err(bilibi_agent_api::invalid(
             "audience",
-            "choose everyone or one to 50 roles",
+            "choose only_me, everyone, or one to 50 roles",
         ));
     }
     Ok(Audience::Roles(roles))
@@ -62,6 +69,7 @@ fn view(input: &Value) -> bilibi_agent_api::Result<View> {
 
 fn shared_json(view: &crate::SharedView, can_share: bool) -> Value {
     let audience = match &view.audience {
+        Audience::OnlyMe => json!({"only_me": true}),
         Audience::Everyone => json!({"everyone": true}),
         Audience::Roles(roles) if can_share => json!({"roles": roles}),
         Audience::Roles(_) => json!({"name": ROLE_AUDIENCE_LABEL}),
@@ -300,19 +308,44 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let summary = match self {
                 Self::Save => {
-                    bilibi_authz::authorize_proof(client, scope, SHARE_VIEWS).await?;
                     let audience = audience(&input["audience"])?;
+                    if audience != Audience::OnlyMe {
+                        bilibi_authz::authorize_proof(client, scope, SHARE_VIEWS).await?;
+                    }
                     let view = view(input)?;
                     params(input)?;
                     let metadata = save_page(client, scope, &view.table).await?;
-                    let summary = format!(
-                        "Share list view “{}” on {}",
-                        input["name"].as_str().unwrap_or_default(),
-                        view.table
-                    );
+                    let summary = if audience == Audience::OnlyMe {
+                        format!(
+                            "Save personal list view “{}” on {}",
+                            input["name"].as_str().unwrap_or_default(),
+                            view.table
+                        )
+                    } else {
+                        format!(
+                            "Share list view “{}” on {}",
+                            input["name"].as_str().unwrap_or_default(),
+                            view.table
+                        )
+                    };
                     let audience = match audience {
+                        Audience::OnlyMe => AudiencePreview::only_me(),
                         Audience::Everyone => AudiencePreview::everyone(),
-                        Audience::Roles(roles) => {
+                        Audience::Roles(mut roles) => {
+                            roles.sort_unstable();
+                            roles.dedup();
+                            let known = bilibi_authz::filter_staff_role_ids(
+                                client.sql_client().await?,
+                                scope,
+                                &roles,
+                            )
+                            .await?;
+                            if known != roles {
+                                return Err(bilibi_agent_api::invalid(
+                                    "audience",
+                                    "choose staff roles that exist in this tenant",
+                                ));
+                            }
                             AudiencePreview::roles(client, scope, roles).await?
                         }
                     };
@@ -340,11 +373,19 @@ impl WriteHandler for Write {
                     .into());
                 }
                 Self::Delete => {
-                    let row = client.query_opt("SELECT name, owner_id FROM base_grid_shared_views WHERE tenant_id=$1 AND id=$2", &[&scope.tenant(), &input["id"].as_i64().ok_or(Error::Invalid)?]).await?.ok_or(Error::NotFound)?;
+                    let row = client.query_opt("SELECT name, owner_id, personal FROM base_grid_shared_views WHERE tenant_id=$1 AND id=$2", &[&scope.tenant(), &input["id"].as_i64().ok_or(Error::Invalid)?]).await?.ok_or(Error::NotFound)?;
+                    let personal: bool = row.get(2);
                     if row.get::<_, i64>(1) != scope.user() {
+                        if personal {
+                            return Err(Error::NotFound.into());
+                        }
                         bilibi_authz::authorize_proof(client, scope, SHARE_VIEWS).await?;
                     }
-                    format!("Delete shared view “{}”", row.get::<_, String>(0))
+                    if personal {
+                        format!("Delete personal view “{}”", row.get::<_, String>(0))
+                    } else {
+                        format!("Delete shared view “{}”", row.get::<_, String>(0))
+                    }
                 }
             };
             Ok(json!({"summary": summary}).into())
@@ -398,16 +439,16 @@ fn save_schema() -> Value {
     json!({"type":"object","required":["page","view","params","name","audience"],"properties":{
         "page":{"type":"string","maxLength":90},
         "view":{"type":"string","maxLength":16384,"description":"JSON arrangement with columns (ordered strings), lenses (spec to lens), zoom (integer) and since (date or null)."}, "params":{"type":"string","maxLength":16384,"description":"JSON object of the page query keys and their decoded string values, without Grid or pagination keys."},
-        "name":{"type":"string","maxLength":80}, "audience":{"type":"object","properties":{"everyone":{"type":"boolean"},"roles":{"type":"array","items":{"type":"integer","minimum":1}}}}}})
+        "name":{"type":"string","maxLength":80}, "audience":{"type":"object","properties":{"only_me":{"type":"boolean"},"everyone":{"type":"boolean"},"roles":{"type":"array","items":{"type":"integer","minimum":1}}}}}})
 }
 fn delete_schema() -> Value {
     json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}})
 }
 fn view_output() -> Value {
-    json!({"type":"object","description":"A shared view visible to the reader. The arrangement and page parameters are reapplied with the reader's own access.","properties":{
+    json!({"type":"object","description":"A saved view visible to the reader. The arrangement and page parameters are reapplied with the reader's own access.","properties":{
         "id":{"type":"integer"},"owned":{"type":"boolean"},"name":{"type":"string"},
         "view":{"type":"object","properties":{"columns":{"type":"array","items":{"type":"string"}},"lenses":{"type":"object"},"zoom":{"type":"integer"},"since":{"type":"string","nullable":true}}},
-        "params":{"type":"object"},"audience":{"type":"object","properties":{"everyone":{"type":"boolean"},"roles":{"type":"array","items":{"type":"integer"}},"name":{"type":"string"}}}}})
+        "params":{"type":"object"},"audience":{"type":"object","properties":{"only_me":{"type":"boolean"},"everyone":{"type":"boolean"},"roles":{"type":"array","items":{"type":"integer"}},"name":{"type":"string"}}}}})
 }
 fn list_output() -> Value {
     json!({"type":"object","properties":{"views":{"type":"array","items":view_output()}}})
@@ -431,8 +472,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/grid.views", Provenanc
         Operation { key: "base.grid.view.list", title: "Shared list views", summary: "List the views you can open on a page.", keywords: &["list", "view", "share"], capability: bilibi_agent_api::SIGNED_IN, input: list_schema, output: list_output, handler: Handler::Read(&Read::List), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.grid.view.get", title: "Shared list view", summary: "Read a shared view you can open.", keywords: &["list", "view", "get"], capability: bilibi_agent_api::SIGNED_IN, input: get_schema, output: view_output, handler: Handler::Read(&Read::Get), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.grid.view.fields", title: "List view fields and filters", summary: "Find permitted Grid columns and the page's query filters.", keywords: &["list", "view", "fields", "filters"], capability: bilibi_agent_api::SIGNED_IN, input: fields_schema, output: fields_output, handler: Handler::Read(&Read::Fields), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.grid.view.save", title: "Share a list view", summary: "Save columns, filters and sort for everyone or roles. Readers retain their own access checks.", keywords: &["list", "view", "share"], capability: SHARE_VIEWS, input: save_schema, output: save_output, handler: Handler::SafeWrite(&Write::Save), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.grid.view.delete", title: "Delete a shared list view", summary: "Delete your own view, or another owner’s with sharing permission.", keywords: &["list", "view", "delete"], capability: bilibi_agent_api::SIGNED_IN, input: delete_schema, output, handler: Handler::SafeWrite(&Write::Delete), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.grid.view.save", title: "Save a list view", summary: "Save columns, filters and sort for yourself, everyone or staff roles. Readers retain their own access checks.", keywords: &["list", "view", "save", "share"], capability: bilibi_agent_api::SIGNED_IN, input: save_schema, output: save_output, handler: Handler::SafeWrite(&Write::Save), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.grid.view.delete", title: "Delete a saved list view", summary: "Delete your own view, or another owner’s shared view with sharing permission.", keywords: &["list", "view", "delete"], capability: bilibi_agent_api::SIGNED_IN, input: delete_schema, output, handler: Handler::SafeWrite(&Write::Delete), channels: Channels::Every, step_up: &[] },
     ], guides: &[Guide { key:"base.grid.views", title:"Shared list views", summary:"Discover list fields and filters, share a view, and read it back.", keywords:&["grid","list","view","share"], capability:SHARE_VIEWS, body:"Use base.grid.view.fields with a page key to discover the page's columns and filter keys. Search and follow next_offset for walked columns. Use base.grid.view.list and base.grid.view.get to read views you can open. Save with base.grid.view.save using a registered page key. View and params are JSON strings, and audience is everyone or role IDs. Review the named audience and columns as you see them; each recipient retains their own access, so their result can differ. The save result includes the saved view. Delete your own view with base.grid.view.delete, or another owner's if you have sharing permission." }],
 }) }
 
@@ -447,7 +488,11 @@ fn customisation_choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
         else {
             continue;
         };
-        let views: Vec<_> = saved_views
+        let shared_only: Vec<&Value> = saved_views
+            .iter()
+            .filter(|view| view["audience"]["only_me"] != true)
+            .collect();
+        let views: Vec<_> = shared_only
             .iter()
             .filter_map(|view| view["name"].as_str())
             .collect();
@@ -485,7 +530,7 @@ fn customisation_choices(reads: &[Value]) -> Vec<bilibi_labels::Choice> {
             }),
             ..Default::default()
         });
-        choices.extend(saved_views.iter().filter_map(|view| {
+        choices.extend(shared_only.into_iter().filter_map(|view| {
             let id = view["id"].as_i64()?;
             let can_delete = view["owned"].as_bool()? || page["can_share"].as_bool()?;
             Some(bilibi_labels::Choice {
@@ -526,6 +571,9 @@ fn customisation_rows(read: &Value) -> Vec<bilibi_labels::CustomisationRow> {
                 .into_iter()
                 .flatten()
                 .filter_map(|view| {
+                    if view["audience"]["only_me"] == true {
+                        return None;
+                    }
                     if view["owned"] != true && page["can_share"] != true {
                         return None;
                     }
@@ -620,9 +668,13 @@ fn project_receipt<'a>(
                 .flatten()
         });
         let roles: Vec<i64> = serde_json::from_value(side["roles"].clone()).unwrap_or_default();
-        let allowed = owner == Some(scope.user())
-            || side["shared_with_everyone"] == true
-            || crate::shared_views::has_audience_role(client, scope, &roles).await?;
+        let allowed = if side["personal"] == true {
+            owner == Some(scope.user())
+        } else {
+            owner == Some(scope.user())
+                || side["shared_with_everyone"] == true
+                || crate::shared_views::has_audience_role(client, scope, &roles).await?
+        };
         if !allowed {
             return Ok(false);
         }

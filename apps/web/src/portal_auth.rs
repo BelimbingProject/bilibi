@@ -29,9 +29,10 @@ use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_portal::{AcceptError, PortalService, RegisterError, Site};
 use bilibi_ui::{
-    Attrs, Field, FlashMap, Html, InputKind, PortalCard, PortalCardLink, PortalDocument,
-    PortalForm, SecretInput, COMPANY_ARCHIVED, CREDENTIALS_REJECTED, PASSWORD_RESET,
-    RESET_LINK_INVALID, RESET_REQUESTED, SIGN_IN_THROTTLED, WORKSPACE_UNAVAILABLE,
+    error_sentence, summary_sentence, Attrs, ErrorSummary, Field, FlashMap, Html, InputKind,
+    PortalCard, PortalCardLink, PortalDocument, PortalForm, Reveal, SecretInput, COMPANY_ARCHIVED,
+    CREDENTIALS_REJECTED, PASSWORD_RESET, RESET_LINK_INVALID, RESET_REQUESTED, SIGN_IN_THROTTLED,
+    WORKSPACE_UNAVAILABLE,
 };
 use bilibi_user::CredentialError;
 use serde::Deserialize;
@@ -116,6 +117,7 @@ fn unknown_site() -> Result<Response, HttpError> {
             intro: "This portal is not open. Check the link from the company that invited you.",
             success: "",
             error: "",
+            summary: ErrorSummary::default(),
             fields: Vec::new(),
             submit: "",
             working: "",
@@ -137,13 +139,37 @@ async fn signed_in_tenant(db: &Db, app: &App, headers: &HeaderMap) -> Option<i64
     let portal = portal::session(db, app, &token).await.ok()?;
     Some(portal.scope().tenant())
 }
-fn email_field(form: &str, value: &str, errors: Vec<String>, autofocus: bool) -> Field {
+/// A card's field errors as sentences that name the field, each listed again
+/// in the card's error summary with a link to the field (DESIGN.md, Forms).
+fn field_errors(
+    summary: &mut ErrorSummary,
+    id: &str,
+    label: &str,
+    errors: Vec<String>,
+) -> Vec<String> {
+    errors
+        .into_iter()
+        .map(|message| {
+            summary.push(id, summary_sentence(label, &message));
+            error_sentence(label, &message)
+        })
+        .collect()
+}
+fn email_field(
+    summary: &mut ErrorSummary,
+    form: &str,
+    value: &str,
+    errors: Vec<String>,
+    autofocus: bool,
+) -> Field {
+    let id = format!("{form}-email");
+    let label = "Email address";
     Field::in_form(form, "email")
-        .id(format!("{form}-email"))
+        .errors(field_errors(summary, &id, label, errors))
+        .id(id)
         .kind(InputKind::Email)
-        .label("Email address")
+        .label(label)
         .value(value)
-        .errors(errors)
         .attrs(Attrs {
             placeholder: Some("email@example.com".into()),
             autocomplete: Some("email".into()),
@@ -152,11 +178,18 @@ fn email_field(form: &str, value: &str, errors: Vec<String>, autofocus: bool) ->
             ..Attrs::default()
         })
 }
-fn new_password(form: &str, key: &str, label: &str, errors: Vec<String>) -> SecretInput {
+fn new_password(
+    summary: &mut ErrorSummary,
+    form: &str,
+    key: &str,
+    label: &str,
+    errors: Vec<String>,
+) -> SecretInput {
+    let id = format!("{form}-{}", key.replace('_', "-"));
     SecretInput::in_form(form, key, "password")
-        .id(format!("{form}-{}", key.replace('_', "-")))
+        .errors(field_errors(summary, &id, label, errors))
+        .id(id)
         .label(label)
-        .errors(errors)
         .attrs(Attrs {
             autocomplete: Some("new-password".into()),
             required: true,
@@ -193,6 +226,31 @@ fn sign_in_card(
             label: "No account yet? Request one",
         });
     }
+    let mut summary = ErrorSummary::new("portal-sign-in-errors").before("signing in");
+    let fields = vec![
+        rendered(&email_field(
+            &mut summary,
+            "portal",
+            form.email,
+            form.email_errors,
+            true,
+        ))?,
+        rendered(
+            &Field::in_form("portal", "password")
+                .id("portal-password")
+                .kind(InputKind::Password)
+                .reveal(Reveal::Subject("password".into()))
+                .label("Password")
+                .errors(field_errors(
+                    &mut summary,
+                    "portal-password",
+                    "Password",
+                    form.password_errors,
+                ))
+                .autocomplete("current-password")
+                .required(),
+        )?,
+    ];
     card(
         Some(site),
         "Sign in",
@@ -203,18 +261,8 @@ fn sign_in_card(
             intro: "",
             success: form.success,
             error: form.error,
-            fields: vec![
-                rendered(&email_field("portal", form.email, form.email_errors, true))?,
-                rendered(
-                    &Field::in_form("portal", "password")
-                        .id("portal-password")
-                        .kind(InputKind::Password)
-                        .label("Password")
-                        .errors(form.password_errors)
-                        .autocomplete("current-password")
-                        .required(),
-                )?,
-            ],
+            summary,
+            fields,
             submit: "Sign in",
             working: "Signing in…",
             links: &links,
@@ -659,6 +707,14 @@ fn forgot_card(
         href: &back,
         label: "Back to sign in",
     }];
+    let mut summary = ErrorSummary::new("portal-forgot-errors").before("sending the link");
+    let fields = vec![rendered(&email_field(
+        &mut summary,
+        "forgot",
+        email,
+        errors,
+        true,
+    ))?];
     card(
         Some(site),
         "Forgot password",
@@ -669,7 +725,8 @@ fn forgot_card(
             intro: "Enter your email address to request a reset link.",
             success,
             error: "",
-            fields: vec![rendered(&email_field("forgot", email, errors, true))?],
+            summary,
+            fields,
             submit: if resend {
                 "Send me a new link"
             } else {
@@ -758,6 +815,30 @@ fn reset_card(site: &Site, form: ResetCard<'_>, status: StatusCode) -> Result<Re
         href: &back,
         label: "Back to sign in",
     }];
+    let mut summary = ErrorSummary::new("portal-reset-errors").before("resetting your password");
+    let fields = vec![
+        rendered(&email_field(
+            &mut summary,
+            "reset",
+            form.email,
+            form.email_errors,
+            true,
+        ))?,
+        rendered(&new_password(
+            &mut summary,
+            "reset",
+            "password",
+            "New password",
+            form.password_errors,
+        ))?,
+        rendered(&new_password(
+            &mut summary,
+            "reset",
+            "password_confirmation",
+            "Confirm new password",
+            form.confirmation_errors,
+        ))?,
+    ];
     card(
         Some(site),
         "Reset password",
@@ -768,21 +849,8 @@ fn reset_card(site: &Site, form: ResetCard<'_>, status: StatusCode) -> Result<Re
             intro: "Choose a new password for your account.",
             success: "",
             error: "",
-            fields: vec![
-                rendered(&email_field("reset", form.email, form.email_errors, true))?,
-                rendered(&new_password(
-                    "reset",
-                    "password",
-                    "New password",
-                    form.password_errors,
-                ))?,
-                rendered(&new_password(
-                    "reset",
-                    "password_confirmation",
-                    "Confirm new password",
-                    form.confirmation_errors,
-                ))?,
-            ],
+            summary,
+            fields,
             submit: "Reset password",
             working: "Resetting…",
             links: &links,
@@ -918,6 +986,37 @@ fn accept_card(
         "Choose a password to finish setting up your account. You will sign in with {}.",
         form.email
     );
+    let mut summary = ErrorSummary::new("portal-accept-errors").before("creating your account");
+    let fields = vec![
+        rendered(
+            &Field::in_form("accept", "name")
+                .id("accept-name")
+                .label("Your name")
+                .value(form.name)
+                .errors(field_errors(
+                    &mut summary,
+                    "accept-name",
+                    "Your name",
+                    form.name_errors,
+                ))
+                .autocomplete("name")
+                .required(),
+        )?,
+        rendered(&new_password(
+            &mut summary,
+            "accept",
+            "password",
+            "Password",
+            form.password_errors,
+        ))?,
+        rendered(&new_password(
+            &mut summary,
+            "accept",
+            "password_confirmation",
+            "Confirm password",
+            form.confirmation_errors,
+        ))?,
+    ];
     card(
         Some(site),
         "Accept invitation",
@@ -928,29 +1027,8 @@ fn accept_card(
             intro: &intro,
             success: "",
             error: form.error,
-            fields: vec![
-                rendered(
-                    &Field::in_form("accept", "name")
-                        .id("accept-name")
-                        .label("Your name")
-                        .value(form.name)
-                        .errors(form.name_errors)
-                        .autocomplete("name")
-                        .required(),
-                )?,
-                rendered(&new_password(
-                    "accept",
-                    "password",
-                    "Password",
-                    form.password_errors,
-                ))?,
-                rendered(&new_password(
-                    "accept",
-                    "password_confirmation",
-                    "Confirm password",
-                    form.confirmation_errors,
-                ))?,
-            ],
+            summary,
+            fields,
             submit: "Create account",
             working: "Creating…",
             links: &[],
@@ -979,6 +1057,7 @@ fn invitation_invalid(site: &Site, address_taken: bool) -> Result<Response, Http
             } else {
                 INVITATION_INVALID
             },
+            summary: ErrorSummary::default(),
             fields: Vec::new(),
             submit: "",
             working: "",
@@ -1147,6 +1226,7 @@ fn register_card(
         href: &back,
         label: "Back to sign in",
     }];
+    let mut summary = ErrorSummary::new("portal-register-errors").before("sending your request");
     let fields = if form.success.is_empty() {
         vec![
             rendered(
@@ -1154,11 +1234,17 @@ fn register_card(
                     .id("register-name")
                     .label("Your name")
                     .value(form.name)
-                    .errors(form.name_errors)
+                    .errors(field_errors(
+                        &mut summary,
+                        "register-name",
+                        "Your name",
+                        form.name_errors,
+                    ))
                     .autocomplete("name")
                     .required(),
             )?,
             rendered(&email_field(
+                &mut summary,
                 "register",
                 form.email,
                 form.email_errors,
@@ -1169,7 +1255,12 @@ fn register_card(
                     .id("register-company-name")
                     .label("Company (optional)")
                     .value(form.company)
-                    .errors(form.company_errors)
+                    .errors(field_errors(
+                        &mut summary,
+                        "register-company-name",
+                        "Company",
+                        form.company_errors,
+                    ))
                     .autocomplete("organization")
                     .hint("Leave empty if you are a private customer."),
             )?,
@@ -1191,6 +1282,7 @@ fn register_card(
             },
             success: form.success,
             error: "",
+            summary,
             fields,
             submit: "Request an account",
             working: "Sending…",
@@ -1331,6 +1423,7 @@ fn verify_card(site: &Site, open: bool, done: bool) -> Result<Response, HttpErro
             },
             success,
             error,
+            summary: ErrorSummary::default(),
             // A button, not the link alone: a mail scanner that opens links
             // must not confirm a request.
             fields: if open && !done {

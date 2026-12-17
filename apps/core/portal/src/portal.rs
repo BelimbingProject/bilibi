@@ -23,6 +23,15 @@ use bilibi_ui::{
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 
+/// The portal's title, as its top bar shows it: the site's title, or the
+/// tenant's name while it has no site.
+async fn title(access: &PortalService, db: &Db, portal: &PortalScope) -> Result<String> {
+    Ok(access
+        .site_of(db, portal)
+        .await?
+        .map_or_else(|| portal.scope().tenant_name.clone(), |site| site.title))
+}
+
 /// Slot name for embeds contributed onto the signed-in portal home page.
 pub const HOME_SLOT: &str = "portal.home";
 
@@ -93,11 +102,7 @@ struct Home {
 impl Home {
     async fn view(&mut self, db: &mut Db, portal: &PortalScope) -> Result<LiveBody> {
         let scope = portal.scope();
-        let title = self
-            .access
-            .site_of(db, portal)
-            .await?
-            .map_or_else(|| scope.tenant_name.clone(), |site| site.title);
+        let title = title(&self.access, db, portal).await?;
         let (capabilities, notice) = {
             let client = db.get().await?;
             let capabilities = bilibi_authz::effective_capabilities(&**client, scope).await?;
@@ -239,12 +244,24 @@ impl Pages {
                 self.users.clone(),
             ))),
             "two_factor" => Some(Box::new(
-                bilibi_user::PortalTwoFactor::new(db, self.users.clone(), portal, request.query)
-                    .await?,
+                bilibi_user::PortalTwoFactor::new(
+                    db,
+                    self.users.clone(),
+                    portal,
+                    &title(&self.access, db, portal).await?,
+                    request.query,
+                )
+                .await?,
             )),
             "setup_two_factor" => Some(Box::new(
-                bilibi_user::PortalSetupPrompt::new(db, self.users.clone(), portal, request.query)
-                    .await?,
+                bilibi_user::PortalSetupPrompt::new(
+                    db,
+                    self.users.clone(),
+                    portal,
+                    &title(&self.access, db, portal).await?,
+                    request.query,
+                )
+                .await?,
             )),
             "confirm" => Some(Box::new(
                 bilibi_user::PortalConfirm::new(db, self.users.clone(), portal, request.query)

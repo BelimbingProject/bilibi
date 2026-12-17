@@ -1,5 +1,6 @@
 {#- A portal credential card's body (ADR 16, `PortalForm` in src/portal.rs):
-    the heading, the outcome notice, the form that posts back to its own
+    the heading, the outcome notice, the error summary of a refused form
+    (`ErrorSummary`), the form that posts back to its own
     address and the demoted links under it, laid out as the staff credential
     cards are (login.html, forgot_password.html). A card with no fields is a
     notice only. -#}
@@ -10,6 +11,7 @@
 {% if !success.is_empty() %}<div id="{{ id }}-success">{% call feedback::alert(kind=bilibi_ui::StatusKind::Success) %}{{ success }}{% endcall %}</div>{% endif %}
 {% if !error.is_empty() %}<div id="{{ id }}-error">{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ error }}{% endcall %}</div>{% endif %}
 {% if !fields.is_empty() %}
+{% call feedback::error_summary(summary=summary) %}{% endcall %}
 <form id="{{ id }}-form" action="{{ action }}" method="post" class="flex flex-col gap-4">
 {% for field in fields %}{{ field }}{% endfor %}
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="{}-submit"|format(id), class="w-full", button_type="submit", working=working) %}{{ submit }}{% endcall %}

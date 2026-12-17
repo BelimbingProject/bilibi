@@ -8,7 +8,7 @@
 //! actor's scope. A principal the provider cannot see is not an error and not a
 //! removed row: it is `unresolved` and shows its durable kind and id.
 use bilibi_database::Error;
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ReadClient, Scope};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
@@ -138,6 +138,16 @@ pub trait PrincipalProvider: Send + Sync {
     ) -> DirectoryFuture<'a, Vec<i64>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// The page path of each of `ids` the reader may open, by the owner's own
+    /// access rule; an id left out is shown as plain text. None by default.
+    fn pages<'a>(
+        &'a self,
+        _client: &'a dyn ReadClient,
+        _scope: &'a Scope,
+        _ids: &'a [i64],
+    ) -> DirectoryFuture<'a, HashMap<i64, String>> {
+        Box::pin(async { Ok(HashMap::new()) })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -250,6 +260,40 @@ impl PrincipalDirectory {
             .ok()?
             .get(&kind)
             .map(|(_, provider)| provider.clone())
+    }
+    /// Page paths for the principals the reader may open; a kind with no
+    /// provider, or an id the provider leaves out, has none.
+    pub async fn pages(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        candidates: &[PrincipalRef],
+    ) -> Result<HashMap<PrincipalRef, String>, DirectoryError> {
+        let mut by_kind: BTreeMap<PrincipalKind, Vec<i64>> = BTreeMap::new();
+        for candidate in candidates.iter().collect::<BTreeSet<_>>() {
+            by_kind
+                .entry(candidate.kind)
+                .or_default()
+                .push(candidate.id);
+        }
+        let mut pages = HashMap::new();
+        for (kind, ids) in &by_kind {
+            let Some(provider) = self.provider(*kind) else {
+                continue;
+            };
+            let found = provider.pages(client, scope, ids).await.map_err(|source| {
+                DirectoryError::Provider {
+                    kind: *kind,
+                    source,
+                }
+            })?;
+            for (id, page) in found {
+                if ids.contains(&id) {
+                    pages.insert(PrincipalRef { kind: *kind, id }, page);
+                }
+            }
+        }
+        Ok(pages)
     }
     pub async fn rank(
         &self,

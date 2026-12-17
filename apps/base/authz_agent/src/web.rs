@@ -3,6 +3,7 @@
 use crate::consent::{Kind, LIST, SET};
 use bilibi_database::Db;
 mod principal;
+mod words;
 use askama::Template;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -270,6 +271,9 @@ impl State {
                     || ["name", "task", "owner"]
                         .iter()
                         .any(|key| text(&item[*key]).to_lowercase().contains(search))
+                    || words::module(text(&item["owner"]))
+                        .to_lowercase()
+                        .contains(search)
             })
             .collect();
         let rows: Vec<_> = entries
@@ -278,7 +282,7 @@ impl State {
                 FlexRow::new(text(&item["key"]))
                     .slot("name", Html::text(text(&item["name"])))
                     .slot("task", Html::text(text(&item["task"])))
-                    .slot("owner", Html::text(text(&item["owner"])))
+                    .slot("owner", Html::text(&words::module(text(&item["owner"]))))
             })
             .collect();
         self.schedule_columns.load(&rows, |row| row.key.clone());
@@ -326,6 +330,12 @@ impl State {
                 search.is_empty()
                     || text(&item["key"]).to_lowercase().contains(search)
                     || text(&item["owner"]).to_lowercase().contains(search)
+                    || words::subscription(text(&item["key"]))
+                        .to_lowercase()
+                        .contains(search)
+                    || words::module(text(&item["owner"]))
+                        .to_lowercase()
+                        .contains(search)
                     || item["events"]
                         .as_array()
                         .into_iter()
@@ -344,9 +354,12 @@ impl State {
                     .collect::<Vec<_>>()
                     .join(", ");
                 FlexRow::new(text(&item["key"]))
-                    .slot("subscriber", Html::text(text(&item["key"])))
+                    .slot(
+                        "subscriber",
+                        Html::text(&words::subscription(text(&item["key"]))),
+                    )
                     .slot("events", Html::text(&events))
-                    .slot("owner", Html::text(text(&item["owner"])))
+                    .slot("owner", Html::text(&words::module(text(&item["owner"]))))
             })
             .collect();
         self.event_columns.load(&rows, |row| row.key.clone());

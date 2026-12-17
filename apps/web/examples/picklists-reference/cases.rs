@@ -341,7 +341,7 @@ impl Cases {
                 event: "edit_case",
                 name: "key",
                 value: &key,
-                ..IconButton::new("edit", "Edit case")
+                ..IconButton::edit("Edit case")
             })?;
             row.dom_id = Some(format!("reference-case-{key}"));
             rows.push(row);

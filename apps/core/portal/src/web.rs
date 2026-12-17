@@ -798,7 +798,10 @@ impl PortalPage {
                 .as_ref()
                 .map(|(value, pill)| (value.as_str(), pill.clone())),
             ("pick_person", "clear_person"),
-            errors("person_id"),
+            errors("person_id")
+                .iter()
+                .map(|message| bilibi_ui::error_sentence(fields::PERSON.label, message))
+                .collect(),
         ))?;
         let affiliation = match draft.person {
             None => None,
@@ -1036,6 +1039,29 @@ impl PortalPage {
             Some(text) => self.receive_drop(db, scope, text).await,
             None => Ok(()),
         }
+    }
+
+    /// The people whose name matches `text`, as the invite dialog's picker
+    /// offers them: an agent is left out, because it acts through Agent
+    /// Access and the contract refuses it as a customer.
+    async fn people(&self, db: &mut Db, scope: &Scope, text: &str) -> Result<Vec<records::Hit>> {
+        let mut people = Vec::new();
+        for hit in self
+            .pages
+            .records
+            .search(db, scope, &[PERSON_KIND], text)
+            .await?
+        {
+            let Some(id) = hit.id.parse().ok().and_then(|id| PersonId::new(id).ok()) else {
+                continue;
+            };
+            match self.pages.persons.read(db, scope, id).await {
+                Ok(person) if person.kind == bilibi_person::PersonKind::Human => people.push(hit),
+                Ok(_) | Err(Error::NotFound | Error::Forbidden) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(people)
     }
 
     /// The Person `id` chosen in `draft`: its own name and address fill the
@@ -1322,11 +1348,7 @@ impl PortalPage {
                 } else {
                     let query = posted.get("person_id_search").cloned().unwrap_or_default();
                     if query != draft.query {
-                        draft.hits = self
-                            .pages
-                            .records
-                            .search(db, scope, &[PERSON_KIND], &query)
-                            .await?;
+                        draft.hits = self.people(db, scope, &query).await?;
                         draft.query = query;
                     }
                 }
@@ -1404,6 +1426,10 @@ impl PortalPage {
                     draft.affiliation = None;
                     draft.query.clear();
                     draft.hits.clear();
+                    // Changing the person drops its refusal, and its
+                    // company's, until the next save.
+                    draft.errors.remove("person_id");
+                    draft.errors.remove("affiliation_id");
                 }
             }
             "revoke" => {
@@ -1481,20 +1507,15 @@ impl PortalPage {
                     let client = db.get().await?;
                     self.pages.access.registration(&**client, scope, id).await?
                 };
+                let hits = self.people(db, scope, &registration.name).await?;
                 self.invite = Some(InviteDraft {
                     registration: Some(id),
                     query: registration.name.clone(),
                     name: registration.name,
                     email: registration.email,
+                    hits,
                     ..InviteDraft::default()
                 });
-                if let Some(draft) = self.invite.as_mut() {
-                    draft.hits = self
-                        .pages
-                        .records
-                        .search(db, scope, &[PERSON_KIND], &draft.query)
-                        .await?;
-                }
             }
             "reject" => {
                 if !self.can_manage(db, scope).await? {

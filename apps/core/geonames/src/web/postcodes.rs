@@ -1354,7 +1354,7 @@ impl Postcodes {
                     event: "edit-postcode",
                     name: "id",
                     value: &value,
-                    ..IconButton::new("edit", &label)
+                    ..IconButton::edit(&label)
                 })?;
             }
             row = row

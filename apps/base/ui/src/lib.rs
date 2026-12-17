@@ -117,8 +117,9 @@ pub use components::{
     NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
-    copy_for, debug_document, desk_required_copy, error_card, error_document, portal_copy_for,
-    portal_error_document, staff_portal_copy, DebugFrame, DebugReport, ErrorCopy,
+    copy_for, debug_document, desk_required_copy, download_refused_copy, download_refused_copy_to,
+    error_card, error_document, portal_copy_for, portal_error_document, staff_portal_copy,
+    DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
     Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm, ErrorSummary, Flash,
@@ -128,7 +129,7 @@ pub use feedback::{
 pub use feedback_specimen::FeedbackSpecimen;
 pub use flex_table::{
     Cell, ColumnKind, ColumnType, Cost, FlexColumn, FlexRow, FlexTable, Instant, InstantView, Lens,
-    Plain, RowMode, Scale, Selection, Typed, ViewLink, ViewsBar,
+    Plain, RowMode, SaveViewDraft, Scale, Selection, Typed, ViewLink, ViewsBar,
 };
 pub use forms::{
     choices, described_by, error_sentence, field_base_class, field_class, field_inset_class,

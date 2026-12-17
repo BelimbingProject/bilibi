@@ -139,6 +139,15 @@ skip = ["apps/base/datetime/*"]
   pattern = '\btimestamp\b(?!\s+with\s+time\s+zone)|\blocaltimestamp\b|\blocaltime\b'
 
 [[rule]]
+id = "sql_date_format"
+use = "base/datetime"
+why = "Return timestamps or dates from SQL and format them with bilibi_datetime (Cell::instant / Cell::date), never raw SQL to_char(...) date formatting that ignores the viewer's Local/UTC preference and date format."
+skip = ["apps/base/datetime/*", "*privacy.rs", "apps/base/search/src/query.rs", "apps/base/audit_views/src/partitions.rs"]
+  [[rule.code]]
+  files = ["*.rs"]
+  pattern = '''\bto_char\s*\((?:[^()'"]|\([^)]*\)|'[^']*')*,\s*'(?!YYYY-MM-DD\\?"T\\?"HH24:[^']*Z\\?"?')[^']*(?:YYYY-MM-DD|\b(?:FM)?DD\b|\b(?:FM)?Mon(?:th)?\b|\bHH(?:12|24):MI)[^']*''''
+
+[[rule]]
 id = "cron_loop"
 use = "base/schedule"
 why = "Schedule runs recurring work at set times, once per installation or in every tenant, and hands each occurrence to Queue."

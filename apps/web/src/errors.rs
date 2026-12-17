@@ -34,7 +34,7 @@ pub(crate) fn busy_copy(copy: ErrorCopy) -> ErrorCopy {
     ErrorCopy {
         slug: "busy",
         heading: "Busy",
-        message: "Try again shortly.",
+        message: "Try again shortly.".into(),
         ..copy
     }
 }
