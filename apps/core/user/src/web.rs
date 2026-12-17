@@ -429,10 +429,6 @@ impl PasswordPage {
         match changed {
             Ok(()) => self.success = true,
             Err(CredentialError::IncorrectPassword) => form.current_errors.push(INCORRECT.into()),
-            // A full sentence: `error_sentence` keeps it as it is.
-            Err(error @ CredentialError::Locked { .. }) => {
-                form.current_errors.push(error.to_string())
-            }
             Err(CredentialError::Policy(violation)) => {
                 form.password_errors.push(violation.to_string())
             }

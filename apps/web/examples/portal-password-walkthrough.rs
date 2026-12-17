@@ -5,9 +5,7 @@
 //! A customer changes the password from their portal session: this session
 //! stays and the customer's other session ends. A staff session is refused on
 //! the portal's change and a portal session on the staff change. A wrong
-//! current password changes nothing and counts on the 2FA step-up counter:
-//! the fifth failure locks the change, even with the right password, and a
-//! success resets the count.
+//! current password changes nothing.
 //!
 //! ```sh
 //! BILIBI_PORTAL_PASSWORD_DEMO=disposable DATABASE_URL=... \
@@ -138,19 +136,6 @@ async fn hash(db: &Db, email: &str) -> AnyResult<String> {
         .get(0))
 }
 
-/// Failures on the sign-in's step-up counter (the one the 2FA checks use).
-async fn step_up_failures(db: &Db, email: &str) -> AnyResult<i32> {
-    Ok(db
-        .get()
-        .await?
-        .query_opt(
-            "SELECT a.failures FROM user_credential_attempts a JOIN user_identities i ON i.id=a.identity_id WHERE i.email=$1 AND a.kind='step_up'",
-            &[&email],
-        )
-        .await?
-        .map_or(0, |row| row.get(0)))
-}
-
 #[tokio::main]
 async fn main() -> AnyResult<()> {
     // The explicit opt-in protects normal development data from fixture writes.
@@ -182,11 +167,9 @@ async fn main() -> AnyResult<()> {
         admin,
     };
     let john = "john.smith@example.test";
-    let mary = "mary.lee@example.test";
     fixture
         .customer(&app, db, (970, "John Smith", john))
         .await?;
-    fixture.customer(&app, db, (971, "Mary Lee", mary)).await?;
     assert_eq!(PASSWORD_PATH, "/portal/account/password");
 
     // 1. Each door takes only its own kind of session.
@@ -213,18 +196,19 @@ async fn main() -> AnyResult<()> {
     assert_eq!(hash(db, john).await?, before);
     println!("ok   a staff session is refused on the portal's password change, and a portal session on the staff change; neither password changes");
 
-    // 2. A wrong current password changes nothing and is counted.
+    // 2. A wrong current password changes nothing.
     let refused = fixture
         .change(&app, db, &here.token, ("not-the-password", NEW))
         .await?
         .html;
     assert!(refused.contains("Current password is incorrect."));
     assert_eq!(hash(db, john).await?, before);
-    assert_eq!(step_up_failures(db, john).await?, 1);
-    println!("ok   a wrong current password changes nothing, shows Current password is incorrect, and counts one failure");
+    println!(
+        "ok   a wrong current password changes nothing and shows Current password is incorrect"
+    );
 
     // 3. The right one changes it from this portal session: this session
-    //    stays, the customer's other session ends, the count starts again.
+    //    stays and the customer's other session ends.
     let elsewhere = app.user.portal_login(db, 1, john, OLD).await?;
     let changed = fixture
         .change(&app, db, &here.token, (OLD, NEW))
@@ -238,42 +222,11 @@ async fn main() -> AnyResult<()> {
         .guard_portal(db, &elsewhere.token)
         .await
         .is_err());
-    assert_eq!(step_up_failures(db, john).await?, 0);
     assert!(matches!(
         app.user.portal_login(db, 1, john, OLD).await,
         Err(CredentialError::Rejected)
     ));
     assert!(app.user.portal_login(db, 1, john, NEW).await.is_ok());
     println!("ok   the portal session changes the password: it stays signed in, the other session ends, the old password no longer signs in and the new one does");
-
-    // 4. Five wrong tries lock the change, even with the right password.
-    let mary_login = app.user.portal_login(db, 1, mary, OLD).await?;
-    let mary_before = hash(db, mary).await?;
-    for _ in 0..5 {
-        assert!(matches!(
-            app.user
-                .change_portal_password(
-                    db,
-                    &mary_login.token,
-                    &mary_login.csrf,
-                    "not-the-password",
-                    NEW
-                )
-                .await,
-            Err(CredentialError::IncorrectPassword)
-        ));
-    }
-    let locked = fixture
-        .change(&app, db, &mary_login.token, (OLD, NEW))
-        .await?
-        .html;
-    assert!(locked.contains("Too many failed attempts. Try again in 15 minute(s)."));
-    assert_eq!(hash(db, mary).await?, mary_before);
-    assert!(app
-        .security
-        .guard_portal(db, &mary_login.token)
-        .await
-        .is_ok());
-    println!("ok   the fifth wrong current password locks the change for 15 minutes on the 2FA counter; the right password is then refused and nothing changes");
     Ok(())
 }

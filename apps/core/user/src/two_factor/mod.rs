@@ -666,7 +666,7 @@ impl UserService {
     }
 
     /// Refuses while the account's checks are locked, recording the refusal.
-    pub(crate) async fn unlocked(&self, client: &impl GenericClient, scope: &Scope) -> Outcome<()> {
+    async fn unlocked(&self, client: &impl GenericClient, scope: &Scope) -> Outcome<()> {
         let remaining = credential_attempts::locked(
             client,
             scope.tenant(),
@@ -695,7 +695,7 @@ impl UserService {
     /// code), audited as `user.two_factor.failed`; the failure that
     /// reaches the limit then locks the account's checks, audited as
     /// `user.two_factor.locked`. The shared rule is `credential_attempts`.
-    pub(crate) async fn failed(
+    async fn failed(
         &self,
         client: &mut tokio_postgres::Client,
         scope: &Scope,
@@ -795,8 +795,6 @@ fn change(user: i64, old: serde_json::Value, new: serde_json::Value) -> Change {
         new,
     }
 }
-/// After a passed check (an authenticator step, or the current password on a
-/// password change): the shared count starts again.
-pub(crate) async fn clear_failures(sql: &impl GenericClient, tenant: i64, user: i64) -> Result<()> {
+async fn clear_failures(sql: &impl GenericClient, tenant: i64, user: i64) -> Result<()> {
     credential_attempts::reset_count(sql, tenant, user, STEP_UP).await
 }
