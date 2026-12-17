@@ -338,6 +338,18 @@ pub async fn ledger_count(client: &impl GenericClient) -> Result<i64, tokio_post
         .await?;
     Ok(row.get(0))
 }
+/// The latest committed system-role update may change access even when no
+/// migration was applied. Read its retained audit receipt on resume too.
+pub async fn latest_role_update(client: &impl GenericClient) -> Result<i64, tokio_postgres::Error> {
+    let row = client
+        .query_one(
+            "SELECT coalesce(max(id),0) FROM base_audit_actions WHERE event=$1",
+            &[&"authz.system_role.reconciled"],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 pub async fn database_size(client: &impl GenericClient) -> Result<i64, tokio_postgres::Error> {
     let row = client
         .query_one("SELECT pg_database_size(current_database())", &[])

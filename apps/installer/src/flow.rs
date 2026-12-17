@@ -376,7 +376,7 @@ impl<'a> Run<'a> {
     }
     /// Whether the cut-off job had already made the change that cannot be
     /// taken back by starting the old program. An install's is the database
-    /// update (the migration ledger grew); an undo's is the restore, or the
+    /// update (schema or built-in roles); an undo's is the restore, or the
     /// switch when it restores nothing.
     async fn update_committed(&self) -> Db<bool> {
         if self.job.kind == "undo" {
@@ -393,7 +393,11 @@ impl<'a> Run<'a> {
                 let before = self.detail("migrate")["ledger_before"]
                     .as_i64()
                     .unwrap_or(i64::MAX);
+                let roles_before = self.detail("migrate")["roles_before"]
+                    .as_i64()
+                    .unwrap_or(i64::MAX);
                 jobs::ledger_count(&*self.client).await? > before
+                    || jobs::latest_role_update(&*self.client).await? > roles_before
             }
             _ => false,
         })
@@ -511,21 +515,23 @@ impl<'a> Run<'a> {
                 Some(before) => before,
                 None => jobs::ledger_count(&*self.client).await?,
             };
+            let roles_before = match self.detail("migrate")["roles_before"].as_i64() {
+                Some(before) => before,
+                None => jobs::latest_role_update(&*self.client).await?,
+            };
             self.start_with(
                 "migrate",
-                json!({"message": "Updating the database", "ledger_before": before}),
+                json!({"message": "Updating the database", "ledger_before": before, "roles_before": roles_before}),
             )
             .await?;
-            match self.migrate(release, before).await {
+            match self.migrate(release, before, roles_before).await {
                 Ok(detail) => self.done("migrate", detail).await?,
                 Err(reason) => {
-                    // The update is judged on the migration ledger alone: if
-                    // it grew, the database has changed shape, whichever
-                    // command failed.
-                    let migrated = jobs::ledger_count(&*self.client).await? > before;
+                    let migrated = jobs::ledger_count(&*self.client).await? > before
+                        || jobs::latest_role_update(&*self.client).await? > roles_before;
                     self.fail_with(
                         "migrate",
-                        json!({"message": reason, "ledger_before": before, "migrated": migrated}),
+                        json!({"message": reason, "ledger_before": before, "roles_before": roles_before, "migrated": migrated}),
                     )
                     .await?;
                     return if migrated {
@@ -566,7 +572,9 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        let database = if migrated {
+        let database = if self.detail("migrate")["roles_updated"].as_bool() == Some(true) {
+            " Updated built-in roles."
+        } else if migrated {
             " The database was updated."
         } else {
             " The database structure stayed the same."
@@ -931,8 +939,9 @@ impl<'a> Run<'a> {
             .join(format!("{}.dump", self.pg.dbname()))
     }
     /// The new program's `migrate` (one transaction, all or nothing) and its
-    /// production seeds. `migrated` says whether the shape changed.
-    async fn migrate(&self, release: u64, before: i64) -> Result<Value, String> {
+    /// production seeds and role update. `migrated` says whether a rollback
+    /// needs to restore the backup.
+    async fn migrate(&self, release: u64, before: i64, roles_before: i64) -> Result<Value, String> {
         let program = self.layout.release(release).join("bilibi-web");
         self.service.stop()?;
         self.admit_release(release).await?;
@@ -942,10 +951,24 @@ impl<'a> Run<'a> {
             .await
             .map_err(|error| jobs::short(&error))?;
         let applied = (after - before).max(0);
+        let roles_updated = jobs::latest_role_update(&*self.client)
+            .await
+            .map_err(|error| jobs::short(&error))?
+            > roles_before;
+        let mut message = if applied == 0 {
+            "The database structure is already up to date.".to_owned()
+        } else {
+            format!(
+                "Applied {applied} database update{} together.",
+                if applied == 1 { "" } else { "s" }
+            )
+        };
+        if roles_updated {
+            message.push_str(" Updated built-in roles.");
+        }
         Ok(json!({
-            "message": if applied == 0 { "The database structure is already up to date.".to_owned() }
-                else { format!("Applied {applied} database update{} together.", if applied == 1 { "" } else { "s" }) },
-            "ledger_before": before, "applied": applied, "migrated": applied > 0,
+            "message": message, "ledger_before": before, "roles_before": roles_before,
+            "applied": applied, "roles_updated": roles_updated, "migrated": applied > 0 || roles_updated,
         }))
     }
     async fn admit_release(&self, release: u64) -> Result<(), String> {
@@ -1066,7 +1089,7 @@ impl<'a> Run<'a> {
             notes.push(back.restored_note.clone());
         } else if back.base["migrated"].as_bool() == Some(true) {
             notes.push(
-                "The database structure changed, but no backup was recorded. The database was left as it is."
+                "The database changed, but no backup was recorded. The database was left as it is."
                     .to_owned(),
             );
         }

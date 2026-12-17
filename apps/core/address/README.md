@@ -84,9 +84,7 @@ the stored value is kept. Mutations (`address`, `address_attachment`) and the
 action commit in one `MutationTransaction`. `subscribe()` publishes the tenant,
 address and affected owners after commit only. Grid links: `addresses.country`,
 `companies.addresses`, `companies.primary_address` and `persons.addresses`.
-Existing installations run `bilibi-web authz-reconcile` to grant the new
-capabilities to contributed roles: the tenant owner and Staff get all of them. The
-walkthrough fixture's manager gets all, clerk all but delete, viewer view/list.
+Tenant Owner and Staff have every Address capability. The walkthrough fixture's manager gets all, its clerk all but delete and its viewer view and list.
 
 ## Billing address in another module's transaction
 
