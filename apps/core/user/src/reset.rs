@@ -6,7 +6,7 @@ use crate::{
     identity::Audience,
     password::{self, check_policy},
     sign_in::PRINCIPAL,
-    CredentialError, UserService,
+    CredentialError, TwoFactorError, UserService,
 };
 use bilibi_agent_api::{
     Channels, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
@@ -575,7 +575,10 @@ pub(crate) fn origin_shaped(origin: &str) -> bool {
 
 impl UserService {
     /// Self-service change: the session proves who, the current password proves
-    /// the holder. Other sessions of the account end; this one continues.
+    /// the holder. Other sessions of the account end; this one continues. A
+    /// wrong current password counts on the 2FA page's step-up counter (five
+    /// failures in fifteen minutes lock both for fifteen minutes), so a
+    /// borrowed session cannot guess the password without limit.
     pub async fn change_password(
         &self,
         db: &mut Db,
@@ -609,9 +612,6 @@ impl UserService {
         new: &str,
         portal: bool,
     ) -> Result<(), CredentialError> {
-        if current.len() > password::MAX_LENGTH {
-            return Err(CredentialError::IncorrectPassword);
-        }
         let client = db.get_mut().await.map_err(Error::from)?;
         let scope = if portal {
             self.sessions.activity_portal(&**client, token).await?
@@ -635,7 +635,17 @@ impl UserService {
             .map_err(Error::from)?
             .ok_or(Error::Unauthorized)?;
         let (stored, identity): (String, i64) = (credential.get(0), credential.get(1));
-        if !password::verify(current, Some(&stored)).await? {
+        self.unlocked(&**client, &scope)
+            .await
+            .map_err(|error| match error {
+                TwoFactorError::Locked { minutes } => CredentialError::Locked { minutes },
+                TwoFactorError::Other(error) => error.into(),
+                _ => Error::Internal.into(),
+            })?;
+        let matched = current.len() <= password::MAX_LENGTH
+            && password::verify(current, Some(&stored)).await?;
+        if !matched {
+            self.failed(&mut *client, &scope, "password").await?;
             return Err(CredentialError::IncorrectPassword);
         }
         let replacement = password::hash(new).await?;
@@ -671,6 +681,7 @@ impl UserService {
                     &[&tenant, &user],
                 )
                 .await?;
+                crate::two_factor::clear_failures(sql, tenant, user).await?;
                 Ok((
                     (),
                     vec![Change {

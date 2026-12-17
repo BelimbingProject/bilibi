@@ -30,10 +30,14 @@ const INCORRECT: &str = "is incorrect";
 const CONFIRMATION_MISMATCH: &str = "does not match password";
 const UPDATED: &str = "Password changed. Your AI bots have been disconnected.";
 const NOT_UPDATED: &str = "Your password was not changed. Try again.";
-/// A customer has no AI bots; the change signs out their other devices.
-const PORTAL_UPDATED: &str = "Password changed. Your other devices are signed out.";
-/// Where a customer's password page goes back to: the portal's My account.
-const PORTAL_ACCOUNT_PATH: &str = "/portal/account";
+/// A customer has no AI bots; the change ends every other session of the
+/// sign-in, in each of its memberships.
+const PORTAL_UPDATED: &str = "Password changed. You are signed out everywhere else.";
+/// The portal's My account, where a customer's password page goes back to.
+/// Core Portal mounts it and re-exports the path.
+pub const PORTAL_ACCOUNT_PATH: &str = "/portal/account";
+/// A customer's password page ([`PortalPassword`]), mounted by Core Portal.
+pub const PORTAL_PASSWORD_PATH: &str = "/portal/account/password";
 
 /// The field errors of the last attempt; values are never echoed back.
 #[derive(Clone, Debug, Default)]
@@ -125,7 +129,7 @@ impl PasswordView {
                 "Update Password"
             },
             subheading: if portal {
-                "At least 8 characters. You stay signed in here; your other devices are signed out."
+                "At least 8 characters. You stay signed in here and are signed out everywhere else."
             } else {
                 "At least 8 characters. Changing password will disconnect AI bots."
             },
@@ -425,6 +429,10 @@ impl PasswordPage {
         match changed {
             Ok(()) => self.success = true,
             Err(CredentialError::IncorrectPassword) => form.current_errors.push(INCORRECT.into()),
+            // A full sentence: `error_sentence` keeps it as it is.
+            Err(error @ CredentialError::Locked { .. }) => {
+                form.current_errors.push(error.to_string())
+            }
             Err(CredentialError::Policy(violation)) => {
                 form.password_errors.push(violation.to_string())
             }

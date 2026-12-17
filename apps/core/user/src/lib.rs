@@ -75,7 +75,7 @@ pub use tenant_context::{
     TenantSessionSwitch, TenantSwitchFuture,
 };
 pub use two_factor_ui::{PortalConfirm, PortalSetupPrompt, PortalTwoFactor};
-pub use web::PortalPassword;
+pub use web::{PortalPassword, PORTAL_ACCOUNT_PATH, PORTAL_PASSWORD_PATH};
 mod verification;
 mod web;
 mod wording;
@@ -243,6 +243,10 @@ pub enum CredentialError {
     CompanySignInRequired,
     #[error("is incorrect")]
     IncorrectPassword,
+    /// A signed-in password check while the account's step-up counter is
+    /// locked (five failures in fifteen minutes, shared with 2FA).
+    #[error("Too many failed attempts. Try again in {minutes} minute(s).")]
+    Locked { minutes: i64 },
     #[error("{0}")]
     Policy(PolicyViolation),
     #[error("This link is invalid or has expired")]
