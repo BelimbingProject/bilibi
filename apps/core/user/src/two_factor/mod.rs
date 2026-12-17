@@ -126,10 +126,45 @@ impl Enrollment {
         })
     }
 
-    /// The same key under another entry name: a customer's portal names
-    /// the entry after itself, not the staff host. Only the label changes.
+    /// The same key under the portal's entry name. Only the label changes;
+    /// [`authenticator_issuer`] makes that name safe for the key URI.
     pub(crate) fn named(self, issuer: &str) -> Result<Self> {
-        Self::new(issuer.to_owned(), self.account, self.secret)
+        Self::new(authenticator_issuer(issuer), self.account, self.secret)
+    }
+}
+
+/// A portal title safe for `otpauth://` (apps split on `:`, and a long title
+/// written twice can overflow the QR code): drop `:` and control characters,
+/// collapse whitespace, keep 64 bytes on a character boundary, else `Bilibi`.
+fn authenticator_issuer(raw: &str) -> String {
+    const MAX_BYTES: usize = 64;
+    let mut name = String::new();
+    let mut gap = false;
+    for ch in raw.chars() {
+        if ch == ':' || ch.is_control() {
+            continue;
+        }
+        if ch.is_whitespace() {
+            gap = !name.is_empty();
+            continue;
+        }
+        if gap {
+            name.push(' ');
+            gap = false;
+        }
+        name.push(ch);
+    }
+    if name.len() > MAX_BYTES {
+        let mut end = MAX_BYTES;
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(name[..end].trim_end().len());
+    }
+    if name.is_empty() {
+        "Bilibi".to_owned()
+    } else {
+        name
     }
 }
 
