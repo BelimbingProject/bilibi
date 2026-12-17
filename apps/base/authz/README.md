@@ -36,7 +36,7 @@ Use `RoleDefinition::extension` to add capability keys while leaving the role's 
 
 The launcher updates built-in roles after a successful build and migration. Server installation and upgrades update them through `bilibi-web seed-production`. Both report the result before the new program serves. For an explicit repair with the installed program, run `bilibi-web authz-reconcile`.
 
-Each update synchronizes built-in roles by code and records the exact added and removed capabilities. Role IDs, assignments, existing grant reach, field restrictions, custom roles and direct grants or denies are preserved. A conflicting role name or code stops the update instead of giving a custom role new permissions. An unchanged role produces no new audit entry.
+Each update synchronizes built-in roles by code and records the exact added and removed capabilities. Role IDs, assignments, existing grant reach, field restrictions, custom roles and direct grants or denies are preserved. A built-in role whose name or code another role already uses is skipped and reported, so that role gains no permissions and every other built-in role is still updated. An unchanged role produces no new audit entry.
 
 For first-owner bootstrap, Authz reconciles system roles and audits the assignment on a system-attributed transaction for the target tenant. `Grants::grant_first_administrator_in` assigns the grant-all Core Administrator role for the platform operator. `Grants::grant_first_tenant_owner_in` assigns the contributed Tenant Owner role for a customer tenant. Ordinary assignments use `assign_role`, which checks the actor and requires step-up.
 

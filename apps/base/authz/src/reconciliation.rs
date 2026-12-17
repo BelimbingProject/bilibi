@@ -2,7 +2,7 @@
 use super::Grants;
 use crate::vocabulary::SystemRole;
 use bilibi_audit::{record_action, Attribution};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Db, Result};
 use serde_json::json;
 use tokio_postgres::Transaction;
 
@@ -10,7 +10,9 @@ impl Grants {
     /// Explicit deployment/CLI operation. It extends the existing seed roles
     /// in place, preserves IDs/assignments/restrictions/direct overrides, and
     /// synchronizes only the contributed roles' metadata and role grants.
-    pub async fn reconcile(&self, db: &mut Db) -> Result<usize> {
+    /// Returns how many roles changed, and one line for each role skipped
+    /// because another role holds its name or code.
+    pub async fn reconcile(&self, db: &mut Db) -> Result<(usize, Vec<String>)> {
         let client = db.get_mut().await?;
         let tx = client.transaction().await?;
         lock_roles(&tx).await?;
@@ -21,11 +23,14 @@ impl Grants {
             )
             .await?;
         let mut changed = 0;
+        let mut skipped = Vec::new();
         for tenant in tenants {
-            changed += self.sync_roles(&tx, tenant.get(0)).await?;
+            let (updated, conflicts) = self.sync_roles(&tx, tenant.get(0)).await?;
+            changed += updated;
+            skipped.extend(conflicts);
         }
         tx.commit().await?;
-        Ok(changed)
+        Ok((changed, skipped))
     }
 
     /// Provision the contributed roles for a tenant before giving its first
@@ -36,8 +41,9 @@ impl Grants {
         Ok(())
     }
 
-    async fn sync_roles(&self, tx: &Transaction<'_>, tenant: i64) -> Result<usize> {
+    async fn sync_roles(&self, tx: &Transaction<'_>, tenant: i64) -> Result<(usize, Vec<String>)> {
         let mut changed = 0;
+        let mut skipped = Vec::new();
         for role in self.vocabulary.roles.values() {
             let updated = reconcile_role(
                 tx,
@@ -48,9 +54,12 @@ impl Grants {
                     .contains(role.definition.code),
             )
             .await?;
-            changed += usize::from(updated);
+            match updated {
+                Ok(updated) => changed += usize::from(updated),
+                Err(conflict) => skipped.push(conflict),
+            }
         }
-        Ok(changed)
+        Ok((changed, skipped))
     }
 }
 
@@ -67,7 +76,7 @@ async fn reconcile_role(
     tenant: i64,
     role: &SystemRole,
     requires_engagement: bool,
-) -> Result<bool> {
+) -> Result<std::result::Result<bool, String>> {
     let d = role.definition;
     let matching = tx
         .query(
@@ -80,8 +89,8 @@ async fn reconcile_role(
     // installed role. Its assignments never inherit the contributed grants.
     for row in &matching {
         if !row.get::<_, bool>(2) || row.get::<_, Option<&str>>(1) != Some(d.code) {
-            return Err(Error::refused(format!(
-                "Built-in role {} ({}) conflicts with role {} in tenant {tenant}. Resolve the name or code conflict before trying the update again.",
+            return Ok(Err(format!(
+                "Skipped built-in role {} ({}) in tenant {tenant}: role {} already uses its name or code.",
                 d.name, d.code, row.get::<_, i64>(0),
             )));
         }
@@ -124,7 +133,7 @@ async fn reconcile_role(
         )
         .await?;
     if !metadata_changed && added.is_empty() && removed.is_empty() {
-        return Ok(false);
+        return Ok(Ok(false));
     }
     let mut who = Attribution::system(Some("authz-reconcile"))?;
     who.tenant = Some(tenant);
@@ -145,5 +154,5 @@ async fn reconcile_role(
         true,
     )
     .await?;
-    Ok(true)
+    Ok(Ok(true))
 }

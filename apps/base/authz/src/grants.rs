@@ -1066,7 +1066,7 @@ impl Grants {
             )
             .await?
             .map(|row| row.get(0))
-            .ok_or(Error::Internal)?;
+            .ok_or_else(role_unavailable)?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
@@ -1109,7 +1109,7 @@ impl Grants {
             )
             .await?
             .map(|row| row.get(0))
-            .ok_or(Error::Internal)?;
+            .ok_or_else(role_unavailable)?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
@@ -1131,6 +1131,10 @@ impl Grants {
         .await?;
         Ok(role)
     }
+}
+
+fn role_unavailable() -> Error {
+    Error::refused("The built-in role is unavailable because another role uses its name or code.")
 }
 
 /// The per-tenant lock grant writes that check the tenant's other grants take

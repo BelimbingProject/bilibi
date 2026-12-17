@@ -293,13 +293,17 @@ pub async fn production(pool: &bilibi_database_pool::Pool) -> Result<()> {
 }
 
 pub async fn reconcile_roles(db: &mut Db, app: &crate::App) -> Result<()> {
-    let changed = app
+    let (changed, skipped) = app
         .services
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
+    for line in &skipped {
+        println!("{line}");
+    }
     match changed {
-        0 => println!("Built-in roles are up to date."),
+        0 if skipped.is_empty() => println!("Built-in roles are up to date."),
+        0 => {}
         1 => println!("Updated 1 built-in role."),
         _ => println!("Updated {changed} built-in roles."),
     }

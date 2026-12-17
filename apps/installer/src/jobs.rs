@@ -338,8 +338,8 @@ pub async fn ledger_count(client: &impl GenericClient) -> Result<i64, tokio_post
         .await?;
     Ok(row.get(0))
 }
-/// The latest committed system-role update may change access even when no
-/// migration was applied. Read its retained audit receipt on resume too.
+/// The latest committed system-role update, from its retained audit receipt,
+/// so an install can report one even when no migration was applied.
 pub async fn latest_role_update(client: &impl GenericClient) -> Result<i64, tokio_postgres::Error> {
     let row = client
         .query_one(
