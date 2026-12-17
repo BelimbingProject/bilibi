@@ -40,7 +40,7 @@ COMMENT = ("//", "/*", "*")
 # Rendered placeholders the Owner still has to replace. New ones are not added here.
 COPY_ALLOW = {
     "apps/base/design_library/src/sections.rs:55",
-    "apps/base/design_library/src/sections.rs:223",
+    "apps/base/design_library/src/sections.rs:219",
     "apps/base/design_library/templates/design_library/component_data_display.html:29",
     "apps/base/design_library/templates/design_library/component_overlays.html:12",
 }
