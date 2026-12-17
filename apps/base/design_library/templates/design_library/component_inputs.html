@@ -36,12 +36,6 @@
               {% call ui::card(id=crate::sections::COMPONENT_COMBOBOX.anchor, title=crate::sections::COMPONENT_COMBOBOX.title, inner_class="lg:col-span-2", class="lg:col-span-2", in_section=true) %}{{ self.card_component_combobox()? }}{% endcall %}
             </form>
 
-            {% call ui::card(id=crate::sections::COMPONENT_SEARCH_MULTI.anchor, title=crate::sections::COMPONENT_SEARCH_MULTI.title, in_section=true) %}
-              <p class="mb-2 text-xs text-ink-muted">Search the example companies, select several, or request a new one.</p>
-              {{ self.search_multi()? }}
-              <p role="status" class="text-xs text-ink-muted">{{ state.picker_notice }}</p>
-            {% endcall %}
-
             {% call ui::card(id=crate::sections::COMPONENT_FILE_INPUT.anchor, title=crate::sections::COMPONENT_FILE_INPUT.title, in_section=true) %}{{ self.card_component_file_input()? }}{% endcall %}
 
             {% call ui::card(id=crate::sections::COMPONENT_LOCATION_ACTION.anchor, title=crate::sections::COMPONENT_LOCATION_ACTION.title, in_section=true) %}{{ self.card_component_location_action()? }}{% endcall %}

@@ -138,9 +138,9 @@ impl View<'_> {
         let query = self.state.picker_query.to_lowercase();
         let option = |row: state::Company| {
             let value = row.id.to_string();
-            let item = bilibi_ui::SearchMultiOption::new(value, row.name).detail(row.code);
+            let item = bilibi_ui::Choice::new(row.name, value).detail(row.code);
             if row.id == 3 {
-                item.disabled("Already a customer", Some("#component-search-multi".into()))
+                item.disabled("Already a customer", Some("#component-multi-select".into()))
             } else {
                 item
             }
@@ -162,18 +162,18 @@ impl View<'_> {
             .map(option)
             .collect();
         render(
-            bilibi_ui::SearchMultiSelect::new(
-                "design-library-search-multi",
-                "picker[companies]",
-                "Companies",
-                "search-multi-query",
-                "search-multi-pick",
-                "search-multi-remove",
-            )
-            .query(&self.state.picker_query)
-            .selected(selected)
-            .results(results)
-            .create("Create company", "search-multi-create"),
+            bilibi_ui::MultiSelect::new("design-library-search-multi", "picker[companies]")
+                .label("Companies")
+                .server_search(
+                    "search-multi-query",
+                    "search-multi-pick",
+                    "search-multi-remove",
+                )
+                .query(&self.state.picker_query)
+                .selected(selected)
+                .results(results)
+                .create("Create company", "search-multi-create")
+                .wrapper_class("mb-0"),
         )
     }
     /// The file input specimen, rendered from the uploads the state holds.

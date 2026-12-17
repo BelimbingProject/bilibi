@@ -10,8 +10,7 @@ use bilibi_records::{Hit, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices, error_sentence, params, Alert, Button, ButtonVariant, Choice, ErrorSummary, Field,
-    Fold, Html, InputKind, Modal, ModalWidth, RecordPicker, SearchMultiOption, SearchMultiSelect,
-    StatusKind,
+    Fold, Html, InputKind, Modal, ModalWidth, MultiSelect, RecordPicker, StatusKind,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -1310,7 +1309,7 @@ impl Dialog {
         ))?);
         // Tags: the tenant's own vocabulary, searched and chosen from it, or
         // added to it in place by someone who may change the list.
-        let selected: Vec<SearchMultiOption> = self
+        let selected: Vec<Choice> = self
             .tags
             .iter()
             .map(|code| {
@@ -1319,27 +1318,22 @@ impl Dialog {
                     .find(|choice| choice.value == *code)
                     .map(|choice| choice.label.clone())
                     .unwrap_or_else(|| code.clone());
-                SearchMultiOption::new(code.clone(), label)
+                Choice::new(label, code.clone())
             })
             .collect();
-        let results: Vec<SearchMultiOption> = self
+        let results: Vec<Choice> = self
             .tag_hits
             .iter()
             .filter(|(code, _)| !self.tags.contains(code) && crate::Shape::parse(code).is_none())
-            .map(|(code, label)| SearchMultiOption::new(code.clone(), label.clone()))
+            .map(|(code, label)| Choice::new(label.clone(), code.clone()))
             .collect();
-        let mut tags = SearchMultiSelect::new(
-            format!("{prefix}-tags"),
-            "tags",
-            "Tags",
-            "tag_search",
-            "tag_pick",
-            "tag_remove",
-        )
-        .query(&self.tag_query)
-        .selected(selected)
-        .results(results)
-        .wrap_chips();
+        let mut tags = MultiSelect::new(format!("{prefix}-tags"), "tags")
+            .label("Tags")
+            .server_search("tag_search", "tag_pick", "tag_remove")
+            .query(&self.tag_query)
+            .selected(selected)
+            .results(results)
+            .wrap_chips();
         if !self.tag_query.is_empty() {
             tags = tags.create(format!("Add “{}”", self.tag_query.trim()), "tag_create");
         }

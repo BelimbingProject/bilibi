@@ -1157,9 +1157,19 @@
   }
 
   // multi_select disclosure with Bilibi's inset chip presentation.
-  // Values remain the owner's; overflow is measured from the actual field width.
+  // Supports both local option lists (auto-filtered when >7 options) and
+  // server-backed search (data-server-search). Values remain the owner's;
+  // overflow is measured from the actual field width.
   const MultiSelect = {
     mounted() {
+      if (this.el.hasAttribute("data-server-search")) {
+        this.mountServerSearch()
+      } else {
+        this.mountLocal()
+      }
+    },
+    mountLocal() {
+      this.serverSearch = false
       DisclosureDismiss.mounted.call(this)
       this.paintChips = () => {
         const row = this.el.querySelector("[data-chip-row]")
@@ -1234,78 +1244,83 @@
         if (placeholder && placeholder.hidden !== ticked > 0) placeholder.hidden = ticked > 0
         this.scheduleChips()
       }
-      this.filterOptions = event => {
-        if (!event.target.matches("[data-multi-search]")) return
-        event.stopPropagation()
-        const query = event.target.value.trim().toLocaleLowerCase()
+      this.applyFilter = () => {
+        const search = this.el.querySelector("[data-multi-search]")
+        if (!search) return
+        const query = search.value.trim().toLocaleLowerCase()
         const options = [...this.el.querySelectorAll("[data-multi-option]")]
         let visible = 0
         for (const option of options) {
-          option.hidden = !option.textContent.toLocaleLowerCase().includes(query)
-          if (!option.hidden) visible++
+          const hide = query.length > 0 && !option.textContent.toLocaleLowerCase().includes(query)
+          if (option.hidden !== hide) option.hidden = hide
+          if (!hide) visible++
         }
         const empty = this.el.querySelector("[data-multi-no-matches]")
-        if (empty) empty.hidden = visible !== 0
+        if (empty) {
+          const hideEmpty = visible !== 0
+          if (empty.hidden !== hideEmpty) empty.hidden = hideEmpty
+        }
       }
-      this.el.addEventListener("input", this.filterOptions)
-      this.el.addEventListener("change", event => {
+      this.filterOptions = event => {
+        if (!event.target.matches("[data-multi-search]")) return
+        event.stopPropagation()
+        this.applyFilter()
+      }
+      this.onChange = event => {
         if (event.target.matches("[data-multi-search]")) {
           event.stopPropagation()
           return
         }
         this.followTick(event)
-      })
+      }
+      this.el.addEventListener("input", this.filterOptions)
+      this.el.addEventListener("change", this.onChange)
       this.el.addEventListener("click", this.removeChip)
       this.chipResize = new ResizeObserver(this.scheduleChips)
       this.chipResize.observe(this.el)
+      if (this.el.querySelector("[data-multi-search]")?.value) this.applyFilter()
       this.scheduleChips()
     },
-    updated() { this.scheduleChips?.() },
-    destroyed() {
-      DisclosureDismiss.destroyed.call(this)
-      this.chipResize.disconnect()
-      cancelAnimationFrame(this.chipFrame)
-      this.el.removeEventListener("click", this.removeChip)
-      this.el.removeEventListener("change", this.followTick)
-      this.el.removeEventListener("input", this.filterOptions)
-    },
-  }
-
-  // Server-owned search and selection; results are never filtered in the browser.
-  const SearchMultiSelect = {
-    mounted() {
+    mountServerSearch() {
+      this.serverSearch = true
       this.input = this.el.querySelector('[role="combobox"]')
       this.list = this.el.querySelector('[role="listbox"]')
       this.popup = this.el.querySelector('[data-search-popup]')
       this.open = false
       this.active = -1
-      this.current = () => this.el.dataset.query.trim() === this.input.value.trim()
+      this.current = () => (this.el.dataset.query || "").trim() === this.input.value.trim()
       this.options = () => [...this.list.querySelectorAll('[role="option"]')]
         .filter(option => !option.hidden && !option.parentElement.hidden && (option.hasAttribute("data-create") || this.current()))
       this.paint = () => {
-        this.input.setAttribute("aria-expanded", String(this.open))
-        this.popup.hidden = !this.open
+        const expanded = String(this.open)
+        if (this.input.getAttribute("aria-expanded") !== expanded) this.input.setAttribute("aria-expanded", expanded)
+        if (this.popup.hidden !== !this.open) this.popup.hidden = !this.open
         const create = this.list.querySelector('[data-create]')
         if (create) {
           const query = this.input.value.trim()
-          create.hidden = !query
+          if (create.hidden !== !query) create.hidden = !query
           const label = `${this.el.dataset.createLabel} ${query}`
           if (create.textContent !== label) create.textContent = label
         }
-        this.popup.toggleAttribute('data-stale', !this.current())
+        const stale = !this.current()
+        if (this.popup.hasAttribute('data-stale') !== stale) this.popup.toggleAttribute('data-stale', stale)
         const options = this.options()
         const status = this.el.querySelector('[data-result-status]')
         const count = options.filter(option => !option.hasAttribute('data-create')).length
-        const selection = this.el.querySelector('.ui-multi-heading span').textContent
+        const selection = this.el.querySelector('[data-selected-count]')?.textContent || ""
         const message = this.current() ? `${count} ${count === 1 ? 'result' : 'results'} available, ${selection}` : `Searching, ${selection}`
-        if (status.textContent !== message) status.textContent = message
+        if (status && status.textContent !== message) status.textContent = message
         if (this.active >= options.length) this.active = -1
         this.list.querySelectorAll('[role="option"]').forEach(option => {
-          option.classList.toggle("bg-brand-surface", option === options[this.active])
+          const active = option === options[this.active]
+          if (option.classList.contains("bg-brand-surface") !== active) option.classList.toggle("bg-brand-surface", active)
         })
         const option = options[this.active]
-        if (option && this.open) this.input.setAttribute("aria-activedescendant", option.id)
-        else this.input.removeAttribute("aria-activedescendant")
+        if (option && this.open) {
+          if (this.input.getAttribute("aria-activedescendant") !== option.id) this.input.setAttribute("aria-activedescendant", option.id)
+        } else if (this.input.hasAttribute("aria-activedescendant")) {
+          this.input.removeAttribute("aria-activedescendant")
+        }
       }
       this.choose = option => {
         if (!option || option.getAttribute("aria-disabled") === "true") return
@@ -1322,7 +1337,8 @@
         this.input.focus()
         this.paint()
       }
-      this.onInput = () => {
+      this.onInput = event => {
+        event.stopPropagation()
         this.picked = false
         this.open = true
         this.active = -1
@@ -1331,7 +1347,7 @@
         const query = this.input.value
         this.timer = setTimeout(() => this.emit(this.el.dataset.searchEvent, {query}), 300)
       }
-      this.onFocus = () => { if (this.picked) return; this.open = true; this.paint() }
+      this.onFocus = () => { if (this.picked || this.input.disabled) return; this.open = true; this.paint() }
       this.onKey = event => {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault()
@@ -1363,11 +1379,17 @@
           return
         }
         const remove = event.target.closest('[data-remove]')
-        if (remove) { this.emit(this.el.dataset.removeEvent, {value: remove.dataset.remove}); this.input.focus(); return }
+        if (remove) {
+          if (remove.disabled) return
+          this.emit(this.el.dataset.removeEvent, {value: remove.dataset.remove})
+          this.input.focus()
+          return
+        }
         const option = event.target.closest('[role="option"]')
         if (option) this.choose(option)
       }
       this.onPointer = event => {
+        if (this.input.disabled) return
         if (event.target.closest('[role="option"]')) event.preventDefault()
         else if (event.target.closest('.ui-multi-field') && !event.target.closest('button, a')) {
           this.picked = false
@@ -1389,6 +1411,7 @@
       this.paintChips = () => {
         if (this.expandedChips && !this.el.hasAttribute('data-expanded-chips')) this.el.setAttribute('data-expanded-chips', '')
         const row = this.el.querySelector('.ui-multi-chips')
+        if (!row || !row.clientWidth) return
         const chips = [...row.querySelectorAll('[data-selected-chip]')]
         const marker = row.querySelector('[data-chip-overflow]')
         const gap = parseFloat(getComputedStyle(row).columnGap) || 0
@@ -1399,12 +1422,17 @@
           const width = chip.getBoundingClientRect().width
           const fits = this.expandedChips || this.el.hasAttribute('data-wrap-chips') || used + width + (visible ? gap : 0) <= budget
           if (fits) { used += width + (visible ? gap : 0); visible++ }
-          chip.toggleAttribute('data-overflow', !fits)
-          chip.setAttribute('aria-hidden', String(!fits))
+          if (chip.hasAttribute('data-overflow') !== !fits) chip.toggleAttribute('data-overflow', !fits)
+          if (chip.getAttribute('aria-hidden') !== String(!fits)) chip.setAttribute('aria-hidden', String(!fits))
         }
-        marker.hidden = visible === chips.length
-        marker.title = marker.hidden ? '' : `${chips.length - visible} more selected`
-        if (!marker.hidden) marker.setAttribute('aria-label', `Show ${chips.length - visible} more selected`)
+        const hidden = visible === chips.length
+        if (marker.hidden !== hidden) marker.hidden = hidden
+        const title = hidden ? '' : `${chips.length - visible} more selected`
+        if (marker.title !== title) marker.title = title
+        if (!hidden) {
+          const ariaLabel = `Show ${chips.length - visible} more selected`
+          if (marker.getAttribute('aria-label') !== ariaLabel) marker.setAttribute('aria-label', ariaLabel)
+        }
       }
       this.scheduleChips = () => {
         if (this.frame) return
@@ -1415,18 +1443,35 @@
       this.paint()
       this.scheduleChips()
     },
-    updated() { this.paint?.(); this.scheduleChips?.() },
+    updated() {
+      if (this.serverSearch) {
+        this.paint?.()
+        this.scheduleChips?.()
+      } else {
+        this.applyFilter?.()
+        this.scheduleChips?.()
+      }
+    },
     destroyed() {
-      this.resize.disconnect()
-      cancelAnimationFrame(this.frame)
-      clearTimeout(this.timer)
-      this.input.removeEventListener("input", this.onInput)
-      this.input.removeEventListener("change", this.onChange)
-      this.input.removeEventListener("focus", this.onFocus)
-      this.input.removeEventListener("keydown", this.onKey)
-      this.el.removeEventListener("click", this.onClick)
-      this.el.removeEventListener("pointerdown", this.onPointer)
-      this.el.removeEventListener("focusout", this.onFocusOut)
+      if (this.serverSearch) {
+        this.resize?.disconnect()
+        cancelAnimationFrame(this.frame)
+        clearTimeout(this.timer)
+        this.input?.removeEventListener("input", this.onInput)
+        this.input?.removeEventListener("change", this.onChange)
+        this.input?.removeEventListener("focus", this.onFocus)
+        this.input?.removeEventListener("keydown", this.onKey)
+        this.el.removeEventListener("click", this.onClick)
+        this.el.removeEventListener("pointerdown", this.onPointer)
+        this.el.removeEventListener("focusout", this.onFocusOut)
+      } else {
+        DisclosureDismiss.destroyed.call(this)
+        this.chipResize?.disconnect()
+        cancelAnimationFrame(this.chipFrame)
+        this.el.removeEventListener("click", this.removeChip)
+        this.el.removeEventListener("change", this.onChange)
+        this.el.removeEventListener("input", this.filterOptions)
+      }
     },
   }
 
@@ -1778,7 +1823,7 @@
 
   const registry = window.BilibiUI
   if (!registry) throw new Error("hooks.js needs ui.js loaded first")
-  for (const [name, hook] of Object.entries({FactorProof, CodeInput, ColourInput, Combobox, SecretReveal, SecretClear, SecretStored, DisclosureDismiss, MultiSelect, SearchMultiSelect, DashboardSort, Fold, LocationAction, StepUpCode})) {
+  for (const [name, hook] of Object.entries({FactorProof, CodeInput, ColourInput, Combobox, SecretReveal, SecretClear, SecretStored, DisclosureDismiss, MultiSelect, DashboardSort, Fold, LocationAction, StepUpCode})) {
     registry.registerHook(name, hook)
   }
 })()

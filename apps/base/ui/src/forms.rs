@@ -20,6 +20,7 @@
 //! the shared runtime in `assets/ui.js`); a control that reports to the server carries `data-event`.
 use crate::{ButtonVariant, Html};
 use askama::Template;
+use sha2::{Digest, Sha256};
 
 /// The one sentence a restricted field explains itself with.
 pub const RESTRICTED_REASON: &str = "You don't have access to this field.";
@@ -352,14 +353,20 @@ pub struct Choice {
     pub label: String,
     pub value: String,
     /// A code that follows the name (an account's number), drawn muted and
-    /// italic by a combobox in the box and in the list, and searched like
-    /// the name. A native select ignores it.
+    /// italic by a combobox or multi-select, and searched like the name.
+    /// A native select ignores it.
     pub detail: String,
     /// The heading a combobox shows above this option and the ones after it
     /// that share it, such as "Already used". A native select ignores it.
     pub group: String,
     /// An instant displayed alongside a combobox option.
     pub(crate) instant: Option<crate::flex_table::Instant>,
+    /// Marks the option non-selectable in a multi-select.
+    pub disabled: bool,
+    /// Explanatory note shown beside a disabled multi-select option.
+    pub note: String,
+    /// Optional safe local URL linked beside `note`.
+    note_href: Option<String>,
 }
 
 impl Choice {
@@ -370,6 +377,9 @@ impl Choice {
             detail: String::new(),
             group: String::new(),
             instant: None,
+            disabled: false,
+            note: String::new(),
+            note_href: None,
         }
     }
 
@@ -392,6 +402,28 @@ impl Choice {
     pub fn group(mut self, group: impl Into<String>) -> Self {
         self.group = group.into();
         self
+    }
+
+    /// Marks the choice disabled with a note and an optional local URL.
+    pub fn disabled(mut self, note: impl Into<String>, href: Option<String>) -> Self {
+        self.disabled = true;
+        self.note = note.into();
+        self.note_href = href.filter(|url| {
+            ((url.starts_with('/') && !url.starts_with("//")) || url.starts_with('#'))
+                && !url.contains(|ch: char| ch == '\\' || ch.is_control())
+        });
+        self
+    }
+
+    /// The safe local URL beside a disabled choice's note, if any.
+    pub fn note_href(&self) -> Option<&str> {
+        self.note_href.as_deref()
+    }
+
+    /// Stable DOM key without embedding a record value in an identifier.
+    pub fn key(&self) -> String {
+        let digest = Sha256::digest(self.value.as_bytes());
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     /// The name and the code as one plain string: what a screen reader
@@ -1559,10 +1591,17 @@ impl Combobox {
     }
 }
 
-/// A multi-select dropdown with Bilibi's
-/// canonical inset label, selected count and chips. Chips occupy one line by
-/// default; `wrap_chips` lets the field grow. The browser measures overflow
-/// and owns disclosure; the owner still owns the selected values.
+/// A multi-select dropdown with Bilibi's canonical inset label, selected count
+/// and chips.
+///
+/// One door for every multi-selection:
+/// - **Local options** (`.options(...)`): lists longer than [`Self::SEARCH_THRESHOLD`]
+///   automatically expose a 0ms client-side filter box; shorter lists omit it.
+/// - **Server-backed search** (`.server_search(search, pick, remove)`): the owner
+///   handles search (`query`), pick/remove (`value`) and optional create (`query`)
+///   events, passing selected choices independently of bounded search results (max 50).
+///
+/// Chips occupy one line by default; `wrap_chips` lets the field grow.
 #[derive(Template, Clone, Debug)]
 #[template(
     source = r#"{% import "forms.html" as forms %}{% call forms::multi_select(control=self) %}{% endcall %}"#,
@@ -1577,22 +1616,33 @@ pub struct MultiSelect {
     pub errors: Vec<String>,
     pub options: Vec<Choice>,
     pub values: Vec<String>,
-    /// Offer a local filter over the supplied options.
-    pub searchable: bool,
-    /// Prompt beneath the label when nothing is selected.
+    /// Prompt beneath the label when nothing is selected (or input placeholder
+    /// in server-search mode). Empty resolves via [`Self::placeholder_text`].
     pub placeholder: String,
     /// The `singular|plural` summary template; `:count` is the count.
     pub selection_label: String,
     pub hint: String,
     pub required: bool,
-    /// Chip removals use the owner's explicit `remove_event` when true.
+    /// Chip removals use the owner's explicit `remove_event` when true (local mode).
     pub chips: bool,
-    /// Draw only the chip row: no trigger, popup, count or hidden field. For a
-    /// search box that owns the choice and shows what it picked.
-    pub chips_only: bool,
     /// Allow chips to wrap; false keeps complete chips on one line with an ellipsis.
     pub wrap_chips: bool,
+    /// Owner search event (`query`). Non-empty switches the control to server-search mode.
+    pub search_event: String,
+    /// Owner pick/toggle event (`value`) in server-search mode.
+    pub pick_event: String,
+    /// Explicit remove event (used in server-search mode or local `.chips(event)`).
     pub remove_event: String,
+    /// Echoed search query in server-search mode.
+    pub query: String,
+    /// Currently selected choices in server-search mode (independent of results).
+    pub selected: Vec<Choice>,
+    /// Bounded server search results (truncated to 50).
+    results: Vec<Choice>,
+    /// Optional trailing create event (`query`) in server-search mode.
+    pub create_event: String,
+    /// Label prefix for the trailing create option in server-search mode.
+    pub create_label: String,
     /// Inside a record page's fact, which draws its label in the heading's
     /// place: the heading keeps its space, unseen, and still names the
     /// trigger through `aria-labelledby`.
@@ -1601,6 +1651,9 @@ pub struct MultiSelect {
 }
 
 impl MultiSelect {
+    /// Local option lists longer than this automatically show a client-side filter box.
+    pub const SEARCH_THRESHOLD: usize = 7;
+
     /// `name` gets its `[]` suffix if it lacks one.
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
         let name = name.into();
@@ -1617,15 +1670,20 @@ impl MultiSelect {
             errors: Vec::new(),
             options: Vec::new(),
             values: Vec::new(),
-            searchable: false,
-            placeholder: "Select options…".to_owned(),
+            placeholder: String::new(),
             selection_label: ":count option selected|:count options selected".to_owned(),
             hint: String::new(),
             required: false,
             chips: false,
-            chips_only: false,
             wrap_chips: false,
+            search_event: String::new(),
+            pick_event: String::new(),
             remove_event: String::new(),
+            query: String::new(),
+            selected: Vec::new(),
+            results: Vec::new(),
+            create_event: String::new(),
+            create_label: String::new(),
             in_fact: false,
             attrs: Attrs::default(),
         }
@@ -1633,6 +1691,59 @@ impl MultiSelect {
 
     pub fn in_form(form: &str, key: &str) -> Self {
         Self::new(format!("{form}_{key}"), format!("{form}[{key}]"))
+    }
+
+    /// True when the control delegates searching and selection to server events.
+    pub fn is_server_search(&self) -> bool {
+        !self.search_event.is_empty()
+    }
+
+    /// True when local options exceed [`Self::SEARCH_THRESHOLD`] and show the
+    /// automatic 0ms client-side filter box.
+    pub fn has_local_search(&self) -> bool {
+        !self.is_server_search() && self.options.len() > Self::SEARCH_THRESHOLD
+    }
+
+    /// Switches to server-backed search mode. The owner handles `search_event`
+    /// (`query`), `pick_event` (`value`), `remove_event` (`value`) and optional
+    /// [`Self::create`] (`query`), and re-authorizes every event.
+    pub fn server_search(
+        mut self,
+        search_event: impl Into<String>,
+        pick_event: impl Into<String>,
+        remove_event: impl Into<String>,
+    ) -> Self {
+        self.search_event = search_event.into();
+        self.pick_event = pick_event.into();
+        self.remove_event = remove_event.into();
+        self
+    }
+
+    pub fn query(mut self, query: impl Into<String>) -> Self {
+        self.query = query.into();
+        self
+    }
+
+    pub fn selected(mut self, selected: Vec<Choice>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Bounds rendering as well as requiring the owner to bound its search.
+    pub fn results(mut self, mut results: Vec<Choice>) -> Self {
+        results.truncate(50);
+        self.results = results;
+        self
+    }
+
+    pub fn results_list(&self) -> &[Choice] {
+        &self.results
+    }
+
+    pub fn create(mut self, label: impl Into<String>, event: impl Into<String>) -> Self {
+        self.create_label = label.into();
+        self.create_event = event.into();
+        self
     }
 
     /// The editor of a record page's fact (inside `InlineChoice`): the fact
@@ -1653,12 +1764,6 @@ impl MultiSelect {
         self
     }
 
-    /// Let the reader filter the provided options locally.
-    pub fn searchable(mut self) -> Self {
-        self.searchable = true;
-        self
-    }
-
     pub fn options(mut self, options: Vec<Choice>) -> Self {
         self.options = options;
         self
@@ -1672,6 +1777,16 @@ impl MultiSelect {
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+
+    pub fn placeholder_text(&self) -> &str {
+        if !self.placeholder.is_empty() {
+            &self.placeholder
+        } else if self.is_server_search() {
+            "Search…"
+        } else {
+            "Select options…"
+        }
     }
 
     pub fn selection_label(mut self, template: impl Into<String>) -> Self {
@@ -1698,13 +1813,6 @@ impl MultiSelect {
     pub fn chips(mut self, remove_event: impl Into<String>) -> Self {
         self.chips = true;
         self.remove_event = remove_event.into();
-        self
-    }
-
-    /// Draw only the chip row, without the trigger, popup, count or hidden
-    /// field: a search control elsewhere owns the choice.
-    pub fn chips_only(mut self) -> Self {
-        self.chips_only = true;
         self
     }
 
@@ -1763,29 +1871,41 @@ impl MultiSelect {
     }
 
     pub fn is_selected(&self, value: &str) -> bool {
-        self.values.iter().any(|selected| selected == value)
+        if self.is_server_search() {
+            self.selected.iter().any(|item| item.value == value)
+        } else {
+            self.values.iter().any(|selected| selected == value)
+        }
     }
 
     pub fn selected_options(&self) -> Vec<&Choice> {
-        self.options
-            .iter()
-            .filter(|option| self.is_selected(&option.value))
-            .collect()
+        if self.is_server_search() {
+            self.selected.iter().collect()
+        } else {
+            self.options
+                .iter()
+                .filter(|option| self.is_selected(&option.value))
+                .collect()
+        }
     }
 
     pub fn selected_count(&self) -> usize {
-        self.selected_options().len()
+        if self.is_server_search() {
+            self.selected.len()
+        } else {
+            self.selected_options().len()
+        }
     }
 
     /// In chip mode the chips carry the selection, so the trigger keeps its
     /// verb; a count beside the chips would say the same thing twice.
     pub fn summary_label(&self) -> String {
         if self.chips {
-            return self.placeholder.clone();
+            return self.placeholder_text().to_owned();
         }
         let count = self.selected_count();
         if count == 0 {
-            return self.placeholder.clone();
+            return self.placeholder_text().to_owned();
         }
         let template = match self.selection_label.split_once('|') {
             Some((singular, _)) if count == 1 => singular,
@@ -1798,7 +1918,7 @@ impl MultiSelect {
     pub fn filter_summary(&self) -> String {
         let selected = self.selected_options();
         match selected.len() {
-            0 => self.placeholder.clone(),
+            0 => self.placeholder_text().to_owned(),
             1 => selected[0].label.clone(),
             count => self
                 .selection_label
