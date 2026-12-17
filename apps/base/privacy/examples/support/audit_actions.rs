@@ -22,6 +22,7 @@ pub async fn prepare(client: &mut Client, scope: &bilibi_tenancy::Scope) -> Resu
         client_identity: None,
         actor_tenant: None,
         agent_permission: None,
+        agent_connection: None,
     };
     let request = RequestInfo {
         ip: Some("192.0.2.1".parse()?),

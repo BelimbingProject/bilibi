@@ -159,7 +159,10 @@ struct Entry {
     badge: BadgeKind,
     event: String,
     when: Html,
+    ai: bool,
+    ai_permission: Option<&'static str>,
     actor: String,
+    meta: String,
     lines: Vec<mutations::DiffLine>,
 }
 #[derive(Template)]
@@ -330,16 +333,20 @@ impl Panel {
             }
         };
         crate::withhold::withhold(&**client, scope, &mut trail).await?;
-        let mut ids = Vec::new();
-        for entry in &trail {
-            if entry.actor_id > 0 {
-                ids.push(entry.actor_id);
-            }
-            if let Some(id) = entry.impersonator_id.filter(|id| *id > 0) {
-                ids.push(id);
-            }
-        }
-        let names = crate::names::Names::read(&self.pages.directory, &**client, scope, ids).await;
+        let names = crate::names::Names::read(
+            &self.pages.directory,
+            &**client,
+            scope,
+            trail.iter().map(|entry| {
+                (
+                    entry.actor_type.as_str(),
+                    entry.actor_id,
+                    entry.impersonator_id,
+                    entry.agent_connection_id,
+                )
+            }),
+        )
+        .await;
         Ok((display, trail, names))
     }
 
@@ -353,32 +360,38 @@ impl Panel {
     ) -> Result<Entry> {
         let prefix = format!("{}-entry-{}", self.id, entry.id);
         let (badge, event) = event_badge(&entry.event);
-        let mut actor = format!(
-            "{}{}",
-            present::actor_label(&entry.into(), names.get(entry.actor_id)),
-            present::impersonated_suffix(
-                &entry.into(),
-                entry.impersonator_id.and_then(|id| names.get(id)),
-            )
+        let actor_ref: present::Actor<'_> = entry.into();
+        let user_label = present::actor_with_id(
+            &actor_ref,
+            names.user(&entry.actor_type, entry.actor_id, entry.agent_connection_id),
+            entry.impersonator_id.and_then(|id| names.get(id)),
         );
-        if let Some(client) = &entry.client_identity {
-            actor.push_str(&format!(" · {}: {client}", ClientIdentity::LABEL));
-        }
-        if let Some(report) = &entry.agent_self_report {
-            actor.push_str(&format!(" · {}: {report}", SelfReport::LABEL));
-        }
-        if let Some(permission) = crate::permission_label(entry.agent_permission.as_deref()) {
-            actor.push_str(&format!(" · AI Connect: {permission}"));
-        } else if present::acted_through_ai(
+        let ai_permission = crate::permission_label(entry.agent_permission.as_deref());
+        let ai = present::acted_through_ai(
+            entry.agent_connection_id,
             entry.agent_permission.as_deref(),
             entry.client_identity.as_deref(),
             entry.agent_self_report.as_deref(),
-        ) && entry.client_identity.is_none()
-            && entry.agent_self_report.is_none()
-        {
-            // TODO(copy): the existing term, with no level to put after it.
-            actor.push_str(" · AI Connect");
+        );
+        let actor = if ai {
+            match entry.agent_connection_id {
+                Some(conn_id) => format!(
+                    "{} · on behalf of {user_label}",
+                    present::connection_label(conn_id, names.connection(conn_id))
+                ),
+                None => format!("on behalf of {user_label}"),
+            }
+        } else {
+            user_label
+        };
+        let mut meta_parts = Vec::new();
+        if let Some(client) = &entry.client_identity {
+            meta_parts.push(format!("{}: {client}", ClientIdentity::LABEL));
         }
+        if let Some(report) = &entry.agent_self_report {
+            meta_parts.push(format!("{}: {report}", SelfReport::LABEL));
+        }
+        let meta = meta_parts.join(" · ");
         Ok(Entry {
             id: entry.id,
             subject: self
@@ -395,7 +408,10 @@ impl Panel {
                 entry.occurred_at,
                 "text-xs text-ink-muted",
             )?,
+            ai,
+            ai_permission,
             actor,
+            meta,
             lines: mutations::diff_lines(
                 display,
                 &prefix,

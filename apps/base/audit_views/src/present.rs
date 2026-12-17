@@ -177,14 +177,109 @@ pub fn actor_sub(actor: &Actor<'_>, impersonator: Option<&str>) -> String {
     format!("{base}{}", impersonated_suffix(actor, impersonator))
 }
 
-/// A direct write that carries an AI Connect permission, a client identity or
-/// a self-report. The actor type `agent` is an employee, not this.
+/// A write or action that carries an AI connection ID, an AI Connect
+/// permission, a client identity or a self-report. The actor type `agent` is
+/// an employee, not this.
 pub fn acted_through_ai(
+    connection: Option<i64>,
     permission: Option<&str>,
     client: Option<&str>,
     report: Option<&str>,
 ) -> bool {
-    permission.is_some() || client.is_some() || report.is_some()
+    connection.is_some() || permission.is_some() || client.is_some() || report.is_some()
+}
+
+/// Concise AI connection label showing resolved name / `@handle` and `#id`
+/// (e.g. `Demo Bot (@demo_bot) #4`), or `AI connection #4` when unresolved.
+pub fn connection_label(id: i64, name: Option<&str>) -> String {
+    match name.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(label) => format!("{label} #{id}"),
+        None => format!("AI connection #{id}"),
+    }
+}
+
+/// Concise actor label with durable `#id` (e.g. `Alex (#1)`, `User #1`,
+/// `Alex (#1) · impersonated by Pat (#2)`).
+pub fn actor_with_id(actor: &Actor<'_>, name: Option<&str>, impersonator: Option<&str>) -> String {
+    let id = actor.id;
+    let named = name.map(str::trim).filter(|text| !text.is_empty());
+    let base = if let Some(tenant) = actor.from_tenant.filter(|_| id > 0) {
+        let word = match named {
+            Some(name) => format!("{name} (#{id})"),
+            None => {
+                let title = if actor.kind == "agent" {
+                    "Employee"
+                } else {
+                    "User"
+                };
+                format!("{title} #{id}")
+            }
+        };
+        format!("{word} of tenant #{tenant}")
+    } else if let Some(name) = named.filter(|_| id > 0) {
+        format!("{name} (#{id})")
+    } else if id > 0 {
+        match actor.kind {
+            "user" if actor.role == Some("customer") => format!("Customer #{id}"),
+            "user" => format!("User #{id}"),
+            "agent" => format!("Employee #{id}"),
+            _ => actor_label(actor, named),
+        }
+    } else {
+        actor_label(actor, named)
+    };
+    match actor.impersonator.filter(|id| *id > 0) {
+        Some(imp_id) => {
+            let who = match impersonator.map(str::trim).filter(|text| !text.is_empty()) {
+                Some(name) => format!("{name} (#{imp_id})"),
+                None => format!("User #{imp_id}"),
+            };
+            format!("{base} · impersonated by {who}")
+        }
+        None => base,
+    }
+}
+
+/// Shared Actor cell view model for Data Mutations and Audit Actions.
+pub(crate) struct ActorCell {
+    pub label: String,
+    pub sub: String,
+    pub sub_mono: bool,
+    pub permission: Option<&'static str>,
+    pub ai: bool,
+}
+
+/// Builds the Actor cell shared by Data Mutations and Audit Actions.
+pub(crate) fn actor_cell(
+    actor: &Actor<'_>,
+    names: &crate::names::Names,
+    connection_id: Option<i64>,
+    permission: Option<&str>,
+    client: Option<&str>,
+    report: Option<&str>,
+) -> ActorCell {
+    let ai = acted_through_ai(connection_id, permission, client, report);
+    let user_name = names.user(actor.kind, actor.id, connection_id);
+    let imp_name = actor.impersonator.and_then(|id| names.get(id));
+    let (label, sub, sub_mono) = match connection_id.filter(|_| ai) {
+        Some(conn_id) => (
+            connection_label(conn_id, names.connection(conn_id)),
+            format!("on behalf of {}", actor_with_id(actor, user_name, imp_name)),
+            false,
+        ),
+        None => (
+            actor_label(actor, user_name),
+            actor_sub(actor, imp_name),
+            true,
+        ),
+    };
+    ActorCell {
+        label,
+        sub,
+        sub_mono,
+        permission: crate::permission_label(permission),
+        ai,
+    }
 }
 
 /// TODO(copy): this line is the recorded event word (`Created`,

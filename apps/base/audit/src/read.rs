@@ -186,6 +186,8 @@ pub struct ActionEntry {
     pub actor_tenant_id: Option<i64>,
     /// Effective AI Connect permission for a direct write without a review card.
     pub agent_permission: Option<String>,
+    /// The durable AI connection ID when an AI bot acted on behalf of the actor.
+    pub agent_connection_id: Option<i64>,
     pub is_retained: bool,
     pub occurred_at: SystemTime,
 }
@@ -283,7 +285,7 @@ pub async fn list_actions(
         // AI Connect writes stay `actor_type = user`. The employee kind is
         // `agent`, so this filter is the recorded AI Connect fields.
         filters.push(
-            "(a.agent_permission IS NOT NULL OR a.client_identity IS NOT NULL OR a.agent_self_report IS NOT NULL)".into(),
+            "(a.agent_connection_id IS NOT NULL OR a.agent_permission IS NOT NULL OR a.client_identity IS NOT NULL OR a.agent_self_report IS NOT NULL)".into(),
         );
     } else if !query.actor_type.is_empty() {
         params.push(&query.actor_type);
@@ -339,7 +341,8 @@ pub async fn list_actions(
         ),
         &format!(
             "SELECT a.id,a.actor_type,a.actor_id,a.actor_role,a.impersonator_id,a.system_principal,a.url,a.event,\
-                    coalesce(a.payload,'{{}}'::jsonb),a.trace_id,coalesce(m.is_retained,a.is_retained),a.occurred_at,a.agent_self_report,a.client_identity,a.actor_tenant_id,a.agent_permission \
+                    coalesce(a.payload,'{{}}'::jsonb),a.trace_id,coalesce(m.is_retained,a.is_retained),a.occurred_at,a.agent_self_report,a.client_identity,a.actor_tenant_id,a.agent_permission,\
+                    coalesce(a.agent_connection_id, CASE WHEN a.payload->>'agent_connection' ~ '^[1-9][0-9]{{0,17}}$' THEN (a.payload->>'agent_connection')::bigint END) \
              {from} WHERE {filter} ORDER BY a.occurred_at {direction}, a.id {direction} LIMIT ${l} OFFSET ${o}",
             l = params.len() + 1,
             o = params.len() + 2,
@@ -370,6 +373,7 @@ pub async fn list_actions(
                 client_identity: row.get(13),
                 actor_tenant_id: row.get(14),
                 agent_permission: row.get(15),
+                agent_connection_id: row.get(16),
             })
             .collect(),
         total_entries: listed.total,
@@ -511,6 +515,8 @@ pub struct MutationEntry {
     pub actor_tenant_id: Option<i64>,
     /// Effective AI Connect permission for a direct write without a review card.
     pub agent_permission: Option<String>,
+    /// The durable AI connection ID when an AI bot acted on behalf of the actor.
+    pub agent_connection_id: Option<i64>,
     pub occurred_at: SystemTime,
     pub withheld: Vec<String>,
 }
@@ -548,6 +554,7 @@ impl MutationEntry {
             client_identity: row.get(18),
             actor_tenant_id: row.get(19),
             agent_permission: row.get(20),
+            agent_connection_id: row.get(21),
             withheld: Vec::new(),
         }
     }
@@ -584,7 +591,8 @@ impl MutationEntry {
 const MUTATION_COLUMNS: &str =
     "m.id,m.actor_type,m.actor_id,m.actor_role,m.impersonator_id,m.system_principal,\
  m.auditable_type,m.auditable_id,m.subject_name,m.subject_id,m.subject_identifier,m.source,m.event,\
- coalesce(m.old_values,'{}'::jsonb),coalesce(m.new_values,'{}'::jsonb),m.trace_id,m.occurred_at,m.agent_self_report,m.client_identity,m.actor_tenant_id,m.agent_permission";
+ coalesce(m.old_values,'{}'::jsonb),coalesce(m.new_values,'{}'::jsonb),m.trace_id,m.occurred_at,m.agent_self_report,m.client_identity,m.actor_tenant_id,m.agent_permission,\
+ coalesce(m.agent_connection_id, (SELECT (a.payload->>'agent_connection')::bigint FROM base_audit_actions a WHERE m.trace_id IS NOT NULL AND a.tenant_id=m.tenant_id AND a.trace_id=m.trace_id AND a.payload->>'agent_connection' ~ '^[1-9][0-9]{0,17}$' ORDER BY a.id DESC LIMIT 1))";
 
 /// One page of the tenant's mutations in the query's period. An
 /// out-of-range page returns no entries with the counted total.

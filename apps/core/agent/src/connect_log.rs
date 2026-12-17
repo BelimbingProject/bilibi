@@ -113,6 +113,7 @@ impl AgentAccess {
             client_identity: None,
             actor_tenant: None,
             agent_permission: None,
+            agent_connection: None,
         };
         let who = match who {
             Who::Person(scope) => Attribution::from_scope(scope),

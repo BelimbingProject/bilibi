@@ -340,16 +340,20 @@ impl Mutations {
         .await;
         let names = {
             let client = db.get().await?;
-            let mut ids = Vec::new();
-            for mutation in &entries {
-                if mutation.actor_id > 0 {
-                    ids.push(mutation.actor_id);
-                }
-                if let Some(id) = mutation.impersonator_id.filter(|id| *id > 0) {
-                    ids.push(id);
-                }
-            }
-            crate::names::Names::read(&self.pages.directory, &**client, scope, ids).await
+            crate::names::Names::read(
+                &self.pages.directory,
+                &**client,
+                scope,
+                entries.iter().map(|m| {
+                    (
+                        m.actor_type.as_str(),
+                        m.actor_id,
+                        m.impersonator_id,
+                        m.agent_connection_id,
+                    )
+                }),
+            )
+            .await
         };
         let mut rows = Vec::new();
         for mutation in &entries {
@@ -476,12 +480,7 @@ pub(crate) fn diff_lines(
 
 enum Cell {
     Occurred(Html),
-    Actor {
-        label: String,
-        sub: String,
-        permission: Option<&'static str>,
-        ai: bool,
-    },
+    Actor(present::ActorCell),
     Event {
         kind: BadgeKind,
         label: String,
@@ -619,19 +618,14 @@ fn row(
         ),
         (
             "actor_type",
-            cell(Cell::Actor {
-                label: present::actor_label(&mutation.into(), names.get(mutation.actor_id)),
-                sub: present::actor_sub(
-                    &mutation.into(),
-                    mutation.impersonator_id.and_then(|id| names.get(id)),
-                ),
-                permission: crate::permission_label(mutation.agent_permission.as_deref()),
-                ai: present::acted_through_ai(
-                    mutation.agent_permission.as_deref(),
-                    mutation.client_identity.as_deref(),
-                    mutation.agent_self_report.as_deref(),
-                ),
-            })?,
+            cell(Cell::Actor(present::actor_cell(
+                &mutation.into(),
+                names,
+                mutation.agent_connection_id,
+                mutation.agent_permission.as_deref(),
+                mutation.client_identity.as_deref(),
+                mutation.agent_self_report.as_deref(),
+            )))?,
         ),
         ("event", cell(Cell::Event { kind, label })?),
         (

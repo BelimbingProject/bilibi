@@ -99,6 +99,8 @@ pub struct Attribution {
     pub actor_tenant: Option<i64>,
     /// The AI Connect permission used for a direct save.
     pub agent_permission: Option<String>,
+    /// The durable AI connection ID when an AI bot acted on behalf of a person.
+    pub agent_connection: Option<i64>,
 }
 impl Attribution {
     /// Sealed session identity: the account acted as and, under
@@ -134,6 +136,7 @@ impl Attribution {
                 .agent()
                 .and_then(|agent| agent.saved_permission())
                 .map(|permission| permission.code().to_owned()),
+            agent_connection: scope.agent().map(|agent| agent.connection()),
         }
     }
     /// Seeds, tasks and maintenance: anonymous system, or a named principal.
@@ -160,6 +163,7 @@ impl Attribution {
             client_identity: None,
             actor_tenant: None,
             agent_permission: None,
+            agent_connection: None,
         })
     }
     /// F2 mutation context. An unrecognised principal kind is refused, so a
@@ -205,6 +209,7 @@ impl Attribution {
                 .filter(|report| report.len() <= bilibi_tenancy::SelfReport::MAX_LEN),
             actor_tenant: context.actor_tenant,
             agent_permission: context.agent_permission.clone(),
+            agent_connection: context.agent_connection,
         })
     }
     fn trace(&self) -> String {
@@ -377,7 +382,7 @@ impl AuditCapture {
         }
         tx.batch_execute("SELECT base_audit_prepare_partitions()")
             .await?;
-        tx.execute("INSERT INTO base_audit_mutations(tenant_id,actor_type,actor_id,impersonator_id,system_principal,auditable_type,auditable_id,source,event,old_values,new_values,trace_id,agent_self_report,client_identity,actor_role,actor_tenant_id,agent_permission) SELECT $1,$2,$3,$4,$5,t.kind,t.id,'boundary',t.event,t.old,t.new,$6,$12,$13,$14,$15,$16 FROM unnest($7::text[],$8::text[],$9::text[],$10::jsonb[],$11::jsonb[]) AS t(kind,id,event,old,new)", &[&who.tenant,&who.actor_type,&who.actor_id,&who.impersonator_id,&who.system_principal,&who.trace(),&kinds,&ids,&events,&old,&new,&who.agent_self_report,&who.client_identity,&who.actor_role,&who.actor_tenant,&who.agent_permission]).await?;
+        tx.execute("INSERT INTO base_audit_mutations(tenant_id,actor_type,actor_id,impersonator_id,system_principal,auditable_type,auditable_id,source,event,old_values,new_values,trace_id,agent_self_report,client_identity,actor_role,actor_tenant_id,agent_permission,agent_connection_id) SELECT $1,$2,$3,$4,$5,t.kind,t.id,'boundary',t.event,t.old,t.new,$6,$12,$13,$14,$15,$16,$17 FROM unnest($7::text[],$8::text[],$9::text[],$10::jsonb[],$11::jsonb[]) AS t(kind,id,event,old,new)", &[&who.tenant,&who.actor_type,&who.actor_id,&who.impersonator_id,&who.system_principal,&who.trace(),&kinds,&ids,&events,&old,&new,&who.agent_self_report,&who.client_identity,&who.actor_role,&who.actor_tenant,&who.agent_permission,&who.agent_connection]).await?;
         Ok(())
     }
     /// Durable diagnostics on another connection, since the refused business
@@ -395,6 +400,7 @@ impl AuditCapture {
             agent_self_report: context.agent_self_report.clone(),
             actor_tenant: None,
             agent_permission: context.agent_permission.clone(),
+            agent_connection: context.agent_connection,
         });
         let error_type = match error {
             Error::Database(_) => "database",
@@ -490,7 +496,7 @@ async fn insert_action(
     client
         .batch_execute("SELECT base_audit_prepare_partitions()")
         .await?;
-    let row = client.query_one("INSERT INTO base_audit_actions(tenant_id,actor_type,actor_id,impersonator_id,system_principal,ip_address,url,user_agent,event,payload,trace_id,is_retained,agent_self_report,client_identity,actor_tenant_id,actor_role,agent_permission) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id", &[&who.tenant,&who.actor_type,&who.actor_id,&who.impersonator_id,&who.system_principal,&ip,&url,&agent,&event,&sanitize(payload),&who.trace(),&retained,&who.agent_self_report,&who.client_identity,&actor_tenant,&who.actor_role,&who.agent_permission]).await?;
+    let row = client.query_one("INSERT INTO base_audit_actions(tenant_id,actor_type,actor_id,impersonator_id,system_principal,ip_address,url,user_agent,event,payload,trace_id,is_retained,agent_self_report,client_identity,actor_tenant_id,actor_role,agent_permission,agent_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id", &[&who.tenant,&who.actor_type,&who.actor_id,&who.impersonator_id,&who.system_principal,&ip,&url,&agent,&event,&sanitize(payload),&who.trace(),&retained,&who.agent_self_report,&who.client_identity,&actor_tenant,&who.actor_role,&who.agent_permission,&who.agent_connection]).await?;
     Ok(row.get(0))
 }
 
@@ -647,7 +653,8 @@ inventory::submit! {
             ("base-audit-016-customisation-receipts", include_str!("../migrations/016-customisation-receipts.sql")),
             ("base-audit-017-mutation-actor-tenant", include_str!("../migrations/017-mutation-actor-tenant.sql")),
             ("base-audit-018-saved-without-review", include_str!("../migrations/018-saved-without-review.sql")),
-            ("base-audit-019-agent-permission", include_str!("../migrations/019-agent-permission.sql"))],
+            ("base-audit-019-agent-permission", include_str!("../migrations/019-agent-permission.sql")),
+            ("base-audit-020-agent-connection", include_str!("../migrations/020-agent-connection.sql"))],
         services: &[bilibi_module_registry::Service { id: "base/audit.capture", factory: |services| {
             let capture = Arc::new(AuditCapture::new(
                 RedactionPolicy::from_inventory(),

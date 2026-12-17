@@ -32,6 +32,8 @@ pub enum PrincipalKind {
     Agent,
     /// The approved party model's Person.
     Person,
+    /// A durable AI Connect connection (`core/agent`).
+    AgentConnection,
 }
 impl PrincipalKind {
     pub fn key(self) -> &'static str {
@@ -39,6 +41,7 @@ impl PrincipalKind {
             Self::User => "user",
             Self::Agent => "agent",
             Self::Person => "person",
+            Self::AgentConnection => "agent_connection",
         }
     }
     fn title(self) -> &'static str {
@@ -46,6 +49,7 @@ impl PrincipalKind {
             Self::User => "User",
             Self::Agent => "Agent",
             Self::Person => "Person",
+            Self::AgentConnection => "AI connection",
         }
     }
 }

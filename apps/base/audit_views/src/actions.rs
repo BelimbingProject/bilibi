@@ -358,16 +358,20 @@ impl Actions {
         let toolbar = render(toolbar)?;
         let names = {
             let client = db.get().await?;
-            let mut ids = Vec::new();
-            for action in &shown.page.entries {
-                if action.actor_id > 0 {
-                    ids.push(action.actor_id);
-                }
-                if let Some(id) = action.impersonator_id.filter(|id| *id > 0) {
-                    ids.push(id);
-                }
-            }
-            crate::names::Names::read(&self.pages.directory, &**client, scope, ids).await
+            crate::names::Names::read(
+                &self.pages.directory,
+                &**client,
+                scope,
+                shown.page.entries.iter().map(|a| {
+                    (
+                        a.actor_type.as_str(),
+                        a.actor_id,
+                        a.impersonator_id,
+                        a.agent_connection_id,
+                    )
+                }),
+            )
+            .await
         };
         let mut rows = Vec::new();
         for action in &shown.page.entries {
@@ -435,13 +439,7 @@ struct ActionsView<'a> {
 
 enum Cell {
     Occurred(Html),
-    Actor {
-        label: String,
-        sub: String,
-        permission: Option<&'static str>,
-        /// AI Connect with no permission level to put after the existing label.
-        ai: bool,
-    },
+    Actor(present::ActorCell),
     Event {
         summary: String,
         href: Option<String>,
@@ -497,19 +495,14 @@ fn row(
         ),
         (
             "actor_type",
-            cell(Cell::Actor {
-                label: present::actor_label(&action.into(), names.get(action.actor_id)),
-                sub: present::actor_sub(
-                    &action.into(),
-                    action.impersonator_id.and_then(|id| names.get(id)),
-                ),
-                permission: crate::permission_label(action.agent_permission.as_deref()),
-                ai: present::acted_through_ai(
-                    action.agent_permission.as_deref(),
-                    action.client_identity.as_deref(),
-                    action.agent_self_report.as_deref(),
-                ),
-            })?,
+            cell(Cell::Actor(present::actor_cell(
+                &action.into(),
+                names,
+                action.agent_connection_id,
+                action.agent_permission.as_deref(),
+                action.client_identity.as_deref(),
+                action.agent_self_report.as_deref(),
+            )))?,
         ),
         (
             "event",
