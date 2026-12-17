@@ -164,14 +164,14 @@ impl ReadHandler for List {
                 .filter(|text| !text.is_empty());
             let page = input["page"].as_i64().unwrap_or(1);
             let page_size = input["page_size"].as_i64().unwrap_or(50);
-            let (accounts, total) = crate::identity::list_accounts_on(
-                client.sql_client().await?,
-                scope,
-                search,
-                page,
-                page_size,
-            )
-            .await?;
+            let (accounts, total) = if let Some(tx) = client.transaction() {
+                let scope = users()?.fresh(tx, scope).await?;
+                crate::identity::list_accounts_on(tx, &scope, search, page, page_size).await?
+            } else {
+                let sql = client.sql_client().await?;
+                let scope = users()?.fresh(sql, scope).await?;
+                crate::identity::list_accounts_on(sql, &scope, search, page, page_size).await?
+            };
             let entries: Vec<_> = accounts
                 .iter()
                 .map(|account| {
@@ -180,7 +180,6 @@ impl ReadHandler for List {
                         "name": account.name,
                         "email": account.email,
                         "person_id": account.links.person.map(PersonId::get),
-                        "version": account.version,
                     })
                 })
                 .collect();
@@ -548,7 +547,7 @@ fn list_schema() -> Value {
 }
 
 fn list_output() -> Value {
-    json!({"type":"object","description":"One page of staff accounts: user_id, name, email, linked person_id (null when unlinked) and version, with total, page and page_size."})
+    json!({"type":"object","description":"One page of staff accounts: user_id, name, email and linked person_id (null when unlinked), with total, page and page_size."})
 }
 
 fn output() -> Value {
@@ -557,7 +556,7 @@ fn output() -> Value {
 
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.account-administration",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions {
     operations:&[
-        Operation {key:"core.user.account.list",title:"List member accounts",summary:"Search staff accounts by name or sign-in email and read their user_id, name, email, linked person_id and version.",keywords:&["user","member","account","staff","list","email","person"],capability:LIST,input:list_schema,output:list_output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
+        Operation {key:"core.user.account.list",title:"List member accounts",summary:"Search active staff accounts by name or sign-in email and read their user_id, name, email and linked person_id.",keywords:&["user","member","account","staff","list","email","person"],capability:LIST,input:list_schema,output:list_output,handler:Handler::Read(&List),channels:Channels::Every,step_up:&[]},
         Operation {key:"core.user.account.read",title:"Read a member's account version",summary:"Read the current version of a workspace member for editing their name or Person link.",keywords:&["user","member","account","version"],capability:VIEW,input:user_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
         Operation {key:UPDATE_ACCOUNT,title:"Edit a user",summary:"Rename a workspace member, link them to a Person, or unlink that Person. Use the current account version. Change your own Person link in the browser.",keywords:&["user","member","name","person","link","unlink"],capability:UPDATE,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
         Operation {key:REMOVE_MEMBERSHIP,title:"Remove a member",summary:"Remove another person's membership from this workspace while keeping their portable identity and memberships elsewhere. You must hold everything they hold.",keywords:&["user","member","remove","delete","offboard"],capability:DELETE,input:user_schema,output,handler:Handler::SafeWrite(&Remove),channels:Channels::Every,step_up:&[]},

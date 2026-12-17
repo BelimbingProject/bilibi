@@ -151,10 +151,22 @@ impl WriteHandler for Set {
         Box::pin(async move {
             references.require(self.accepts_references())?;
             let assigned = assigned(input)?;
+            if !assigned {
+                return Err(bilibi_agent_api::invalid(
+                    "assigned",
+                    "a company created in this plan has no desk to remove; assign one instead",
+                ));
+            }
             let target = target(input, assigned)?;
-            let sql = client.sql_client().await?;
+            let sql = client.transaction().ok_or(Error::Internal)?;
             // The company is a same-plan reference, so its own reach and
             // writability are proved at commit; everything else is checked now.
+            // A new company can never be the actor's current one, so commit
+            // will require tenant-wide reach. Check that first: the desk
+            // capability's own reach check would otherwise report itself.
+            if scope.principal().is_none() {
+                bilibi_authz::authorize_key(sql, scope, bilibi_company::TENANT_WIDE).await?;
+            }
             bilibi_authz::authorize_key(sql, scope, crate::DESK_MANAGE).await?;
             let preview = match target {
                 Target::Person(person) => {

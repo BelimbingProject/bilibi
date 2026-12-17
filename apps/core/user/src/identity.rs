@@ -459,7 +459,7 @@ pub enum LinkError {
     #[error(transparent)]
     Access(#[from] Error),
 }
-const ACCOUNT_COLUMNS: &str = "u.id,u.name,i.email,u.status,i.email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id,i.status='active' AND i.deleted_at IS NULL";
+const ACCOUNT_COLUMNS: &str = "u.id AS user_id,u.name,i.email,u.status,i.email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id AS identity_id,i.status='active' AND i.deleted_at IS NULL AS identity_active";
 
 fn account_from_row(row: &Row) -> Result<Account> {
     let email_verified_at: Option<std::time::SystemTime> = row.get(4);
@@ -506,27 +506,20 @@ pub(crate) async fn list_accounts_on(
     page: i64,
     page_size: i64,
 ) -> Result<(Vec<Account>, i64)> {
-    if search.is_some_and(|text| text.len() > 255)
+    if search.is_some_and(|text| text.chars().count() > 255)
         || !(1..=1_000_000).contains(&page)
         || !(1..=100).contains(&page_size)
     {
         return Err(Error::Invalid);
     }
     bilibi_authz::authorize_key(client, scope, LIST).await?;
-    let filter = "u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND ($2::text IS NULL OR strpos(lower(u.name), lower($2))>0 OR strpos(lower(i.email), lower($2))>0)";
-    let total: i64 = client
-        .query_one(
-            &format!(
-                "SELECT count(*) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE {filter}"
-            ),
-            &[&scope.tenant(), &search],
-        )
-        .await?
-        .get(0);
+    let filter = "u.tenant_id=$1 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.status='active' AND i.deleted_at IS NULL AND ($2::text IS NULL OR strpos(lower(u.name), lower($2))>0 OR strpos(lower(i.email), lower($2))>0)";
+    // One statement: the page and its total read the same snapshot, and an
+    // out-of-range page still reports the total through the left join.
     let rows = client
         .query(
             &format!(
-                "SELECT {ACCOUNT_COLUMNS} FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE {filter} ORDER BY lower(u.name),u.id LIMIT $3 OFFSET $4"
+                "WITH filtered AS (SELECT {ACCOUNT_COLUMNS} FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE {filter}), total AS (SELECT count(*) AS total FROM filtered) SELECT p.*, t.total FROM total t LEFT JOIN LATERAL (SELECT * FROM filtered ORDER BY lower(name),user_id LIMIT $3 OFFSET $4) p ON true"
             ),
             &[
                 &scope.tenant(),
@@ -536,8 +529,10 @@ pub(crate) async fn list_accounts_on(
             ],
         )
         .await?;
+    let total = rows.first().map_or(0, |row| row.get("total"));
     let accounts = rows
         .iter()
+        .filter(|row| row.get::<_, Option<i64>>("user_id").is_some())
         .map(account_from_row)
         .collect::<Result<Vec<_>>>()?;
     Ok((accounts, total))

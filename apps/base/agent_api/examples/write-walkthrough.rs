@@ -915,27 +915,74 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         desk_preview["results"][0]["preview"]["result"]["company_id"],
         current_company
     );
-    let linked_desk_preview = preview(
-        db,
-        &plans,
-        &browser,
-        &[
-            PlannedOperation {
-                key: "core.company.create".into(),
-                input: json!({"name": "Linked Desk Company"}),
-            },
-            PlannedOperation {
-                key: "core.user.desk.set".into(),
-                input: json!({"company_id": {"$ref": "1.id"}, "person_id": 1, "assigned": true}),
-            },
-        ],
-    )
-    .await?;
+    let linked_desk = [
+        PlannedOperation {
+            key: "core.company.create".into(),
+            input: json!({"name": "Linked Desk Company"}),
+        },
+        PlannedOperation {
+            key: "core.user.desk.set".into(),
+            input: json!({"company_id": {"$ref": "1.id"}, "person_id": 1, "assigned": true}),
+        },
+    ];
+    let linked_desk_preview = preview(db, &plans, &browser, &linked_desk).await?;
     assert_eq!(linked_desk_preview["valid"], true, "{linked_desk_preview}");
     assert_eq!(
         linked_desk_preview["results"][1]["preview"]["result"]["owner_preview"]["company_id"],
         json!({"$ref": "1.id"})
     );
+    let tenant_wide = "admin.company.tenant-wide.manage";
+    let admin_user = admin.user();
+    let tenant = admin.tenant();
+    let held_tenant_wide: Option<bool> = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT is_allowed FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+            &[&tenant, &admin_user, &tenant_wide],
+        )
+        .await?
+        .map(|row| row.get(0));
+    db.get().await?.execute(
+        "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,$3,false) ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+        &[&tenant, &admin_user, &tenant_wide],
+    ).await?;
+    let linked_desk_denied = preview(db, &plans, &browser, &linked_desk).await?;
+    assert_eq!(linked_desk_denied["valid"], false, "{linked_desk_denied}");
+    assert_eq!(
+        linked_desk_denied["results"][1]["error"]["scope_reason"],
+        "target_not_allowed"
+    );
+    match held_tenant_wide {
+        Some(allowed) => {
+            db.get().await?.execute(
+                "UPDATE principal_capabilities SET is_allowed=$4 WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+                &[&tenant, &admin_user, &tenant_wide, &allowed],
+            ).await?;
+        }
+        None => {
+            db.get().await?.execute(
+                "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+                &[&tenant, &admin_user, &tenant_wide],
+            ).await?;
+        }
+    }
+    let linked_desk_restored = preview(db, &plans, &browser, &linked_desk).await?;
+    assert_eq!(
+        linked_desk_restored["valid"], true,
+        "{linked_desk_restored}"
+    );
+    let linked_commit = plans.commit(db, &admin, &browser, &linked_desk).await?;
+    let linked_company = linked_commit["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("the company step must report its created id")?;
+    let linked_desk_result = &linked_commit["results"][1]["result"]["result"];
+    assert_eq!(linked_desk_result["company_id"], json!(linked_company));
+    assert_eq!(
+        linked_desk_result["company_name"],
+        json!("Linked Desk Company")
+    );
+    assert_eq!(linked_desk_result["path"], json!("/contacts/1"));
     let sso_preview = preview(
         db,
         &plans,

@@ -532,6 +532,7 @@ async fn main() -> Result<(), Error> {
                     && entries[0]["name"] == json!("Lee Viewer")
                     && entries[0]["email"].is_string()
                     && entries[0].get("person_id").is_some()
+                    && entries[0].get("version").is_none()
             }),
         &listed,
     );
