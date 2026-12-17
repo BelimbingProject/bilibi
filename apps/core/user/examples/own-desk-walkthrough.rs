@@ -201,7 +201,7 @@ async fn main() -> Result<(), Error> {
         &assign(100),
     )
     .await?;
-    assert!(!html.contains("Desk given."));
+    assert!(!html.contains("Desk assigned."));
     assert_eq!(desks(1).await?, Vec::<i64>::new());
     println!("PASS: no first desk at another tenant's company");
 
@@ -215,7 +215,10 @@ async fn main() -> Result<(), Error> {
         &assign(1),
     )
     .await?;
-    assert!(html.contains("Desk given."), "the first desk was not given");
+    assert!(
+        html.contains("Desk assigned."),
+        "the first desk was not assigned"
+    );
     assert_eq!(desks(1).await?, [1]);
     assert_eq!(desks(2).await?, [2], "another account's desks changed");
     let audited: bool = sql
@@ -228,7 +231,7 @@ async fn main() -> Result<(), Error> {
     assert!(audited, "the first desk left no audited action");
     println!("PASS: a deskless desk manager takes their own first desk, audited");
 
-    // The company Access panel's Add staff takes the same path, on its own.
+    // The company Desks panel's Add desks takes the same path, on its own.
     sql.execute("DELETE FROM user_desks WHERE person_id=1", &[])
         .await?;
     let add = |event: &str, ids: Value| {
@@ -267,7 +270,7 @@ async fn main() -> Result<(), Error> {
         if html.contains("desk_add_own") {
             Ok(())
         } else {
-            Err("Add staff did not offer one's own first desk".into())
+            Err("Add desks did not offer one's own first desk".into())
         }
     })?;
     page(
@@ -281,7 +284,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     assert_eq!(desks(1).await?, [1]);
-    println!("PASS: Add staff takes one's own first desk by itself");
+    println!("PASS: Add desks takes one's own first desk by itself");
 
     // Without tenant-wide company management, a deskless desk manager reaches
     // no company.
@@ -321,7 +324,7 @@ async fn main() -> Result<(), Error> {
         &assign(1),
     )
     .await;
-    assert!(!html.is_ok_and(|html| html.contains("Desk given.")));
+    assert!(!html.is_ok_and(|html| html.contains("Desk assigned.")));
     assert_eq!(desks(1).await?, Vec::<i64>::new());
     println!("PASS: no first desk at a company the caller may not manage");
 
@@ -475,14 +478,17 @@ async fn main() -> Result<(), Error> {
         ],
     )
     .await?;
-    assert!(html.contains("Desk given."), "giving desk to 910 failed");
+    assert!(
+        html.contains("Desk assigned."),
+        "assigning desk to 910 failed"
+    );
     let created_person: Option<i64> = sql
         .query_one("SELECT person_id FROM users WHERE id=910", &[])
         .await?
         .get(0);
     let created_pid = created_person.expect("Person was not provisioned for user 910");
     assert_eq!(desks(created_pid).await?, [1]);
-    println!("PASS: Give a desk provisions fresh Person and assigns desk for unlinked staff");
+    println!("PASS: Add desk provisions fresh Person and assigns desk for unlinked staff");
 
     // Give desk to 911 (shares email with unlinked Person 911 who holds dormant desk at company 2):
     // must NOT claim Person 911 or reactivate company 2's desk; provisions a fresh Person with ONLY company 1.
@@ -499,7 +505,10 @@ async fn main() -> Result<(), Error> {
         ],
     )
     .await?;
-    assert!(html.contains("Desk given."), "giving desk to 911 failed");
+    assert!(
+        html.contains("Desk assigned."),
+        "assigning desk to 911 failed"
+    );
     let fresh_911: i64 = sql
         .query_one("SELECT person_id FROM users WHERE id=911", &[])
         .await?
@@ -514,7 +523,7 @@ async fn main() -> Result<(), Error> {
         [1],
         "fresh Person must receive only the reviewed desk, never dormant desks"
     );
-    println!("PASS: Give a desk provisions a fresh Person and never claims a stale contact or dormant desks by email");
+    println!("PASS: Add desk provisions a fresh Person and never claims a stale contact or dormant desks by email");
 
     // Standard Tenant Admin (lacks admin.person.create!) can give a desk to an unlinked staff account.
     sql.batch_execute(
@@ -564,7 +573,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     assert!(
-        ta_html.contains("Desk given."),
+        ta_html.contains("Desk assigned."),
         "standard Tenant Admin must be able to give a desk to an unlinked staff member"
     );
     let ta_person: i64 = sql
@@ -642,7 +651,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     assert!(
-        !oor_html.contains("Desk given."),
+        !oor_html.contains("Desk assigned."),
         "single-company desk manager must not give a desk in an out-of-reach company"
     );
     let persons_after: i64 = sql
@@ -687,7 +696,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     assert!(
-        quick_html.contains("Desk given."),
+        quick_html.contains("Desk assigned."),
         "1-click quick assign failed"
     );
     let t2_person: Option<i64> = sql
@@ -699,7 +708,7 @@ async fn main() -> Result<(), Error> {
         .get(0);
     let t2_pid = t2_person.expect("1-click quick assign did not auto-create Person");
     assert_eq!(desks(t2_pid).await?, [100]);
-    println!("PASS: 1-click Give a desk in single-company tenant provisions fresh Person and assigns sole operating company desk");
+    println!("PASS: 1-click Add desk in single-company tenant provisions fresh Person and assigns sole operating company desk");
 
     Ok(())
 }

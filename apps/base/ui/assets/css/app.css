@@ -1081,6 +1081,10 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(1) !important;
 }
 
+dialog .ui-form > [data-form-actions] {
+  justify-content: flex-end;
+}
+
 [data-card-body] form {
   padding: 0 !important;
 }

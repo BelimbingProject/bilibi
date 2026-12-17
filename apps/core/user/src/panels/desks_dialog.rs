@@ -1,5 +1,4 @@
-//! Add-access modal (`Add staff` / `Add companies`) and bounded picker queries
-//! for the `Company access` panel.
+//! Add-desks modal (`Add desks`) and bounded picker queries for the `Desks` panel.
 use super::desks::escape_like;
 use super::render;
 use bilibi_database::Result;
@@ -91,11 +90,6 @@ pub(super) async fn add_dialog(
         })?);
     }
 
-    let submit_label = if company {
-        "Add staff"
-    } else {
-        "Add companies"
-    };
     let mut actions = render(&Button {
         id: &format!("{anchor}-add-cancel"),
         event: "desk_close_add",
@@ -108,7 +102,7 @@ pub(super) async fn add_dialog(
         button_type: "submit",
         variant: ButtonVariant::Primary,
         working: "Adding…",
-        body: Html::text(submit_label),
+        body: Html::text("Add desks"),
         ..Button::default()
     })?);
 
@@ -122,11 +116,11 @@ pub(super) async fn add_dialog(
 
     render(&Modal {
         id: &format!("{anchor}-add-dialog"),
-        title: submit_label,
+        title: "Add desks",
         description: if company {
-            "Grant staff access to work in this company."
+            "Assign desks in this company to the selected staff."
         } else {
-            "Grant this person access to work in the selected companies."
+            "Assign this person desks in the selected companies."
         },
         cancel_event: "desk_close_add",
         close_icon: true,

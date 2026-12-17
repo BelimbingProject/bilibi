@@ -1,5 +1,5 @@
-//! Running proof that a tenant owner finds themself in Company access's Add
-//! staff picker and adds themself to a company (issue 1341), against an
+//! Running proof that a tenant owner finds themself in Desks's Add desks
+//! picker and adds themself to a company (issue 1341), against an
 //! explicitly supplied disposable, migrated DATABASE_URL.
 //!
 //! The real host serves `/live` on a free local port. The fixture's platform
@@ -11,7 +11,7 @@
 //!
 //! - typing `kiat` finds the owner's Person;
 //! - the pick becomes a selected chip;
-//! - Add staff stores the company access row and lists the person.
+//! - Add desks stores the desk row and lists the person.
 //!
 //! Each line says what was checked; a line starting `FAIL` makes the run exit
 //! non-zero.
@@ -116,7 +116,7 @@ async fn mount(socket: &mut Socket) -> Result<Value> {
         ))
         .await
         .map_err(internal)?;
-    wait_for(socket, "company access panel", |message| {
+    wait_for(socket, "desks panel", |message| {
         message["type"] == "fragment" && message["target"] == PANEL
     })
     .await
@@ -143,7 +143,7 @@ async fn main() -> Result<()> {
     let modules = bilibi_web::modules()?;
     bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
-    // Development leaves step-up off, so Add staff commits without a code.
+    // Development leaves step-up off, so Add desks commits without a code.
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     // The reported tenant: the account name and the contact name differ.
     db.get()
@@ -181,23 +181,23 @@ async fn main() -> Result<()> {
     let mut socket = connect(&addr, &host, &token).await?;
     let mounted = mount(&mut socket).await?;
     run.expect(
-        "the company page mounts the Staff panel",
-        html(&mounted).contains("Staff who can work in this company."),
+        "the company page mounts the Desks panel",
+        html(&mounted).contains("Who can access this company?"),
         format!("panel {} bytes", html(&mounted).len()),
     );
 
-    println!("== the owner opens Add staff");
+    println!("== the owner opens Add desks");
     let opened = ask(
         &mut socket,
         json!({"type":"event","target":PANEL,"payload":{"type":"desk_open_add"},"request_id":2}),
     )
     .await?;
     run.expect(
-        "Add staff opens as the shared modal",
-        html(&opened).contains("Add staff") && html(&opened).contains("data-hook=\"Modal\""),
+        "Add desks opens as the shared modal",
+        html(&opened).contains("Add desks") && html(&opened).contains("data-hook=\"Modal\""),
         format!(
             "dialog {}, modal {}",
-            html(&opened).contains("Add staff"),
+            html(&opened).contains("Add desks"),
             html(&opened).contains("data-hook=\"Modal\"")
         ),
     );
@@ -232,7 +232,7 @@ async fn main() -> Result<()> {
         ),
     );
 
-    println!("== the owner presses Add staff");
+    println!("== the owner presses Add desks");
     socket
         .send(Message::text(
             json!({"type":"event","target":PANEL,"payload":{"type":"desk_assign_many"},"request_id":5})
@@ -272,7 +272,7 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     run.expect(
-        "Add staff stores the company access row",
+        "Add desks stores the desk row",
         stored == 1,
         format!("{stored} row(s)"),
     );
