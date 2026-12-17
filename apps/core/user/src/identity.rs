@@ -5,7 +5,7 @@
 //! the stored identity through its owners' public reads, so browser and agent
 //! requests carry the same actor facets. Nothing here grants a capability.
 use crate::{
-    contributions::{UPDATE, VIEW},
+    contributions::{LIST, UPDATE, VIEW},
     password, CredentialError, UserService,
 };
 use bilibi_affiliation::identity::account_standing as affiliation_standing;
@@ -459,6 +459,26 @@ pub enum LinkError {
     #[error(transparent)]
     Access(#[from] Error),
 }
+const ACCOUNT_COLUMNS: &str = "u.id,u.name,i.email,u.status,i.email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id,i.status='active' AND i.deleted_at IS NULL";
+
+fn account_from_row(row: &Row) -> Result<Account> {
+    let email_verified_at: Option<std::time::SystemTime> = row.get(4);
+    Ok(Account {
+        identity_id: row.get(9),
+        identity_active: row.get(10),
+        id: row.get(0),
+        name: row.get(1),
+        email: row.get(2),
+        status: row.get(3),
+        email_verified: email_verified_at.is_some(),
+        email_verified_at,
+        links: AccountLinks::from_row(row, 5)?,
+        version: row.get(6),
+        created_at: row.get(7),
+        updated_at: row.get(8),
+    })
+}
+
 pub(crate) async fn read_account(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -466,30 +486,61 @@ pub(crate) async fn read_account(
     lock: bool,
 ) -> Result<Option<Account>> {
     let sql = format!(
-        "SELECT u.id,u.name,i.email,u.status,i.email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id,i.status='active' AND i.deleted_at IS NULL FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL{}",
+        "SELECT {ACCOUNT_COLUMNS} FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL{}",
         if lock { " FOR UPDATE" } else { "" }
     );
     client
         .query_opt(&sql, &[&scope.tenant(), &user])
         .await?
-        .map(|row| {
-            let email_verified_at: Option<std::time::SystemTime> = row.get(4);
-            Ok(Account {
-                identity_id: row.get(9),
-                identity_active: row.get(10),
-                id: row.get(0),
-                name: row.get(1),
-                email: row.get(2),
-                status: row.get(3),
-                email_verified: email_verified_at.is_some(),
-                email_verified_at,
-                links: AccountLinks::from_row(&row, 5)?,
-                version: row.get(6),
-                created_at: row.get(7),
-                updated_at: row.get(8),
-            })
-        })
+        .map(|row| account_from_row(&row))
         .transpose()
+}
+
+/// One page of the tenant's staff accounts with their Person links;
+/// `admin.user.list`. Search matches a case-insensitive part of the name or
+/// sign-in email. Every statement carries the tenant predicate.
+pub(crate) async fn list_accounts_on(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    search: Option<&str>,
+    page: i64,
+    page_size: i64,
+) -> Result<(Vec<Account>, i64)> {
+    if search.is_some_and(|text| text.len() > 255)
+        || !(1..=1_000_000).contains(&page)
+        || !(1..=100).contains(&page_size)
+    {
+        return Err(Error::Invalid);
+    }
+    bilibi_authz::authorize_key(client, scope, LIST).await?;
+    let filter = "u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL AND ($2::text IS NULL OR strpos(lower(u.name), lower($2))>0 OR strpos(lower(i.email), lower($2))>0)";
+    let total: i64 = client
+        .query_one(
+            &format!(
+                "SELECT count(*) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE {filter}"
+            ),
+            &[&scope.tenant(), &search],
+        )
+        .await?
+        .get(0);
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {ACCOUNT_COLUMNS} FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE {filter} ORDER BY lower(u.name),u.id LIMIT $3 OFFSET $4"
+            ),
+            &[
+                &scope.tenant(),
+                &search,
+                &page_size,
+                &((page - 1) * page_size),
+            ],
+        )
+        .await?;
+    let accounts = rows
+        .iter()
+        .map(account_from_row)
+        .collect::<Result<Vec<_>>>()?;
+    Ok((accounts, total))
 }
 
 /// Writes the Person link, audited as the account, and ends the account's

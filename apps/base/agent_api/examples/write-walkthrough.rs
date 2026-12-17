@@ -915,6 +915,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         desk_preview["results"][0]["preview"]["result"]["company_id"],
         current_company
     );
+    let linked_desk_preview = preview(
+        db,
+        &plans,
+        &browser,
+        &[
+            PlannedOperation {
+                key: "core.company.create".into(),
+                input: json!({"name": "Linked Desk Company"}),
+            },
+            PlannedOperation {
+                key: "core.user.desk.set".into(),
+                input: json!({"company_id": {"$ref": "1.id"}, "person_id": 1, "assigned": true}),
+            },
+        ],
+    )
+    .await?;
+    assert_eq!(linked_desk_preview["valid"], true, "{linked_desk_preview}");
+    assert_eq!(
+        linked_desk_preview["results"][1]["preview"]["result"]["owner_preview"]["company_id"],
+        json!({"$ref": "1.id"})
+    );
     let sso_preview = preview(
         db,
         &plans,

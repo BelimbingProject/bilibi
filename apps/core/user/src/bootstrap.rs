@@ -1,6 +1,6 @@
 //! The bootstrap administrator's first workplace (the seed
 //! creates `ai@agent.my` under the operator's primary company). The platform's
-//! first administrator gets an agent Person, a business affiliation for that
+//! first administrator gets a human Person, a business affiliation for that
 //! Person and an explicit desk in the company named by the bootstrap receipt.
 //! The staff account stores only the Person.
 //!
@@ -122,7 +122,7 @@ impl UserService {
             &scope,
             &PersonInput {
                 name: scope.user_name.clone(),
-                kind: PersonKind::Agent,
+                kind: PersonKind::Human,
                 email: None,
                 phone: None,
             },

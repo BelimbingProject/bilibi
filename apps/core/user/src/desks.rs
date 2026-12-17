@@ -112,14 +112,8 @@ pub(crate) async fn check(
             .await?
             .ok_or(Error::Forbidden)?;
     }
-    let suffix = if lock { " FOR UPDATE OF p" } else { "" };
-    client.query_opt(&format!("SELECT p.id FROM persons p WHERE p.tenant_id=$1 AND p.id=$2 AND p.retired_at IS NULL AND EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=p.tenant_id AND u.person_id=p.id AND u.kind='staff' AND u.deleted_at IS NULL){suffix}"), &[&scope.tenant(), &person]).await?.ok_or(Error::NotFound)?;
+    check_person(client, scope, person, lock, assigned).await?;
     if !assigned {
-        if scope.actor().person().map(|own| own.get()) == Some(person) {
-            return Err(Error::Refused(
-                "You cannot remove your own desk; ask another desk manager.".into(),
-            ));
-        }
         let last: bool = client.query_one(
             "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3) AND NOT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND d.person_id=$2 AND d.company_id<>$3 AND c.deleted_at IS NULL)",
             &[&scope.tenant(), &person, &company],
@@ -129,6 +123,25 @@ pub(crate) async fn check(
                 "Assign another desk before removing this one.".into(),
             ));
         }
+    }
+    Ok(())
+}
+/// The Person half of a desk check: a live Person of a live staff account, and
+/// never the caller removing their own desk. Shared with a preview whose
+/// company is still a same-plan reference.
+pub(crate) async fn check_person(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    person: i64,
+    lock: bool,
+    assigned: bool,
+) -> Result<()> {
+    let suffix = if lock { " FOR UPDATE OF p" } else { "" };
+    client.query_opt(&format!("SELECT p.id FROM persons p WHERE p.tenant_id=$1 AND p.id=$2 AND p.retired_at IS NULL AND EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=p.tenant_id AND u.person_id=p.id AND u.kind='staff' AND u.deleted_at IS NULL){suffix}"), &[&scope.tenant(), &person]).await?.ok_or(Error::NotFound)?;
+    if !assigned && scope.actor().person().map(|own| own.get()) == Some(person) {
+        return Err(Error::Refused(
+            "You cannot remove your own desk; ask another desk manager.".into(),
+        ));
     }
     Ok(())
 }
@@ -240,11 +253,22 @@ pub(crate) async fn check_staff_desk(
     bilibi_company::authorize_target(client, scope, company, crate::DESK_MANAGE).await?;
     writable(client, scope.tenant(), company, false).await?;
     require_operating(client, scope.tenant(), company).await?;
+    check_staff_account(client, scope, user_id).await?;
+    Ok(())
+}
+/// The account half of a staff desk check, without the company: an existing
+/// staff account, its Person when linked (a live staff Person), and for an
+/// unlinked one the update authority and rank checks provisioning needs.
+pub(crate) async fn check_staff_account(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    user_id: i64,
+) -> Result<()> {
     let account = read_account(client, scope, user_id, false)
         .await?
         .ok_or(Error::NotFound)?;
     if let Some(person) = account.links.person {
-        return check(client, scope, company, person.get(), false, true).await;
+        return check_person(client, scope, person.get(), false, true).await;
     }
     if scope.user() == user_id {
         return Err(Error::Unauthorized);
