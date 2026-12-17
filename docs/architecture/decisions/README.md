@@ -3,7 +3,7 @@
 **Document Type:** Index of architecture decision records
 **Status:** Active
 **Scope:** Decisions that shape Bilibi's architecture
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-17
 
 Each record states one decision, its context and its consequences. The architecture overview is [`../README.md`](../README.md).
 
@@ -104,6 +104,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | [03 Application workspaces: one front door](./03-application-workspaces-one-front-door.md) | Accepted; implemented |
 | [25 An application links only the Core modules it uses](./25-core-modules-on-demand.md) | Accepted; implemented |
 | [35 Server release proof follows installation trust](./35-server-release-proof-follows-installation-trust.md) | Accepted |
+| [46 An unmatched event subscription outside the subscriber's dependencies is switched off, not refused](./46-unmatched-subscriptions-outside-dependencies-are-switched-off.md) | Accepted |
 
 ### Identity
 
