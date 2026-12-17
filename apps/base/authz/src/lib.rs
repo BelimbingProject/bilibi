@@ -801,7 +801,7 @@ inventory::submit! { bilibi_module_registry::Module {
     services:&[bilibi_module_registry::Service {id:"base/authz.grants",factory:|services| Ok(Arc::new(grants::Grants::new(
         services.get("base/database.mutations")?, vocabulary::Vocabulary::from_inventory()?, services.get("base/tenancy.authentication")?,
         services.get("base/tenancy.parties")?, services.get(bilibi_step_up::SERVICE)?,
-    ))) }, bilibi_module_registry::Service { id:"base/authz.seeds", factory:|services| Ok(Arc::new(bilibi_database::seeds::SeedService(services.get::<grants::Grants>("base/authz.grants")?))) },
+    ))) },
     bilibi_module_registry::Service {id:"base/authz.field_restrictions",factory:|services| Ok(Arc::new(restrictions::FieldRestrictions::new(
         services.get("base/database.mutations")?, services.get("base/tenancy.authentication")?,
     ))) },
@@ -941,13 +941,6 @@ bilibi_menu::contribute!(
     .requires(bilibi_menu::Requirement::Capability(restrictions::MANAGE))
     .order(60)
 );
-
-inventory::submit! {
-    bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::SEEDS,
-        "authz.roles.v1", bilibi_module_registry::Provenance {module:"base/authz",source:file!(),line:line!()},
-        &bilibi_module_registry::contributions::Seed { version:"authz-system-roles-v1", mode:bilibi_module_registry::contributions::SeedMode::Production,
-            action:bilibi_module_registry::contributions::SeedAction::Service {service:"base/authz.seeds",operation:"reconcile"} })
-}
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/authz.pages", bilibi_module_registry::Provenance { module: "base/authz", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/authz.pages",

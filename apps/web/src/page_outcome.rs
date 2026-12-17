@@ -116,6 +116,44 @@ pub(crate) async fn active_unauthorized_copy(db: &Db, app: &App, scope: &Scope) 
     }
 }
 
+/// A download its owner refused with a sentence for the person
+/// (`Error::Refused`): a browser gets that sentence on the error card inside
+/// the shell, with the owner's way back when it names one; anything else, or a card that cannot be drawn, the bare refusal.
+pub(crate) async fn refused_download(
+    db: &mut Db,
+    app: &App,
+    scope: &Scope,
+    credential: &str,
+    headers: &HeaderMap,
+    uri: &Uri,
+    message: String,
+    way_back: Option<(&'static str, &'static str)>,
+) -> Result<Response> {
+    if !errors::accepts_html(headers) {
+        return Err(Error::Refused(message));
+    }
+    let framed = matches!(
+        headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
+        Some("iframe" | "frame")
+    );
+    let copy = match way_back {
+        Some((action, href)) => bilibi_ui::download_refused_copy_to(message.clone(), action, href),
+        None => bilibi_ui::download_refused_copy(message.clone()),
+    };
+    card(
+        db,
+        app,
+        scope,
+        Some(credential),
+        uri.path(),
+        framed,
+        copy,
+        StatusCode::BAD_REQUEST,
+    )
+    .await
+    .map_err(|_| Error::Refused(message))
+}
+
 /// Every `/portal` address on the staff site. The portal is served on the
 /// public site only (ADR 34), so a staff router would otherwise answer a
 /// plain 404 whose way back is `/portal`, which fails again. A signed-in staff

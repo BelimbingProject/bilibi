@@ -1,5 +1,6 @@
 //! Disposable-database walkthrough for `base/system_agent` over MCP (`read`,
-//! `plan`, `commit`) and `PageContracts`. Never prints credentials or 2FA codes.
+//! `plan`, `commit`) and `PageContracts`, plus the Feedback list's paging,
+//! filtered empty state and search. Never prints credentials or 2FA codes.
 use bilibi_agent_api::{
     mcp::{self, Outcome, Session},
     plans::{PlanAuthority, PlanIdentity, Plans},
@@ -690,6 +691,121 @@ async fn main() -> Result<()> {
         })
         .await?;
     assert!(!flash_dismissed.html.contains("Server diagnostics cleared."));
+
+    println!("== 8. Feedback inbox: stale page, filtered empty state, backslash search");
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO base_feedback (tenant_id, user_id, source, actor_name, kind, summary, details) \
+             SELECT 1, 1, 'human', 'Walkthrough', 'idea', 'Walkthrough feedback ' || n, \
+                    CASE WHEN n = 7 THEN 'path C:\\temp\\file' ELSE '' END \
+             FROM generate_series(1, 61) AS n",
+            &[],
+        )
+        .await?;
+    let total = db
+        .get()
+        .await?
+        .query_one("SELECT COUNT(*) FROM base_feedback", &[])
+        .await?
+        .get::<_, i64>(0) as u64;
+    // One copy button per row.
+    let rows = |html: &str| html.matches("id=\"feedback-copy-").count() as u64;
+    let feedback = |query: &'static [(&str, &str)]| {
+        query
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect::<HashMap<_, _>>()
+    };
+    let stale = feedback(&[("page", "99")]);
+    let mut inbox = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "feedback",
+            scope: Some(&ai_browser),
+            path: &empty,
+            query: &stale,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("feedback page did not mount")?;
+    let last = inbox
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Params(&stale),
+            db,
+        })
+        .await?;
+    let expected = (total - 1) % 25 + 1;
+    println!(
+        "/system/feedback?page=99 shows {} rows (expected {expected}), page={:?}",
+        rows(&last.html),
+        last.query.get("page")
+    );
+    let mut failures = Vec::new();
+    if rows(&last.html) != expected
+        || last.query.get("page").cloned() != Some(total.div_ceil(25).to_string())
+        || last.html.contains("No feedback yet")
+    {
+        failures.push("a stale page did not move to the last page");
+    }
+
+    let nothing = inbox
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Params(&feedback(&[("search", "zzzz")])),
+            db,
+        })
+        .await?;
+    println!(
+        "/system/feedback?search=zzzz: no-match text {}, Clear {}",
+        nothing.html.contains("No feedback matches"),
+        nothing.html.contains("feedback-clear")
+    );
+    if nothing.html.contains("No feedback yet")
+        || !nothing.html.contains("No feedback matches")
+        || !nothing.html.contains("feedback-clear")
+    {
+        failures.push("a search that matches nothing did not say so with Clear");
+    }
+    let cleared = inbox
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "clear_filters" })),
+            db,
+        })
+        .await?;
+    println!(
+        "Clear search and filters shows {} rows, search={:?}",
+        rows(&cleared.html),
+        cleared.query.get("search")
+    );
+    if rows(&cleared.html) != total.min(25) || cleared.query.contains_key("search") {
+        failures.push("Clear search and filters did not show every row");
+    }
+
+    let backslash = inbox
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Params(&feedback(&[("search", "\\")])),
+            db,
+        })
+        .await?;
+    println!(
+        "/system/feedback?search=\\ shows {} rows, C:\\temp row {}",
+        rows(&backslash.html),
+        backslash.html.contains("C:\\temp")
+    );
+    if rows(&backslash.html) != 1 || !backslash.html.contains("C:\\temp") {
+        failures.push("a backslash search did not find C:\\temp");
+    }
+    assert!(failures.is_empty(), "feedback inbox: {failures:?}");
 
     let audit_rows = db
         .get()

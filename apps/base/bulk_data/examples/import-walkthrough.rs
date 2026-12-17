@@ -11,8 +11,9 @@ use bilibi_bulk_data::{BulkData, Pass, Run, SERVICE};
 use bilibi_database::Db;
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::page::{PageRequest, PageService};
 use serde_json::{json, Value};
-use std::{os::unix::fs::DirBuilderExt, time::Duration};
+use std::{collections::HashMap, os::unix::fs::DirBuilderExt, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_postgres::Transaction;
 
@@ -1174,6 +1175,42 @@ async fn main() -> Result<(), Failure> {
     counts("checked again with a mapping whose every row fails", &run);
     if run.preview.error != i64::from(run.row_count) || run.preview.create != 0 {
         return Err("the cancelled check's job recorded rows into the new check".into());
+    }
+
+    // A page number past the end, as a stale link or Back would bring, shows
+    // the last page of the check's rows.
+    let pages = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("base/bulk_data.pages")?;
+    let html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "detail",
+            scope: Some(&admin.scope),
+            path: &HashMap::from([("id".to_owned(), again.to_string())]),
+            query: &HashMap::from([("page".to_owned(), "99".to_owned())]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    // Each row once, by its own id; its cells carry longer ids.
+    let shown = html
+        .split("id=\"import-row-")
+        .skip(1)
+        .filter(|rest| {
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            digits > 0 && rest[digits..].starts_with('"')
+        })
+        .count() as i64;
+    let checked = run.preview.error;
+    let expected = (checked - 1) % 25 + 1;
+    println!(
+        "/imports/{{id}}?page=99 shows {shown} of {checked} checked rows (expected {expected})"
+    );
+    if checked == 0 || shown != expected {
+        return Err("the import's rows did not move to the last page".into());
     }
 
     let _ = stop.send(true);

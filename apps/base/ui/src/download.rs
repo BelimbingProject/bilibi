@@ -190,6 +190,13 @@ fn percent_encode(value: &str) -> String {
 /// route's access for this request; the owner still reads through its facade.
 pub trait Download<Context, Error>: Send + Sync {
     fn serve<'a>(&'a self, request: DownloadRequest<'a, Context>) -> DownloadFuture<'a, Error>;
+    /// The link text and address of the way back on the card a browser sees
+    /// when `serve` refuses `operation` with a reason (`Error::Refused`), such
+    /// as the settings page that offers the download. `None` (the default)
+    /// keeps the way back to the workspace.
+    fn refusal_way_back(&self, _operation: &'static str) -> Option<(&'static str, &'static str)> {
+        None
+    }
 }
 /// Registry service type (Web uses Tenancy Scope and Database Error):
 /// contribute its service ID in `Download.service`.

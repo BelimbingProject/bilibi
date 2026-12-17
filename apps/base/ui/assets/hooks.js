@@ -478,7 +478,15 @@
 
       this.options = () => Array.from(this.listbox?.querySelectorAll('[role="option"]') || [])
 
-      this.createOption = () => this.options().find(option => option.hasAttribute("data-create")) || null
+      this.createOptions = () => this.options().filter(option => option.hasAttribute("data-create"))
+
+      this.createOption = () => this.createOptions()[0] || null
+
+      this.createPrefixes = () => {
+        const prefixes = this.createOptions().map(option => option.dataset.createPrefix).filter(Boolean)
+        if (!prefixes.length && this.el.dataset.createPrefix) prefixes.push(this.el.dataset.createPrefix)
+        return prefixes
+      }
 
       this.filteredOptions = () => this.options().filter(option => !option.hidden)
 
@@ -503,11 +511,11 @@
           this.input.selectionEnd === this.input.value.length
         const query = selectionIsActive ? "" : this.input.value.trim().toLocaleLowerCase()
         const options = this.options()
-        const create = this.createOption()
+        const creates = this.createOptions()
         const typed = this.input.value.trim()
 
         options.forEach(option => {
-          if (option === create) return
+          if (option.hasAttribute("data-create")) return
           if (this.serverSearch) {
             option.hidden = this.input.value !== this.el.dataset.searchQuery
             return
@@ -524,29 +532,36 @@
           if (heading.hidden !== hidden) heading.hidden = hidden
         })
 
-        if (create) {
-          // The typed name becomes a choice only when no option already
-          // carries it, so an existing contact is always linked instead.
-          const exact = options.some(option => option !== create
-            && [option.dataset.name, option.dataset.label]
-              .some(text => (text || "").toLocaleLowerCase() === query))
-          const show = !this.serverSearch && query !== "" && !exact
-          create.hidden = !show
-          create.parentElement.hidden = !show
-          if (show) {
-            create.dataset.value = this.el.dataset.createPrefix + typed
-            create.dataset.label = typed
-            create.dataset.name = typed
-            // A child-list write reports `updated` back to this hook, so
-            // write the label only when it really changes.
-            const text = `${this.el.dataset.createLabel} “${typed}”`
-            const span = create.querySelector("span")
-            if (span.textContent !== text) span.textContent = text
-          }
+        // The typed name becomes a choice only when no option already
+        // carries it, so an existing record is always linked instead.
+        const exact = options.some(option => !option.hasAttribute("data-create")
+          && [option.dataset.name, option.dataset.label]
+            .some(text => (text || "").toLocaleLowerCase() === query))
+        const showCreate = !this.serverSearch && query !== "" && !exact
+        creates.forEach(create => {
+          create.hidden = !showCreate
+          create.parentElement.hidden = !showCreate
+          if (!showCreate) return
+          const prefix = create.dataset.createPrefix || this.el.dataset.createPrefix || ""
+          const label = create.dataset.createLabel || this.el.dataset.createLabel || ""
+          create.dataset.value = prefix + typed
+          create.dataset.label = typed
+          create.dataset.name = typed
+          // A child-list write reports `updated` back to this hook, so
+          // write the label only when it really changes.
+          const text = `${label} “${typed}”`
+          const span = create.querySelector("span")
+          if (span.textContent !== text) span.textContent = text
+        })
+        const empty = this.el.querySelector('[id$="-empty"]')
+        if (empty && !this.serverSearch) {
+          const hideEmpty = showCreate
+          if (empty.hidden !== hideEmpty) empty.hidden = hideEmpty
         }
 
         const filtered = this.filteredOptions()
-        this.noMatches.hidden = this.serverSearch || options.length === 0 || filtered.length !== 0
+        const realCount = options.filter(option => !option.hasAttribute("data-create")).length
+        this.noMatches.hidden = this.serverSearch || realCount === 0 || filtered.length !== 0 || showCreate
         if (this.serverSearch) {
           const empty = this.el.querySelector('[id$="-empty"]')
           if (empty) empty.hidden = this.input.value !== this.el.dataset.searchQuery
@@ -621,19 +636,26 @@
           }
           return
         }
-        // A live patch restores the server's blank create row; refill it from
-        // the held choice so the box and the hidden value still agree.
-        const create = this.createOption()
-        const prefix = this.el.dataset.createPrefix || ""
-        if (create && prefix && this.selectedValue.startsWith(prefix)) {
-          const name = this.selectedValue.slice(prefix.length)
-          create.dataset.value = this.selectedValue
-          create.dataset.label = name
-          create.dataset.name = name
-          create.hidden = false
-          create.parentElement.hidden = false
-          const text = `${this.el.dataset.createLabel} “${name}”`
-          const span = create.querySelector("span")
+        // A live patch restores the server's blank create rows; refill the
+        // one whose prefix the held choice carries, so the box and the
+        // hidden value still agree.
+        const held = this.createOptions()
+          .map(create => ({
+            create,
+            prefix: create.dataset.createPrefix || (create === this.createOption() ? (this.el.dataset.createPrefix || "") : ""),
+            label: create.dataset.createLabel || (create === this.createOption() ? (this.el.dataset.createLabel || "") : ""),
+          }))
+          .filter(row => row.prefix && this.selectedValue.startsWith(row.prefix))
+          .sort((a, b) => b.prefix.length - a.prefix.length)[0]
+        if (held) {
+          const name = this.selectedValue.slice(held.prefix.length)
+          held.create.dataset.value = this.selectedValue
+          held.create.dataset.label = name
+          held.create.dataset.name = name
+          held.create.hidden = false
+          held.create.parentElement.hidden = false
+          const text = `${held.label} “${name}”`
+          const span = held.create.querySelector("span")
           if (span.textContent !== text) span.textContent = text
         }
         const nameField = this.choiceNameField()
@@ -733,16 +755,16 @@
       }
 
       this.leave = () => {
-        const create = this.createOption()
         const filtered = this.filteredOptions()
-        if (create && filtered.length === 1 && filtered[0] === create) this.commit(create)
+        const only = filtered.length === 1 ? filtered[0] : null
+        if (only && only.hasAttribute("data-create")) this.commit(only)
         else this.cancel()
       }
 
       this.onInput = event => {
         if (!this.serverSearch) event.stopPropagation()
         // Text edited after choosing to create a name no longer means it.
-        if (this.selectedValue.startsWith(this.el.dataset.createPrefix || "\u0000")
+        if (this.createPrefixes().some(prefix => this.selectedValue.startsWith(prefix))
           && this.input.value.trim() !== this.selectedLabel) {
           this.selectedValue = ""
           this.valueInput.value = ""

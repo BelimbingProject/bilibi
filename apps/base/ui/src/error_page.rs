@@ -16,7 +16,7 @@ use std::borrow::Cow;
 pub struct ErrorCopy {
     pub slug: &'static str,
     pub heading: &'static str,
-    pub message: &'static str,
+    pub message: Cow<'static, str>,
     pub action: &'static str,
     pub href: Cow<'static, str>,
 }
@@ -106,7 +106,7 @@ pub fn copy_for(status: u16) -> ErrorCopy {
     ErrorCopy {
         slug,
         heading,
-        message,
+        message: Cow::Borrowed(message),
         action,
         href: Cow::Borrowed(href),
     }
@@ -149,7 +149,7 @@ pub fn desk_required_copy(can_open_tenant: bool) -> ErrorCopy {
     ErrorCopy {
         slug: "desk-required",
         heading: "No desk assigned yet",
-        message,
+        message: Cow::Borrowed(message),
         action,
         href: Cow::Borrowed(href),
     }
@@ -175,7 +175,30 @@ pub fn staff_portal_copy(signed_in: bool) -> ErrorCopy {
     ErrorCopy {
         slug: "customer-portal",
         heading: "Customer portal",
-        message,
+        message: Cow::Borrowed(message),
+        action,
+        href: Cow::Borrowed(href),
+    }
+}
+
+/// The words for a signed-in download its owner refused for a reason the
+/// person can act on (`Error::Refused`): the owner's own sentence, which says
+/// what is wrong and what to do, never a status's generic words.
+pub fn download_refused_copy(message: impl Into<Cow<'static, str>>) -> ErrorCopy {
+    download_refused_copy_to(message, HOME, "/")
+}
+
+/// [`download_refused_copy`] with the owner's way back (`action`, `href`),
+/// such as the settings page that offers the download.
+pub fn download_refused_copy_to(
+    message: impl Into<Cow<'static, str>>,
+    action: &'static str,
+    href: &'static str,
+) -> ErrorCopy {
+    ErrorCopy {
+        slug: "download-refused",
+        heading: "Download not available",
+        message: message.into(),
         action,
         href: Cow::Borrowed(href),
     }

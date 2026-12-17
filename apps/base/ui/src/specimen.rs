@@ -175,6 +175,7 @@ pub struct FormControls {
     pub combobox_country: Combobox,
     pub combobox_selected: Combobox,
     pub combobox_empty: Combobox,
+    pub combobox_create: Combobox,
     pub combobox_inline: Combobox,
     pub combobox_account: Combobox,
     pub combobox_account_inline: Combobox,
@@ -455,6 +456,11 @@ impl FormControls {
                 .label("Unavailable country list")
                 .placeholder("No countries")
                 .errors(strings(&["Choose a country before continuing."])),
+            combobox_create: Combobox::new("specimen-combobox-create", "example_new_customer")
+                .label("New customer")
+                .placeholder("Choose a customer")
+                .create("new-company:", "Create company")
+                .also_create("new-person:", "Create person"),
             combobox_inline: Combobox::new("specimen-combobox-inline", "")
                 .aria_label("Inline country editor")
                 .value("MY")
@@ -565,6 +571,7 @@ impl ComponentsSpecimen {
         ))?);
         let card_titled = Html::render(&Card {
             title: "Company profile",
+            in_section: true,
             inner_class: "p-3",
             body: Html::raw(
                 r#"<p class="text-sm text-ink">A title adds the bordered heading strip.</p>"#,

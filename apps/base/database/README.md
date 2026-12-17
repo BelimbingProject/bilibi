@@ -162,8 +162,8 @@ A module ID is stored in the ledger as the owner of each version, but a version 
 
 # Production seeds
 
-`cargo run -p bilibi-web -- seed-production` runs only the production seeds;
-`seed`, the development seed, runs them before it bootstraps the platform
+`cargo run -p bilibi-web -- seed-production` runs the production seeds, then the [built-in role update](../authz/README.md);
+`seed`, the development seed, runs the production seeds before it bootstraps the platform
 operator. Application startup performs neither.
 
 `Development` seeds are idempotent sample
