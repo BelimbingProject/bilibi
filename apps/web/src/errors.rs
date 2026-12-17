@@ -371,6 +371,7 @@ pub async fn pages(
         }
         bilibi_ui::portal_error_document(
             copy,
+            status.as_u16(),
             site.as_ref().map(|site| site.title.as_str()),
             site.as_ref().and_then(|site| site.logo_url.as_deref()),
         )
@@ -406,7 +407,13 @@ pub async fn pages(
             copy = busy_copy(copy);
         }
         // The handler's unit has ended: the branding read is a unit of its own.
-        bilibi_ui::error_document(copy, &app.branding.current(&app.pool.open()).await)
+        // `effective_status` is what this response sends (a still-active
+        // session turns a 401 into a 403), so it is also the number shown.
+        bilibi_ui::error_document(
+            copy,
+            effective_status.as_u16(),
+            &app.branding.current(&app.pool.open()).await,
+        )
     };
     let Ok(document) = document else {
         return response;
