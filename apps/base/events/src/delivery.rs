@@ -63,6 +63,7 @@ async fn deliver(
     db.release();
     for subscriber in pending
         .iter()
+        .filter(|key| events.switched_off(key).is_none())
         .filter_map(|key| events.subscribers.get_key_value(key.as_str()))
     {
         walk(db, events, execution, subscriber, &publisher, &subject, id).await?;
@@ -90,6 +91,7 @@ async fn pending_mounted(
         .await?
         .iter()
         .filter(|key| events.subscribers.contains_key(key.as_str()))
+        .filter(|key| events.switched_off(key).is_none())
         .count())
 }
 
@@ -335,7 +337,12 @@ impl Ending for DeliveryEnded {
                 return Ok(());
             };
             let (publisher, subject): (String, String) = (event_row.get(0), event_row.get(1));
-            let mounted: Vec<String> = self.events.subscribers().map(str::to_owned).collect();
+            let mounted: Vec<String> = self
+                .events
+                .subscribers()
+                .filter(|key| self.events.switched_off(key).is_none())
+                .map(str::to_owned)
+                .collect();
             if mounted.is_empty() {
                 return Ok(());
             }

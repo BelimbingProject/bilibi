@@ -2,12 +2,19 @@
 //! snake_case name (`supply_chain/receiving.goods_received`); its container is
 //! the module ID's first segment. A subscriber reads only events of other
 //! containers: within one container a module calls its neighbour directly.
-use crate::{EventType, On, Subscriber, EVENTS, SUBSCRIBERS};
-use bilibi_module_registry::{Catalog, Consumer, Entry, Module, RegistryError, Result};
+use crate::{EventType, OffReason, On, Subscriber, SwitchedOff, EVENTS, SUBSCRIBERS};
+use bilibi_module_registry::{Catalog, Consumer, Entry, Layer, Module, RegistryError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) type Types = BTreeMap<&'static str, (&'static str, u16)>;
 pub(crate) type Subscribers = BTreeMap<&'static str, &'static Subscriber>;
+/// The routing table, and the subscriptions boot switched off instead of
+/// refusing (ADR 46).
+pub(crate) struct Routes {
+    pub(crate) types: Types,
+    pub(crate) subscribers: Subscribers,
+    pub(crate) switched_off: BTreeMap<&'static str, Vec<SwitchedOff>>,
+}
 
 fn snake(segment: &str) -> bool {
     !segment.is_empty()
@@ -97,10 +104,18 @@ inventory::submit! { Consumer::new::<EventType>(EVENTS, "base/events", validate_
 inventory::submit! { Consumer::new::<Subscriber>(SUBSCRIBERS, "base/events", validate_subscribers) }
 
 /// The mounted routing table. Publishers and subscribers must depend on
-/// `base/events`; a subscriber to a mounted publisher must name an event type
-/// it declares and read its current version. An unmounted publisher is not an
-/// error: its subscribers simply receive nothing.
-pub(crate) fn routes(catalog: &Catalog, modules: &[&Module]) -> Result<(Types, Subscribers)> {
+/// `base/events`. An unmounted publisher is not an error: its subscribers
+/// simply receive nothing.
+///
+/// A subscriber to a mounted publisher must name an event type it declares
+/// and read its current version. Inside the Platform's release (Base and
+/// Core) a mismatch is refused: they ship together. So is a subscription from
+/// a Domain or Extension, which is built against the Platform release. Between
+/// parts that ship separately and do not depend on each other - Domain or
+/// Extension to Domain or Extension, and the Platform to either - the
+/// subscription is switched off instead: the server starts, and it gets no
+/// deliveries until both ends are current (ADR 46).
+pub(crate) fn routes(catalog: &Catalog, modules: &[&Module]) -> Result<Routes> {
     let depends = |entry: &Entry| {
         let ok = modules.iter().any(|module| {
             module.id == entry.provenance.module && module.dependencies.contains(&"base/events")
@@ -122,7 +137,14 @@ pub(crate) fn routes(catalog: &Catalog, modules: &[&Module]) -> Result<(Types, S
             (entry.provenance.module, entry.get::<EventType>()?.version),
         );
     }
+    // Base and Core are one shipping unit.
+    let platform: BTreeSet<&str> = modules
+        .iter()
+        .filter(|module| matches!(module.layer, Layer::Base | Layer::Core))
+        .map(|module| module.id)
+        .collect();
     let mut subscribers = Subscribers::new();
+    let mut switched_off = BTreeMap::new();
     for entry in catalog.entries::<Subscriber>(SUBSCRIBERS)? {
         depends(entry)?;
         let listed = entry.get::<Subscriber>()?;
@@ -157,13 +179,16 @@ pub(crate) fn routes(catalog: &Catalog, modules: &[&Module]) -> Result<(Types, S
             (true, false) => return Err(refuse(entry, "subscribes to no event".into())),
             _ => {}
         }
+        let mut off = Vec::new();
         for on in subscriber.events {
             let publisher = on.event.split_once('.').map_or("", |(module, _)| module);
             if !modules.iter().any(|module| module.id == publisher) {
                 continue;
             }
+            // Strict inside one release, or towards the release it depends on.
+            let strict = platform.contains(publisher);
             match types.get(on.event) {
-                None => {
+                None if strict => {
                     return Err(refuse(
                         entry,
                         format!(
@@ -172,19 +197,36 @@ pub(crate) fn routes(catalog: &Catalog, modules: &[&Module]) -> Result<(Types, S
                         ),
                     ))
                 }
+                None => off.push(SwitchedOff {
+                    event: on.event,
+                    reason: OffReason::Undeclared,
+                }),
                 Some((_, version)) if !on.versions.contains(version) => {
-                    return Err(refuse(
-                        entry,
-                        format!(
-                            "does not read version {version} of {}, which {publisher} records",
-                            on.event
-                        ),
-                    ))
+                    if strict {
+                        return Err(refuse(
+                            entry,
+                            format!(
+                                "does not read version {version} of {}, which {publisher} records",
+                                on.event
+                            ),
+                        ));
+                    }
+                    off.push(SwitchedOff {
+                        event: on.event,
+                        reason: OffReason::UnreadVersion(*version),
+                    });
                 }
                 Some(_) => {}
             }
         }
+        if !off.is_empty() {
+            switched_off.insert(entry.id, off);
+        }
         subscribers.insert(entry.id, subscriber);
     }
-    Ok((types, subscribers))
+    Ok(Routes {
+        types,
+        subscribers,
+        switched_off,
+    })
 }

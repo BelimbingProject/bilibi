@@ -1,7 +1,7 @@
 //! Operator reads and replay, in the operator's own tenant.
 use crate::{
     watermark::{self, Window},
-    Events, DELIVER, PRINCIPAL, REPLAY, STEP_UP_REPLAY, VIEW, WORKER,
+    Events, SwitchedOff, DELIVER, PRINCIPAL, REPLAY, STEP_UP_REPLAY, VIEW, WORKER,
 };
 use bilibi_authz::{authorize_key, effective_system, SystemScope};
 use bilibi_database::Db;
@@ -41,6 +41,10 @@ pub struct DeliveryState {
 pub struct SubscriberState {
     pub subscriber: String,
     pub mounted: bool,
+    /// Why this subscription is switched off (ADR 46), one entry per event it
+    /// lists that the mounted publisher does not offer as it reads it. Empty
+    /// when it is on.
+    pub switched_off: Vec<SwitchedOff>,
     /// The event names it reads; empty when it is not mounted.
     pub events: Vec<&'static str>,
     /// The latest event delivered to it; also `None` when that read ran past
@@ -256,6 +260,7 @@ impl Events {
                 let state = SubscriberState {
                     subscriber: (*key).to_owned(),
                     mounted: true,
+                    switched_off: self.switched_off.get(*key).cloned().unwrap_or_default(),
                     events: subscriber.events.iter().map(|on| on.event).collect(),
                     last_delivered: None,
                     pending: 0,
@@ -277,6 +282,7 @@ impl Events {
                 .or_insert_with(|| SubscriberState {
                     subscriber: key,
                     mounted: false,
+                    switched_off: Vec::new(),
                     events: Vec::new(),
                     last_delivered: None,
                     pending: 0,
@@ -449,11 +455,13 @@ impl Events {
             Ok(((created, pending, erased), vec![change]))
         })).await?;
         // Delivering a subject's last pending event walks its earlier ones first.
+        // A switched-off subscription runs nothing, so its deliveries wait for
+        // a replay once both ends are current.
         let mut last = BTreeMap::new();
         for (id, publisher, subject) in &pending {
             last.insert((publisher.as_str(), subject.as_str()), *id);
         }
-        if !last.is_empty() {
+        if !last.is_empty() && self.switched_off(key).is_none() {
             let system = SystemScope::rehydrate(tx.sql(), tenant, Some(PRINCIPAL)).await?;
             for id in last.values() {
                 self.queue
@@ -483,6 +491,12 @@ impl Events {
             .subscribers
             .get_key_value(subscriber)
             .ok_or(Error::NotFound)?;
+        // It stays in the routing table so a replay works once it is switched
+        // back on, but a switched-off subscription runs nothing, so replaying
+        // it now would only leave deliveries waiting with no job.
+        if self.switched_off(key).is_some() {
+            return Err(Error::Invalid);
+        }
         Ok((key, definition.events.iter().map(|on| on.event).collect()))
     }
 }

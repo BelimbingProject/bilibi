@@ -35,6 +35,10 @@ fn subscriber_json(state: &SubscriberState) -> Value {
     json!({
         "subscriber": state.subscriber,
         "mounted": state.mounted,
+        "switched_off": state.switched_off.iter().map(|off| json!({
+            "event": off.event,
+            "reason": off.reason.describe(),
+        })).collect::<Vec<_>>(),
         "events": state.events,
         "last_delivered": state.last_delivered.map(|last| json!({
             "event_id": last.event_id,
@@ -138,6 +142,18 @@ fn refusal(error: Error) -> AgentError {
         error => error.into(),
     }
 }
+/// A switched-off subscription stays in the routing table for a replay after
+/// both ends are upgraded, but runs nothing now, so a replay would only leave
+/// deliveries waiting with no job.
+fn replayable(events: &Events, subscriber: &str) -> bilibi_agent_api::Result<()> {
+    if events.switched_off(subscriber).is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "subscriber",
+            "is switched off until the publisher and subscriber releases match; replay after both are upgraded",
+        ));
+    }
+    Ok(())
+}
 
 struct Replay;
 impl Replay {
@@ -149,6 +165,7 @@ impl Replay {
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
         let (subscriber, from, limit) = replay_input(input)?;
         let events = events()?;
+        replayable(events, subscriber)?;
         let review = events
             .replay_review(client, scope, subscriber, from, limit)
             .await
@@ -215,7 +232,9 @@ impl WriteHandler for Replay {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let (subscriber, from, limit) = replay_input(input)?;
-            let replay = events()?
+            let events = events()?;
+            replayable(events, subscriber)?;
+            let replay = events
                 .replay_in(tx, scope, subscriber, from, limit)
                 .await
                 .map_err(refusal)?;
@@ -245,7 +264,7 @@ fn replay_schema() -> Value {
     }})
 }
 fn subscribers_output() -> Value {
-    json!({"type":"object","description":"Whether cross-domain event delivery is currently allowed in this tenant (delivery_allowed, plus warning when paused) and each subscriber: key, mounted, event names it reads, last delivered event, pending, held (pre-upgrade deliveries waiting for explicit replay while new events flow normally) and failing deliveries, last_error (bounded code of the earliest failing delivery such as actor_refused), missed events (no delivery at all; missed_more when the count stopped early, so there are at least that many) and gap_from, the event a replay closing the gap starts at."})
+    json!({"type":"object","description":"Whether cross-domain event delivery is currently allowed in this tenant (delivery_allowed, plus warning when paused) and each subscriber: key, mounted, switched_off (each event boot cannot serve because the mounted publisher does not offer it as this subscriber reads it, with the reason), event names it reads, last delivered event, pending, held (pre-upgrade deliveries waiting for explicit replay while new events flow normally) and failing deliveries, last_error (bounded code of the earliest failing delivery such as actor_refused), missed events (no delivery at all; missed_more when the count stopped early, so there are at least that many) and gap_from, the event a replay closing the gap starts at."})
 }
 fn deliveries_output() -> Value {
     json!({"type":"object","description":"Deliveries in event then subscriber order: event, version, subject, key, subscriber, mounted, attempts, last failure code, hold time and receipt time."})

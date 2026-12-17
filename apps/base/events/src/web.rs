@@ -115,11 +115,17 @@ struct KeyCell<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% for name in names %}<span class="block font-mono text-xs text-ink-muted">{{ name }}</span>{% endfor %}"#,
+    source = r#"<div class="min-w-0 [overflow-wrap:anywhere]">{% for read in reads %}<span class="block font-mono text-xs text-ink-muted">{{ read.event }}</span>{% if let Some(reason) = read.reason %}<span class="block text-xs text-ink-muted">switched off: {{ reason }}</span>{% endif %}{% endfor %}</div>"#,
     ext = "html"
 )]
 struct NamesCell<'a> {
-    names: &'a [&'a str],
+    reads: &'a [Read<'a>],
+}
+
+/// One event a subscriber reads, with the reason boot switched it off (ADR 46).
+struct Read<'a> {
+    event: &'a str,
+    reason: Option<String>,
 }
 
 #[derive(Template)]
@@ -206,7 +212,9 @@ impl Index {
                 let key = get("key").unwrap_or_default();
                 // Gone or closed since the list was drawn: the redraw shows that.
                 if let Some(row) = self.rows.iter().find(|row| row.subscriber == key) {
-                    if let (true, Some(from)) = (row.mounted, row.gap_from()) {
+                    if let (true, true, Some(from)) =
+                        (row.mounted, row.switched_off.is_empty(), row.gap_from())
+                    {
                         self.flash = None;
                         self.request = Some(Request {
                             subscriber: row.subscriber.clone(),
@@ -267,10 +275,14 @@ impl Index {
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, DENIED)
                     }
-                    Err(ContractError::InvalidInput(fields)) if fields.contains_key("subscriber") => self.flash(
-                        StatusKind::Error,
-                        format!("{key} is not mounted, so nothing was replayed."),
-                    ),
+                    Err(ContractError::InvalidInput(fields)) if fields.contains_key("subscriber") => {
+                        let message = if self.pages.events.switched_off(&key).is_some() {
+                            format!("{key} is switched off, so nothing was replayed. Replay after both ends are upgraded.")
+                        } else {
+                            format!("{key} is not mounted, so nothing was replayed.")
+                        };
+                        self.flash(StatusKind::Error, message)
+                    }
                     Err(_) => self.flash(
                         StatusKind::Error,
                         "The event store is unavailable; nothing was replayed.",
@@ -330,6 +342,8 @@ impl Index {
             let gap = state.gap_from();
             let status = if !state.mounted {
                 render(Badge::status(BadgeKind::Neutral, "Not mounted"))?
+            } else if !state.switched_off.is_empty() {
+                render(Badge::status(BadgeKind::Warning, "Switched off"))?
             } else if !delivery_allowed && (state.pending > state.held || state.failing > 0) {
                 render(Badge::status(BadgeKind::Danger, "Blocked"))?
             } else if !delivery_allowed {
@@ -405,20 +419,21 @@ impl Index {
                 count: state.missed,
                 note: missed_note,
             })?;
-            let actions = if can_replay && state.mounted && gap.is_some() {
-                let id = format!("events-replay-{dom}");
-                render(IconButton {
-                    id: &id,
-                    kind: IconKind::Neutral,
-                    event: "request_replay",
-                    name: "key",
-                    value: &state.subscriber,
-                    ..IconButton::new("refresh", "Replay events")
-                })?
-            } else {
-                replay_note |= state.mounted && gap.is_some();
-                Html::EMPTY
-            };
+            let actions =
+                if can_replay && state.mounted && state.switched_off.is_empty() && gap.is_some() {
+                    let id = format!("events-replay-{dom}");
+                    render(IconButton {
+                        id: &id,
+                        kind: IconKind::Neutral,
+                        event: "request_replay",
+                        name: "key",
+                        value: &state.subscriber,
+                        ..IconButton::new("refresh", "Replay events")
+                    })?
+                } else {
+                    replay_note |= state.mounted && state.switched_off.is_empty() && gap.is_some();
+                    Html::EMPTY
+                };
             let mut row = FlexRow::new(state.subscriber.clone())
                 .slot(
                     "subscriber",
@@ -430,7 +445,18 @@ impl Index {
                 .slot(
                     "events",
                     render(NamesCell {
-                        names: &state.events,
+                        reads: &state
+                            .events
+                            .iter()
+                            .map(|event| Read {
+                                event,
+                                reason: state
+                                    .switched_off
+                                    .iter()
+                                    .find(|off| off.event == *event)
+                                    .map(|off| off.reason.describe()),
+                            })
+                            .collect::<Vec<_>>(),
                     })?,
                 )
                 .slot("last_delivered", last)
