@@ -4,7 +4,7 @@
 **Status:** Accepted. Local builds, discovery, release installation, the stored server role, the catalogue-wide compatibility check, the release gate, automatic catalogue entries and upgrade notes for agents and the Software page status are built.
 **Agents:** codex/gpt-6 (author)
 **Scope:** Where Bilibi is built, how servers receive releases, and how the Platform, official Domains and official Extensions stay compatible
-**Last Updated:** 2026-11-02
+**Last Updated:** 2026-12-18
 
 > The `Agents` value is self-reporting: what the agent reports about itself. Only known parts are included.
 >
@@ -43,7 +43,7 @@ These tools do not install source modules into the running program. They install
 
 **Official means listed in Bilibi's catalogue.** A public Extension can be official, and a private Domain can be non-official. Domain and Extension describe what the software does; neither name determines visibility or catalogue membership.
 
-- Every Platform change must be checked against every official Domain and Extension.
+- A Platform change declares whether it can break official software. A breaking change is checked against every official Domain and Extension; a non-breaking one is not checked against them, and a daily run on `main` is the backstop for a wrong declaration.
 - If it breaks one, the agent fixes that repository in the same piece of work. The Platform PR and companion PRs link to each other, pass their checks together and merge together.
 - For a repository owned by someone else, the agent opens the companion PR and tells its owner. It does not bypass that owner's review or merge authority. The release waits until the required fixes are included.
 - Bilibi releases only when the official software fits together. The catalogue updates itself from that release work and its tested records.
@@ -63,7 +63,7 @@ This table describes the checkout on 2026-10-20. Accepted direction does not mea
 | Tested release installation, fresh 2FA, backup, automatic switch-back and Undo | **Built.** Contracts and access rules are in [`base/software`](../../../apps/base/software/README.md); execution and restore rules are in the [`installer`](../../../apps/installer/README.md) and [`flow.rs`](../../../apps/installer/src/flow.rs). Fresh-server proof was added in https://github.com/BelimbingProject/bilibi/pull/64; the repeatable evidence is in [`server-proof`](../../server-proof/README.md). |
 | One editable, audited server role | **Built** in https://github.com/BelimbingProject/bilibi/pull/72. See [`base/system`](../../../apps/base/system/README.md), [`instance.rs`](../../../apps/base/system/src/instance.rs) and [`instance_editor.rs`](../../../apps/base/system/src/instance_editor.rs). |
 | Versions, pins and tested pairs | **Built.** The exact commits are compiled into the program. [`versions.md`](../../versions.md) defines the records; [`domains.yml`](../../../.github/workflows/domains.yml) checks three named Domains individually and publishes tested pairs through [`catalogue.py`](../../../scripts/catalogue.py). Separate pairs do not prove a combined composition. |
-| Every official Domain and Extension checked on every Platform change | **Built.** [`.github/workflows/domains.yml`](../../../.github/workflows/domains.yml) mounts every `catalogue.json` entry. A pull request that cannot affect a mount passes **Official compatibility** without mounting. See [`docs/versions.md`](../../versions.md) and [`docs/domain-ci/README.md`](../../domain-ci/README.md). |
+| Breaking changes checked against every official Domain and Extension | **Built.** [`.github/workflows/domains.yml`](../../../.github/workflows/domains.yml) mounts every `catalogue.json` entry when a pull request declares `Breaking: yes`, and a daily run on `main` repeats the check as a report. A pull request that declares `Breaking: no` passes **Official compatibility** without mounting. See [`docs/versions.md`](../../versions.md) and [`docs/domain-ci/README.md`](../../domain-ci/README.md). |
 | Coordinated releases and automatic catalogue updates | **Built.** The [Release](../../../.github/workflows/release.yml) workflow tags `vX.Y.Z` only after Official compatibility passes for that commit. The daily [Catalogue](../../../.github/workflows/catalogue.yml) workflow lists a Domain or Extension tag whose CI from [`docs/domain-ci/ci.yml`](../../domain-ci/ci.yml) passed, with no token. Each Platform release carries [`docs/upgrade-notes/vX.Y.Z.md`](../../upgrade-notes/README.md). |
 | Installed / Not installed / Update available | **Built.** See [catalogue status and compatibility](../../../apps/base/software/README.md#compatibility). |
 
@@ -85,6 +85,6 @@ This table describes the checkout on 2026-10-20. Accepted direction does not mea
 
 | Item | State |
 | --- | --- |
-| Catalogue-wide CI cross-check | Built. Every official Domain and Extension is checked, and a breaking change still needs a companion pull request. |
+| Catalogue-wide CI cross-check | Built. A pull request declares `Breaking: yes` or `no`; a breaking change is checked against every official entry and still needs companion pull requests, and a daily run on `main` reports drift. |
 | Coordinated release train | Release gating, automatic catalogue entries and upgrade notes for agents are built. |
 | GitHub Actions builds and GitHub release assets | Built through the public [application starting point](https://github.com/BelimbingProject/bilibi-app-maker). Servers install an exact asset or upload; [Software](../../../apps/base/software/README.md) owns the identity, Staging report and install contract. |

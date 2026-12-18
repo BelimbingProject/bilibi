@@ -1,4 +1,5 @@
-# A pull request must carry an "Upgrade notes for agents" section (docs/versions.md).
+# A pull request must carry an "Upgrade notes for agents" section and state
+# "Breaking: yes" or "Breaking: no" (docs/versions.md).
 # Its own workflow so editing the pull request body re-checks the notes without
 # rebuilding Rust.
 name: Upgrade notes
