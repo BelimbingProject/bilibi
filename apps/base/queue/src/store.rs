@@ -1,5 +1,9 @@
 //! Trusted transport lifecycle SQL, separate from audited owner business writes.
-use crate::registry::{OnAiTenantOff, Workers};
+use crate::{
+    audit,
+    registry::{OnAiTenantOff, Workers},
+};
+use bilibi_audit::Attribution;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -432,11 +436,40 @@ pub(crate) async fn claim(
 ) -> Result<Option<Claim>> {
     let client = db.get_mut().await?;
     let tx = client.transaction().await?;
-    tx.execute(
-        "WITH expired AS (SELECT id FROM base_queue_jobs WHERE state='executing' AND lease_expires_at<=now() ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 100) UPDATE base_queue_jobs j SET state=CASE WHEN attempt>=max_attempts THEN 'discarded' ELSE 'retryable' END,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600, power(2,LEAST(attempt,12))::integer)),discarded_at=CASE WHEN attempt>=max_attempts THEN clock_timestamp() ELSE NULL END,lease_token=NULL,lease_expires_at=NULL,failure_code='lease_expired',updated_at=clock_timestamp() FROM expired e WHERE j.id=e.id",
-        &[],
-    )
-    .await?;
+    let mut expired: Vec<(i64, i64, String, i32, String, String)> = tx
+        .query(
+            "WITH expired AS (SELECT id FROM base_queue_jobs WHERE state='executing' AND lease_expires_at<=now() ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 100) UPDATE base_queue_jobs j SET state=CASE WHEN attempt>=max_attempts THEN 'discarded' ELSE 'retryable' END,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600, power(2,LEAST(attempt,12))::integer)),discarded_at=CASE WHEN attempt>=max_attempts THEN clock_timestamp() ELSE NULL END,lease_token=NULL,lease_expires_at=NULL,failure_code='lease_expired',updated_at=clock_timestamp() FROM expired e WHERE j.id=e.id RETURNING j.tenant_id,j.id,j.worker_id,j.attempt,j.state,j.trace_id",
+            &[],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            (
+                row.get(0),
+                row.get(1),
+                row.get(2),
+                row.get(3),
+                row.get(4),
+                row.get(5),
+            )
+        })
+        .collect();
+    // Record expired-lease actions in tenant order so concurrent reapers never
+    // deadlock on per-tenant audit chain locks at commit.
+    expired.sort_by_key(|(tenant_id, id, ..)| (*tenant_id, *id));
+    for (tenant_id, id, worker_id, attempt, state, trace_id) in expired {
+        let who = audit::queue_principal(tenant_id, trace_id)?;
+        audit::record_finished(
+            &*tx,
+            &who,
+            id,
+            &worker_id,
+            attempt,
+            &state,
+            Some("lease_expired"),
+        )
+        .await?;
+    }
     // Enforce active tenant AI-off holds before claiming any job so a lease
     // reaped concurrently with a switch-off transaction can never be claimed
     // while AI Connect is off.
@@ -523,14 +556,33 @@ pub(crate) async fn claim(
 pub(crate) async fn heartbeat(db: &Db, id: i64, token: &str, seconds: i32) -> Result<bool> {
     Ok(db.get().await?.execute("UPDATE base_queue_jobs SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),updated_at=clock_timestamp() WHERE id=$1 AND state='executing' AND lease_token=$2 AND lease_expires_at>clock_timestamp()", &[&id,&token,&seconds]).await? == 1)
 }
-pub(crate) async fn finish(
-    db: &Db,
-    id: i64,
-    token: &str,
-    state: &str,
-    code: Option<&str>,
-) -> Result<bool> {
-    Ok(db.get().await?.execute("UPDATE base_queue_jobs SET state=$3,failure_code=$4,lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp(),available_at=CASE WHEN $3='retryable' THEN clock_timestamp()+make_interval(secs=>LEAST(3600,power(2,LEAST(attempt,12))::integer)) ELSE available_at END,completed_at=CASE WHEN $3='completed' THEN clock_timestamp() ELSE NULL END,cancelled_at=CASE WHEN $3='cancelled' THEN clock_timestamp() ELSE NULL END,discarded_at=CASE WHEN $3='discarded' THEN clock_timestamp() ELSE NULL END WHERE id=$1 AND state='executing' AND lease_token=$2 AND lease_expires_at>clock_timestamp()", &[&id,&token,&state,&code]).await? == 1)
+pub(crate) struct Finish<'a> {
+    pub id: i64,
+    pub token: &'a str,
+    pub worker_id: &'a str,
+    pub attempt: i32,
+    pub state: &'a str,
+    pub code: Option<&'a str>,
+    pub who: &'a Attribution,
+}
+pub(crate) async fn finish(db: &mut Db, job: Finish<'_>) -> Result<bool> {
+    let client = db.get_mut().await?;
+    let tx = client.transaction().await?;
+    let updated = tx.execute("UPDATE base_queue_jobs SET state=$3,failure_code=$4,lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp(),available_at=CASE WHEN $3='retryable' THEN clock_timestamp()+make_interval(secs=>LEAST(3600,power(2,LEAST(attempt,12))::integer)) ELSE available_at END,completed_at=CASE WHEN $3='completed' THEN clock_timestamp() ELSE NULL END,cancelled_at=CASE WHEN $3='cancelled' THEN clock_timestamp() ELSE NULL END,discarded_at=CASE WHEN $3='discarded' THEN clock_timestamp() ELSE NULL END WHERE id=$1 AND state='executing' AND lease_token=$2 AND lease_expires_at>clock_timestamp()", &[&job.id,&job.token,&job.state,&job.code]).await? == 1;
+    if updated {
+        audit::record_finished(
+            &*tx,
+            job.who,
+            job.id,
+            job.worker_id,
+            job.attempt,
+            job.state,
+            job.code,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(updated)
 }
 
 /// Owner attempts at recording one ended job before Queue stops asking.

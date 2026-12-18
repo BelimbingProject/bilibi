@@ -595,6 +595,300 @@ async fn main() -> Result<()> {
         println!("only the system execution queued another tenant's job, with no AI connection");
         return Ok(());
     }
+    if command == "audit-proof" {
+        let user = authentication
+            .authenticate(&**client, 1, 1, String::new())
+            .await?;
+        let system = SystemScope::rehydrate(&**client, 1, Some(PRINCIPAL)).await?;
+        // Ensure the principal has no grants so `refused_job` fails in prepare.
+        let mut tx = boundary
+            .begin(
+                client,
+                user.mutation_context("queue.specimen.audit-enqueue"),
+            )
+            .await?;
+        let completed_job = queue
+            .enqueue_for(
+                &mut tx,
+                &user,
+                "queue/execution-walkthrough",
+                json!({"mode":"complete"}),
+            )
+            .await?
+            .id();
+        let discard_job = queue
+            .enqueue_for(
+                &mut tx,
+                &user,
+                "queue/execution-walkthrough",
+                json!({"mode":"discard"}),
+            )
+            .await?
+            .id();
+        let expired_retryable = queue
+            .enqueue_for(
+                &mut tx,
+                &user,
+                "queue/execution-walkthrough",
+                json!({"mode":"complete"}),
+            )
+            .await?
+            .id();
+        let expired_discarded = queue
+            .enqueue_for(
+                &mut tx,
+                &user,
+                "queue/execution-walkthrough",
+                json!({"mode":"complete"}),
+            )
+            .await?
+            .id();
+        tx.commit().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                system.mutation_context("queue.specimen.audit-enqueue-system"),
+            )
+            .await?;
+        let refused_job = queue
+            .enqueue_system(
+                &mut tx,
+                &system,
+                "queue/execution-walkthrough",
+                json!({"mode":"complete"}),
+            )
+            .await?
+            .id();
+        tx.commit().await?;
+        // Simulate two crashed workers whose leases already expired.
+        client
+            .execute(
+                "UPDATE base_queue_jobs SET state='executing',attempt=1,lease_token='expired-retryable',lease_expires_at=now()-interval '10 seconds' WHERE id=$1",
+                &[&expired_retryable],
+            )
+            .await?;
+        client
+            .execute(
+                "UPDATE base_queue_jobs SET state='executing',attempt=3,lease_token='expired-discarded',lease_expires_at=now()-interval '10 seconds' WHERE id=$1",
+                &[&expired_discarded],
+            )
+            .await?;
+        db.release();
+        let executor = Executor::from_services(
+            &services,
+            &pool,
+            Config {
+                concurrency: 2,
+                poll_interval: Duration::from_millis(100),
+                lease_seconds: 3,
+                max_runtime: Duration::from_secs(20),
+            },
+        )?;
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let running = tokio::spawn(executor.clone().run(stopped));
+        let tracked = [
+            completed_job,
+            refused_job,
+            discard_job,
+            expired_retryable,
+            expired_discarded,
+        ];
+        for _ in 0..200 {
+            let states = store::states(&**db.get().await?, 1, &tracked).await?;
+            if states.len() == tracked.len() && states.iter().all(|job| job.state.terminal()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = stop.send(true);
+        running.await.map_err(|_| Error::Internal)??;
+        async fn fetch_finished(
+            db: &Db,
+            id: i64,
+        ) -> Result<Vec<(String, i64, Option<String>, Value)>> {
+            let rows = db
+                .get()
+                .await?
+                .query(
+                    "SELECT actor_type,actor_id,system_principal,payload FROM base_audit_actions WHERE tenant_id=1 AND event='queue.job.finished' AND (payload->>'job_id')::bigint=$1 ORDER BY id",
+                    &[&id],
+                )
+                .await?;
+            Ok(rows
+                .into_iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+                .collect())
+        }
+        let no_args = |payload: &Value| {
+            payload.get("mode").is_none()
+                && payload.get("args").is_none()
+                && payload.get("arguments").is_none()
+        };
+        let completed_rows = fetch_finished(db, completed_job).await?;
+        println!("completed job={completed_job} audit rows: {completed_rows:?}");
+        if completed_rows.len() != 1
+            || completed_rows[0].0 != "user"
+            || completed_rows[0].1 != 1
+            || completed_rows[0].2.is_some()
+            || completed_rows[0].3["worker_id"] != "queue/execution-walkthrough"
+            || completed_rows[0].3["attempt"] != 1
+            || completed_rows[0].3["state"] != "completed"
+            || completed_rows[0].3["result"] != "succeeded"
+            || completed_rows[0].3.get("failure_code").is_some()
+            || !no_args(&completed_rows[0].3)
+        {
+            return Err(Error::Internal);
+        }
+        let refused_rows = fetch_finished(db, refused_job).await?;
+        println!("refused job={refused_job} audit rows: {refused_rows:?}");
+        if refused_rows.len() != 1
+            || refused_rows[0].0 != "system"
+            || refused_rows[0].1 != 0
+            || refused_rows[0].2.as_deref() != Some("queue")
+            || refused_rows[0].3["attempt"] != 1
+            || refused_rows[0].3["state"] != "cancelled"
+            || refused_rows[0].3["result"] != "refused"
+            || refused_rows[0].3["failure_code"] != "actor_refused"
+            || !no_args(&refused_rows[0].3)
+        {
+            return Err(Error::Internal);
+        }
+        let discard_rows = fetch_finished(db, discard_job).await?;
+        println!("discard job={discard_job} audit rows: {discard_rows:?}");
+        if discard_rows.len() != 3
+            || discard_rows[0].0 != "user"
+            || discard_rows[0].3["attempt"] != 1
+            || discard_rows[0].3["state"] != "retryable"
+            || discard_rows[0].3["failure_code"] != "specimen_failed"
+            || discard_rows[1].3["attempt"] != 2
+            || discard_rows[1].3["state"] != "retryable"
+            || discard_rows[2].3["attempt"] != 3
+            || discard_rows[2].3["state"] != "discarded"
+            || discard_rows[2].3["result"] != "failed"
+            || discard_rows[2].3["failure_code"] != "specimen_failed"
+            || !discard_rows.iter().all(|row| no_args(&row.3))
+        {
+            return Err(Error::Internal);
+        }
+        let exp_retry_rows = fetch_finished(db, expired_retryable).await?;
+        println!("expired retryable job={expired_retryable} audit rows: {exp_retry_rows:?}");
+        if exp_retry_rows.len() != 2
+            || exp_retry_rows[0].0 != "system"
+            || exp_retry_rows[0].1 != 0
+            || exp_retry_rows[0].2.as_deref() != Some("queue")
+            || exp_retry_rows[0].3["attempt"] != 1
+            || exp_retry_rows[0].3["state"] != "retryable"
+            || exp_retry_rows[0].3["result"] != "failed"
+            || exp_retry_rows[0].3["failure_code"] != "lease_expired"
+            || !no_args(&exp_retry_rows[0].3)
+            || exp_retry_rows[1].0 != "user"
+            || exp_retry_rows[1].3["attempt"] != 2
+            || exp_retry_rows[1].3["state"] != "completed"
+        {
+            return Err(Error::Internal);
+        }
+        let exp_disc_rows = fetch_finished(db, expired_discarded).await?;
+        println!("expired discarded job={expired_discarded} audit rows: {exp_disc_rows:?}");
+        if exp_disc_rows.len() != 1
+            || exp_disc_rows[0].0 != "system"
+            || exp_disc_rows[0].1 != 0
+            || exp_disc_rows[0].2.as_deref() != Some("queue")
+            || exp_disc_rows[0].3["attempt"] != 3
+            || exp_disc_rows[0].3["state"] != "discarded"
+            || exp_disc_rows[0].3["result"] != "failed"
+            || exp_disc_rows[0].3["failure_code"] != "lease_expired"
+            || !no_args(&exp_disc_rows[0].3)
+        {
+            return Err(Error::Internal);
+        }
+        // Claim and heartbeat write zero audit rows while the job executes.
+        let mut tx = boundary
+            .begin(
+                db.get_mut().await?,
+                user.mutation_context("queue.specimen.audit-heartbeat"),
+            )
+            .await?;
+        let heartbeat_job = queue
+            .enqueue_for(
+                &mut tx,
+                &user,
+                "queue/execution-walkthrough",
+                json!({"mode":"heartbeat"}),
+            )
+            .await?
+            .id();
+        tx.commit().await?;
+        let before_heartbeat: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM base_audit_actions WHERE tenant_id=1",
+                &[],
+            )
+            .await?
+            .get(0);
+        db.release();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let running = tokio::spawn(executor.run(stopped));
+        let mut renewed = false;
+        for _ in 0..70 {
+            let is_renewed: bool = db
+                .get()
+                .await?
+                .query_one(
+                    "SELECT state='executing' AND lease_expires_at > attempted_at + interval '4 seconds' FROM base_queue_jobs WHERE id=$1",
+                    &[&heartbeat_job],
+                )
+                .await?
+                .get(0);
+            if is_renewed {
+                renewed = true;
+                let during_heartbeat: i64 = db
+                    .get()
+                    .await?
+                    .query_one(
+                        "SELECT count(*) FROM base_audit_actions WHERE tenant_id=1",
+                        &[],
+                    )
+                    .await?
+                    .get(0);
+                println!(
+                    "claim+heartbeat audit delta={}",
+                    during_heartbeat - before_heartbeat
+                );
+                if during_heartbeat != before_heartbeat {
+                    let _ = stop.send(true);
+                    let _ = running.await;
+                    return Err(Error::Internal);
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !renewed {
+            let _ = stop.send(true);
+            let _ = running.await;
+            return Err(Error::Internal);
+        }
+        for _ in 0..100 {
+            if store::lookup(&**db.get().await?, 1, heartbeat_job)
+                .await?
+                .state
+                .terminal()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = stop.send(true);
+        running.await.map_err(|_| Error::Internal)??;
+        let hb_rows = fetch_finished(db, heartbeat_job).await?;
+        if hb_rows.len() != 1 || hb_rows[0].3["state"] != "completed" {
+            return Err(Error::Internal);
+        }
+        println!("queue audit proof passed.");
+        return Ok(());
+    }
     if command == "inspect" {
         let rows = client.query("SELECT j.id,j.tenant_id,j.state,j.attempt,j.failure_code,j.actor_kind,j.system_principal,count(e.job_id)::bigint AS effects,(SELECT count(*) FROM queue_company_effects c WHERE c.job_id=j.id)::bigint AS company_effects FROM base_queue_jobs j LEFT JOIN queue_execution_effects e ON e.job_id=j.id WHERE j.worker_id='queue/execution-walkthrough' GROUP BY j.id ORDER BY j.id",&[]).await?;
         for row in rows {

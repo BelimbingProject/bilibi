@@ -694,6 +694,48 @@ pub fn present(action: &ActionEntry) -> Presentation {
             },
         );
     }
+    if event == "queue.job.finished" {
+        let worker = text(payload, "worker_id").unwrap_or_else(|| "Job".into());
+        let state = text(payload, "state").unwrap_or_default();
+        let failure = text(payload, "failure_code");
+        let mut context = Vec::new();
+        if let Some(id) = integer(payload, "job_id") {
+            context.push(format!("Job #{id}"));
+        }
+        if let Some(attempt) = integer(payload, "attempt") {
+            context.push(format!("attempt {attempt}"));
+        }
+        if let Some(code) = failure {
+            context.push(humanize(&code));
+        }
+        let (result, variant) = match state.as_str() {
+            "completed" => ("Completed", BadgeKind::Success),
+            "cancelled" => ("Cancelled", BadgeKind::Warning),
+            "retryable" => ("Retryable", BadgeKind::Warning),
+            "discarded" => ("Discarded", BadgeKind::Danger),
+            _ => ("Recorded", BadgeKind::Neutral),
+        };
+        return plain(
+            "Queue",
+            worker,
+            if context.is_empty() {
+                dash()
+            } else {
+                context.join(" · ")
+            },
+            result,
+            variant,
+        );
+    }
+    if event == "schedule.run.skipped" {
+        let key = text(payload, "key").unwrap_or_else(|| "Schedule".into());
+        let reason = text(payload, "reason").unwrap_or_else(|| "skipped".into());
+        let context = match text(payload, "intended_time") {
+            Some(at) => format!("{} · {at}", humanize(&reason)),
+            None => humanize(&reason),
+        };
+        return plain("Schedule", key, context, "Skipped", BadgeKind::Warning);
+    }
     if event.starts_with("queue.job.") {
         let failed = event == "queue.job.failed";
         return plain(

@@ -308,7 +308,8 @@ pub async fn list_actions(
     match query.result.as_str() {
         "retained" => filters.push("coalesce(m.is_retained,a.is_retained)".into()),
         "failure" => filters.push(format!(
-            "(a.event IN ('auth.login.failed','queue.job.failed') \
+            "(a.event IN ('auth.login.failed','queue.job.failed','schedule.run.skipped') \
+              OR (a.event='queue.job.finished' AND a.payload->>'state'<>'completed') \
               OR (a.event='http.request' AND {STATUS}>=400) \
               OR (a.event='console.command' AND {EXIT_CODE}<>0) \
               OR a.event IN ('database_query.refused','database_query.failed','agent_api.refused','page.refused') \

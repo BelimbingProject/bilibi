@@ -1,13 +1,20 @@
 //! Tokio execution edge. DB leases provide at-least-once delivery, not exactly-once
 //! effects. Handlers must use owner idempotency and reauthorize owner operations.
-use crate::{arguments, claim_failures::ClaimFailures, store, Queue};
+use crate::{arguments, audit, claim_failures::ClaimFailures, store, Queue};
+use bilibi_audit::Attribution;
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_database_pool::Pool;
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError, Services};
 use bilibi_tenancy::{Authentication, Scope};
 use serde_json::Value;
-use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tokio::{sync::watch, task::JoinSet};
 
 pub const HANDLERS: &str = "base/queue.handlers";
@@ -794,6 +801,7 @@ impl Executor {
         &self,
         db: &Db,
         claim: &store::Claim,
+        resolved: &OnceLock<Attribution>,
     ) -> Result<(Execution, Arc<HandlerService>, Value)> {
         let row = &claim.row;
         let worker = self.queue.workers().get(row.get("worker_id"))?;
@@ -853,6 +861,7 @@ impl Executor {
             }
             _ => return Err(Error::Invalid),
         };
+        let _ = resolved.set(audit::from_scope(&scope, row.get("trace_id")));
         let args: Value = row.get("args");
         arguments::validate(&args)?;
         let args = (worker.definition.validate)(args)?;
@@ -877,14 +886,19 @@ impl Executor {
     }
     async fn execute(self: &Arc<Self>, claim: store::Claim) -> Result<()> {
         let id = claim.row.get("id");
+        let tenant_id: i64 = claim.row.get("tenant_id");
+        let worker_id: String = claim.row.get("worker_id");
+        let trace_id: String = claim.row.get("trace_id");
         let attempt: i32 = claim.row.get("attempt");
         let max: i32 = claim.row.get("max_attempts");
         let token = claim.token.clone();
         // Preparation runs in a child too: validator panics and slow verifiers
         // are isolated, bounded, and heartbeat-protected just like owner code.
+        let resolved = Arc::new(OnceLock::new());
         let executor = self.clone();
+        let resolved_in_child = resolved.clone();
         let facts = JobFacts {
-            worker_id: claim.row.get("worker_id"),
+            worker_id: worker_id.clone(),
             attempt,
             max_attempts: max,
         };
@@ -894,7 +908,7 @@ impl Executor {
             // with it: preparation and the owner's handler share it.
             let mut db = executor.pool.open();
             let work: HandlerFuture<'_> = Box::pin(async {
-                match executor.prepare(&db, &claim).await {
+                match executor.prepare(&db, &claim, &resolved_in_child).await {
                     Ok((execution, handler, args)) => {
                         db.release();
                         handler.0.perform(&mut db, &execution, args).await
@@ -981,7 +995,23 @@ impl Executor {
                 )
             }
         };
-        store::finish(&self.pool.open(), id, &token, state, code).await?;
+        let who = match resolved.get() {
+            Some(who) => who.clone(),
+            None => audit::queue_principal(tenant_id, trace_id)?,
+        };
+        store::finish(
+            &mut self.pool.open(),
+            store::Finish {
+                id,
+                token: &token,
+                worker_id: &worker_id,
+                attempt,
+                state,
+                code,
+                who: &who,
+            },
+        )
+        .await?;
         Ok(())
     }
 }
