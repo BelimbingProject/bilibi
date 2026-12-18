@@ -55,7 +55,7 @@ inventory::submit! {Contribution::new(HANDLERS,outbox::DELIVERY_WORKER,provenanc
 /// committed transition is Platform work, not the transition author's command.
 pub const DELIVERY_PRINCIPAL: &str = "workflow-delivery";
 inventory::submit! {Contribution::new(bilibi_authz::VOCABULARY,"workflow.delivery.vocabulary",provenance!(),&bilibi_authz::VocabularyContribution {
-    domains:&[],verbs:&["deliver"],capabilities:&[bilibi_authz::CapabilityDefinition::tenant(outbox::DELIVER)],
+    domains:&[],verbs:&["deliver"],capabilities:&[bilibi_authz::CapabilityDefinition::tenant(outbox::DELIVER).describe("Deliver workflow transition events")],
     roles:&[],system_principals:&[bilibi_authz::SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[outbox::DELIVER] }],
 })}
 inventory::submit! { Contribution::new(bilibi_authz::STANDING_GRANTS, DELIVERY_PRINCIPAL, provenance!(), &bilibi_authz::StandingGrant { principal: DELIVERY_PRINCIPAL, capabilities: &[outbox::DELIVER] }) }

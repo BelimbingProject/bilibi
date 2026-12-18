@@ -2,7 +2,7 @@
 use super::{words, *};
 use crate::principals::{LIST, SET};
 use bilibi_database::Db;
-use bilibi_ui::{Fact, Facts, Modal};
+use bilibi_ui::{Fact, Facts, Modal, RowMode};
 
 #[derive(Template)]
 #[template(
@@ -11,6 +11,35 @@ use bilibi_ui::{Fact, Facts, Modal};
 )]
 struct Actions {
     parts: Vec<Html>,
+}
+
+#[derive(Template)]
+#[template(
+    source = "{% import \"components.html\" as ui %}{% call ui::stack(parts=parts) %}{% endcall %}",
+    ext = "html"
+)]
+struct DialogBody {
+    parts: Vec<Html>,
+}
+
+#[derive(Template)]
+#[template(
+    source = "<div class=\"flex flex-wrap justify-end gap-2\">{% for part in parts %}{{ part|safe }}{% endfor %}</div>",
+    ext = "html"
+)]
+struct DialogActions {
+    parts: Vec<Html>,
+}
+
+#[derive(Template)]
+#[template(
+    source = "{% if compact %}<span class=\"text-sm text-ink\" title=\"{{ key }}\">{{ label }}</span>{% else %}<div class=\"leading-tight\"><div class=\"text-sm text-ink\">{{ label }}</div><div class=\"font-mono text-xs text-ink-muted\">{{ key }}</div></div>{% endif %}",
+    ext = "html"
+)]
+struct CapabilityCell<'a> {
+    label: &'a str,
+    key: &'a str,
+    compact: bool,
 }
 
 struct Review {
@@ -162,12 +191,14 @@ impl State {
             .read(db, scope, LIST, &json!({}))
             .await
             .map_err(backend)?;
+        let compact = self.principals.columns.mode() == RowMode::Compact;
         let mut rows = Vec::new();
         for item in reply["result"]["entries"].as_array().into_iter().flatten() {
             let principal = text(&item["principal"]);
             let capability = text(&item["capability"]);
             let principal_name = words::principal(principal);
-            let capability_name = words::capability(capability);
+            let capability_name =
+                words::capability_label(capability, text(&item["capability_description"]));
             let company_ids: Vec<i64> = item["company_ids"]
                 .as_array()
                 .into_iter()
@@ -234,10 +265,15 @@ impl State {
             };
             let effective =
                 words::effective(item["granted"] == true, item["standing"] == true, current);
+            let capability_cell = render(CapabilityCell {
+                label: &capability_name,
+                key: capability,
+                compact,
+            })?;
             rows.push(
                 FlexRow::new(format!("{principal}:{capability}"))
                     .slot("principal", Html::text(&principal_name))
-                    .slot("capability", Html::text(&capability_name))
+                    .slot("capability", capability_cell)
                     .slot("rule", Html::text(words::rule(current)))
                     .slot("companies", Html::text(&companies_text))
                     .slot("effective", Html::text(effective))
@@ -262,7 +298,7 @@ impl State {
             id: "automation-principals-heading",
             title: "System principals",
             description:
-                "Deny blocks access; clear a saved rule to use the installation's default.",
+                "Deny blocks access. Clear a saved rule to use the installation's default.",
             ..SectionHeading::default()
         })?;
         body.push(&render(table)?);
@@ -278,6 +314,12 @@ impl State {
             return Ok(Html::EMPTY);
         };
         let next_rule = text(&review.facts["rule"]);
+        let current_rule = text(&review.facts["current_rule"]);
+        let standing = review.facts["standing"] == true;
+        let currently_granted = review.facts["currently_granted"] == true;
+        let capability = text(&review.facts["capability"]);
+        let capability_name =
+            words::capability_label(capability, text(&review.facts["capability_description"]));
         let current_companies: Vec<&str> = review.facts["current_company_names"]
             .as_array()
             .into_iter()
@@ -292,68 +334,114 @@ impl State {
         } else {
             current_companies.join(", ")
         };
-        let mut body = Html::EMPTY;
-        body.push(&render(Facts {
+        let (title, confirm_label, working_label, confirm_variant, description) = match next_rule {
+            "deny" => (
+                "Deny system principal access?",
+                "Deny",
+                "Denying…",
+                ButtonVariant::Danger,
+                if cleared {
+                    "This blocks access for this tenant and clears the named companies listed below."
+                } else {
+                    "This blocks access for this tenant, even if it is granted by default."
+                },
+            ),
+            "clear" if current_rule == "allow" && !standing => (
+                "Withdraw system principal access?",
+                "Withdraw",
+                "Withdrawing…",
+                ButtonVariant::Danger,
+                if cleared {
+                    "This withdraws access for this tenant and clears the named companies listed below."
+                } else {
+                    "This withdraws access for this tenant."
+                },
+            ),
+            "clear" => (
+                "Clear saved rule?",
+                "Clear rule",
+                "Clearing…",
+                if cleared {
+                    ButtonVariant::Danger
+                } else {
+                    ButtonVariant::Primary
+                },
+                if cleared {
+                    "This clears the saved rule and removes the named companies listed below."
+                } else if standing {
+                    "This clears the saved rule and restores default access for this tenant."
+                } else {
+                    "This clears the saved rule and uses the installation's default."
+                },
+            ),
+            _ => (
+                "Grant system principal access?",
+                "Grant",
+                "Granting…",
+                ButtonVariant::Primary,
+                "This grants access for this tenant.",
+            ),
+        };
+        let facts = render(Facts {
             id: "principal-review-facts",
             items: vec![
                 fact(
                     "Principal",
                     &words::principal(text(&review.facts["principal"])),
                 ),
-                fact(
-                    "Capability",
-                    &words::capability(text(&review.facts["capability"])),
-                ),
-                fact(
-                    "Stored rule",
-                    words::rule(text(&review.facts["current_rule"])),
-                ),
+                Fact {
+                    title: "Capability",
+                    id: "",
+                    value: render(CapabilityCell {
+                        label: &capability_name,
+                        key: capability,
+                        compact: false,
+                    })?,
+                },
+                fact("Stored rule", words::rule(current_rule)),
                 fact("New rule", words::rule(next_rule)),
                 fact("Named companies", &companies_fact),
                 fact(
                     "Effective access now",
-                    if review.facts["currently_granted"] == true {
-                        "Granted"
-                    } else {
-                        "Not granted"
-                    },
+                    words::effective(currently_granted, standing, current_rule),
                 ),
                 fact(
                     "Granted by default",
-                    if review.facts["standing"] == true {
-                        "Yes; clearing a deny restores access"
+                    if standing {
+                        "Yes. Clearing a saved rule restores default access."
                     } else {
                         "No"
                     },
                 ),
             ],
-        })?);
-        body.push(&render(Actions {
+        })?;
+        let actions = render(DialogActions {
             parts: vec![
                 render(Button {
+                    id: "principal-review-cancel",
                     event: "cancel-principal",
                     body: Html::text("Cancel"),
                     ..Button::default()
                 })?,
                 render(Button {
+                    id: "principal-review-confirm",
                     event: "confirm-principal",
-                    body: Html::text("Confirm"),
-                    working: "Saving…",
-                    variant: ButtonVariant::Primary,
+                    body: Html::text(confirm_label),
+                    working: working_label,
+                    variant: confirm_variant,
                     ..Button::default()
                 })?,
             ],
-        })?);
-        let description = if cleared {
-            "This changes access for your organisation and clears the named companies listed below."
-        } else {
-            "This changes access for your organisation; clearing a rule restores the installation's default."
-        };
+        })?;
+        let body = render(DialogBody {
+            parts: vec![facts, actions],
+        })?;
         render(Modal {
             id: "principal-review",
-            title: "Change system principal access?",
+            title,
             cancel_event: "cancel-principal",
             description,
+            role: "alertdialog",
             flash: Some(FlashMap {
                 error: &review.error,
                 ..NO_FLASH

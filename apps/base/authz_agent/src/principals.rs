@@ -14,6 +14,13 @@ pub const SET: &str = "base.authz_agent.system_principal.set";
 const GRANT: &str = "admin.authz.system-principal.grant";
 const REVOKE: &str = "admin.authz.system-principal.revoke";
 
+fn capability_description(vocabulary: &bilibi_authz::Vocabulary, key: &str) -> &'static str {
+    vocabulary
+        .capabilities
+        .get(key)
+        .map_or("", |owned| owned.definition.description)
+}
+
 fn rule(current: &Effective, key: &str) -> &'static str {
     if current.direct_denied.contains(key) {
         "deny"
@@ -60,6 +67,7 @@ pub(crate) async fn list(
                 .collect();
             entries.push(json!({
                 "principal": principal.name, "capability": key,
+                "capability_description": capability_description(vocabulary, key),
                 "rule": rule(&current, key), "granted": current.allowed.contains(key),
                 "company_ids": company_ids,
                 "company_names": company_names,
@@ -197,7 +205,9 @@ pub(crate) async fn review(
     };
     Ok(json!({
         "summary": summary,
-        "principal": principal, "capability": key, "rule": next,
+        "principal": principal, "capability": key,
+        "capability_description": capability_description(bound.grants.vocabulary(), key),
+        "rule": next,
         "current_rule": expected, "currently_granted": current.allowed.contains(key),
         "company_ids": normalized,
         "company_names": company_names,

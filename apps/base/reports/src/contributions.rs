@@ -40,7 +40,7 @@ const STAFF: &[&str] = &[VIEW, AUTHOR, SHARE, EXPORT, SCHEDULE];
 inventory::submit! { Contribution::new(VOCABULARY, "base/reports", Provenance { module: "base/reports", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &["reports"],
     verbs: &["view", "author", "share", "export", "manage", "schedule", "fail"],
-    capabilities: &[CapabilityDefinition::tenant(VIEW), CapabilityDefinition::tenant(AUTHOR), CapabilityDefinition::tenant(SHARE), CapabilityDefinition::tenant(EXPORT), CapabilityDefinition::tenant(MANAGE), CapabilityDefinition::tenant(SCHEDULE), CapabilityDefinition::tenant(EXPORT_FAIL)],
+    capabilities: &[CapabilityDefinition::tenant(VIEW), CapabilityDefinition::tenant(AUTHOR), CapabilityDefinition::tenant(SHARE), CapabilityDefinition::tenant(EXPORT), CapabilityDefinition::tenant(MANAGE), CapabilityDefinition::tenant(SCHEDULE), CapabilityDefinition::tenant(EXPORT_FAIL).describe("Mark failed report exports")],
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, AUTHOR, SHARE, EXPORT, MANAGE, SCHEDULE] }, RoleDefinition::staff(STAFF)],
     system_principals: &[SystemPrincipalDefinition { name: crate::exports::MONITOR, capabilities: &[EXPORT_FAIL] }],
 }) }

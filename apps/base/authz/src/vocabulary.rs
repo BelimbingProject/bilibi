@@ -46,6 +46,8 @@ pub struct CapabilityDefinition {
     /// Part of a tenant's setup, which the platform operator may run from the
     /// operator console (`setup`, ADR 36); `false` for the tenant's business.
     pub setup: bool,
+    /// Plain description of what this capability allows, shown to people.
+    pub description: &'static str,
 }
 impl CapabilityDefinition {
     pub const fn tenant(key: &'static str) -> Self {
@@ -55,6 +57,7 @@ impl CapabilityDefinition {
             company_scoped: false,
             reach: false,
             setup: false,
+            description: "",
         }
     }
     pub const fn platform(key: &'static str) -> Self {
@@ -64,6 +67,7 @@ impl CapabilityDefinition {
             company_scoped: false,
             reach: false,
             setup: false,
+            description: "",
         }
     }
     /// A capability only a customer account may hold, on portal routes,
@@ -75,6 +79,7 @@ impl CapabilityDefinition {
             company_scoped: false,
             reach: false,
             setup: false,
+            description: "",
         }
     }
     pub const fn owner(key: &'static str) -> Self {
@@ -105,6 +110,15 @@ impl CapabilityDefinition {
             company_scoped: true,
             reach: false,
             setup: false,
+            description: "",
+        }
+    }
+    /// Plain description of what this capability allows, for screens that list
+    /// capabilities to administrators (such as Automation access).
+    pub const fn describe(self, description: &'static str) -> Self {
+        Self {
+            description,
+            ..self
         }
     }
     /// Opt in to record reach (#683) only after every owner path applies it:

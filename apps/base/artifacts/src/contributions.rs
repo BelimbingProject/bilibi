@@ -18,7 +18,7 @@ macro_rules! provenance {
     };
 }
 inventory::submit! { Contribution::new(VOCABULARY,"base/artifacts",provenance!(),&VocabularyContribution {
-    capabilities:&[CapabilityDefinition::platform(MANAGE),CapabilityDefinition::tenant(PURGE)], domains:&["artifacts"],verbs:&["purge"],roles:&[],
+    capabilities:&[CapabilityDefinition::platform(MANAGE),CapabilityDefinition::tenant(PURGE).describe("Delete expired generated documents")], domains:&["artifacts"],verbs:&["purge"],roles:&[],
     system_principals:&[SystemPrincipalDefinition { name: SWEEPER, capabilities: &[PURGE] }],
 }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::CREDENTIAL_PATHS, "base/artifacts.pdf-render", provenance!(), &bilibi_module_registry::contributions::CredentialPath { path: crate::RENDER_ROUTE }) }

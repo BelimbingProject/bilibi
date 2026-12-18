@@ -47,7 +47,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/company", provenance!()
     domains: &[], verbs: &[],
     // A company record and its own fields are tenant setup (ADR 36); the
     // business records that belong to a company are not.
-    capabilities: &[C::tenant(VIEW).setup(), C::tenant(LIST).setup(), C::tenant(CREATE), C::tenant(UPDATE).setup(), C::tenant(DELETE), C::tenant(TENANT_WIDE).setup()],
+    capabilities: &[C::tenant(VIEW).setup(), C::tenant(LIST).setup().describe("List companies"), C::tenant(CREATE), C::tenant(UPDATE).setup(), C::tenant(DELETE), C::tenant(TENANT_WIDE).setup()],
     // Staff keep the companies they trade with, in every company of the
     // tenant. Giving a desk there is Core User's and asks more.
     // Tenant Admin opens the Access panel and reaches every company, but the

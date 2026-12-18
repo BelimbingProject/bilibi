@@ -56,7 +56,7 @@ pub(crate) use provenance;
 // `view` and `manage` are the Platform's verbs; `settle` is ours.
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {
     domains: &["core"], verbs: &["settle"],
-    capabilities: &[C::tenant(VIEW), C::tenant(VIEW_ALL).with_reach(), C::tenant(MANAGE), C::tenant(MANAGE_ALL).with_reach(), C::tenant(crate::MANAGE_FEEDS), C::tenant(crate::SYSTEM_CREATE), C::tenant(MAIL_SETTLE)],
+    capabilities: &[C::tenant(VIEW), C::tenant(VIEW_ALL).with_reach(), C::tenant(MANAGE), C::tenant(MANAGE_ALL).with_reach(), C::tenant(crate::MANAGE_FEEDS), C::tenant(crate::SYSTEM_CREATE).describe("Create activities automatically"), C::tenant(MAIL_SETTLE).describe("Mark failed activity emails")],
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: OWNER_CAPABILITIES }, RoleDefinition::staff(OWNER_CAPABILITIES)],
     system_principals: &[SystemPrincipalDefinition { name: MAIL_MONITOR, capabilities: &[MAIL_SETTLE] }],
 }) }

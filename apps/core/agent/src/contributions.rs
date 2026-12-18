@@ -42,7 +42,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), 
         CapabilityDefinition::tenant(crate::MANAGE_PERMISSION_CAPS),
         CapabilityDefinition::tenant(crate::MANAGE_TENANT_SWITCH),
         CapabilityDefinition::tenant(CHAT_VIEW),
-        CapabilityDefinition::tenant(CHAT_PUSH_SETTLE),
+        CapabilityDefinition::tenant(CHAT_PUSH_SETTLE).describe("Mark undelivered AI chat messages"),
     ],
     domains: &["agent"], verbs: &[],
     roles: &[

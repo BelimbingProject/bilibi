@@ -80,7 +80,7 @@ inventory::submit! { Contribution::new(bilibi_events::PERSONAL_EVENTS, crate::LI
 // `view` and `manage` are the Platform's verbs; the other three are ours.
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {
     domains: &["core"], verbs: &["download", "merge", "fail", "settle"],
-    capabilities: &[C::tenant(VIEW), C::tenant(DOWNLOAD), C::tenant(MANAGE), C::tenant(MERGE), C::tenant(EMAIL_FAIL), C::tenant(SCAN_SETTLE), C::tenant(DISCARD_SETTLE), C::tenant(DELETION_SETTLE), C::portal(crate::PORTAL_VIEW)],
+    capabilities: &[C::tenant(VIEW), C::tenant(DOWNLOAD), C::tenant(MANAGE), C::tenant(MERGE), C::tenant(EMAIL_FAIL).describe("Mark failed document emails"), C::tenant(SCAN_SETTLE).describe("Record document scan results"), C::tenant(DISCARD_SETTLE).describe("Discard unattached document files"), C::tenant(DELETION_SETTLE).describe("Finish deleting marked documents"), C::portal(crate::PORTAL_VIEW)],
     roles: &[
         RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: CAPABILITIES },
         RoleDefinition::staff(CAPABILITIES),

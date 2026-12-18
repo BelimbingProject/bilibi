@@ -1,6 +1,7 @@
 //! Plain words for the keys the automation page lists: module ids, event
-//! subscription ids, principal names, capability keys and stored rules. The
-//! keys stay the contract (agents, search); a reader sees these words.
+//! subscription ids, principal names, capability keys, schedule work labels and
+//! stored rules. The keys stay the contract (agents, search); a reader sees
+//! these words.
 
 /// Joins `words` into one sentence-case phrase: the first word capitalised,
 /// "ai" written "AI".
@@ -29,10 +30,58 @@ fn split(text: &str) -> impl Iterator<Item = &str> {
     text.split(['.', '-', '_', '/'])
 }
 
+fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
 /// `base/principal_directory` reads "Principal directory": the module's own
 /// name without its layer.
 pub(super) fn module(id: &str) -> String {
     phrase(split(id.rsplit('/').next().unwrap_or(id)))
+}
+
+/// Strips raw internal layer and module prefixes from a scheduled task label
+/// (`"Base Media draft cleanup"` -> `"Draft cleanup"`,
+/// `"Core Agent chat message retention"` -> `"Chat message retention"`). When
+/// only a single generic word would remain (`"Base Session expiry"`), keeps the
+/// module name without the layer (`"Session expiry"`).
+pub(super) fn work(task: &str, owner: &str) -> String {
+    let layer = match owner.split('/').next().unwrap_or_default() {
+        "base" => Some("Base"),
+        "core" => Some("Core"),
+        "domain" => Some("Domain"),
+        "extension" => Some("Extension"),
+        _ => None,
+    };
+    let rest = if let Some(layer) = layer {
+        let owner_prefix = format!("{layer} {} ", module(owner));
+        if let Some(after_module) = strip_prefix_ci(task, &owner_prefix) {
+            let trimmed = after_module.trim();
+            if trimmed.split_whitespace().count() >= 2 {
+                trimmed
+            } else {
+                strip_prefix_ci(task, &format!("{layer} "))
+                    .map(str::trim)
+                    .unwrap_or(task)
+            }
+        } else {
+            strip_prefix_ci(task, &format!("{layer} "))
+                .map(str::trim)
+                .unwrap_or(task)
+        }
+    } else {
+        ["Base ", "Core ", "Domain ", "Extension "]
+            .into_iter()
+            .find_map(|prefix| strip_prefix_ci(task, prefix))
+            .map(str::trim)
+            .unwrap_or(task)
+    };
+    if rest == task {
+        return task.to_owned();
+    }
+    phrase(rest.split_whitespace())
 }
 
 /// `base/watchers.triggers` reads "Triggers": the subscription's own name
@@ -46,9 +95,32 @@ pub(super) fn principal(name: &str) -> String {
     phrase(split(name))
 }
 
-/// `core.activity.mail.settle` reads "Settle activity mail": the action
-/// first, then what it acts on, without a layer word (`admin`, `base`,
-/// `core`) in front.
+fn shares_stem(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let common = a
+        .bytes()
+        .zip(b.bytes())
+        .take_while(|(x, y)| x.eq_ignore_ascii_case(y))
+        .count();
+    common >= 5 && common.min(a.len()).min(b.len()) >= 5
+}
+
+/// Plain description of what `key` allows: prefers the capability's declared
+/// description and falls back to a readable phrase built from `key` for
+/// capabilities without one.
+pub(super) fn capability_label(key: &str, description: &str) -> String {
+    let description = description.trim();
+    if !description.is_empty() {
+        return description.to_owned();
+    }
+    capability(key)
+}
+
+/// Fallback when a capability declares no plain description: the action first,
+/// then what it acts on, without a layer word (`admin`, `base`, `core`) or
+/// repeated stems (`deliver`/`delivery`, `tenancy`/`tenant`).
 pub(super) fn capability(key: &str) -> String {
     let mut parts: Vec<&str> = key.split('.').collect();
     let Some(action) = parts.pop() else {
@@ -62,12 +134,19 @@ pub(super) fn capability(key: &str) -> String {
         "execute" => "run",
         other => other,
     };
-    // A target word that repeats the verb adds nothing ("Run watchers", not
-    // "Run watchers run").
-    let target = parts
-        .iter()
-        .flat_map(|part| split(part))
-        .filter(|word| *word != verb);
+    let mut target = Vec::new();
+    for word in parts.iter().flat_map(|part| split(part)) {
+        if word == verb || shares_stem(word, action) {
+            continue;
+        }
+        if target
+            .last()
+            .is_some_and(|prev: &&str| shares_stem(prev, word))
+        {
+            target.pop();
+        }
+        target.push(word);
+    }
     let tail = (action == "fail").then_some("failed");
     phrase(split(verb).chain(target).chain(tail))
 }
