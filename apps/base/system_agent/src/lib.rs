@@ -49,6 +49,7 @@ pub(crate) struct Bound {
     pub locales: Arc<Locales>,
     pub instances: Arc<Instances>,
     pub recorder: Arc<Recorder>,
+    pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     pub diagnostic_providers: Arc<Vec<&'static DiagnosticProvider>>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
@@ -365,6 +366,7 @@ inventory::submit! {
             "base/mail",
             "base/module_registry",
             "base/perf",
+            "base/principal_directory",
             "base/system",
             "base/tenancy",
             "base/ui",
@@ -422,6 +424,7 @@ inventory::submit! { bilibi_module_registry::Ready {
                 locales: services.get("base/locale.locales")?,
                 instances: services.get(INSTANCES_SERVICE)?,
                 recorder: services.get("base/perf.recorder")?,
+                directory: services.get("base/principal_directory.directory")?,
                 diagnostic_providers: Arc::new(diagnostic_providers(&catalog)?),
             })
             .map_err(|_| RegistryError::Service("duplicate system agent binding".into()))

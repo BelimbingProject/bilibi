@@ -25,4 +25,4 @@ On a migrated disposable database seeded with `BILIBI_ENV=development cargo run 
 BILIBI_DISPOSABLE_SYSTEM_AGENT_DEMO=yes cargo run -p bilibi-system-agent --example system-agent-walkthrough --locked
 ```
 
-It also checks the Feedback list (`/system/feedback`): a page past the end shows the last page, a search that matches nothing says so and offers Clear search and filters, and a search for `\` finds the entry that contains it.
+It also checks the Feedback list (`/system/feedback`): feedback submitted by the AI connection stores that connection's name (its display label, `@handle` or agent id, never the signed-in person's name) in Source and is found by searching for it, a page past the end shows the last page, a search that matches nothing says so and offers Clear search and filters, and a search for `\` finds the entry that contains it.
