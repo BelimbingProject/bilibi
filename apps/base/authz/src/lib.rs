@@ -1,6 +1,7 @@
 //! Live authorization, immutable contributed vocabulary, and field withholding.
 pub mod capabilities;
 mod capabilities_web;
+mod capability_names;
 pub mod decision_logs;
 mod effective;
 pub mod field_catalog;

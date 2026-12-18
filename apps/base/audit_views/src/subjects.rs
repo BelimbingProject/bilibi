@@ -2,9 +2,9 @@
 //!
 //! Every row names what changed in words — including Authz grants (`Role
 //! assignment · Mary Lee · QA Test Role`, `Role permission · QA Test Role ·
-//! View user`, `System principal · Domain events · Deliver events`) and
-//! settings (`Setting · Time display mode · Mary Lee`) — while keeping the
-//! recorded kind and ID underneath for the exact filters.
+//! View roles`, `System principal · Domain events · Deliver cross-domain
+//! events`) and settings (`Setting · Time display mode · Mary Lee`) — while
+//! keeping the recorded kind and ID underneath for the exact filters.
 use crate::{diff, mutations, names::Names, present};
 use bilibi_audit::{MutationEntry, MutationSearchMatches};
 use bilibi_database::{Db, Result};
@@ -36,51 +36,14 @@ const KNOWN_KINDS: [(&str, &str); 8] = [
     ("base/settings", "Setting"),
 ];
 
-/// `core.activity.mail.settle` reads "Settle activity mail": the action first,
-/// then what it acts on, without a layer word (`admin`, `base`, `core`) in
-/// front — matching Automation access.
+/// A capability's name as Automation access and every other screen show it
+/// (`Vocabulary::capability_name`): `events.delivery.deliver` reads "Deliver
+/// cross-domain events".
 pub(crate) fn capability_words(key: &str) -> String {
-    let mut parts: Vec<&str> = key.split('.').collect();
-    let Some(action) = parts.pop() else {
-        return present::principal_words(key);
-    };
-    if parts.len() > 1 && ["admin", "base", "core"].contains(&parts[0]) {
-        parts.remove(0);
-    }
-    let verb = match action {
-        "fail" => "mark",
-        "execute" => "run",
-        other => other,
-    };
-    let mut words: Vec<&str> = verb.split(['.', '-', '_', '/']).collect();
-    for part in &parts {
-        for word in part.split(['.', '-', '_', '/']) {
-            if !word.is_empty() && word != verb {
-                words.push(word);
-            }
-        }
-    }
-    if action == "fail" {
-        words.push("failed");
-    }
-    let mut out = String::new();
-    for word in words.into_iter().filter(|word| !word.is_empty()) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        if word.eq_ignore_ascii_case("ai") {
-            out.push_str("AI");
-        } else if word.eq_ignore_ascii_case("sso") {
-            out.push_str("SSO");
-        } else if word.eq_ignore_ascii_case("id") {
-            out.push_str("ID");
-        } else if out.is_empty() {
-            out.push_str(&mutations::capitalize(word));
-        } else {
-            out.push_str(word);
-        }
-    }
-    out
+    bilibi_authz::vocabulary().map_or_else(
+        |_| present::principal_words(key),
+        |vocabulary| vocabulary.capability_name(key),
+    )
 }
 
 /// The kind in words: the noun `base/records` registers for it, a known Base
@@ -517,7 +480,7 @@ pub(crate) async fn resolve_search(
         matches.capabilities = vocab
             .capabilities
             .keys()
-            .filter(|key| capability_words(key).to_lowercase().contains(&needle))
+            .filter(|key| vocab.capability_name(key).to_lowercase().contains(&needle))
             .map(|key| (*key).to_owned())
             .collect();
     }

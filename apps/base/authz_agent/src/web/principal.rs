@@ -182,13 +182,13 @@ impl State {
             .await
             .map_err(backend)?;
         let compact = self.principals.columns.mode() == RowMode::Compact;
+        let vocabulary = bilibi_authz::vocabulary()?;
         let mut rows = Vec::new();
         for item in reply["result"]["entries"].as_array().into_iter().flatten() {
             let principal = text(&item["principal"]);
             let capability = text(&item["capability"]);
             let principal_name = words::principal(principal);
-            let capability_name =
-                words::capability_label(capability, text(&item["capability_description"]));
+            let capability_name = vocabulary.capability_name(capability);
             let company_ids: Vec<i64> = item["company_ids"]
                 .as_array()
                 .into_iter()
@@ -307,8 +307,7 @@ impl State {
         let standing = review.facts["standing"] == true;
         let currently_granted = review.facts["currently_granted"] == true;
         let capability = text(&review.facts["capability"]);
-        let capability_name =
-            words::capability_label(capability, text(&review.facts["capability_description"]));
+        let capability_name = bilibi_authz::vocabulary()?.capability_name(capability);
         let current_companies: Vec<&str> = review.facts["current_company_names"]
             .as_array()
             .into_iter()

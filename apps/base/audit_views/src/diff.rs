@@ -512,7 +512,7 @@ impl References {
         match (kind, leaf) {
             ("authz.system_principal" | "authz.principal_capability", "allowed") => {
                 let text = match raw {
-                    Some(Value::Bool(true)) => "Allowed",
+                    Some(Value::Bool(true)) => "Granted",
                     Some(Value::Bool(false)) => "Denied",
                     _ => "No saved rule",
                 };
