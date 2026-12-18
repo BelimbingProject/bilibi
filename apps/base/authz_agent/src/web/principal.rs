@@ -6,15 +6,6 @@ use bilibi_ui::{Fact, Facts, Modal, RowMode};
 
 #[derive(Template)]
 #[template(
-    source = "{% import \"components.html\" as ui %}{% call ui::cluster(parts=parts) %}{% endcall %}",
-    ext = "html"
-)]
-struct Actions {
-    parts: Vec<Html>,
-}
-
-#[derive(Template)]
-#[template(
     source = "{% import \"components.html\" as ui %}{% call ui::stack(parts=parts) %}{% endcall %}",
     ext = "html"
 )]
@@ -63,7 +54,6 @@ impl PrincipalState {
                     BuiltinColumn::new("rule", "Stored rule"),
                     BuiltinColumn::new("companies", "Named companies"),
                     BuiltinColumn::new("effective", "Effective access"),
-                    BuiltinColumn::new("actions", "Actions"),
                 ],
             )
             .map_err(|_| Error::Internal)?,
@@ -230,7 +220,7 @@ impl State {
                 continue;
             }
             let current = text(&item["rule"]);
-            let mut actions = Vec::new();
+            let mut actions = Html::EMPTY;
             for (rule, label, permission) in [
                 ("allow", "Grant", "can_allow"),
                 ("deny", "Deny", "can_deny"),
@@ -245,7 +235,7 @@ impl State {
                     label
                 };
                 let value = token(principal, capability, rule, current, &company_ids);
-                actions.push(render(Button {
+                actions.push(&render(Button {
                     event: "request-principal",
                     name: "change",
                     value: &value,
@@ -258,11 +248,9 @@ impl State {
                     ..Button::default()
                 })?);
             }
-            let actions = if actions.is_empty() {
-                Html::text("No permitted changes.")
-            } else {
-                render(Actions { parts: actions })?
-            };
+            if actions.is_empty() {
+                actions = Html::text("No permitted changes.");
+            }
             let effective =
                 words::effective(item["granted"] == true, item["standing"] == true, current);
             let capability_cell = render(CapabilityCell {
@@ -270,23 +258,24 @@ impl State {
                 key: capability,
                 compact,
             })?;
-            rows.push(
-                FlexRow::new(format!("{principal}:{capability}"))
-                    .slot("principal", Html::text(&principal_name))
-                    .slot("capability", capability_cell)
-                    .slot("rule", Html::text(words::rule(current)))
-                    .slot("companies", Html::text(&companies_text))
-                    .slot("effective", Html::text(effective))
-                    .slot("actions", actions),
-            );
+            let mut row = FlexRow::new(format!("{principal}:{capability}"))
+                .slot("principal", Html::text(&principal_name))
+                .slot("capability", capability_cell)
+                .slot("rule", Html::text(words::rule(current)))
+                .slot("companies", Html::text(&companies_text))
+                .slot("effective", Html::text(effective));
+            row.actions = actions;
+            rows.push(row);
         }
         self.principals.columns.load(&rows, |row| row.key.clone());
         let mut table = FlexTable::new(
             "automation-principals",
             self.principals.columns.flex_columns(),
             rows,
-        );
+        )
+        .phone_columns(&["principal", "capability", "effective"]);
         table.event = "principals-grid";
+        table.actions = true;
         table.zoom = self.principals.columns.zoom;
         table.suggestions = self.principals.columns.flex_suggestions();
         table.caption = "Installed system principal access";
