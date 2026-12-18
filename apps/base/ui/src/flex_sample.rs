@@ -44,7 +44,8 @@ pub fn columns() -> Vec<FlexColumn> {
             .lenses(Lens::Value, &VALUE_BAND),
         column("status", "status", "Status", "Status", Enum)
             .kind(Field)
-            .lenses(Lens::Band, &VALUE_BAND),
+            .lenses(Lens::Band, &VALUE_BAND)
+            .hint("Suspended companies cannot place orders."),
         column("region", "region", "Region", "Region", Enum)
             .kind(Field)
             .lenses(Lens::Value, &VALUE_BAND),

@@ -319,6 +319,9 @@ pub struct FlexColumn {
     pub align_right: bool,
     /// The sort button's id; defaults to `<table>-sort-<id>`.
     pub sort_id: Option<String>,
+    /// What the column means, shown as a tooltip on an info button beside
+    /// the heading; empty shows no button.
+    pub hint: String,
 }
 
 impl FlexColumn {
@@ -346,6 +349,7 @@ impl FlexColumn {
             removable: true,
             align_right: false,
             sort_id: None,
+            hint: String::new(),
         }
     }
 
@@ -376,6 +380,12 @@ impl FlexColumn {
 
     pub fn unsortable(mut self) -> Self {
         self.sortable = false;
+        self
+    }
+
+    /// Explain the column in a short sentence beside its heading.
+    pub fn hint(mut self, hint: &str) -> Self {
+        self.hint = hint.into();
         self
     }
 

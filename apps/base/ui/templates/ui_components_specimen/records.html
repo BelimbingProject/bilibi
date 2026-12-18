@@ -48,4 +48,7 @@
 <div class="border-t border-line pt-4"><p class="mb-2 text-xs text-ink-muted">Three values</p>
 {% call ui::stat_strip(id="specimen-stat-three", title="Companies", items=stats_three) %}{% endcall %}
 </div>
+<div class="border-t border-line pt-4"><p class="mb-2 text-xs text-ink-muted">Values toned by the owner's thresholds</p>
+{% call ui::stat_strip(id="specimen-stat-toned", title="Requests now", items=stats_toned) %}{% endcall %}
+</div>
 {% endcall %}

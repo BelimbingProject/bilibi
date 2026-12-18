@@ -51,6 +51,7 @@ pub struct ComponentsSpecimen {
     stats_linked: Vec<StatItem>,
     stats_unlinked: Vec<StatItem>,
     stats_three: Vec<StatItem>,
+    stats_toned: Vec<StatItem>,
     controls: FormControls,
     colours: Vec<crate::ColourInput>,
     /// The help, error and locked fields, rendered through the typed models.
@@ -785,6 +786,11 @@ impl ComponentsSpecimen {
                 StatItem::number("Total", 62),
                 StatItem::number("Active", 58),
                 StatItem::text("Current", "MY"),
+            ],
+            stats_toned: vec![
+                StatItem::number("Waiting", 4),
+                StatItem::number("At risk", 2).tone(crate::StatTone::Warning),
+                StatItem::number("Overdue", 1).tone(crate::StatTone::Danger),
             ],
             controls: FormControls::new(),
             colours: colour_inputs(),

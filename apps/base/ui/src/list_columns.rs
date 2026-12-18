@@ -19,6 +19,8 @@ pub struct BuiltinColumn {
     pub sort: Option<String>,
     pub sort_id: Option<String>,
     pub align_right: bool,
+    /// What the column means, shown beside its heading (`FlexColumn::hint`).
+    pub hint: String,
 }
 impl BuiltinColumn {
     pub fn new(id: &str, label: &str) -> Self {
@@ -31,6 +33,7 @@ impl BuiltinColumn {
             sort: None,
             sort_id: None,
             align_right: false,
+            hint: String::new(),
         }
     }
     pub fn grid_field(mut self, identity: impl Into<String>) -> Self {
@@ -46,6 +49,11 @@ impl BuiltinColumn {
     }
     pub fn right(mut self) -> Self {
         self.align_right = true;
+        self
+    }
+    /// Explain the column in a short sentence beside its heading.
+    pub fn hint(mut self, hint: &str) -> Self {
+        self.hint = hint.into();
         self
     }
     pub fn sortable_column(&self) -> bool {
@@ -276,5 +284,6 @@ pub fn flex_column(builtin: &BuiltinColumn) -> FlexColumn {
     column.sort_key = builtin.sort.clone();
     column.align_right = builtin.align_right;
     column.sort_id = builtin.sort_id.clone();
+    column.hint.clone_from(&builtin.hint);
     column
 }

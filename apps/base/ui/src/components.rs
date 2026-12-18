@@ -171,6 +171,76 @@ impl StatKind {
     }
 }
 
+/// How urgently a stat strip value asks to be read: the owner decides the
+/// threshold. A warning or danger tone tints the value, shows an icon beside
+/// it and names the tone to assistive technology, so colour is never the only
+/// signal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatTone {
+    #[default]
+    Neutral,
+    Warning,
+    Danger,
+}
+
+impl StatTone {
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::Neutral
+    }
+
+    /// The `data-tone` value.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Neutral => "neutral",
+            Self::Warning => "warning",
+            Self::Danger => "danger",
+        }
+    }
+
+    /// The value's colour; a link keeps its link colour when neutral.
+    pub fn value_class(&self) -> &'static str {
+        match self {
+            Self::Neutral => "text-ink-strong",
+            Self::Warning => "text-warning-ink",
+            Self::Danger => "text-danger-ink",
+        }
+    }
+
+    /// The item's left rule.
+    pub fn rule_class(&self) -> &'static str {
+        match self {
+            Self::Neutral => "border-line",
+            Self::Warning => "border-warning",
+            Self::Danger => "border-danger",
+        }
+    }
+
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Self::Neutral => "",
+            Self::Warning => "warning",
+            Self::Danger => "error",
+        }
+    }
+
+    pub fn icon_class(&self) -> &'static str {
+        match self {
+            Self::Neutral => "",
+            Self::Warning => "mr-1 inline-block size-4 align-[-0.125em] text-warning",
+            Self::Danger => "mr-1 inline-block size-4 align-[-0.125em] text-danger",
+        }
+    }
+
+    /// The word a screen reader hears before the value.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Neutral => "",
+            Self::Warning => "Warning",
+            Self::Danger => "Critical",
+        }
+    }
+}
+
 /// One label and value of a stat strip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatItem {
@@ -179,6 +249,8 @@ pub struct StatItem {
     pub kind: StatKind,
     /// When set, the value is a link to this address.
     pub href: String,
+    /// Neutral unless the owner marks the value as a warning or danger.
+    pub tone: StatTone,
 }
 
 impl StatItem {
@@ -188,6 +260,7 @@ impl StatItem {
             value: group_integer_digits(value.to_string()),
             kind: StatKind::Number,
             href: String::new(),
+            tone: StatTone::Neutral,
         }
     }
 
@@ -197,6 +270,7 @@ impl StatItem {
             value: value.into(),
             kind: StatKind::Text,
             href: String::new(),
+            tone: StatTone::Neutral,
         }
     }
 
@@ -211,7 +285,14 @@ impl StatItem {
             value: value.into(),
             kind: StatKind::Text,
             href: href.into(),
+            tone: StatTone::Neutral,
         }
+    }
+
+    /// Mark the value as a warning or danger, such as a count over its limit.
+    pub fn tone(mut self, tone: StatTone) -> Self {
+        self.tone = tone;
+        self
     }
 }
 
