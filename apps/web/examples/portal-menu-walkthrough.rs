@@ -8,7 +8,9 @@
 //!   the menu, and boot refuses a check that names no portal menu item;
 //! - a signed-in customer's 404 (a part turned off, an address no route
 //!   matches) is drawn inside the portal layout with its menu and a way back
-//!   to the portal home, while a visitor without a session keeps the bare card.
+//!   to the portal home, with no menu item marked current, while a visitor
+//!   without a session, a framed request and a customer without the portal
+//!   account keep the bare card (the last without a decision log row).
 use bilibi_base::menu::{MenuItem, Requirement, ITEMS, PORTAL_ROOT};
 use bilibi_base::session::session_id;
 use bilibi_database::{Db, Error, Result};
@@ -202,6 +204,17 @@ fn check_boot_refusals() -> Result<()> {
 }
 
 async fn get(port: u16, host: &str, path: &str, cookie: Option<&str>) -> Result<(u16, String)> {
+    get_with(port, host, path, cookie, "").await
+}
+
+/// `get` with `extra` header lines, each ending in `\r\n`.
+async fn get_with(
+    port: u16,
+    host: &str,
+    path: &str,
+    cookie: Option<&str>,
+    extra: &str,
+) -> Result<(u16, String)> {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .map_err(|_| Error::Internal)?;
@@ -211,6 +224,7 @@ async fn get(port: u16, host: &str, path: &str, cookie: Option<&str>) -> Result<
     if let Some(token) = cookie {
         req.push_str(&format!("Cookie: {CUSTOMER_COOKIE}={token}\r\n"));
     }
+    req.push_str(extra);
     req.push_str("\r\n");
     stream
         .write_all(req.as_bytes())
@@ -394,6 +408,10 @@ async fn main() -> Result<std::process::ExitCode> {
             "{path}: the way back to the portal home"
         );
         assert!(html.contains("<title>404 Page not found · "), "{path}");
+        assert!(
+            !nav(&html).contains("aria-current") && !nav(&html).contains("portal-nav-current"),
+            "{path}: no menu item (not even Home) is marked current on the 404 page"
+        );
     }
     println!("ok   a signed-in customer's portal 404 is drawn inside the portal layout");
 
@@ -403,6 +421,58 @@ async fn main() -> Result<std::process::ExitCode> {
     assert!(!html.contains("id=\"portal-nav\""));
     assert!(!html.contains("id=\"portal-topbar\""));
     println!("ok   a visitor without a session keeps the standalone 404 card");
+
+    // 6. A framed request for an unknown portal address gets the bare 404.
+    let (status, html) = get_with(
+        port,
+        public_host,
+        "/portal/no-such-page",
+        Some(&token),
+        "Sec-Fetch-Dest: iframe\r\n",
+    )
+    .await?;
+    assert_eq!(status, 404);
+    assert!(!html.contains("id=\"portal-nav\""));
+    assert!(!html.contains("id=\"portal-topbar\""));
+    println!("ok   a framed request keeps the standalone 404 card");
+
+    // 7. A customer without the portal account gets no signed-in layout on a
+    // mistyped address, and the check writes no decision log row.
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let logs = {
+        let client = db.get().await?;
+        client
+            .execute(
+                "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=904",
+                &[],
+            )
+            .await?;
+        let logs: i64 = client
+            .query_one(
+                "SELECT count(*) FROM authz_decision_log WHERE tenant_id=1 AND user_id=904",
+                &[],
+            )
+            .await?
+            .get(0);
+        logs
+    };
+    let (status, html) = get(port, public_host, "/portal/typo", Some(&token)).await?;
+    assert_eq!(status, 404);
+    assert!(!html.contains("id=\"portal-nav\""), "{html}");
+    assert!(!html.contains("id=\"portal-topbar\""), "{html}");
+    let after: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM authz_decision_log WHERE tenant_id=1 AND user_id=904",
+            &[],
+        )
+        .await?
+        .get(0);
+    assert_eq!(after, logs, "a mistyped address writes no decision log row");
+    db.release();
+    println!("ok   a customer without the portal account keeps the standalone 404 card");
 
     server.abort();
     Ok(std::process::ExitCode::SUCCESS)

@@ -494,15 +494,10 @@ pub async fn dispatch(
                 // A record or part that is not there (or a part its tenant
                 // turned off) is drawn inside the portal layout.
                 Err(Error::NotFound) if crate::errors::accepts_html(&headers) => {
-                    let response = crate::portal_outcome::not_found_page(
-                        db,
-                        &app,
-                        &portal,
-                        &credential,
-                        uri.path(),
-                    )
-                    .await
-                    .map_err(|_| Error::NotFound)?;
+                    let response =
+                        crate::portal_outcome::not_found_page(db, &app, &portal, &credential)
+                            .await
+                            .map_err(|_| Error::NotFound)?;
                     return Ok((None, Some(response)));
                 }
                 page => page?,
