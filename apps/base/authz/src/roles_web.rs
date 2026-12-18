@@ -72,15 +72,13 @@ pub(crate) fn columns() -> ListColumns {
 }
 
 pub(crate) fn principal_columns() -> ListColumns {
-    let mut principal = BuiltinColumn::new("principal_id", "Principal");
-    principal.kind = ColumnType::Integer;
     let mut company = BuiltinColumn::new("company_id", "Company");
     company.kind = ColumnType::Integer;
     ListColumns::mount(
         "role-principals",
         vec![
             BuiltinColumn::new("principal_type", "Type"),
-            principal,
+            BuiltinColumn::new("principal_id", "Principal"),
             company,
         ],
     )

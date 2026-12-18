@@ -113,7 +113,7 @@ pub struct Pages {
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub step_up: Arc<bilibi_step_up::StepUp>,
     pub writer: Arc<crate::PageWriterBinding>,
-    /// Names the people behind decision-log rows.
+    /// Names the people behind decision-log rows and role principals.
     pub directory: Arc<PrincipalDirectory>,
 }
 impl Pages {
@@ -146,7 +146,7 @@ impl Pages {
         if state.clamp_to_last_page(pages, true) {
             page = decision_logs::list(&**client, scope, &query(state), reach).await?;
         }
-        let known = names(&self.directory, &**client, scope, &page.entries).await;
+        let known = names(&self.directory, &**client, scope, &actors(&page.entries)).await;
         render_page(
             state,
             columns,
@@ -168,24 +168,17 @@ fn principal(actor_type: &str, id: i64) -> Option<PrincipalRef> {
     PrincipalRef::new(kind, id).ok()
 }
 
-/// What the directory knows about the actors on one page.
+/// What the directory knows about the principals on one page.
 #[derive(Default)]
-struct Known {
+pub(crate) struct Known {
     names: HashMap<PrincipalRef, String>,
-    /// The page of each actor this reader may open.
+    /// The page of each principal this reader may open.
     pages: HashMap<PrincipalRef, String>,
 }
 
-/// Names and pages for the actors on one page, read once. A directory failure
-/// leaves every actor with its durable label and no link rather than failing
-/// the page.
-async fn names<C: bilibi_principal_directory::DirectoryClient + bilibi_tenancy::ReadClient>(
-    directory: &PrincipalDirectory,
-    client: &C,
-    scope: &Scope,
-    entries: &[DecisionLogSummary],
-) -> Known {
-    let candidates: Vec<PrincipalRef> = entries
+/// The decision-log actors (and the users they acted for) on one page.
+fn actors(entries: &[DecisionLogSummary]) -> Vec<PrincipalRef> {
+    entries
         .iter()
         .flat_map(|log| {
             [
@@ -194,7 +187,20 @@ async fn names<C: bilibi_principal_directory::DirectoryClient + bilibi_tenancy::
             ]
         })
         .flatten()
-        .collect();
+        .collect()
+}
+
+/// Names and pages for the principals on one page, read once. A directory
+/// failure leaves every principal with its durable label and no link rather
+/// than failing the page.
+pub(crate) async fn names<
+    C: bilibi_principal_directory::DirectoryClient + bilibi_tenancy::ReadClient,
+>(
+    directory: &PrincipalDirectory,
+    client: &C,
+    scope: &Scope,
+    candidates: &[PrincipalRef],
+) -> Known {
     if candidates.is_empty() {
         return Known::default();
     }
@@ -202,7 +208,7 @@ async fn names<C: bilibi_principal_directory::DirectoryClient + bilibi_tenancy::
         .rank(
             client,
             scope,
-            &candidates,
+            candidates,
             &bilibi_principal_directory::Query::default(),
         )
         .await
@@ -215,7 +221,7 @@ async fn names<C: bilibi_principal_directory::DirectoryClient + bilibi_tenancy::
         })
         .unwrap_or_default();
     let pages = directory
-        .pages(client, scope, &candidates)
+        .pages(client, scope, candidates)
         .await
         .unwrap_or_default();
     Known { names, pages }
@@ -223,13 +229,13 @@ async fn names<C: bilibi_principal_directory::DirectoryClient + bilibi_tenancy::
 
 /// A principal's name, linked when the reader may open its page, or its
 /// durable label ("User 7") without a link when none is known.
-fn person(known: &Known, log_id: i64, role: &str, principal: PrincipalRef) -> Result<Html> {
+pub(crate) fn person(known: &Known, id: String, principal: PrincipalRef) -> Result<Html> {
     let Some(name) = known.names.get(&principal) else {
         return Ok(Html::text(&principal.durable_label()));
     };
     match known.pages.get(&principal) {
         Some(href) => render(RelatedRecord::new(
-            format!("logs-{log_id}-{role}"),
+            id,
             principal.kind().key(),
             principal.id().to_string(),
             RecordState::Named {
@@ -321,7 +327,7 @@ fn actor_cell<'a>(known: &Known, log: &'a DecisionLogSummary) -> Result<ActorCel
     let acting_for = log
         .acting_for_user_id
         .and_then(|id| principal("user", id))
-        .map(|user| person(known, log.id, "for", user))
+        .map(|user| person(known, format!("logs-{}-for", log.id), user))
         .transpose()?;
     Ok(
         match (
@@ -330,12 +336,12 @@ fn actor_cell<'a>(known: &Known, log: &'a DecisionLogSummary) -> Result<ActorCel
         ) {
             ("user", Some(user)) => ActorCell {
                 badge: None,
-                name: person(known, log.id, "actor", user)?,
+                name: person(known, format!("logs-{}-actor", log.id), user)?,
                 acting_for,
             },
             ("agent", Some(agent)) => ActorCell {
                 badge: Some("Employee"),
-                name: person(known, log.id, "actor", agent)?,
+                name: person(known, format!("logs-{}-actor", log.id), agent)?,
                 acting_for,
             },
             ("system", _) => ActorCell {

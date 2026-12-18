@@ -77,6 +77,8 @@ inside an owner transaction follow that transaction's commit/rollback.
 
 **Decision Logs** (`/authz/decision-logs`) names each actor through `base/principal_directory` (one it cannot name keeps "User 7"), links a name to the person's page only when the reader may open it and shows each reason code as a plain sentence (`decision_logs::reason_text`). Search and the Reason sort follow those sentences. A new reason code adds its sentence there.
 
+**Role detail** (`/authz/roles/{id}`) names each principal holding the role the same way: the person's name, linked only when the reader may open their page, or the durable "User 7" when nobody can name the account.
+
 On **Create role**, select the **Company** the role is for and enter a **Label**, such as Sales Manager. The **Code** follows the label, for example `sales_manager`, until you edit it. Use lowercase letters, digits and underscores for the code. Both the label and the code must be unique across companies in the tenant. You can add a description and select permissions before saving. Search filters the permission list and keeps your selections.
 
 The copy icon on a role's page (custom or system, for someone who may create roles) opens Create role at `/authz/roles/create?copy=<id>` with that role's permissions selected and the label empty. Saving is the same create, so the copy is an editable custom role that reconciliation never changes: copy Staff into Finance Staff or Sales HOD, then adjust each. Like every created role, the copy grants each permission with `all` reach.

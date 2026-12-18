@@ -12,12 +12,13 @@
 use crate::{
     roles::{self, RoleDetails},
     roles_web::{copyable, fields, owner_name, permission_options, permission_picker, scope_badge},
-    web::{render, Pages, TextCell},
+    web::{names, person, render, Known, Pages, TextCell},
     PageWriteError, Reach,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_party_ids::OrganisationId;
+use bilibi_principal_directory::{PrincipalKind, PrincipalRef};
 use bilibi_step_up::InlinePrompt;
 use bilibi_tenancy::{NamedOrganisation, Scope};
 use bilibi_ui::{
@@ -60,6 +61,16 @@ struct PermissionsForm {
     permissions: Html,
     step_up: Html,
     save: Html,
+}
+
+/// The directory's reference for a role holder; every holder is a user.
+fn user_principal(user: i64) -> Option<PrincipalRef> {
+    PrincipalRef::new(PrincipalKind::User, user).ok()
+}
+
+/// The role holders the directory should name.
+fn principals(users: &[i64]) -> Vec<PrincipalRef> {
+    users.iter().copied().filter_map(user_principal).collect()
 }
 
 fn section(id: &str, card: &str, title: &str, description: &str, body: Html) -> Result<Html> {
@@ -178,8 +189,15 @@ impl RoleShow {
         } else {
             None
         };
+        let known = names(
+            &self.pages.directory,
+            &**client,
+            scope,
+            &principals(&details.principals),
+        )
+        .await;
         Ok((
-            self.render(&details, owner.as_ref(), &allowed, permissions)?,
+            self.render(&details, owner.as_ref(), &allowed, permissions, &known)?,
             details.role.name,
         ))
     }
@@ -236,6 +254,7 @@ impl RoleShow {
         owner: Option<&NamedOrganisation>,
         allowed: &Allowed,
         permissions: Option<Html>,
+        known: &Known,
     ) -> Result<String> {
         let role = &details.role;
         let owner_name = owner_name(role, owner);
@@ -360,18 +379,18 @@ impl RoleShow {
             .principals
             .iter()
             .map(|user| {
+                let name = match user_principal(*user) {
+                    Some(principal) => {
+                        person(known, format!("role-principal-{user}-name"), principal)?
+                    }
+                    None => Html::text(&format!("User {user}")),
+                };
                 let mut row = FlexRow::new(user.to_string())
                     .slot(
                         "principal_type",
                         render(Badge::status(BadgeKind::Neutral, "User"))?,
                     )
-                    .slot(
-                        "principal_id",
-                        render(TextCell {
-                            class: "tabular-nums text-ink-muted",
-                            text: &user.to_string(),
-                        })?,
-                    )
+                    .slot("principal_id", name)
                     .slot(
                         "company_id",
                         render(TextCell {
