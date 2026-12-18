@@ -1,7 +1,7 @@
 //! Plain words for the keys the automation page lists: module ids, event
-//! subscription ids, principal names, capability keys, schedule work labels and
-//! stored rules. The keys stay the contract (agents, search); a reader sees
-//! these words.
+//! subscription ids, principal names, schedule work labels and stored rules
+//! (a capability's name is `Vocabulary::capability_name`). The keys stay the
+//! contract (agents, search); a reader sees these words.
 
 /// Joins `words` into one sentence-case phrase: the first word capitalised,
 /// "ai" written "AI".
@@ -93,62 +93,6 @@ pub(super) fn subscription(id: &str) -> String {
 /// `activity-mail-monitor` reads "Activity mail monitor".
 pub(super) fn principal(name: &str) -> String {
     phrase(split(name))
-}
-
-fn shares_stem(a: &str, b: &str) -> bool {
-    if a.eq_ignore_ascii_case(b) {
-        return true;
-    }
-    let common = a
-        .bytes()
-        .zip(b.bytes())
-        .take_while(|(x, y)| x.eq_ignore_ascii_case(y))
-        .count();
-    common >= 5 && common.min(a.len()).min(b.len()) >= 5
-}
-
-/// Plain description of what `key` allows: prefers the capability's declared
-/// description and falls back to a readable phrase built from `key` for
-/// capabilities without one.
-pub(super) fn capability_label(key: &str, description: &str) -> String {
-    let description = description.trim();
-    if !description.is_empty() {
-        return description.to_owned();
-    }
-    capability(key)
-}
-
-/// Fallback when a capability declares no plain description: the action first,
-/// then what it acts on, without a layer word (`admin`, `base`, `core`) or
-/// repeated stems (`deliver`/`delivery`, `tenancy`/`tenant`).
-pub(super) fn capability(key: &str) -> String {
-    let mut parts: Vec<&str> = key.split('.').collect();
-    let Some(action) = parts.pop() else {
-        return phrase(split(key));
-    };
-    if parts.len() > 1 && ["admin", "base", "core"].contains(&parts[0]) {
-        parts.remove(0);
-    }
-    let verb = match action {
-        "fail" => "mark",
-        "execute" => "run",
-        other => other,
-    };
-    let mut target = Vec::new();
-    for word in parts.iter().flat_map(|part| split(part)) {
-        if word == verb || shares_stem(word, action) {
-            continue;
-        }
-        if target
-            .last()
-            .is_some_and(|prev: &&str| shares_stem(prev, word))
-        {
-            target.pop();
-        }
-        target.push(word);
-    }
-    let tail = (action == "fail").then_some("failed");
-    phrase(split(verb).chain(target).chain(tail))
 }
 
 /// A stored rule as words.

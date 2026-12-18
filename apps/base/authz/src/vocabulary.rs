@@ -737,10 +737,10 @@ inventory::submit! { Contribution::new(VOCABULARY,"authz.builtin",Provenance {mo
     verbs:&["view","list","create","update","delete","grant","revoke","manage","impersonate"],
     capabilities:&[
         // Roles and who holds them are tenant setup (ADR 36).
-        C::tenant("admin.authz.role.list").setup(), C::tenant("admin.authz.role.view").setup(), C::tenant("admin.authz.role.create").setup(), C::tenant("admin.authz.role.update").setup(), C::tenant("admin.authz.role.delete"),
-        C::tenant("admin.authz.capability.list").setup(), C::tenant("admin.authz.decision-log.list"),
-        C::tenant("admin.authz.system-principal.list"), C::tenant("admin.authz.system-principal.grant"), C::tenant("admin.authz.system-principal.revoke"),
-        C::tenant("admin.authz.field.manage"), C::tenant("admin.authz.step-up.manage"), C::tenant("admin.user.impersonate"),
+        C::tenant("admin.authz.role.list").setup().describe("List roles"), C::tenant("admin.authz.role.view").setup().describe("View roles"), C::tenant("admin.authz.role.create").setup().describe("Create roles"), C::tenant("admin.authz.role.update").setup().describe("Change roles"), C::tenant("admin.authz.role.delete").describe("Delete roles"),
+        C::tenant("admin.authz.capability.list").setup().describe("List capabilities"), C::tenant("admin.authz.decision-log.list").describe("List decision logs"),
+        C::tenant("admin.authz.system-principal.list").describe("View automation access"), C::tenant("admin.authz.system-principal.grant").describe("Grant and deny automation access"), C::tenant("admin.authz.system-principal.revoke").describe("Clear automation access rules"),
+        C::tenant("admin.authz.field.manage").describe("Manage field restrictions"), C::tenant("admin.authz.step-up.manage").describe("Manage step-up 2FA"), C::tenant("admin.user.impersonate"),
     ],
     roles:&[
         RoleDefinition {

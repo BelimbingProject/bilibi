@@ -422,6 +422,9 @@ impl Mutations {
         );
         let mut table = FlexTable::new("mutations-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            // A phone card names what changed, how, when and what the change
+            // was: the details toggle is what this page is for.
+            .phone_columns(&["auditable_type", "event", "occurred_at", "details"])
             .pagination(Pagination::new("mutations-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
