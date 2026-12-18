@@ -68,6 +68,7 @@ Use semantic roles. Never use arbitrary colors. Values live in `apps/base/ui/ass
 | `day-rest`, `day-off`, `day-holiday`, each with `-ink` | A work calendar's non-working days, as quiet tints. A working day stays on `surface`. Never read as status |
 
 - Light and dark themes share the same roles.
+- Declare `color-scheme` on `:root` for light, system dark and explicit dark, independent of accent, so scrollbars and native controls match the theme.
 - Success and info announce politely. Warning and error announce as an alert.
 
 ## Components

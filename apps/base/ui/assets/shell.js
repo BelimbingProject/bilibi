@@ -30,11 +30,14 @@
   // (assets/css/app.css).
   function applyThemeToDoc(doc, theme) {
     if (!doc?.documentElement) return;
+    const scheme = theme === 'light' || theme === 'dark' ? theme : 'light dark';
     if (theme === 'light' || theme === 'dark') {
       if (doc.documentElement.dataset.theme !== theme) doc.documentElement.dataset.theme = theme;
     } else if ('theme' in doc.documentElement.dataset) {
       delete doc.documentElement.dataset.theme;
     }
+    const meta = doc.querySelector('meta[name="color-scheme"]');
+    if (meta && meta.getAttribute('content') !== scheme) meta.setAttribute('content', scheme);
   }
 
   function projectTheme(theme) {
