@@ -806,8 +806,12 @@ pub struct FlexTable<'a> {
     pub selection: Option<Selection>,
     /// The saved views strip and the save form; `None` draws neither.
     pub views: Option<ViewsBar>,
-    /// Total record count shown beside the customization notch; `None` hides it.
+    /// Total record count shown beside the customization notch, for a list
+    /// without a pager; [`FlexTable::pagination`] sets it from the pager.
+    /// `None` hides it.
     pub counts: Option<crate::list_state::PageCounts>,
+    /// The pager drawn under the table; set with [`FlexTable::pagination`].
+    pub pagination: Option<crate::lists::Pagination<'a>>,
 }
 
 /// One saved list view on the views strip: a link to the page's own address
@@ -953,12 +957,24 @@ impl<'a> FlexTable<'a> {
             selection: None,
             views: None,
             counts: None,
+            pagination: None,
         }
     }
 
-    /// Shows the total record count beside the table's customization notch.
+    /// Shows the total record count beside the table's customization notch,
+    /// for a list without a pager. A paged list uses
+    /// [`FlexTable::pagination`], which shows the count from the pager.
     pub fn counts(mut self, counts: crate::list_state::PageCounts) -> Self {
         self.counts = Some(counts);
+        self
+    }
+
+    /// Draws `pager` under the table and the total record count beside the
+    /// customization notch from the pager's counts: the one door for a paged
+    /// list, so the count above the grid cannot be left out.
+    pub fn pagination(mut self, pager: crate::lists::Pagination<'a>) -> Self {
+        self.counts = Some(pager.counts);
+        self.pagination = Some(pager);
         self
     }
 

@@ -217,7 +217,6 @@ struct IndexView {
     range_error: Option<&'static str>,
     operator: bool,
     table: Html,
-    pagination: Html,
 }
 
 #[derive(Template)]
@@ -487,7 +486,7 @@ impl Index {
             page.total_entries.max(0) as u64,
         )
         .or_more(page.more);
-        let mut table = self.columns.flex_table("exchanges", rows).counts(counts);
+        let mut table = self.columns.flex_table("exchanges", rows);
         table.framed = false;
         table.caption = "API exchanges";
         table.empty = Some(TableEmpty::State(EmptyState::missing(
@@ -500,8 +499,11 @@ impl Index {
             period: render(self.filter.clone())?,
             range_error,
             operator,
-            table: render(table)?,
-            pagination: render(Pagination::new("exchanges-pagination", counts, &PAGE_SIZES))?,
+            table: render(table.pagination(Pagination::new(
+                "exchanges-pagination",
+                counts,
+                &PAGE_SIZES,
+            )))?,
         };
         view.render().map_err(|_| Error::Internal)
     }

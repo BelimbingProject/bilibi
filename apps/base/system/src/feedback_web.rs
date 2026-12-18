@@ -273,8 +273,7 @@ impl Inbox {
             ],
         ))?;
 
-        let mut table =
-            FlexTable::new("feedback-table", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("feedback-table", self.columns.flex_columns(), rows);
         table.event = "feedback_grid";
         table.caption = "Feedback";
         table.framed = false;
@@ -302,7 +301,6 @@ impl Inbox {
             }));
         }
 
-        let pagination = render(Pagination::new("feedback-pages", counts, &SIZES))?;
         let mut flash = FlashMap::default();
         if let Some((kind, ref msg)) = self.flash {
             match kind {
@@ -321,8 +319,11 @@ impl Inbox {
             ..Header::default()
         })?);
         let mut card_body = toolbar;
-        card_body.push(&render(&table)?);
-        card_body.push(&pagination);
+        card_body.push(&render(table.pagination(Pagination::new(
+            "feedback-pages",
+            counts,
+            &SIZES,
+        )))?);
         content.push(&render(&Card {
             id: "system-feedback-card",
             body: card_body,

@@ -327,12 +327,8 @@ impl State {
                 .action(clear),
             ));
         }
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "g4-pagination",
-            self.counts,
-            &PAGE_SIZES,
-        ))?);
+        let card =
+            render(table.pagination(Pagination::new("g4-pagination", self.counts, &PAGE_SIZES)))?;
         html.push(&render(Card {
             id: "g4-items-card",
             inner_class: "p-0",

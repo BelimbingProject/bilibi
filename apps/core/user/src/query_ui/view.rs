@@ -19,7 +19,6 @@ struct IndexView {
     header: Html,
     toolbar: Html,
     table: Html,
-    pagination: Html,
     confirm: Html,
 }
 #[derive(Template)]
@@ -175,8 +174,7 @@ pub(super) async fn index(
     }
     let counts = PageCounts::new(list.page, list.page_size, found.total as u64);
     let mut table = FlexTable::new("database-queries-table", columns.flex_columns(), rows)
-        .sorted(list.sort_by.as_deref(), list.sort_dir)
-        .counts(counts);
+        .sorted(list.sort_by.as_deref(), list.sort_dir);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.framed = false;
@@ -211,12 +209,11 @@ pub(super) async fn index(
                 "Search by name or description...",
             )],
         ))?,
-        table: fragment(&table)?,
-        pagination: fragment(&Pagination::new(
+        table: fragment(&table.pagination(Pagination::new(
             "database-queries-pagination",
             counts,
             &SIZES,
-        ))?,
+        )))?,
         confirm: confirm(pending)?,
     }
     .render()
@@ -259,7 +256,6 @@ struct ResultsHeading {
 struct ResultsView {
     heading: Html,
     table: Html,
-    pagination: Html,
 }
 
 fn action(
@@ -495,8 +491,7 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
         result.total as u64,
     );
     let mut table = FlexTable::new("query-results-table", columns, rows)
-        .sorted(state.sort.as_deref(), state.sort_dir())
-        .counts(counts);
+        .sorted(state.sort.as_deref(), state.sort_dir());
     table.event = "results_grid";
     table.caption = "Query results";
     table.framed = false;
@@ -521,7 +516,6 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
                 ),
             })?,
         })?,
-        table: fragment(&table)?,
-        pagination: fragment(&pagination)?,
+        table: fragment(&table.pagination(pagination))?,
     })
 }

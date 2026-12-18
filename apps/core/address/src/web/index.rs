@@ -574,8 +574,7 @@ impl Index {
         let mut table = self
             .columns
             .flex_table("addresses-table", rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.framed = false;
         table.caption = "Addresses";
         table.actions = can_delete;
@@ -609,12 +608,8 @@ impl Index {
                 }
             }));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "addresses-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body =
+            render(table.pagination(Pagination::new("addresses-pagination", counts, &PAGE_SIZES)))?;
         let card = render(Card {
             id: "addresses-card",
             inner_class: "p-0",

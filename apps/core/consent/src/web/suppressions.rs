@@ -404,8 +404,7 @@ impl Index {
             ],
         ))?);
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
-        let mut table = FlexTable::new("consent-suppressions", self.columns.flex_columns(), rows)
-            .counts(counts);
+        let mut table = FlexTable::new("consent-suppressions", self.columns.flex_columns(), rows);
         table.event = "grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -447,12 +446,11 @@ impl Index {
                 }));
             }
         }
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
+        let card = render(table.pagination(Pagination::new(
             "consent-suppressions-pagination",
             counts,
             &SIZES,
-        ))?);
+        )))?;
         body.push(&render(Card {
             id: "consent-suppressions-card",
             inner_class: "p-0",

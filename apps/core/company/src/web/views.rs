@@ -469,17 +469,14 @@ pub(super) async fn list(
         }
     }
     let counts = PageCounts::new(params.page as u64, params.size as u64, data.total as u64);
-    let mut table = columns
-        .flex_table("companies", rows)
-        .sorted(
-            Some(&params.sort),
-            Some(if params.dir == "desc" {
-                SortDir::Desc
-            } else {
-                SortDir::Asc
-            }),
-        )
-        .counts(counts);
+    let mut table = columns.flex_table("companies", rows).sorted(
+        Some(&params.sort),
+        Some(if params.dir == "desc" {
+            SortDir::Desc
+        } else {
+            SortDir::Asc
+        }),
+    );
     table.phone_columns = vec!["name", "status", "code", "jurisdiction"];
     table.caption = "Companies";
     table.framed = false;
@@ -528,12 +525,11 @@ pub(super) async fn list(
         )
         .action(recovery),
     ));
-    let mut contents = render(&table)?;
-    contents.push(&render(&Pagination::new(
+    let contents = render(&table.pagination(Pagination::new(
         "companies-pagination",
         counts,
         &[25, 50, 100, 300],
-    ))?);
+    )))?;
     page(
         "companies-index",
         PageVariant::List,

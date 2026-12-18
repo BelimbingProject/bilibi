@@ -301,8 +301,7 @@ impl List {
             u64::try_from(page.total).unwrap_or(0),
         );
         let mut table = FlexTable::new("portal-documents-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.zoom = self.columns.zoom;
         table.framed = false;
         table.caption = "Documents shared with you";
@@ -313,12 +312,11 @@ impl List {
                 "No shared document matches that name."
             },
         )));
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
+        let card = render(table.pagination(Pagination::new(
             "portal-documents-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         body.push(&render(Card {
             id: "portal-documents-card",
             inner_class: "p-0",

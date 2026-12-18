@@ -388,8 +388,7 @@ impl Index {
             "workflow-definitions-table",
             self.columns.flex_columns(),
             table_rows,
-        )
-        .counts(counts);
+        );
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Processes";
@@ -402,12 +401,11 @@ impl Index {
                 "No process matches your search."
             })));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
+        let body = render(table.pagination(Pagination::new(
             "workflow-definitions-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         let card = render(Card {
             id: "workflow-definitions-card",
             inner_class: "p-0",

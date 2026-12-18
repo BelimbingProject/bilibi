@@ -465,8 +465,7 @@ fn render_page(
             .map(|log| row(display, known, log))
             .collect::<Result<Vec<_>>>()?,
     )
-    .sorted(state.sort_by.as_deref(), state.sort_dir)
-    .counts(counts);
+    .sorted(state.sort_by.as_deref(), state.sort_dir);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.caption = "Authorization decisions";
@@ -480,12 +479,7 @@ fn render_page(
             },
         )));
     }
-    let mut card = render(table)?;
-    card.push(&render(Pagination::new(
-        "logs-pagination",
-        counts,
-        &PAGE_SIZES,
-    ))?);
+    let card = render(table.pagination(Pagination::new("logs-pagination", counts, &PAGE_SIZES)))?;
     html.push(&render(Card {
         id: "decision-logs-card",
         inner_class: "p-0",

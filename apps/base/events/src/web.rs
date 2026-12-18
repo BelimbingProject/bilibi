@@ -472,8 +472,7 @@ impl Index {
             row.actions = actions;
             rows.push(row);
         }
-        let mut table =
-            FlexTable::new("event-subscribers", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("event-subscribers", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Event subscribers";
@@ -486,12 +485,8 @@ impl Index {
                 "No subscribers match this search."
             })));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "events-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body =
+            render(table.pagination(Pagination::new("events-pagination", counts, &PAGE_SIZES)))?;
         let card = render(Card {
             id: "events-card",
             inner_class: "p-0",

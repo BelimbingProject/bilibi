@@ -263,8 +263,7 @@ impl Index {
             row.dom_id = Some(format!("picklist-{}", dom(&list.key)));
             rows.push(row);
         }
-        let mut table =
-            FlexTable::new("picklists", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("picklists", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Pick-lists";
@@ -276,12 +275,8 @@ impl Index {
                 "No pick-list matches this search."
             })));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "picklists-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body =
+            render(table.pagination(Pagination::new("picklists-pagination", counts, &PAGE_SIZES)))?;
         let card = render(Card {
             id: "picklists-card",
             inner_class: "p-0",

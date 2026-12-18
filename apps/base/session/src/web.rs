@@ -485,8 +485,7 @@ impl Index {
             rows.push(row);
         }
         let mut table = FlexTable::new("sessions", self.columns.flex_columns(), rows)
-            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
-            .counts(counts);
+            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Sessions";
@@ -495,12 +494,8 @@ impl Index {
         if page.total_entries == 0 {
             table.empty = Some(TableEmpty::Content(Html::text("No sessions found.")));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "sessions-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body =
+            render(table.pagination(Pagination::new("sessions-pagination", counts, &PAGE_SIZES)))?;
         let card = render(Card {
             id: "sessions-card",
             inner_class: "p-0",
@@ -895,8 +890,7 @@ impl Own {
             rows.push(row);
         }
         let mut table = FlexTable::new("own-sessions", self.columns.flex_columns(), rows)
-            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
-            .counts(counts);
+            .sorted(self.state.sort_by.as_deref(), self.state.sort_dir);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Your sessions";
@@ -907,12 +901,11 @@ impl Own {
                 "No sessions match your search. Try another device or IP address.",
             )));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
+        let body = render(table.pagination(Pagination::new(
             "own-sessions-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         let card = render(Card {
             id: "own-sessions-card",
             inner_class: "p-0",

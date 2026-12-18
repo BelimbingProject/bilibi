@@ -34,6 +34,10 @@ Header action labels and row-link touch targets follow [DESIGN.md’s record-pag
 
 Declare a list’s phone card with `.phone_columns(&["name", "status", "code"])` on `FlexTable::new(...)`, using the visible columns’ `spec` or `id`. Below 640 px of the list’s own width, each row is a card: the first declared column is the primary name, a later status, result or badge column is the status chip, and up to two further columns are key fields with their headings. Missing specs are ignored. An empty declaration picks the column that links to the record (or the first column), a status column, and the next two columns. Tapping the card follows that record link. The desktop table, its column arrangement and saved views stay as they are. A list adds a record from a `CreateButton` ("+ Noun") in the header; the form is a `CreateDialog` rendered only while it is open.
 
+## Paged lists
+
+A paged list attaches its pager to the table: `FlexTable::new(...).pagination(Pagination::new(id, counts, &PAGE_SIZES))`. The table draws the pager under its rows and the total record count beside the customization notch, both from the one `PageCounts`. Set the pager's `page_event`, `filters_event` or `target` before attaching it. `.counts(...)` alone shows the total on a list without a pager; a table without either shows no count. `apps/web/examples/list-reference.rs` is the running specimen.
+
 ## Card title level
 
 A `Card` title (macro `ui::card`) is an `h2`, the right level directly under the page title. Set `in_section` when an `h2` already heads the part of the page the card is in (a `SectionHeading`, a settings tab), so the title becomes an `h3` and the heading outline never skips or flattens a level.

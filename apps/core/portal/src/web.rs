@@ -379,7 +379,7 @@ impl PortalPage {
             expires.kind = bilibi_ui::flex_table::ColumnKind::Field;
         }
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
-        let mut table = FlexTable::new("customer-invitations", columns, flex_rows).counts(counts);
+        let mut table = FlexTable::new("customer-invitations", columns, flex_rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.framed = false;
@@ -392,12 +392,11 @@ impl PortalPage {
                 "No invitations yet."
             })));
         }
-        let mut html = render(table)?;
-        html.push(&render(Pagination::new(
+        let html = render(table.pagination(Pagination::new(
             "customer-invitations-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         Ok(html)
     }
 
@@ -576,8 +575,7 @@ impl PortalPage {
             "customer-accounts",
             self.account_columns.flex_columns(),
             flex_rows,
-        )
-        .counts(counts);
+        );
         table.zoom = self.account_columns.zoom;
         table.suggestions = self.account_columns.flex_suggestions();
         table.framed = false;
@@ -588,11 +586,10 @@ impl PortalPage {
                 "No customer accounts yet. An account is made when a customer accepts an invitation.",
             )));
         }
-        let mut html = render(table)?;
         let mut pagination = Pagination::new("customer-accounts-pagination", counts, &PAGE_SIZES);
         pagination.page_event = "accounts_page";
         pagination.filters_event = "accounts_filters";
-        html.push(&render(pagination)?);
+        let html = render(table.pagination(pagination))?;
         Ok(html)
     }
 
@@ -662,8 +659,7 @@ impl PortalPage {
             "customer-requests",
             self.request_columns.flex_columns(),
             flex_rows,
-        )
-        .counts(counts);
+        );
         table.zoom = self.request_columns.zoom;
         table.suggestions = self.request_columns.flex_suggestions();
         table.framed = false;
@@ -674,11 +670,10 @@ impl PortalPage {
                 "No requests. When the portal takes them, people ask for an account on its sign-in page.",
             )));
         }
-        let mut html = render(table)?;
         let mut pagination = Pagination::new("customer-requests-pagination", counts, &PAGE_SIZES);
         pagination.page_event = "requests_page";
         pagination.filters_event = "requests_filters";
-        html.push(&render(pagination)?);
+        let html = render(table.pagination(pagination))?;
         Ok(html)
     }
 

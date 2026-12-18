@@ -129,7 +129,7 @@ pub(super) fn view(state: &State) -> Result<(Html, Vec<Html>, PageVariant)> {
         ],
     ))?];
     let counts = PageCounts::new(state.list.page, state.list.page_size, state.total);
-    let mut table = table(state, &state.columns, "teams", &state.rows)?.counts(counts);
+    let mut table = table(state, &state.columns, "teams", &state.rows)?;
     table.sort_by = state.list.sort_by.as_deref();
     table.sort_dir = state.list.sort_dir;
     table.caption = "Teams";
@@ -151,12 +151,7 @@ pub(super) fn view(state: &State) -> Result<(Html, Vec<Html>, PageVariant)> {
     } else {
         EmptyState::missing("No teams yet", "")
     }));
-    let mut body = render(table)?;
-    body.push(&render(Pagination::new(
-        "team-pagination",
-        counts,
-        &super::SIZES,
-    ))?);
+    let body = render(table.pagination(Pagination::new("team-pagination", counts, &super::SIZES)))?;
     sections.push(render(Card {
         body,
         inner_class: "p-0",

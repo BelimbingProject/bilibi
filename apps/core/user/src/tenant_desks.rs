@@ -573,8 +573,7 @@ impl TenantDesks {
                 total as u64,
             );
             let mut table = FlexTable::new("tenant-desks-table", self.columns.flex_columns(), rows)
-                .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-                .counts(counts);
+                .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
             table.actions = can_manage;
             table.framed = false;
             table.caption = "Staff & Desks";
@@ -598,14 +597,11 @@ impl TenantDesks {
                     )
                 }));
             }
-            card_body.push(&render(&table)?);
-            if total > 0 {
-                let page_id = format!("{ANCHOR}-pages");
-                let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
-                pagination.page_event = "tenant_page";
-                pagination.filters_event = "tenant_filters";
-                card_body.push(&render(&pagination)?);
-            }
+            let page_id = format!("{ANCHOR}-pages");
+            let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
+            pagination.page_event = "tenant_page";
+            pagination.filters_event = "tenant_filters";
+            card_body.push(&render(&table.pagination(pagination))?);
         } else {
             card_body.push(&render(&EmptyState::forbidden("view staff"))?);
         }

@@ -444,8 +444,7 @@ impl Editor {
             "workflow-versions-table",
             self.columns.flex_columns(),
             table_rows,
-        )
-        .counts(counts);
+        );
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Published versions";
@@ -456,12 +455,11 @@ impl Editor {
                 "Nothing has been published yet.",
             )));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
+        let body = render(table.pagination(Pagination::new(
             "workflow-versions-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         Ok((
             render(Card {
                 id: "workflow-versions",

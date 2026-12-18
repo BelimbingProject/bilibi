@@ -312,8 +312,7 @@ impl Index {
             flex.push(row);
         }
         let counts = bilibi_ui::PageCounts::new(self.state.page, self.state.page_size, total);
-        let mut table =
-            FlexTable::new("watchers", self.columns.flex_columns(), flex).counts(counts);
+        let mut table = FlexTable::new("watchers", self.columns.flex_columns(), flex);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Watchers";
@@ -329,12 +328,8 @@ impl Index {
                 },
             )));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "watchers-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body =
+            render(table.pagination(Pagination::new("watchers-pagination", counts, &PAGE_SIZES)))?;
         let card = render(Card {
             id: "watchers-card",
             inner_class: "p-0",

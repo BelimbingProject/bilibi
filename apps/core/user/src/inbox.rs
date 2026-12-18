@@ -283,7 +283,6 @@ struct InboxView<'a> {
     header: Html,
     tabs: Html,
     table: Html,
-    pagination: Html,
 }
 
 /// The list at `base`: `/notifications` for staff, [`PORTAL_PATH`] for a
@@ -387,11 +386,6 @@ async fn render_inbox(
         actions,
     }))?;
     let counts = PageCounts::new(list.page, list.page_size, total);
-    let pagination = fragment(Html::render(&Pagination::new(
-        "notifications-pagination",
-        counts,
-        &PAGE_SIZES,
-    )))?;
     let addresses: Vec<_> = ["all", "unread", "read"]
         .iter()
         .map(|filter| format!("{base}?filter={filter}&page=1&per_page={}", list.page_size))
@@ -426,7 +420,11 @@ async fn render_inbox(
     if let Some(created) = views.iter_mut().find(|column| column.id == "created") {
         created.kind = bilibi_ui::flex_table::ColumnKind::Field;
     }
-    let mut table = FlexTable::new("notifications-list", views, rows).counts(counts);
+    let mut table = FlexTable::new("notifications-list", views, rows).pagination(Pagination::new(
+        "notifications-pagination",
+        counts,
+        &PAGE_SIZES,
+    ));
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.actions = true;
@@ -438,7 +436,6 @@ async fn render_inbox(
         header,
         tabs: fragment(Html::render(&tabs))?,
         table: fragment(Html::render(&table))?,
-        pagination,
     }
     .render()
     .map_err(|_| Error::Internal)

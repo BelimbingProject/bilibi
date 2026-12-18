@@ -685,8 +685,7 @@ impl Index {
             row.dom_id = Some(format!("custom-field-{}", definition.id));
             rows.push(row);
         }
-        let mut table =
-            FlexTable::new("custom-fields", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("custom-fields", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Custom fields";
@@ -717,12 +716,11 @@ impl Index {
                 TableEmpty::Content(Html::text("No field matches this search."))
             });
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
+        let body = render(table.pagination(Pagination::new(
             "custom-fields-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         let card = render(Card {
             id: "custom-fields-card",
             inner_class: "p-0",

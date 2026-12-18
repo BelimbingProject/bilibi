@@ -483,8 +483,13 @@ impl Show {
                 order.map(|(column, _)| column.name.as_str()),
                 self.list.sort_dir,
             );
-        if rows.total.is_some() {
-            flex = flex.counts(counts);
+        let mut pagination = Pagination::new("database-table-pagination", counts, &SIZES);
+        pagination.filters_event = "filter";
+        flex = flex.pagination(pagination);
+        if rows.total.is_none() {
+            // Counting ran past the time limit: the pager offers one more
+            // page, but there is no total to show above the table.
+            flex.counts = None;
         }
         flex.caption = "Table data";
         flex.event = "grid";
@@ -499,9 +504,6 @@ impl Show {
             },
         )));
         content.push(&render(flex)?);
-        let mut pagination = Pagination::new("database-table-pagination", counts, &SIZES);
-        pagination.filters_event = "filter";
-        content.push(&render(pagination)?);
         if rows.total.is_none() {
             content.push(&text(
                 "Counting rows took too long; the total is not known.",

@@ -310,8 +310,7 @@ impl Pages {
         }
         let counts = PageCounts::new(state.page, state.page_size, page.total_entries);
         let mut table = FlexTable::new("roles", columns.flex_columns(), rows)
-            .sorted(state.sort_by.as_deref(), state.sort_dir)
-            .counts(counts);
+            .sorted(state.sort_by.as_deref(), state.sort_dir);
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.caption = "Roles";
@@ -325,10 +324,9 @@ impl Pages {
                 },
             )));
         }
-        let mut card = render(table)?;
         let mut pagination = Pagination::new("roles-pagination", counts, &PAGE_SIZES);
         pagination.filters_event = "search";
-        card.push(&render(pagination)?);
+        let card = render(table.pagination(pagination))?;
         html.push(&render(Card {
             id: "roles-card",
             inner_class: "p-0",

@@ -382,10 +382,7 @@ fn members(state: &State, record: &Record) -> Result<Html> {
         rows.push(row);
     }
     let counts = PageCounts::new(state.list.page, state.list.page_size, record.member_total);
-    let mut table = state
-        .columns
-        .flex_table("team-members", rows)
-        .counts(counts);
+    let mut table = state.columns.flex_table("team-members", rows);
     table.caption = "Members";
     table.framed = false;
     table.actions = record.can_change;
@@ -402,12 +399,11 @@ fn members(state: &State, record: &Record) -> Result<Html> {
         table.selection = Some(selection);
     }
     table.empty = Some(TableEmpty::Content(Html::text("No members yet.")));
-    let mut body = render(table)?;
-    body.push(&render(Pagination::new(
+    let body = render(table.pagination(Pagination::new(
         "team-member-pagination",
         counts,
         &super::SIZES,
-    ))?);
+    )))?;
     render(Card {
         id: "team-members-card",
         body,

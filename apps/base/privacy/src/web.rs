@@ -594,8 +594,7 @@ impl Requests {
             row.dom_id = Some(format!("privacy-request-{key}"));
             rows.push(row);
         }
-        let mut table =
-            FlexTable::new("privacy-requests", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("privacy-requests", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Data-subject requests";
@@ -607,12 +606,11 @@ impl Requests {
                 "No requests match this search."
             })));
         }
-        let mut list = render(table)?;
-        list.push(&render(Pagination::new(
+        let list = render(table.pagination(Pagination::new(
             "privacy-requests-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         body.push(&render(Card {
             id: "privacy-requests-card",
             inner_class: "p-0",
@@ -2192,8 +2190,7 @@ impl Holds {
             }
             rows.push(row);
         }
-        let mut table =
-            FlexTable::new("privacy-holds", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("privacy-holds", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Legal holds";
@@ -2206,12 +2203,11 @@ impl Holds {
                 "No holds match this search."
             })));
         }
-        let mut list = render(table)?;
-        list.push(&render(Pagination::new(
+        let list = render(table.pagination(Pagination::new(
             "privacy-holds-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         body.push(&render(Card {
             id: "privacy-holds-card",
             inner_class: "p-0",
@@ -2531,8 +2527,7 @@ impl Retention {
             ));
             rows.push(row);
         }
-        let mut table =
-            FlexTable::new("privacy-retention", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("privacy-retention", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Record classes";
@@ -2544,12 +2539,11 @@ impl Retention {
                 "No record classes match this search."
             })));
         }
-        let mut list = render(table)?;
-        list.push(&render(Pagination::new(
+        let list = render(table.pagination(Pagination::new(
             "privacy-retention-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         body.push(&render(Card {
             id: "privacy-retention-card",
             inner_class: "p-0",

@@ -2,7 +2,8 @@
 //! Run with an isolated, migrated DATABASE_URL, APP_ORIGIN and BIND_ADDR.
 //!
 //! `/list-reference` lists 137 deterministic vendors held in memory through
-//! `ListState`, `FilterToolbar`, `FlexTable`, `Pagination` and `EmptyState`, with
+//! `ListState`, `FilterToolbar`, `FlexTable` with its `Pagination` attached
+//! through `FlexTable::pagination`, and `EmptyState`, with
 //! the query keys the Companies list uses (`search`, `status_filter`,
 //! `sort_by`, `sort_dir`, `page`, `per_page`). Search, filter, sort, page and
 //! page size change the URL; Back and reload restore the same rows, and a forged
@@ -256,12 +257,8 @@ fn body(state: &mut ListState, columns: &ListColumns) -> Result<String> {
         ));
     }
     let counts = page.counts;
-    let mut card = render(table)?;
-    card.push(&render(Pagination::new(
-        "vendors-pagination",
-        counts,
-        &PAGE_SIZES,
-    ))?);
+    let card =
+        render(table.pagination(Pagination::new("vendors-pagination", counts, &PAGE_SIZES)))?;
     let mut html = header;
     html.push(&toolbar);
     html.push(&render(Card {

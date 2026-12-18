@@ -1501,13 +1501,12 @@ impl LinksPage {
                     "No current relationships. Turn on Show history to see ended or unlinked ones."
                 },
             )
-            .counts(counts),
+            .pagination(Pagination::new(
+                "company-relationships-pages",
+                counts,
+                &PAGE_SIZES,
+            )),
         )?);
-        body.push(&render(&Pagination::new(
-            "company-relationships-pages",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         html.push(&render(&Card {
             id: "company-relationships-card",
             class: "ui-before",
@@ -2169,6 +2168,9 @@ impl Panel {
             })
             .collect::<Result<Vec<_>>>()?;
         let counts = PageCounts::new(self.list.page, self.list.page_size, links.total as u64);
+        let pages = format!("{}-pages", self.id);
+        let mut pagination = Pagination::new(&pages, counts, &PAGE_SIZES);
+        pagination.target = &self.id;
         let mut table = link_table(
             &self.columns,
             rows,
@@ -2176,13 +2178,9 @@ impl Panel {
             false,
             "No relationships defined.",
         )
-        .counts(counts);
+        .pagination(pagination);
         table.target = &self.id;
         body.push(&render(&table)?);
-        let pages = format!("{}-pages", self.id);
-        let mut pagination = Pagination::new(&pages, counts, &PAGE_SIZES);
-        pagination.target = &self.id;
-        body.push(&render(&pagination)?);
         let card = render(&Card {
             id: &card,
             role: "region",

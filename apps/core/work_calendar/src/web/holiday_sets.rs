@@ -436,8 +436,7 @@ impl Sets {
         }
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
         let mut table = FlexTable::new("holiday-sets", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Holiday sets";
@@ -453,12 +452,11 @@ impl Sets {
                 },
             )));
         }
-        let mut list = render(table)?;
-        list.push(&render(Pagination::new(
+        let list = render(table.pagination(Pagination::new(
             "holiday-set-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         let card = render(Card {
             id: "holiday-sets-card",
             inner_class: "p-0",

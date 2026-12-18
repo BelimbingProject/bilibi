@@ -319,12 +319,11 @@ struct Body {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<h2 id="users-table-title" class="sr-only">Workspace users</h2>{{ table }}{{ pagination }}"#,
+    source = r#"<h2 id="users-table-title" class="sr-only">Workspace users</h2>{{ table }}"#,
     ext = "html"
 )]
 struct CardBody {
     table: Html,
-    pagination: Html,
 }
 
 /// What the actor may do, read once per render; each command re-proves it.
@@ -878,8 +877,7 @@ impl Index {
         let mut table = self
             .columns
             .flex_table("users", rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         // The reset column is only useful when a listed user has one pending.
         if page
             .entries
@@ -904,8 +902,11 @@ impl Index {
             id: "users-card",
             inner_class: "p-0",
             body: render(&CardBody {
-                table: render(&table)?,
-                pagination: render(&Pagination::new("users-pagination", counts, &PAGE_SIZES))?,
+                table: render(&table.pagination(Pagination::new(
+                    "users-pagination",
+                    counts,
+                    &PAGE_SIZES,
+                )))?,
             })?,
             ..Card::default()
         })?;

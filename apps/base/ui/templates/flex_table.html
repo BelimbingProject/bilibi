@@ -165,4 +165,6 @@
 {% if t.has_empty() %}{% if let Some(empty) = t.empty %}<tbody><tr id="{{ t.id }}-empty"><td data-phone-role="empty" colspan="{{ t.colspan() }}" class="px-2 py-4 text-center text-sm text-ink-muted">{% match empty %}{% when bilibi_ui::lists::TableEmpty::Content(content) %}{{ content|safe }}{% when bilibi_ui::lists::TableEmpty::State(state) %}{% call lists::empty_state(e=state) %}{% endcall %}{% endmatch %}</td></tr></tbody>{% endif %}{% endif %}
 </table></div>
 </div>
+{#- The pager sits outside the frame, so the frame's compact controls do not resize its rows-per-page select. -#}
+{% if let Some(pager) = t.pagination %}{% call lists::pagination(p=pager) %}{% endcall %}{% endif %}
 {% endmacro %}

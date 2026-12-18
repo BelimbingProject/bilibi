@@ -408,8 +408,7 @@ impl UpdatePage {
             rows.push(row);
         }
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
-        let mut table =
-            FlexTable::new("bulk-update-rows", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("bulk-update-rows", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Record results";
@@ -421,12 +420,11 @@ impl UpdatePage {
                 "No records with this result."
             })));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
+        let body = render(table.pagination(Pagination::new(
             "bulk-update-rows-pagination",
             counts,
             &PAGE_SIZES,
-        ))?);
+        )))?;
         html.push(&render(Card {
             id: "bulk-update-results",
             inner_class: "p-0",

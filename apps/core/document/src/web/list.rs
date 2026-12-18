@@ -692,8 +692,7 @@ impl Index {
             page.total.max(0) as u64,
         );
         let mut table = FlexTable::new("documents", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.event = "grid";
         table.sort_event = "sort";
         table.zoom = self.columns.zoom;
@@ -763,12 +762,8 @@ impl Index {
                 }
             }));
         }
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "documents-pagination",
-            counts,
-            &SIZES,
-        ))?);
+        let card =
+            render(table.pagination(Pagination::new("documents-pagination", counts, &SIZES)))?;
         body.push(&render(Card {
             id: "documents-card",
             inner_class: "p-0",

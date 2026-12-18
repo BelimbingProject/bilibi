@@ -260,8 +260,7 @@ impl Countries {
             shown.page.total_entries,
         );
         let mut table = FlexTable::new("countries-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.framed = false;
@@ -269,12 +268,8 @@ impl Countries {
         if shown.page.entries.is_empty() {
             table.empty = Some(TableEmpty::Content(Html::text("No countries found.")));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "countries-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body =
+            render(table.pagination(Pagination::new("countries-pagination", counts, &PAGE_SIZES)))?;
         let card = render(Card {
             id: "countries-card",
             inner_class: "p-0",

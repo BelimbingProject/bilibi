@@ -1390,8 +1390,7 @@ impl Postcodes {
             shown.page.total_entries,
         );
         let mut table = FlexTable::new("postcodes-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.framed = false;
@@ -1400,12 +1399,8 @@ impl Postcodes {
         if shown.page.entries.is_empty() {
             table.empty = Some(TableEmpty::Content(Html::text("No postcodes found.")));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "postcodes-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body =
+            render(table.pagination(Pagination::new("postcodes-pagination", counts, &PAGE_SIZES)))?;
         let card = render(Card {
             id: "postcodes-card",
             inner_class: "p-0",

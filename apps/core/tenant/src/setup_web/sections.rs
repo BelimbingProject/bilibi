@@ -87,15 +87,15 @@ impl SetupPage {
         rows: Vec<FlexRow>,
         empty: Html,
         actions: bool,
-        counts: Option<PageCounts>,
+        pager: Option<Pagination<'static>>,
     ) -> Result<Html> {
         let mut table = FlexTable::new(id, columns.flex_columns(), rows).phone_columns(match id {
             "tenant-setup-members" => &["name", "status", "roles"],
             "tenant-setup-companies" => &["name", "registration_number"],
             _ => &[],
         });
-        if let Some(counts) = counts {
-            table = table.counts(counts);
+        if let Some(pager) = pager {
+            table = table.pagination(pager);
         }
         table.event = match id {
             "tenant-setup-owner" => "owner_grid",
@@ -196,19 +196,18 @@ impl SetupPage {
         }
         self.member_columns.load(&rows, |row| row.key.clone());
         let counts = PageCounts::new(self.members.page, PAGE_SIZE, page.total_entries);
-        let mut body = Self::table(
+        let body = Self::table(
             ID,
             "Members",
             &self.member_columns,
             rows,
             Html::text("No members or invitations yet."),
             true,
-            Some(counts),
+            Some(Pagination {
+                page_event: "members_page",
+                ..Pagination::new("tenant-setup-members-pages", counts, PAGE_SIZES)
+            }),
         )?;
-        body.push(&render(Pagination {
-            page_event: "members_page",
-            ..Pagination::new("tenant-setup-members-pages", counts, PAGE_SIZES)
-        })?);
         let invite = render(CreateButton {
             noun: "Invitation",
             id: "tenant-setup-invite",
@@ -382,19 +381,18 @@ impl SetupPage {
         }
         self.company_columns.load(&rows, |row| row.key.clone());
         let counts = PageCounts::new(self.companies.page, PAGE_SIZE, total);
-        let mut body = Self::table(
+        let body = Self::table(
             ID,
             "Companies",
             &self.company_columns,
             rows,
             Html::text("This tenant has no companies."),
             false,
-            Some(counts),
+            Some(Pagination {
+                page_event: "companies_page",
+                ..Pagination::new("tenant-setup-companies-pages", counts, PAGE_SIZES)
+            }),
         )?;
-        body.push(&render(Pagination {
-            page_event: "companies_page",
-            ..Pagination::new("tenant-setup-companies-pages", counts, PAGE_SIZES)
-        })?);
         let action = switch_action(
             operator,
             setup,

@@ -210,8 +210,7 @@ impl Index {
             .sorted(
                 Some(key.as_str()),
                 Some(self.list.sort_dir.unwrap_or_default()),
-            )
-            .counts(counts);
+            );
         table.caption = "Database tables";
         table.event = "grid";
         table.framed = true;
@@ -224,10 +223,9 @@ impl Index {
                 "No tables match your search."
             },
         )));
-        content.push(&render(table)?);
         let mut pagination = Pagination::new("database-tables-pagination", counts, &SIZES);
         pagination.filters_event = "filter";
-        content.push(&render(pagination)?);
+        content.push(&render(table.pagination(pagination))?);
         layout("database-tables-index", header, content)
     }
 }
