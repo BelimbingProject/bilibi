@@ -2,6 +2,6 @@
     step-up action sent the browser here; a current authenticator code opens
     the session's window and returns to `return`. -#}
 {%- import "components.html" as ui -%}
-{% call ui::page(variant=bilibi_ui::PageVariant::Form, class="ui-stack ui-inset max-w-md") %}{{ header }}
+{% call ui::page(variant=bilibi_ui::PageVariant::Form, class="ui-stack ui-inset") %}{{ header }}
 <form id="confirm-access-form" data-event="verify" class="ui-form ui-inset bg-surface">{{ step_up }}</form>
 {% endcall %}

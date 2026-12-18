@@ -164,7 +164,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     Set the shared compact body size at the ported-page boundary so legacy
     inherited text cannot enlarge a page. -#}
 {% macro page(id="", variant=bilibi_ui::PageVariant::List, class="") %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-page="{{ variant.name() }}" data-shared-ui class="mx-auto text-sm {{ variant.width() }}{% if !bilibi_ui::page_class(class).is_empty() %} {{ bilibi_ui::page_class(class) }}{% endif %}">{{ caller() }}</div>
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-page="{{ variant.name() }}" data-shared-ui class="text-sm {{ variant.width() }}{% if !bilibi_ui::page_class(class).is_empty() %} {{ bilibi_ui::page_class(class) }}{% endif %}">{{ caller() }}</div>
 {% endmacro %}
 
 

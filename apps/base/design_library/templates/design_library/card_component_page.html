@@ -3,23 +3,21 @@
 {% import "dialog.html" as d %}
 {% import "tiling.html" as tile %}
 
-              <p class="text-xs text-ink-muted">List, detail and form widths on a 1280px stage; scroll sideways to see the widest.</p>
-              <div id="design-library-page-stage" class="overflow-x-auto">
-                <div class="ui-surface w-[1280px]">
+              <p class="text-xs text-ink-muted">List and detail take the full available width; form keeps its header full width and bounds the body below it to max-w-2xl.</p>
+              <div id="design-library-page-stage" class="ui-surface w-full">
                   {% call ui::page(id="design-library-page-list", variant=bilibi_ui::PageVariant::List, class="rounded-md border border-dashed border-line p-2") %}
                     <p class="text-xs text-ink-muted">
-                      List: wide, for filters and tables
+                      List: full available width, for filters and tables
                     </p>
                   {% endcall %}
                   {% call ui::page(id="design-library-page-detail", variant=bilibi_ui::PageVariant::Detail, class="rounded-md border border-dashed border-line p-2") %}
                     <p class="text-xs text-ink-muted">
-                      Detail: list width, for a record or dashboard
+                      Detail: full available width, for a record or dashboard
                     </p>
                   {% endcall %}
                   {% call ui::page(id="design-library-page-form", variant=bilibi_ui::PageVariant::Form, class="rounded-md border border-dashed border-line p-2") %}
-                    <p class="text-xs text-ink-muted">
-                      Form: narrow, for focused entry
+                    <p class="rounded-sm border border-line bg-surface-sunken px-2 py-1 text-xs text-ink-muted">
+                      Form body: narrow (max-w-2xl), for focused entry
                     </p>
                   {% endcall %}
-                </div>
               </div>

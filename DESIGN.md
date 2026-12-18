@@ -150,15 +150,15 @@ Every page uses these distances, from the shared layout, and no others. A page d
 
 ## Page layout
 
-Width is a shared decision. Every page uses `PageVariant`. All three share one column, so the title, subtitle and Back link sit in the same place on every page: next to the menu, and centred only once the screen is wider than a list.
+Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` take the full available width on every page and tab, responsive across screen sizes, aligned next to the menu rather than centred. `Form` keeps the same full-width header and tab strip so the title, subtitle, Back link and tabs sit in the same place on every page, while the form below them stops at a narrow reading width (`max-w-2xl`, about two fields side by side).
 
 | Variant | Use |
 | --- | --- |
-| `List` | Operational index pages |
-| `Form` | Create or edit forms. The header and its tab strip are as wide as a list; the form below them stops at about two fields side by side |
-| `Detail` | Record pages and the dashboard. Same width as a list |
+| `List` | Operational index pages. Full available width, responsive |
+| `Form` | Create or edit forms. Full-width header and tab strip; the form below them stops at `max-w-2xl` (about two fields side by side) |
+| `Detail` | Record pages and the dashboard. Full available width, responsive |
 
-- Never set a page's own max width.
+- Never set a page's own max width or centre a page container (`ui::page` discards `max-w-*` and `mx-auto`).
 - **Flat, borderless cards.** Cards use `bg-surface` with flat 90° corners and no outer border or shadow; light mode lifts them cleanly off the warm sand canvas (`#f5f1e8`).
 - **Never echo an active tab or page title.** The active underlined tab is the section heading; keep any section heading immediately beneath a tab strip `sr-only` (showing only a quiet subtitle when needed), and name card titles by their sub-group rather than repeating the tab name.
 - Compact does not mean cramped. Keep related controls close and the primary action clear.
@@ -211,6 +211,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **State:** `ListState` keeps page, search, filters, sort and page size in the URL. Reload and shared links reopen the same view.
 - **Filter boxes:** empty filters read “All <things>” consistently, including multi-selects; selected multi-selects show a short summary.
 - **Toolbar:** search sits first, with filter boxes to its right, above the table in the open. A list a person reads whole (exchange rates) has no search box. Leave 12 px between the page header and the toolbar. On a phone (below `sm`) only search stays in the row, beside one "Filters" button that says how many filters are set ("Filters (2)"); it opens the filters as a sheet along the bottom, and each set filter shows under search as a chip whose × clears it (as Gmail, Linear and Shopify Admin do). Filters apply as they change, so the sheet stays open until Done, Close, Escape or a tap outside. Desktop is unchanged. No second card.
+- **Date ranges:** a date range is one period filter (`bilibi_datetime::Period` and `PeriodFilter`) in the filter toolbar, never a From/To date pair or custom date inputs. Mount `BrowserTimeZone` on the filter region so local-mode calendar days follow the viewer's time zone, and keep `period`, `from` and `to` in the address.
 - **Phone cards:** Below 640 px a list is one card per row: the primary name, the status when the list has one, and one or two key fields. The list names those columns; otherwise the card uses the record link (or the first column), a status column, and the next two. Tapping the card opens the record. The table, its columns and saved views are unchanged on a wide screen. Contract: [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
 - **Create:** "+ Noun" in the header (`CreateButton`) opens the form in a `CreateDialog`. The dialog is rendered only while it is open. A form does not stay on the page above the list. On a phone the dialog fills the screen and scrolls.
 - **Row links:** Below `sm` (640 px) or on a coarse pointer, every row link has a real tap target at least 44 × 44 px; targets never overlap.

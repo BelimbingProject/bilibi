@@ -13,8 +13,9 @@
 //! acts on that held task, never on a client-supplied key; a confirmation with
 //! nothing held is a stale click and does nothing. Resume runs on click.
 //!
-//! History dates bound calendar days in the zone the Started column displays
-//! in: the company, browser-local or UTC zone, named under the controls.
+//! History dates use the shared `bilibi_datetime::PeriodFilter`, bounding
+//! calendar days in the zone the Started column displays in (company,
+//! browser-local or UTC).
 use crate::{
     board::{self, Availability, Diagnostics, DueWork, RunQuery, RunSort, TaskSort},
     phrase, timing, Audience, OwnTenant, ReviewState, Run, Schedule, ScheduleWriter, Task,
@@ -23,7 +24,10 @@ use crate::{
 use askama::Template;
 use bilibi_authz::{authorize_operator, effective_capabilities};
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Mode, Precision};
+use bilibi_datetime::{
+    filter::{Outcome as PeriodOutcome, PeriodFilter},
+    Clock, DisplayContext, DisplayPolicy, Format, Mode, Period, Precision,
+};
 use bilibi_locale::Locales;
 use bilibi_settings::Settings;
 use bilibi_tenancy::{Scope, Tenants};
@@ -41,7 +45,7 @@ use bilibi_ui::{
     PageCounts, Pagination, RowMode, SortDir, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
     NO_FLASH,
 };
-use jiff::{civil::Date, tz::TimeZone, Timestamp};
+use jiff::{tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -51,6 +55,7 @@ use std::{
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "See every scheduled task and how its last runs went.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
+const PERIOD_KEYS: [&str; 3] = ["period", "from", "to"];
 const DENIED: &str = "You do not have permission for that action.";
 const TASK_ENABLE: &str = "base.schedule_agent.task.enable";
 const TASK_DISABLE: &str = "base.schedule_agent.task.disable";
@@ -129,8 +134,6 @@ static RUNS: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         vec![
             ("run_status", Filter::one_of(&statuses, "")),
             ("run_tenant", Filter::string("")),
-            ("start_date", Filter::string("")),
-            ("end_date", Filter::string("")),
         ],
     )
 });
@@ -302,6 +305,9 @@ struct Board {
     tab: &'static str,
     tasks: ListState,
     runs: ListState,
+    period_params: HashMap<String, String>,
+    period: Option<Period>,
+    period_filter: PeriodFilter,
     /// Each table's column arrangement and row height, kept while mounted.
     task_columns: ListColumns,
     run_columns: ListColumns,
@@ -318,11 +324,17 @@ struct Board {
 impl Board {
     fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
         let (tab, tasks, runs) = parse(query)?;
+        let period_params = period_params(query);
+        let clock = DisplayContext::anonymous().clock(None, Timestamp::now());
+        let initial_period = Period::parse(|key| period_params.get(key).cloned(), clock.today);
         Ok(Self {
             core,
             tab,
             tasks,
             runs,
+            period_params,
+            period: None,
+            period_filter: PeriodFilter::new("schedule-history-period", initial_period, &clock),
             task_columns: columns("schedule-tasks", task_builtins())?
                 .with_record_fields(task_fields::ALL.iter().copied()),
             run_columns: columns("schedule-runs", run_builtins())?
@@ -352,30 +364,43 @@ fn parse(query: &HashMap<String, String>) -> Result<(&'static str, ListState, Li
         .find(|(id, _)| query.get("tab").map(String::as_str) == Some(*id))
         .map_or("tasks", |(id, _)| *id);
     let tasks = ListState::parse(query, TASKS.clone()).map_err(|_| Error::Internal)?;
-    let mut runs = ListState::parse(query, RUNS.clone()).map_err(|_| Error::Internal)?;
-    normalize_dates(&mut runs);
+    let runs = ListState::parse(query, RUNS.clone()).map_err(|_| Error::Internal)?;
     Ok((tab, tasks, runs))
 }
-/// A date the browser cannot have produced is dropped.
-fn normalize_dates(runs: &mut ListState) {
-    for key in ["start_date", "end_date"] {
-        if let Some(value) = runs.filters.get_mut(key) {
-            if date(value).is_none() {
-                value.clear();
-            }
-        }
-    }
-}
-fn date(value: &str) -> Option<Date> {
-    (value.len() == 10).then(|| value.parse().ok()).flatten()
+fn period_params(values: &HashMap<String, String>) -> HashMap<String, String> {
+    PERIOD_KEYS
+        .iter()
+        .filter_map(|key| {
+            let value = values.get(*key)?;
+            (value.len() <= 32).then(|| ((*key).to_owned(), value.clone()))
+        })
+        .collect()
 }
 
 impl Board {
+    async fn clock(&self, db: &Db, scope: &Scope) -> Result<Clock> {
+        let client = db.get().await?;
+        let locale = self
+            .core
+            .locales
+            .resolve(&**client, scope, None)
+            .await?
+            .locale;
+        let display = self
+            .core
+            .display
+            .display(&**client, scope, None, locale)
+            .await?;
+        Ok(display.clock(self.browser_zone.as_deref(), Timestamp::now()))
+    }
     fn query(&self) -> HashMap<String, String> {
         let mut query = self.tasks.to_params();
         query.remove("task_page");
         query.remove("task_page_size");
         query.extend(self.runs.to_params());
+        if let Some(period) = &self.period {
+            query.extend(period.params().into_iter().map(|(k, v)| (k.to_owned(), v)));
+        }
         query.insert("tab".into(), self.tab.into());
         query
     }
@@ -460,7 +485,6 @@ impl Board {
                     &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                         .map_err(Error::refused)?,
                 );
-                normalize_dates(&mut self.runs);
             }
             "sort_runs" => {
                 self.runs.next_sort(get("sort").unwrap_or_default());
@@ -696,7 +720,25 @@ impl Board {
                     .await;
                 self.outcome(result, "Retention saved.")?;
             }
-            _ => return Err(Error::Invalid),
+            kind => {
+                let clock = self.clock(request.db, request.scope).await?;
+                match self
+                    .period_filter
+                    .event_checked(kind, value, &clock)
+                    .map_err(Error::refused)?
+                {
+                    Some(PeriodOutcome::Applied(period)) => {
+                        self.period_params = period
+                            .params()
+                            .into_iter()
+                            .map(|(k, v)| (k.to_owned(), v))
+                            .collect();
+                        self.runs.page = 1;
+                    }
+                    Some(PeriodOutcome::Update) => {}
+                    None => return Err(Error::Invalid),
+                }
+            }
         }
         Ok(())
     }
@@ -731,7 +773,8 @@ impl Board {
             .schedule
             .diagnostics(&**client, all_tasks.as_deref(), now)
             .await;
-        let zone_name = display.clock(self.browser_zone.as_deref(), now).timezone;
+        let clock = display.clock(self.browser_zone.as_deref(), now);
+        let zone_name = clock.timezone.clone();
         self.viewer_zone =
             (display.mode != Mode::Local || self.browser_zone.is_some()).then(|| zone_name.clone());
         let mut body = Html::default();
@@ -747,7 +790,7 @@ impl Board {
                 let zone = TimeZone::get(&zone_name).unwrap_or(TimeZone::UTC);
                 body.push(
                     &self
-                        .history_panel(db, &core, client, scope, &display, &zone_name, zone)
+                        .history_panel(db, &core, client, scope, &display, &clock, zone)
                         .await?,
                 )
             }
@@ -1085,12 +1128,13 @@ impl Board {
         client: &tokio_postgres::Client,
         scope: &Scope,
         display: &DisplayContext,
-        zone_name: &str,
+        clock: &Clock,
         zone: TimeZone,
     ) -> Result<Html> {
         let filters = self.runs.filters.clone();
-        let start = date(&filters["start_date"]);
-        let end = date(&filters["end_date"]);
+        let period = Period::parse(|key| self.period_params.get(key).cloned(), clock.today);
+        self.period = Some(period);
+        self.period_filter.set(period, clock);
         let sort = match self.runs.sort_by.as_deref() {
             Some("name") => RunSort::Name,
             Some("source") => RunSort::Source,
@@ -1106,8 +1150,8 @@ impl Board {
                 .flatten()
                 .filter(|id| *id > 0),
             status: (!status.is_empty()).then(|| status.clone()),
-            start,
-            end,
+            start: Some(period.from),
+            end: Some(period.to),
             zone,
             sort,
             descending: self.runs.sort_dir == Some(SortDir::Desc),
@@ -1159,41 +1203,23 @@ impl Board {
                 "Tenant ID…",
             ));
         }
+        controls.push(ToolbarControl::select(
+            "schedule-run-status",
+            "run_status",
+            "Filter run status",
+            &form["run_status"],
+            choices(&[
+                ("All run statuses", ""),
+                ("Running", "running"),
+                ("Succeeded", "succeeded"),
+                ("Failed", "failed"),
+                ("Skipped", "skipped"),
+            ]),
+        ));
         let toolbar = render(FilterToolbar {
             event: "filter_runs",
-            class: "ui-before",
-            ..FilterToolbar::new("schedule-history-filters", {
-                controls.extend(vec![
-                    ToolbarControl::select(
-                        "schedule-run-status",
-                        "run_status",
-                        "Filter run status",
-                        &form["run_status"],
-                        choices(&[
-                            ("All run statuses", ""),
-                            ("Running", "running"),
-                            ("Succeeded", "succeeded"),
-                            ("Failed", "failed"),
-                            ("Skipped", "skipped"),
-                        ]),
-                    ),
-                    ToolbarControl::date(
-                        "schedule-run-start-date",
-                        "start_date",
-                        "Start date",
-                        &form["start_date"],
-                    )
-                    .hint(zone_name),
-                    ToolbarControl::date(
-                        "schedule-run-end-date",
-                        "end_date",
-                        "End date",
-                        &form["end_date"],
-                    )
-                    .hint(zone_name),
-                ]);
-                controls
-            })
+            class: "mb-0 min-w-0 flex-1",
+            ..FilterToolbar::new("schedule-history-filters", controls)
         })?;
         let total = page.as_ref().map_or(0, |page| page.total);
         let entries: &[Run] = page.as_ref().map_or(&[], |page| page.entries.as_slice());
@@ -1275,13 +1301,10 @@ impl Board {
         table.caption = "Schedule run history";
         table.framed = false;
         if loaded == Loaded::Available && total == 0 {
-            let unfiltered = self.runs.search.is_empty()
-                && query.tenant.is_none()
-                && status.is_empty()
-                && start.is_none()
-                && end.is_none();
+            let unfiltered =
+                self.runs.search.is_empty() && query.tenant.is_none() && status.is_empty();
             table.empty = Some(TableEmpty::Content(Html::text(if unfiltered {
-                "No runs recorded yet."
+                "No runs recorded in this period."
             } else {
                 "No runs match the current filters."
             })));
@@ -1323,6 +1346,7 @@ impl Board {
                 String::new()
             },
             toolbar,
+            period: render(self.period_filter.clone())?,
             alert,
             card,
             pagination,
@@ -1680,6 +1704,7 @@ struct TasksPanel {
 struct HistoryPanel {
     timezone_request: String,
     toolbar: Html,
+    period: Html,
     alert: Html,
     card: Html,
     pagination: Html,
@@ -1753,6 +1778,7 @@ impl LiveState<Scope, Error> for Board {
                 LiveInput::Params(values) => {
                     let (tab, tasks, runs) = parse(values)?;
                     (self.tab, self.tasks, self.runs) = (tab, tasks, runs);
+                    self.period_params = period_params(values);
                 }
                 LiveInput::Event(value) => self.event(&mut request, value).await?,
             }

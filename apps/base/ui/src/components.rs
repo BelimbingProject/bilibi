@@ -120,7 +120,8 @@ impl Chrome {
 }
 
 /// Every screen is one of three kinds, and the width is chosen here and
-/// nowhere else: `List` and `Detail` share `max-w-7xl`, `Form` is `max-w-2xl`.
+/// nowhere else: `List` and `Detail` take the full available width, `Form`
+/// keeps a full-width header and tab strip with a `max-w-2xl` body.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PageVariant {
     #[default]
@@ -139,17 +140,15 @@ impl PageVariant {
         }
     }
 
-    /// Every variant shares the list's column, so title, subtitle and Back
-    /// sit in the same place on every page; a form keeps its header and its
-    /// tab strip that wide (so a page's tabs fit on one line instead of
-    /// scrolling inside the form's width) and stops the form below them at
-    /// about two fields side by side.
+    /// `List` and `Detail` take the full available width so tables, tabs and
+    /// record sections respond to the viewport without artificial margins.
+    /// `Form` keeps its header and tab strip full width (so title, subtitle,
+    /// Back and tabs sit in the same place on every page) and stops the form
+    /// below them at about two fields side by side (`max-w-2xl`).
     pub fn width(&self) -> &'static str {
         match self {
-            Self::List | Self::Detail => "max-w-7xl",
-            Self::Form => {
-                "max-w-7xl [&>:not([data-page-header]):not([data-hook=TabStrip])]:max-w-2xl"
-            }
+            Self::List | Self::Detail => "w-full",
+            Self::Form => "w-full [&>:not([data-page-header]):not([data-hook=TabStrip])]:max-w-2xl",
         }
     }
 }
@@ -281,10 +280,12 @@ fn class_tokens(class: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The utility after its variant prefixes (`sm:`, `hover:`), without a leading
-/// `!` or `-`, so `sm:! -mt-4` and `-mt-4` are judged like `mt-4`.
+/// or trailing `!` or a leading `-`, so `sm:!-mt-4`, `-mt-4` and `max-w-none!`
+/// are judged like their base utility.
 fn bare_utility(token: &str) -> &str {
     let utility = token.rsplit(':').next().unwrap_or(token);
     let utility = utility.strip_prefix('!').unwrap_or(utility);
+    let utility = utility.strip_suffix('!').unwrap_or(utility);
     utility.strip_prefix('-').unwrap_or(utility)
 }
 
@@ -296,6 +297,14 @@ fn starts_with_any(utility: &str, prefixes: &[&str]) -> bool {
 /// `stack` and `form` own those gaps (`DESIGN.md`, Compact scale).
 fn is_vertical_margin(token: &str) -> bool {
     starts_with_any(bare_utility(token), &["mt-", "mb-", "my-", "space-y-"])
+}
+
+/// Page width and horizontal centring are owned by [`PageVariant`] (`DESIGN.md`,
+/// Page layout). A caller's `max-w-*` or `mx-auto` would override that shared
+/// layout, so it is discarded.
+fn is_page_width_override(token: &str) -> bool {
+    let utility = bare_utility(token);
+    utility.starts_with("max-w-") || utility == "mx-auto"
 }
 
 fn is_padding(token: &str) -> bool {
@@ -312,11 +321,14 @@ fn keep_classes(class: &str, drop: impl Fn(&str) -> bool) -> String {
         .join(" ")
 }
 
-/// Classes on `ui::page`. A caller's `space-y-*` or vertical margin would stack
-/// a second gap on the page rhythm, so it is discarded. Padding stays: the
-/// component specimens frame a page in a dashed box.
+/// Classes on `ui::page`. A caller's `space-y-*`, vertical margin, `max-w-*`
+/// or `mx-auto` would override the shared page rhythm or `PageVariant` width,
+/// so they are discarded. Padding stays: the component specimens frame a page
+/// in a dashed box.
 pub fn page_class(class: &str) -> String {
-    keep_classes(class, is_vertical_margin)
+    keep_classes(class, |token| {
+        is_vertical_margin(token) || is_page_width_override(token)
+    })
 }
 
 /// Classes on the card's outer element. The gap between cards is the page

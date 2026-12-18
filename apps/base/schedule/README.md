@@ -249,7 +249,7 @@ diagnostics that report the local scheduler loop's heartbeat, Queue and run
 recorder reads and due work independently (`Unavailable`/`Unknown`, never a
 healthy default). The URL uses these names (`tab`, `task_search`,
 `task_status`, `task_sort`, `task_dir`, `run_search`, `run_status`,
-`start_date`, `end_date`, `run_sort`, `run_dir`, `page`, `page_size`).
+`period`, `from`, `to`, `run_sort`, `run_dir`, `page`, `page_size`).
 
 `view` reads, `execute` queues Run now, `manage` enables, disables, pauses,
 resumes and changes retention. The page shows controls from the actor's
