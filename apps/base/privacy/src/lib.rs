@@ -126,7 +126,7 @@ pub struct Privacy {
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     /// Names requesters, so the request list finds a person by name.
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
-    /// Proves the record a hold names exists.
+    /// Proves the contact record a hold names exists.
     records: Arc<bilibi_records::Records>,
     issuer: Issuer,
     stores: &'static Stores,
@@ -139,9 +139,9 @@ impl Privacy {
     }
     /// Places a legal hold. A second active hold on the same target is `Conflict`;
     /// a record kind no mounted store declares is `Invalid`, since a hold on it
-    /// would protect nothing; a record of a Base Records kind that does not
-    /// exist or that the actor may not see is `NotFound`; a merged record is
-    /// held as its survivor.
+    /// would protect nothing; a contact (`person`) record that does not exist
+    /// or that the actor may not see is `NotFound`, and a merged one is held as
+    /// its survivor; a record of any other kind is stored as given.
     pub async fn place_hold(
         &self,
         client: &mut Client,

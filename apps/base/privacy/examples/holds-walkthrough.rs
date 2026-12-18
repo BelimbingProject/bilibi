@@ -279,6 +279,41 @@ async fn main() -> Result<()> {
         }
     );
     println!("PASS a hold on a merged-away person is stored on its survivor");
+    let company: i64 = client
+        .query_one(
+            "UPDATE companies SET deleted_at=now() WHERE tenant_id=1 AND id=(SELECT min(id) FROM companies WHERE tenant_id=1 AND deleted_at IS NULL) RETURNING id",
+            &[],
+        )
+        .await?
+        .get(0);
+    let deleted = privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Record {
+                kind: "company".into(),
+                id: company,
+            },
+            "Regulator inquiry 10",
+        )
+        .await?;
+    assert_eq!(
+        deleted.target,
+        HoldTarget::Record {
+            kind: "company".into(),
+            id: company,
+        }
+    );
+    privacy
+        .release_hold(&mut client, &admin, deleted.id, "Inquiry closed")
+        .await?;
+    client
+        .execute(
+            "UPDATE companies SET deleted_at=NULL WHERE tenant_id=1 AND id=$1",
+            &[&company],
+        )
+        .await?;
+    println!("PASS a hold on a soft-deleted company is stored as given");
 
     println!("== two placements of the same hold at once");
     let target = HoldTarget::Record {

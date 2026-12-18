@@ -189,6 +189,14 @@ const PLACE_WAIT: &str = "SET LOCAL lock_timeout = '5s'";
 const PLACE_BUSY: &str =
     "An erasure or retention sweep is running in this tenant. Try again in a minute.";
 
+/// Record kinds whose Base Records read rule covers every record the store
+/// keeps (the person rule keeps retired people), so a hold on one must name a
+/// record that exists and the actor may see; a merged one is held as its
+/// survivor. Other kinds (user, company, address, …) are stored as given:
+/// their read rule hides closed or soft-deleted records that the store still
+/// keeps and retention still sweeps, and those must stay holdable.
+const EXISTENCE_CHECKED_KINDS: &[&str] = &["person"];
+
 /// Places a hold in the caller's transaction. A second active hold on the
 /// same target is `Conflict`, however close together the two arrive. The
 /// exclusive guard waits for running erasures and sweeps to commit, up to
@@ -211,10 +219,8 @@ pub(crate) async fn place_in(
         }
     };
     bilibi_authz::authorize_key(tx.sql(), scope, HOLD_MANAGE).await?;
-    // A record of a kind Base Records knows must exist in the tenant and be
-    // visible to the actor; a merged record is held as its survivor.
     if let (Some(kind), Some(id)) = (&kind, record) {
-        if records.kind(kind).is_some() {
+        if EXISTENCE_CHECKED_KINDS.contains(&kind.as_str()) && records.kind(kind).is_some() {
             let survivor = records
                 .check(tx.sql(), scope, kind, &id.to_string())
                 .await?
