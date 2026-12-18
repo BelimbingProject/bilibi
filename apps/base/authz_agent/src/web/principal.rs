@@ -24,7 +24,7 @@ struct DialogBody {
 
 #[derive(Template)]
 #[template(
-    source = "<div class=\"flex flex-wrap justify-end gap-2\">{% for part in parts %}{{ part|safe }}{% endfor %}</div>",
+    source = "<div class=\"flex flex-wrap justify-end gap-2\">{% for part in parts %}{{ part }}{% endfor %}</div>",
     ext = "html"
 )]
 struct DialogActions {
