@@ -25,6 +25,7 @@ mod partitions;
 mod period;
 pub use partitions::{Partitions, REMOVE, RETENTION_DAYS, SERVICE as PARTITIONS_SERVICE};
 mod present;
+mod present_doors;
 mod subjects;
 mod withhold;
 

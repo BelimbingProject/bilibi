@@ -38,7 +38,9 @@ async fn handle(
     .await
     {
         Ok(true) => {}
-        Ok(false) => return failure(429, "Too many provisioning requests."),
+        Ok(false) => {
+            return refused(&app, 429, "throttled", "Too many provisioning requests.");
+        }
         Err(_) => return failure(503, "Provisioning is temporarily unavailable."),
     }
     let method = request.method().to_string();
@@ -62,19 +64,38 @@ async fn handle(
                 )
             })
     {
-        return failure(415, "Use application/scim+json.");
+        return refused(
+            &app,
+            415,
+            "unsupported_media_type",
+            "Use application/scim+json.",
+        );
     }
     db.release();
     let bytes = match to_bytes(request.into_body(), 2 * 1024 * 1024).await {
         Ok(b) => b,
-        Err(_) => return failure(413, "The provisioning request is too large."),
+        Err(_) => {
+            return refused(
+                &app,
+                413,
+                "body_too_large",
+                "The provisioning request is too large.",
+            );
+        }
     };
     let body = if bytes.is_empty() {
         serde_json::Value::Null
     } else {
         match serde_json::from_slice(&bytes) {
             Ok(v) => v,
-            Err(_) => return failure(400, "The provisioning document is invalid JSON."),
+            Err(_) => {
+                return refused(
+                    &app,
+                    400,
+                    "invalid_json",
+                    "The provisioning document is invalid JSON.",
+                );
+            }
         }
     };
     match app
@@ -114,6 +135,10 @@ async fn handle(
                 .into_response(),
         ),
     }
+}
+fn refused(app: &App, status: u16, reason: &'static str, detail: &'static str) -> Response {
+    app.user.count_scim_host_refusal(status, reason);
+    failure(status, detail)
 }
 fn failure(status: u16, detail: &'static str) -> Response {
     let e = bilibi_user::ScimError {

@@ -346,6 +346,7 @@ WALKTHROUGHS=(
   'web|tenant-settings|apps/web|tenant-settings-walkthrough|migrate|BILIBI_TENANT_SETTINGS_DEMO=disposable|-'
   'web|company-settings|apps/web|company-settings-walkthrough|migrate|BILIBI_COMPANY_SETTINGS_DEMO=disposable|-'
   'web|sign-in-throttle|apps/web|sign-in-throttle-walkthrough|migrate|BILIBI_DISPOSABLE_THROTTLE_DEMO=yes|-'
+  'web|door-audit|apps/web|door-audit-walkthrough|migrate|BILIBI_DISPOSABLE_DOOR_AUDIT=yes BILIBI_SETTINGS_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|-'
   'web|site-boundary|apps/web|site-boundary-walkthrough|migrate||-'
   'web|session-place|apps/web|session-place-walkthrough|none|BILIBI_SESSION_PLACE_WALKTHROUGH=disposable BILIBI_SESSION_PLACE_ROOT=@/place|-'
   'web|operator-delete-isolation|apps/web|operator-delete-isolation-walkthrough|migrate|BILIBI_OPERATOR_DELETE_ISOLATION_DEMO=disposable BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'

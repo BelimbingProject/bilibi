@@ -312,7 +312,8 @@ pub async fn list_actions(
               OR (a.event='queue.job.finished' AND a.payload->>'state'<>'completed') \
               OR (a.event='http.request' AND {STATUS}>=400) \
               OR (a.event='console.command' AND {EXIT_CODE}<>0) \
-              OR a.event IN ('database_query.refused','database_query.failed','agent_api.refused','page.refused') \
+              OR a.event IN ('database_query.refused','database_query.failed','agent_api.refused','page.refused','user.sign_in.refused','user.scim.refused','agent_edge.refused') \
+              OR (a.event='session.sign_out' AND a.payload->>'result'='refused') \
               OR (a.event LIKE 'agent\\_access.%' AND a.payload->>'result'='refused') \
               OR a.payload::text ILIKE '%failed%')"
         )),
