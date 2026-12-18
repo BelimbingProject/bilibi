@@ -7,7 +7,7 @@
 use bilibi_agent::{
     code_challenge, normalize_user_code, AgentAccess, AgentClaims, AuthorizeParams,
     ClientRegistration, CodeExchange, Decision, OAuthError, Throttle, CLIENT_ID, LIST_CONNECTIONS,
-    REVOKE_CONNECTION, SEEN_LIMIT, SWITCH_OFF_CONNECTION,
+    REVOKE_CONNECTION, SEEN_LIMIT, SET_HANDLE, SWITCH_OFF_CONNECTION,
 };
 use bilibi_agent_api::{
     plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
@@ -3317,6 +3317,16 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .iter()
         .find(|entry| entry["id"] == conn_b_id)
         .ok_or(Error::Internal)?;
+    let initial_handle_a = row_a["handle"]
+        .as_str()
+        .filter(|h| !h.is_empty())
+        .ok_or(Error::Internal)?
+        .to_owned();
+    let initial_handle_b = row_b["handle"]
+        .as_str()
+        .filter(|h| !h.is_empty())
+        .ok_or(Error::Internal)?
+        .to_owned();
     if row_a["current"] != true
         || row_a["status"] != "on"
         || row_b["current"] != false
@@ -3344,6 +3354,219 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     println!("list as agent ok (self current=true, other current=false, impersonation forbidden)");
+
+    // Calling AI sets its own @handle through core.agent.connection.set_handle.
+    let described_handle = registry
+        .describe(&**db.get().await?, &agent_scope_a, SET_HANDLE)
+        .await?;
+    if described_handle["output"]["x-plan-only"] != true
+        || described_handle["input"]["required"] != json!(["handle"])
+        || described_handle["step_up"] != json!([])
+    {
+        return Err(format!("unexpected describe for {SET_HANDLE}: {described_handle}").into());
+    }
+    if !matches!(
+        registry
+            .describe(&**db.get().await?, &actor, SET_HANDLE)
+            .await,
+        Err(bilibi_agent_api::Error::ChannelNotAllowed)
+    ) {
+        return Err(format!("browser channel must not access {SET_HANDLE}").into());
+    }
+    for bad in [
+        "",
+        "@",
+        "-bad",
+        "_bad",
+        "bad handle",
+        "bad.handle",
+        &"a".repeat(64),
+    ] {
+        let bad_plan = plans
+            .preview(
+                db,
+                &auth_a,
+                &[PlannedOperation {
+                    key: SET_HANDLE.into(),
+                    input: json!({ "handle": bad }),
+                }],
+            )
+            .await?;
+        if bad_plan["valid"] != false
+            || bad_plan["results"][0]["error"]["fields"]["handle"]
+                .as_array()
+                .is_none_or(|arr| arr.is_empty())
+        {
+            return Err(format!("invalid handle {bad:?} should be refused: {bad_plan}").into());
+        }
+    }
+    let dup_plan = plans
+        .preview(
+            db,
+            &auth_a,
+            &[PlannedOperation {
+                key: SET_HANDLE.into(),
+                input: json!({ "handle": initial_handle_b }),
+            }],
+        )
+        .await?;
+    if dup_plan["valid"] != false
+        || dup_plan["results"][0]["error"]["fields"]["handle"]
+            .as_array()
+            .is_none_or(|arr| arr.is_empty())
+    {
+        return Err(format!("duplicate handle should be refused: {dup_plan}").into());
+    }
+    let tokens_before: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM core_agent_tokens WHERE connection_id=$1",
+            &[&conn_a_id],
+        )
+        .await?
+        .get(0);
+    let perm_before: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
+            &[&conn_a_id],
+        )
+        .await?
+        .get(0);
+    let set_ops = [PlannedOperation {
+        key: SET_HANDLE.into(),
+        input: json!({ "handle": "@LiveNPC-FM" }),
+    }];
+    let set_plan = plans.preview(db, &auth_a, &set_ops).await?;
+    if set_plan["valid"] != true
+        || set_plan["results"][0]["preview"]["result"]["handle"] != "livenpc-fm"
+    {
+        return Err(format!("valid set_handle preview failed: {set_plan}").into());
+    }
+    let set_commit = plans
+        .commit_with_review(
+            db,
+            &agent_scope_a,
+            &auth_a,
+            &set_ops,
+            CommitReview::WithoutReview,
+        )
+        .await?;
+    if set_commit["results"][0]["result"]["result"]["handle"] != "livenpc-fm" {
+        return Err(format!("set_handle commit returned unexpected body: {set_commit}").into());
+    }
+    // Setting to the same handle again succeeds (no self-collision).
+    let same_commit = plans
+        .commit_with_review(
+            db,
+            &agent_scope_a,
+            &auth_a,
+            &[PlannedOperation {
+                key: SET_HANDLE.into(),
+                input: json!({ "handle": "livenpc-fm" }),
+            }],
+            CommitReview::WithoutReview,
+        )
+        .await?;
+    if same_commit["results"][0]["result"]["result"]["handle"] != "livenpc-fm" {
+        return Err(format!("idempotent set_handle failed: {same_commit}").into());
+    }
+    let tokens_after: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM core_agent_tokens WHERE connection_id=$1",
+            &[&conn_a_id],
+        )
+        .await?
+        .get(0);
+    let perm_after: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
+            &[&conn_a_id],
+        )
+        .await?
+        .get(0);
+    let audit_row = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT old_values->>'handle', new_values->>'handle' \
+             FROM base_audit_mutations \
+             WHERE tenant_id=1 AND auditable_type='agent_connection' AND auditable_id=$1 \
+               AND new_values->>'handle'='livenpc-fm' \
+             ORDER BY id ASC LIMIT 1",
+            &[&conn_a_id.to_string()],
+        )
+        .await?
+        .ok_or("missing audit mutation row for set_handle")?;
+    let audit_old: Option<String> = audit_row.get(0);
+    let audit_new: Option<String> = audit_row.get(1);
+    if tokens_before != tokens_after
+        || perm_before != perm_after
+        || audit_old.as_deref() != Some(initial_handle_a.as_str())
+        || audit_new.as_deref() != Some("livenpc-fm")
+    {
+        return Err(format!(
+            "set_handle audit or invariant check failed: tokens={tokens_before}->{tokens_after}, perm={perm_before}->{perm_after}, audit={audit_old:?}->{audit_new:?}"
+        )
+        .into());
+    }
+    let listed_after_handle = registry
+        .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
+        .await?;
+    let after_entries = listed_after_handle["result"]["entries"]
+        .as_array()
+        .ok_or(Error::Internal)?;
+    let row_a_after = after_entries
+        .iter()
+        .find(|entry| entry["id"] == conn_a_id)
+        .ok_or(Error::Internal)?;
+    let row_b_after = after_entries
+        .iter()
+        .find(|entry| entry["id"] == conn_b_id)
+        .ok_or(Error::Internal)?;
+    if row_a_after["handle"] != "livenpc-fm" || row_b_after["handle"] != initial_handle_b {
+        return Err(format!(
+            "connection.list handle mismatch: a={}, b={}",
+            row_a_after["handle"], row_b_after["handle"]
+        )
+        .into());
+    }
+    let mut page_handle_live = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "connections",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let page_after_handle = page_handle_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?
+        .html;
+    if !page_after_handle.contains(&format!("id=\"connection-handle-{conn_a_id}\""))
+        || !page_after_handle.contains("livenpc-fm")
+    {
+        return Err("AI Connect page did not render updated handle livenpc-fm".into());
+    }
+    println!(
+        "set_handle over agent API verified (describe, validation, uniqueness, audit, list, page)"
+    );
 
     let self_switch = [PlannedOperation {
         key: SWITCH_OFF_CONNECTION.into(),

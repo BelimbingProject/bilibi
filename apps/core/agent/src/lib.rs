@@ -46,6 +46,7 @@ mod tenant_switch;
 mod tenant_switch_ui;
 mod throttle;
 mod web;
+pub use auto_save::SET_HANDLE;
 pub use chat::{
     chat_app_listening, AddressableApp, ChatMessage, ConversationDetail, ConversationSummary,
     CHAT_LISTENING, CHAT_MAX_CONVERSATIONS, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE,

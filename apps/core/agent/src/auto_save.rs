@@ -1,4 +1,4 @@
-//! Agent-only operations for the calling AI connection's permission and label.
+//! Agent-only operations for the calling AI connection's permission, label, and handle.
 use crate::{
     confirmations::{utc_rfc3339, valid_confirm_id},
     permission_from_code, AgentAccess, Connection, OAuthError, STEP_UP_PERMISSION,
@@ -16,6 +16,7 @@ use std::sync::{Arc, OnceLock};
 
 pub const SET_PERMISSION: &str = "core.agent.permission.set";
 pub const RENAME: &str = "core.agent.connection.rename";
+pub const SET_HANDLE: &str = "core.agent.connection.set_handle";
 pub const CONFIRM_STATUS: &str = "core.agent.confirm.status";
 
 const AGENT_ONLY: Channels = Channels::Only {
@@ -83,6 +84,33 @@ fn rename_output_schema() -> Value {
         "x-plan-only": true,
         "properties": {
             "label": {"type": "string"}
+        }
+    })
+}
+
+fn set_handle_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "handle": {
+                "type": "string",
+                "description": "1 to 63 lowercase letters, digits, hyphens or underscores, starting with a letter or digit (a leading @ is stripped and uppercase letters are lowercased). Must be unique among your live connections."
+            }
+        },
+        "required": ["handle"],
+        "additionalProperties": false
+    })
+}
+
+fn set_handle_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "x-plan-only": true,
+        "properties": {
+            "handle": {
+                "type": "string",
+                "description": "Normalized handle without the leading @."
+            }
         }
     })
 }
@@ -337,6 +365,89 @@ impl WriteHandler for Rename {
     }
 }
 
+const INVALID_HANDLE_MESSAGE: &str =
+    "Use 1 to 63 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.";
+const TAKEN_HANDLE_MESSAGE: &str = "Handle is already used by another live connection.";
+
+fn normalized_handle_input(input: &Value) -> bilibi_agent_api::Result<String> {
+    let raw = bilibi_agent_api::text_field(input, "handle");
+    let handle = crate::chat::normalize_handle(&raw);
+    if !crate::chat::valid_handle(&handle) {
+        return Err(invalid("handle", INVALID_HANDLE_MESSAGE));
+    }
+    Ok(handle)
+}
+
+struct SetHandle;
+impl WriteHandler for SetHandle {
+    fn owner(&self) -> &'static str {
+        "core/agent"
+    }
+    fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
+        Some(bilibi_agent_api::ResultPage::fixed(
+            "/settings/ai-connections",
+        ))
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let access = access()?;
+            crate::own_connection_access(scope).map_err(|_| AgentError::Forbidden)?;
+            let sql = client.sql_client().await?;
+            let connection = calling_connection(access, sql, scope, false).await?;
+            let handle = normalized_handle_input(input)?;
+            if access
+                .handle_taken_on(
+                    sql,
+                    connection.id,
+                    connection.tenant,
+                    connection.user,
+                    connection.identity,
+                    &handle,
+                )
+                .await
+                .map_err(AgentError::Backend)?
+            {
+                return Err(invalid("handle", TAKEN_HANDLE_MESSAGE));
+            }
+            Ok(Output::from(json!({
+                "summary": format!("Set handle of {} to @{handle}", connection.agent_id),
+                "handle": handle
+            })))
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let access = access()?;
+            crate::own_connection_access(scope).map_err(|_| AgentError::Forbidden)?;
+            let connection = calling_connection(access, tx.sql(), scope, true).await?;
+            let handle = normalized_handle_input(input)?;
+            let _ = access
+                .rename_handle_in(tx, &connection, None, &handle)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::InvalidRequest => invalid("handle", INVALID_HANDLE_MESSAGE),
+                    OAuthError::HandleTaken => invalid("handle", TAKEN_HANDLE_MESSAGE),
+                    OAuthError::NotFound | OAuthError::InvalidGrant | OAuthError::AccessDenied => {
+                        AgentError::Forbidden
+                    }
+                    OAuthError::Other(error) => AgentError::Backend(error),
+                    _ => AgentError::Forbidden,
+                })?;
+            Ok(Output::from(json!({"handle": handle})))
+        })
+    }
+}
+
 struct ConfirmStatus;
 impl ReadHandler for ConfirmStatus {
     fn owner(&self) -> &'static str {
@@ -395,12 +506,24 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.permissions", Pr
         Operation {
             key: RENAME,
             title: "Rename this AI Connect app",
-            summary: "Change the label shown for the calling connection. This changes display text only and needs no 2FA code.",
+            summary: "Change the app label shown for the calling connection (use core.agent.connection.set_handle for its @handle). This changes display text only and needs no 2FA code.",
             keywords: &["rename", "label", "connection", "app"],
             capability: SIGNED_IN,
             input: rename_input_schema,
             output: rename_output_schema,
             handler: Handler::SafeWrite(&Rename),
+            channels: AGENT_ONLY,
+            step_up: &[],
+        },
+        Operation {
+            key: SET_HANDLE,
+            title: "Set this AI Connect handle",
+            summary: "Change the @handle shown for the calling connection and used to address it in AI Chat. This changes display text of the calling connection only and needs no 2FA code.",
+            keywords: &["handle", "mention", "chat", "rename", "connection", "app"],
+            capability: SIGNED_IN,
+            input: set_handle_input_schema,
+            output: set_handle_output_schema,
+            handler: Handler::SafeWrite(&SetHandle),
             channels: AGENT_ONLY,
             step_up: &[],
         },
