@@ -8,7 +8,7 @@ use bilibi_ui::RecordPicker;
 use serde_json::Value;
 
 /// The record a dialog's picker offers and holds. The page keeps the choice
-/// and its name; the hold contract still proves the record on save.
+/// and its name; the hold contract still proves a contact record on save.
 #[derive(Default)]
 pub(crate) struct RecordChoice {
     /// The search text; its hits are read when it changes.
