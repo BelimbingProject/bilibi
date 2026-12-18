@@ -25,6 +25,9 @@ pub struct FeedbackEntry {
     pub id: i64,
     pub source: String,
     pub actor_name: String,
+    /// The AI connection that sent it, when an AI did; NULL for people and
+    /// for rows written before connections were recorded.
+    pub actor_connection_id: Option<i64>,
     pub kind: String,
     pub area: String,
     pub summary: String,
@@ -145,7 +148,7 @@ pub async fn list(
         .get(0);
     let rows = client
         .query(
-            "SELECT id, source, actor_name, kind, area, summary, details, app_version, status, created_at \
+            "SELECT id, source, actor_name, actor_connection_id, kind, area, summary, details, app_version, status, created_at \
              FROM base_feedback \
              WHERE ($1 = '' OR status = $1) \
                AND ($2 = '' OR source = $2) \
@@ -160,13 +163,14 @@ pub async fn list(
             id: row.get(0),
             source: row.get(1),
             actor_name: row.get(2),
-            kind: row.get(3),
-            area: row.get(4),
-            summary: row.get(5),
-            details: row.get(6),
-            app_version: row.get(7),
-            status: row.get(8),
-            created_at: row.get(9),
+            actor_connection_id: row.get(3),
+            kind: row.get(4),
+            area: row.get(5),
+            summary: row.get(6),
+            details: row.get(7),
+            app_version: row.get(8),
+            status: row.get(9),
+            created_at: row.get(10),
         })
         .collect();
     Ok((entries, total.max(0) as u64))

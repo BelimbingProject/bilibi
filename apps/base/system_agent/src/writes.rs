@@ -6,6 +6,7 @@ use crate::{
 use bilibi_agent_api::{invalid, text_field, OperationClient, OperationFuture, WriteHandler};
 use bilibi_authz::authorize_operator;
 use bilibi_database::MutationTransaction;
+use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_system::{InstallationMode, InstanceSettings, Instances, Role, LOCALIZATION_MANAGE};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -226,6 +227,38 @@ fn parse_feedback(input: &Value) -> bilibi_agent_api::Result<(String, String, St
     Ok((kind, area, summary, details))
 }
 
+/// Names the AI connection behind the request through the principal
+/// directory, the same attribution Record History uses: its display label (or
+/// `@handle`), falling back to its agent id, and then to the durable
+/// `AI connection #<id>` when nothing can be resolved.
+async fn ai_attribution(
+    directory: &PrincipalDirectory,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> (String, Option<i64>) {
+    let Some(agent) = scope.agent() else {
+        return (String::new(), None);
+    };
+    let connection = agent.connection();
+    let Ok(principal) = PrincipalRef::new(PrincipalKind::AgentConnection, connection) else {
+        return (format!("AI connection #{connection}"), Some(connection));
+    };
+    let name = directory
+        .rank(client, scope, &[principal], &Query::default())
+        .await
+        .ok()
+        .and_then(|ranked| {
+            ranked
+                .named
+                .into_iter()
+                .find(|named| named.principal == principal)
+                .map(|named| named.name)
+        })
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| format!("AI connection #{connection}"));
+    (name, Some(connection))
+}
+
 async fn commit(
     kind: &Write,
     bound: &Bound,
@@ -290,13 +323,9 @@ async fn commit(
             let (kind, area, summary, details) = parse_feedback(input)?;
             let tenant_id = scope.tenant();
             let user_id = scope.user();
-            // The AI connection's `@handle`, not the account it works for;
-            // blank when the connection has none, which the inbox shows as "AI".
-            let actor_name = scope
-                .agent()
-                .and_then(|agent| agent.handle())
-                .map(|handle| format!("@{handle}"))
-                .unwrap_or_default();
+            // The AI connection that sent it, never the account it works for.
+            let (actor_name, actor_connection) =
+                ai_attribution(&bound.directory, tx.sql(), scope).await;
             let kind_out = kind.clone();
             let summary_out = summary.clone();
             let id = tx
@@ -304,9 +333,9 @@ async fn commit(
                     Box::pin(async move {
                         let row = sql
                             .query_one(
-                                "INSERT INTO base_feedback (tenant_id, user_id, source, actor_name, kind, area, summary, details, app_version) \
-                                 VALUES ($1, $2, 'agent', $3, $4, $5, $6, $7, '') RETURNING id",
-                                &[&tenant_id, &user_id, &actor_name, &kind, &area, &summary, &details],
+                                "INSERT INTO base_feedback (tenant_id, user_id, source, actor_name, actor_connection_id, kind, area, summary, details, app_version) \
+                                 VALUES ($1, $2, 'agent', $3, $4, $5, $6, $7, $8, '') RETURNING id",
+                                &[&tenant_id, &user_id, &actor_name, &actor_connection, &kind, &area, &summary, &details],
                             )
                             .await?;
                         let id: i64 = row.get(0);

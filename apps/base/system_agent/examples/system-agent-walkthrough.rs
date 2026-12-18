@@ -242,6 +242,7 @@ async fn main() -> Result<()> {
             &[&ai_browser.user()],
         )
         .await?;
+    let ai_connection = ai_claims.connection;
     let ai_auth = AgentAuthority {
         access: &ai_access,
         claims: ai_claims,
@@ -692,7 +693,42 @@ async fn main() -> Result<()> {
         .await?;
     assert!(!flash_dismissed.html.contains("Server diagnostics cleared."));
 
-    println!("== 8. Feedback inbox: stale page, filtered empty state, backslash search");
+    println!(
+        "== 8. Feedback inbox: AI attribution, stale page, filtered empty state, backslash search"
+    );
+    let submitted = ai
+        .write(
+            db,
+            bilibi_system_agent::FEEDBACK_SUBMIT,
+            json!({
+                "kind": "friction",
+                "area": "/system/feedback",
+                "summary": "Walkthrough AI feedback",
+                "details": "Sent by the walkthrough AI connection.",
+            }),
+        )
+        .await?;
+    let feedback_id = submitted["results"][0]["result"]["result"]["id"]
+        .as_i64()
+        .ok_or("feedback submit returned no id")?;
+    let expected_actor: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT COALESCE(NULLIF(btrim(display_label), ''), agent_id) FROM core_agent_connections WHERE id=$1",
+            &[&ai_connection],
+        )
+        .await?
+        .get(0);
+    let stored_actor: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT actor_name FROM base_feedback WHERE id=$1",
+            &[&feedback_id],
+        )
+        .await?
+        .get(0);
     db.get()
         .await?
         .execute(
@@ -711,7 +747,7 @@ async fn main() -> Result<()> {
         .get::<_, i64>(0) as u64;
     // One copy button per row.
     let rows = |html: &str| html.matches("id=\"feedback-copy-").count() as u64;
-    let feedback = |query: &'static [(&str, &str)]| {
+    let feedback = |query: &[(&str, &str)]| {
         query
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -804,6 +840,28 @@ async fn main() -> Result<()> {
     );
     if rows(&backslash.html) != 1 || !backslash.html.contains("C:\\temp") {
         failures.push("a backslash search did not find C:\\temp");
+    }
+    let actor_params = feedback(&[("search", expected_actor.as_str())]);
+    let by_actor = inbox
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Params(&actor_params),
+            db,
+        })
+        .await?;
+    println!(
+        "AI source {:?}, stored {:?}, search shows {} rows",
+        expected_actor,
+        stored_actor,
+        rows(&by_actor.html)
+    );
+    if stored_actor.is_empty()
+        || !stored_actor.contains(&expected_actor)
+        || rows(&by_actor.html) != 1
+        || !by_actor.html.contains(&stored_actor)
+    {
+        failures.push("AI feedback did not name its connection in Source or search");
     }
     assert!(failures.is_empty(), "feedback inbox: {failures:?}");
 

@@ -84,12 +84,19 @@ fn instant(display: &DisplayContext, at: std::time::SystemTime) -> Result<Instan
     ))
 }
 
-/// What the Source column names: the AI connection's `@handle` (older
-/// entries stored the account's name, which is not the AI's), else the person.
-fn source_label(source: &str, actor_name: &str) -> String {
+/// What the Source column names. For an AI submission recorded with its
+/// connection, the connection's display label (or `@handle`, or agent id) or
+/// its durable `AI connection #<id>`; older AI rows keep their `@handle`, and
+/// ones that stored the account's name stay "AI", because that name is not the
+/// AI's. Otherwise the person who sent it.
+fn source_label(source: &str, actor_name: &str, actor_connection: Option<i64>) -> String {
     match source {
-        "agent" if actor_name.starts_with('@') => actor_name.to_owned(),
-        "agent" => "AI".to_owned(),
+        "agent" => match actor_connection {
+            Some(id) if actor_name.is_empty() => format!("AI connection #{id}"),
+            Some(_) => actor_name.to_owned(),
+            None if actor_name.starts_with('@') => actor_name.to_owned(),
+            None => "AI".to_owned(),
+        },
         _ if actor_name.is_empty() => "Human".to_owned(),
         _ => actor_name.to_owned(),
     }
@@ -164,7 +171,8 @@ impl Inbox {
 
         let mut rows = Vec::with_capacity(entries.len());
         for entry in entries {
-            let source_label = source_label(&entry.source, &entry.actor_name);
+            let source_label =
+                source_label(&entry.source, &entry.actor_name, entry.actor_connection_id);
             let kind_badge = match entry.kind.as_str() {
                 "bug" => bilibi_ui::status_badge(BadgeKind::Danger, "Bug"),
                 "friction" => bilibi_ui::status_badge(BadgeKind::Warning, "Friction"),
