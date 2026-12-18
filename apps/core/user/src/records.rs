@@ -25,7 +25,7 @@ impl RecordOwner for UserRecords {
                 Err(error) => return Err(error),
             }
             Ok(if client.query_opt(
-                "SELECT id FROM users WHERE tenant_id=$1 AND id=$2 AND kind='staff' AND deleted_at IS NULL",
+                "SELECT id FROM users WHERE tenant_id=$1 AND id=$2 AND kind='staff' AND deleted_at IS NULL AND identity_id IS NOT NULL",
                 &[&scope.tenant(), &id],
             ).await?.is_some() { Access::Readable } else { Access::NotFound })
         })
@@ -69,7 +69,8 @@ impl RecordOwner for UserRecords {
 }
 
 /// The staff accounts of `ids` the reader may open: the reader's user VIEW
-/// capability, and the account is staff, live and in the reader's tenant.
+/// capability, and the account is staff, live, joined and in the reader's
+/// tenant. An invited member has no sign-in yet, so no account page to open.
 pub(crate) async fn readable_ids(
     client: &dyn ReadClient,
     scope: &Scope,
@@ -82,7 +83,7 @@ pub(crate) async fn readable_ids(
     }
     Ok(client
         .query(
-            "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND kind='staff' AND deleted_at IS NULL",
+            "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND kind='staff' AND deleted_at IS NULL AND identity_id IS NOT NULL",
             &[&scope.tenant(), &ids],
         )
         .await?
