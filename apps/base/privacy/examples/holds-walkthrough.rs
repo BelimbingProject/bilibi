@@ -219,10 +219,106 @@ async fn main() -> Result<()> {
             .await,
     );
 
+    show(
+        "record that does not exist",
+        privacy
+            .place_hold(
+                &mut client,
+                &admin,
+                HoldTarget::Record {
+                    kind: "person".into(),
+                    id: 999_999,
+                },
+                "Regulator inquiry 7",
+            )
+            .await,
+    );
+
+    println!("== a hold manager who may not see the record, and a merged record");
+    client
+        .batch_execute(
+            "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,2,'privacy.hold.manage') ON CONFLICT DO NOTHING; \
+             DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=2 AND capability='admin.person.view'",
+        )
+        .await?;
+    let unseen = privacy
+        .place_hold(
+            &mut client,
+            &viewer,
+            HoldTarget::Record {
+                kind: "person".into(),
+                id: 3,
+            },
+            "Regulator inquiry 8",
+        )
+        .await;
+    assert!(matches!(unseen, Err(bilibi_database::Error::NotFound)));
+    client
+        .batch_execute(
+            "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=2 AND capability='privacy.hold.manage'; \
+             INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) VALUES(1,'person','777777','1') ON CONFLICT DO NOTHING",
+        )
+        .await?;
+    println!("PASS a hold manager who may not view an existing person is refused with NotFound");
+    let merged = privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Record {
+                kind: "person".into(),
+                id: 777_777,
+            },
+            "Regulator inquiry 9",
+        )
+        .await?;
+    assert_eq!(
+        merged.target,
+        HoldTarget::Record {
+            kind: "person".into(),
+            id: 1,
+        }
+    );
+    println!("PASS a hold on a merged-away person is stored on its survivor");
+    let company: i64 = client
+        .query_one(
+            "UPDATE companies SET deleted_at=now() WHERE tenant_id=1 AND id=(SELECT min(id) FROM companies WHERE tenant_id=1 AND deleted_at IS NULL) RETURNING id",
+            &[],
+        )
+        .await?
+        .get(0);
+    let deleted = privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Record {
+                kind: "company".into(),
+                id: company,
+            },
+            "Regulator inquiry 10",
+        )
+        .await?;
+    assert_eq!(
+        deleted.target,
+        HoldTarget::Record {
+            kind: "company".into(),
+            id: company,
+        }
+    );
+    privacy
+        .release_hold(&mut client, &admin, deleted.id, "Inquiry closed")
+        .await?;
+    client
+        .execute(
+            "UPDATE companies SET deleted_at=NULL WHERE tenant_id=1 AND id=$1",
+            &[&company],
+        )
+        .await?;
+    println!("PASS a hold on a soft-deleted company is stored as given");
+
     println!("== two placements of the same hold at once");
     let target = HoldTarget::Record {
         kind: "person".into(),
-        id: 4,
+        id: 3,
     };
     // Two people placing at once, each its own unit in its own task.
     let racer = |reason: &'static str| {

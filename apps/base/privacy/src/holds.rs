@@ -8,6 +8,7 @@ use crate::{HOLD_MANAGE, HOLD_VIEW};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::PersonId;
 use bilibi_personal_data::{HandlerFuture, HoldSession, HoldSource};
+use bilibi_records::Records;
 use bilibi_tenancy::{ReadClient, Scope};
 use serde::Serialize;
 use serde_json::Value;
@@ -188,6 +189,14 @@ const PLACE_WAIT: &str = "SET LOCAL lock_timeout = '5s'";
 const PLACE_BUSY: &str =
     "An erasure or retention sweep is running in this tenant. Try again in a minute.";
 
+/// Record kinds whose Base Records read rule covers every record the store
+/// keeps (the person rule keeps retired people), so a hold on one must name a
+/// record that exists and the actor may see; a merged one is held as its
+/// survivor. Other kinds (user, company, address, …) are stored as given:
+/// their read rule hides closed or soft-deleted records that the store still
+/// keeps and retention still sweeps, and those must stay holdable.
+const EXISTENCE_CHECKED_KINDS: &[&str] = &["person"];
+
 /// Places a hold in the caller's transaction. A second active hold on the
 /// same target is `Conflict`, however close together the two arrive. The
 /// exclusive guard waits for running erasures and sweeps to commit, up to
@@ -195,11 +204,12 @@ const PLACE_BUSY: &str =
 pub(crate) async fn place_in(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
+    records: &Records,
     target: HoldTarget,
     text: &str,
 ) -> Result<Hold> {
     let text = reason(text)?;
-    let (person, kind, record) = match &target {
+    let (person, kind, mut record) = match &target {
         HoldTarget::Person { person } => (Some(person.get()), None, None),
         HoldTarget::Record { kind, id } => {
             if kind.is_empty() || kind.len() > 255 || *id <= 0 {
@@ -209,6 +219,22 @@ pub(crate) async fn place_in(
         }
     };
     bilibi_authz::authorize_key(tx.sql(), scope, HOLD_MANAGE).await?;
+    if let (Some(kind), Some(id)) = (&kind, record) {
+        if EXISTENCE_CHECKED_KINDS.contains(&kind.as_str()) && records.kind(kind).is_some() {
+            let survivor = records
+                .check(tx.sql(), scope, kind, &id.to_string())
+                .await?
+                .map_err(|_| Error::NotFound)?;
+            record = Some(
+                survivor
+                    .id
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::NotFound)?,
+            );
+        }
+    }
     tx.sql().batch_execute(PLACE_WAIT).await?;
     match tx
         .sql()

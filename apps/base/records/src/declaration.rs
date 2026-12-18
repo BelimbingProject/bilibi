@@ -142,6 +142,9 @@ pub struct RecordKind {
     /// The lower-case singular noun people use for one record of this kind,
     /// when the Grid table's label does not derive it (`Records::kind_nouns`).
     pub singular: Option<&'static str>,
+    /// Text fields of the Grid table a picker search also matches, beside
+    /// the `label_field` (a contact's `email`). Hits are still named by the label.
+    pub search_fields: &'static [&'static str],
     pub owner: &'static dyn RecordOwner,
 }
 impl RecordKind {
@@ -155,6 +158,7 @@ impl RecordKind {
             table,
             path: None,
             singular: None,
+            search_fields: &[],
             owner,
         }
     }
@@ -172,6 +176,15 @@ impl RecordKind {
     pub const fn singular(self, noun: &'static str) -> Self {
         Self {
             singular: Some(noun),
+            ..self
+        }
+    }
+    /// Text fields a picker search matches beside the label, such as
+    /// `&["email"]`, so a person is found by any name or email they have.
+    /// A field restricted or masked for the reader is not searched.
+    pub const fn searches(self, fields: &'static [&'static str]) -> Self {
+        Self {
+            search_fields: fields,
             ..self
         }
     }

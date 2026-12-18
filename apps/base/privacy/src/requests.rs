@@ -12,6 +12,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::{Confirmed, Identifier, Located, Subject, MAX_CANDIDATES};
+use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query, MAX_CEILING};
 use bilibi_tenancy::{Channel, Scope};
 use bilibi_workflow::{
     Contribution as Flowing, Edge, Flow, Guard, Load, Operation, OwnerFuture, Request as Move,
@@ -1420,11 +1421,12 @@ impl Privacy {
     }
 
     /// One page of the tenant's requests, newest first, counted and searched
-    /// in SQL: `search` matches a request or person ID, a kind or a status;
-    /// `open` keeps only unfinished ones. Returns the page and the total.
+    /// in SQL: `search` matches the person's name, a request or person ID, a
+    /// kind or a status; `open` keeps only unfinished ones. Returns the page
+    /// and the total.
     pub async fn requests(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         search: &str,
         open: bool,
@@ -1434,25 +1436,74 @@ impl Privacy {
         bilibi_authz::authorize_key(client, scope, REQUEST_VIEW).await?;
         let search = search.trim().to_lowercase();
         let number = search.parse::<i64>().ok();
+        let named = self.named_people(client, scope, &search, open).await?;
         let filter = "tenant_id=$1 AND (NOT $2 OR status NOT IN ('completed','refused')) \
-             AND ($3 = '' OR id=$4 OR person_id=$4 OR kind=$3 OR status=$3)";
+             AND ($3 = '' OR id=$4 OR person_id=$4 OR kind=$3 OR status=$3 OR person_id=ANY($5))";
         let total: i64 = client
             .query_one(
                 &format!("SELECT count(*) FROM base_privacy_requests WHERE {filter}"),
-                &[&scope.tenant(), &open, &search, &number],
+                &[&scope.tenant(), &open, &search, &number, &named],
             )
             .await?
             .get(0);
         let rows = client
             .query(
                 &format!(
-                    "SELECT {} FROM base_privacy_requests WHERE {filter} ORDER BY id DESC OFFSET $5 LIMIT $6",
+                    "SELECT {} FROM base_privacy_requests WHERE {filter} ORDER BY id DESC OFFSET $6 LIMIT $7",
                     columns()
                 ),
-                &[&scope.tenant(), &open, &search, &number, &offset.max(0), &limit.clamp(1, 500)],
+                &[&scope.tenant(), &open, &search, &number, &named, &offset.max(0), &limit.clamp(1, 500)],
             )
             .await?;
         Ok((rows.iter().map(view).collect::<Result<_>>()?, total))
+    }
+
+    /// The requesters whose name (or another attribute their directory
+    /// provider searches, such as an email) contains `search`, asked of the
+    /// principal directory about the most recent requesters only, up to its
+    /// largest ceiling. A search the directory cannot run matches no name,
+    /// and the ID, kind and status matches still apply.
+    async fn named_people(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        search: &str,
+        open: bool,
+    ) -> Result<Vec<i64>> {
+        if search.is_empty() {
+            return Ok(Vec::new());
+        }
+        let candidates: Vec<PrincipalRef> = client
+            .query(
+                "SELECT person_id FROM base_privacy_requests \
+                 WHERE tenant_id=$1 AND (NOT $2 OR status NOT IN ('completed','refused')) \
+                 GROUP BY person_id ORDER BY max(id) DESC LIMIT $3",
+                &[&scope.tenant(), &open, &(MAX_CEILING as i64)],
+            )
+            .await?
+            .iter()
+            .filter_map(|row| PrincipalRef::new(PrincipalKind::Person, row.get(0)).ok())
+            .collect();
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self
+            .directory
+            .rank(
+                client,
+                scope,
+                &candidates,
+                &Query::default().search(search).ceiling(MAX_CEILING),
+            )
+            .await
+        {
+            Ok(ranked) => Ok(ranked
+                .named
+                .iter()
+                .map(|named| named.principal.id())
+                .collect()),
+            Err(_) => Ok(Vec::new()),
+        }
     }
 }
 

@@ -87,6 +87,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, PICKER_HITS, provenance!(), 
 /// service factory, not the consumer validator):
 /// - a kind's Grid table exists, claims the kind's key in `record_types` and
 ///   names a `label_field`;
+/// - a kind's search fields are text fields of that table;
 /// - a kind's page path is a contributed GET page route;
 /// - a holder's Grid table exists with both of its fields.
 pub fn validate_installed(catalog: &Catalog) -> bilibi_module_registry::Result<()> {
@@ -130,6 +131,16 @@ pub fn validate_installed(catalog: &Catalog) -> bilibi_module_registry::Result<(
         if table.decl.label_field.is_none() {
             return refuse(format!(
                 "names Grid table {}, which has no label_field",
+                kind.table
+            ));
+        }
+        if let Some(field) = kind.search_fields.iter().find(|field| {
+            table
+                .field(field)
+                .is_none_or(|f| f.ty != bilibi_grid::FieldType::String)
+        }) {
+            return refuse(format!(
+                "searches {field}, which is no text field of Grid table {}",
                 kind.table
             ));
         }

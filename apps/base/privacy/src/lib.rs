@@ -17,6 +17,7 @@ mod masking;
 mod names;
 mod person_choice;
 mod portal;
+mod record_choice;
 mod registry;
 mod requests;
 mod retention;
@@ -123,6 +124,10 @@ pub struct Privacy {
     sessions: Arc<bilibi_session::Sessions>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
+    /// Names requesters, so the request list finds a person by name.
+    directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    /// Proves the contact record a hold names exists.
+    records: Arc<bilibi_records::Records>,
     issuer: Issuer,
     stores: &'static Stores,
     classes: retention::Classes,
@@ -134,7 +139,9 @@ impl Privacy {
     }
     /// Places a legal hold. A second active hold on the same target is `Conflict`;
     /// a record kind no mounted store declares is `Invalid`, since a hold on it
-    /// would protect nothing.
+    /// would protect nothing; a contact (`person`) record that does not exist
+    /// or that the actor may not see is `NotFound`, and a merged one is held as
+    /// its survivor; a record of any other kind is stored as given.
     pub async fn place_hold(
         &self,
         client: &mut Client,
@@ -147,7 +154,7 @@ impl Privacy {
             .boundary
             .begin(client, scope.mutation_context("privacy.hold.place"))
             .await?;
-        let hold = holds::place_in(&mut tx, scope, target, reason).await?;
+        let hold = holds::place_in(&mut tx, scope, &self.records, target, reason).await?;
         tx.commit().await?;
         Ok(hold)
     }
@@ -160,7 +167,7 @@ impl Privacy {
         reason: &str,
     ) -> Result<Hold> {
         self.known_target(&target)?;
-        holds::place_in(tx, scope, target, reason).await
+        holds::place_in(tx, scope, &self.records, target, reason).await
     }
     fn known_target(&self, target: &HoldTarget) -> Result<()> {
         match target {
@@ -169,6 +176,15 @@ impl Privacy {
             }
             _ => Ok(()),
         }
+    }
+    /// The kinds a page can hold one record of: Base Records kinds (so a
+    /// picker finds them by name) that a mounted store declares.
+    pub(crate) fn held_record_kinds(&self) -> Vec<&'static str> {
+        self.records
+            .kinds()
+            .map(|kind| kind.key)
+            .filter(|key| self.stores.kind(key).is_some())
+            .collect()
     }
     /// Releases an active hold; the next erasure or sweep acts on what it kept.
     pub async fn release_hold(
@@ -432,6 +448,8 @@ fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Privacy>
         sessions: services.get("base/session.sessions")?,
         parties,
         artifacts: services.get("base/artifacts.store")?,
+        directory: services.get("base/principal_directory.directory")?,
+        records: services.get(bilibi_records::SERVICE)?,
         issuer,
         stores: Stores::installed()?,
         classes: retention::Classes::from_catalog(&catalog, &modules)?,
