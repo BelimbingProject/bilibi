@@ -148,6 +148,7 @@ processes polling the same instant produce exactly one occurrence and one job;
 the loser sees `AlreadyClaimed`. `Overlap::Forbid` sets `overlap_key` on the
 unfinished occurrence (a partial unique index: one active lease per key); a
 later occurrence is refused with `Overlap` and recorded once as a `skipped` run
+and once as a `schedule.run.skipped` Base Audit action (attributed to `scheduler` in the operator tenant with `key`, UTC `intended_time`, `reason: "overlap"`, and `result: "refused"`)
 until the earlier job succeeds, is cancelled or exhausts its retries. Refusals
 create no occurrence or job.
 

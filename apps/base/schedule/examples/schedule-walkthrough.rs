@@ -574,6 +574,32 @@ async fn overlap(
     );
     poll(pool, services, db, next).await?;
     poll(pool, services, db, next).await?;
+    let skipped_audits: Vec<(String, i64, Option<String>, Value)> = db
+        .get()
+        .await?
+        .query(
+            "SELECT actor_type,actor_id,system_principal,payload FROM base_audit_actions WHERE event='schedule.run.skipped' AND payload->>'key'=$1 ORDER BY id",
+            &[&key],
+        )
+        .await?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    println!(
+        "  schedule.run.skipped audit rows: {}",
+        skipped_audits.len()
+    );
+    if skipped_audits.len() != 1
+        || skipped_audits[0].0 != "system"
+        || skipped_audits[0].1 != 0
+        || skipped_audits[0].2.as_deref() != Some("scheduler")
+        || skipped_audits[0].3["key"] != key
+        || skipped_audits[0].3["intended_time"] != "2026-06-02T08:01:00Z"
+        || skipped_audits[0].3["reason"] != "overlap"
+        || skipped_audits[0].3["result"] != "refused"
+    {
+        return Err(Error::Internal);
+    }
     println!("-- the operator cancels job {job} through Queue; the next poll reconciles the lease");
     let mut client = bilibi_walkthrough_fixture::checking().await?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;

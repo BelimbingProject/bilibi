@@ -1,5 +1,6 @@
 //! Durable insertion and lease-fenced execution. Owners must make effects idempotent.
 mod arguments;
+mod audit;
 mod claim_failures;
 mod execution;
 mod registry;

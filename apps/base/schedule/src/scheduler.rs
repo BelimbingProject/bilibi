@@ -144,8 +144,7 @@ impl Scheduler {
                 }
                 Ok(Err(refusal)) => {
                     if refusal == Refusal::Overlap {
-                        // History, not audit: the earlier run still holds the lease.
-                        if let Err(error) = occurrence::record_skipped(
+                        match occurrence::record_skipped(
                             &**client,
                             item,
                             intended,
@@ -154,11 +153,30 @@ impl Scheduler {
                         )
                         .await
                         {
-                            bilibi_module_registry::server_log!(
-                                Error,
-                                "schedule overlap history recording unavailable: key={} {error}",
-                                item.key()
-                            );
+                            Ok(true) => {
+                                if let Err(error) = record_overlap_audit(
+                                    &**client,
+                                    &scheduler,
+                                    item.key(),
+                                    intended,
+                                )
+                                .await
+                                {
+                                    bilibi_module_registry::server_log!(
+                                        Error,
+                                        "schedule overlap audit recording unavailable: key={} {error}",
+                                        item.key()
+                                    );
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                bilibi_module_registry::server_log!(
+                                    Error,
+                                    "schedule overlap history recording unavailable: key={} {error}",
+                                    item.key()
+                                );
+                            }
                         }
                     }
                     report.refused.push((item.key().into(), intended, refusal));
@@ -169,6 +187,32 @@ impl Scheduler {
         Ok(report)
     }
 }
+async fn record_overlap_audit(
+    client: &impl GenericClient,
+    scheduler: &SystemScope,
+    key: &str,
+    intended_at: Timestamp,
+) -> Result<()> {
+    let who = bilibi_audit::Attribution::from_context(
+        &scheduler.mutation_context("schedule.run.skipped"),
+    )?;
+    bilibi_audit::record_action(
+        client,
+        &who,
+        None,
+        "schedule.run.skipped",
+        serde_json::json!({
+            "key": key,
+            "intended_time": occurrence::micros(intended_at).to_string(),
+            "reason": "overlap",
+            "result": "refused",
+        }),
+        false,
+    )
+    .await
+    .map(|_| ())
+}
+
 /// Installation-global work runs in the platform operator's tenant.
 pub async fn operator_tenant(client: &impl GenericClient) -> Result<Option<i64>> {
     Ok(client
