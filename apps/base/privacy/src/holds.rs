@@ -365,12 +365,58 @@ pub(crate) async fn release_in(
     .await
 }
 
+/// What a search matched among the words a holds list shows rather than
+/// stores: the people and records whose names contain it, and the record
+/// kinds whose noun does. Empty, the search matches only what is stored.
+#[derive(Default)]
+pub(crate) struct Shown {
+    pub(crate) people: Vec<i64>,
+    pub(crate) kinds: Vec<String>,
+    pub(crate) records: Vec<(String, i64)>,
+}
+
+/// The people and records the tenant's holds name, most recently held first:
+/// at most `limit` people and `limit` records of each kind, the candidates a
+/// search names.
+pub(crate) async fn targets(
+    client: &impl GenericClient,
+    scope: &Scope,
+    limit: i64,
+) -> Result<(Vec<i64>, Vec<(String, i64)>)> {
+    bilibi_authz::authorize_key(client, scope, HOLD_VIEW).await?;
+    let people = client
+        .query(
+            "SELECT person_id FROM base_privacy_holds WHERE tenant_id=$1 AND person_id IS NOT NULL \
+             GROUP BY person_id ORDER BY max(id) DESC LIMIT $2",
+            &[&scope.tenant(), &limit],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let records = client
+        .query(
+            "SELECT record_kind,record_id FROM (SELECT record_kind,record_id,\
+             row_number() OVER (PARTITION BY record_kind ORDER BY max(id) DESC) AS n \
+             FROM base_privacy_holds WHERE tenant_id=$1 AND record_kind IS NOT NULL \
+             GROUP BY record_kind,record_id) held WHERE n<=$2",
+            &[&scope.tenant(), &limit],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    Ok((people, records))
+}
+
 /// One page of the tenant's holds, active first then newest. `search` matches
-/// a hold ID, a person ID or a record kind.
+/// a hold, person or record ID, a record kind or part of the reason, and what
+/// `shown` found.
 pub(crate) async fn list(
     client: &impl GenericClient,
     scope: &Scope,
     search: &str,
+    shown: &Shown,
     offset: i64,
     limit: i64,
 ) -> Result<HoldPage> {
@@ -384,11 +430,27 @@ pub(crate) async fn list(
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    let filter = "tenant_id=$1 AND ($2 = '' OR id=$3 OR person_id=$3 OR record_id=$3 OR record_kind ILIKE $4)";
+    let (record_kinds, record_ids): (Vec<&str>, Vec<i64>) = shown
+        .records
+        .iter()
+        .map(|(kind, id)| (kind.as_str(), *id))
+        .unzip();
+    let filter = "tenant_id=$1 AND ($2 = '' OR id=$3 OR person_id=$3 OR record_id=$3 \
+         OR record_kind ILIKE $4 OR reason ILIKE $4 OR person_id=ANY($5) OR record_kind=ANY($6) \
+         OR (record_kind,record_id) IN (SELECT * FROM unnest($7::text[],$8::bigint[])))";
     let total: i64 = client
         .query_one(
             &format!("SELECT count(*) FROM base_privacy_holds WHERE {filter}"),
-            &[&scope.tenant(), &search, &number, &pattern],
+            &[
+                &scope.tenant(),
+                &search,
+                &number,
+                &pattern,
+                &shown.people,
+                &shown.kinds,
+                &record_kinds,
+                &record_ids,
+            ],
         )
         .await?
         .get(0);
@@ -396,13 +458,17 @@ pub(crate) async fn list(
         .query(
             &format!(
                 "SELECT {HOLD_COLUMNS} FROM base_privacy_holds WHERE {filter} \
-                 ORDER BY released_at IS NOT NULL, id DESC OFFSET $5 LIMIT $6"
+                 ORDER BY released_at IS NOT NULL, id DESC OFFSET $9 LIMIT $10"
             ),
             &[
                 &scope.tenant(),
                 &search,
                 &number,
                 &pattern,
+                &shown.people,
+                &shown.kinds,
+                &record_kinds,
+                &record_ids,
                 &offset.max(0),
                 &limit.clamp(1, 500),
             ],

@@ -47,10 +47,12 @@ use bilibi_module_registry::{
     Service,
 };
 use bilibi_personal_data::{Issuer, Stores};
+use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query, MAX_CEILING};
 use bilibi_queue::{
     EndingBinding, EndingService, HandlerBinding, HandlerService, Queue, Worker, ENDINGS, HANDLERS,
     WORKERS,
 };
+use bilibi_records::Reference;
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -108,6 +110,9 @@ pub const STEP_UP_ERASURE: &str = "base.privacy.erasure.approve";
 pub const AUDIT_MINIMUM: &str = "privacy.audit.legal_minimum_days";
 pub const EXPORT_PURGE_WORKER: &str = "base/privacy-export-purge";
 pub const EXPORT_PURGE_SCHEDULE: &str = "base/privacy.export-purge";
+/// How many of the most recently held people, and records of each kind, a
+/// Legal holds search names: Base Records names at most 100 a kind at once.
+const NAMED_TARGETS: i64 = 100;
 
 /// The mounted personal-data stores, the holds over them and the requests
 /// that reach them.
@@ -213,7 +218,8 @@ impl Privacy {
         holds::release_in(tx, scope, id, reason).await
     }
     /// One page of the tenant's holds, active first then newest: `search`
-    /// matches a hold, person or record ID or a record kind; `limit` is 1–500.
+    /// matches a hold, person or record ID, a record kind or part of the
+    /// reason; `limit` is 1–500.
     pub async fn holds(
         &self,
         client: &impl GenericClient,
@@ -222,7 +228,85 @@ impl Privacy {
         offset: i64,
         limit: i64,
     ) -> Result<HoldPage> {
-        holds::list(client, scope, search, offset, limit).await
+        holds::list(
+            client,
+            scope,
+            search,
+            &holds::Shown::default(),
+            offset,
+            limit,
+        )
+        .await
+    }
+    /// [`Privacy::holds`] as the Legal holds page lists them: `search` also
+    /// matches the name of a held person or record and the noun of a held
+    /// kind, as the page shows them to the reader. Names are asked about the
+    /// most recently held people and records only (100 of each kind), with the
+    /// reader's permissions, so a record the reader cannot see is not found by
+    /// its name.
+    pub(crate) async fn holds_shown(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        search: &str,
+        offset: i64,
+        limit: i64,
+    ) -> Result<HoldPage> {
+        let search = search.trim().to_lowercase();
+        let mut shown = holds::Shown::default();
+        if !search.is_empty() {
+            let client = db.get().await?;
+            let (people, records) = holds::targets(&**client, scope, NAMED_TARGETS).await?;
+            let candidates: Vec<PrincipalRef> = people
+                .into_iter()
+                .filter_map(|id| PrincipalRef::new(PrincipalKind::Person, id).ok())
+                .collect();
+            if !candidates.is_empty() {
+                // A search the directory cannot run matches no name.
+                if let Ok(ranked) = self
+                    .directory
+                    .rank(
+                        &**client,
+                        scope,
+                        &candidates,
+                        &Query::default().search(&search).ceiling(MAX_CEILING),
+                    )
+                    .await
+                {
+                    shown.people = ranked
+                        .named
+                        .iter()
+                        .map(|named| named.principal.id())
+                        .collect();
+                }
+            }
+            let mut kinds: Vec<&str> = records.iter().map(|(kind, _)| kind.as_str()).collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            shown.kinds = kinds
+                .into_iter()
+                .filter(|kind| self.records.kind_nouns(kind).0.contains(&search))
+                .map(str::to_owned)
+                .collect();
+            let references: Vec<Reference> = records
+                .iter()
+                .map(|(kind, id)| Reference::new(kind.as_str(), id.to_string()))
+                .collect();
+            let resolved = self.records.resolve(db, scope, &references).await?;
+            shown.records = records
+                .into_iter()
+                .zip(resolved)
+                .filter(|(_, resolved)| {
+                    resolved
+                        .label
+                        .as_ref()
+                        .is_some_and(|label| label.to_lowercase().contains(&search))
+                })
+                .map(|(record, _)| record)
+                .collect();
+        }
+        let client = db.get().await?;
+        holds::list(&**client, scope, &search, &shown, offset, limit).await
     }
     /// One hold's placed and released events, oldest first.
     pub async fn hold_history(
