@@ -4,7 +4,7 @@
 {% import "components.html" as ui %}
 {% import "credential.html" as credential %}
 {% import "feedback.html" as fb %}
-{% call ui::page(id="two-factor-setup-prompt", variant=bilibi_ui::PageVariant::Form, class="max-w-md") %}
+{% call ui::page(id="two-factor-setup-prompt", variant=bilibi_ui::PageVariant::Form) %}
 <div id="two-factor-setup-card" class="ui-group-gap ui-inset flex flex-col bg-surface">
 {% call credential::heading(title=heading, intro=intro) %}{% endcall %}
 {%- if !notice.is_empty() %}{% call fb::alert(kind=bilibi_ui::StatusKind::Warning, id="two-factor-notice") %}{{ notice }}{% endcall %}{% endif -%}

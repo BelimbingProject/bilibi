@@ -1,11 +1,11 @@
 {%- import "components.html" as ui -%}
 {% call ui::card(id="specimen-page", title="Page widths", inner_class="space-y-2 p-4") %}
-<div class="overflow-x-auto"><div class="w-[1280px] space-y-3">
-{% call ui::page(id="specimen-page-list", variant=PageVariant::List, class="rounded-md border border-dashed border-line p-2") %}<p class="text-xs text-ink-muted">List — wide for filters and tables</p>{% endcall %}
-{% call ui::page(id="specimen-page-detail", variant=PageVariant::Detail, class="rounded-md border border-dashed border-line p-2") %}<p class="text-xs text-ink-muted">Detail — the list width, for a record or dashboard</p>{% endcall %}
-{% call ui::page(id="specimen-page-form", variant=PageVariant::Form, class="rounded-md border border-dashed border-line p-2") %}<p class="text-xs text-ink-muted">Form — narrow for focused entry</p>{% endcall %}
-</div></div>
-<p class="text-xs text-ink-muted">Each variant is centered on a 1280px stage at full scale; scroll to follow the widest.</p>
+<div class="w-full space-y-3">
+{% call ui::page(id="specimen-page-list", variant=PageVariant::List, class="rounded-md border border-dashed border-line p-2") %}<p class="text-xs text-ink-muted">List — full available width for filters and tables</p>{% endcall %}
+{% call ui::page(id="specimen-page-detail", variant=PageVariant::Detail, class="rounded-md border border-dashed border-line p-2") %}<p class="text-xs text-ink-muted">Detail — full available width for a record or dashboard</p>{% endcall %}
+{% call ui::page(id="specimen-page-form", variant=PageVariant::Form, class="rounded-md border border-dashed border-line p-2") %}<p class="rounded-sm border border-line bg-surface-sunken px-2 py-1 text-xs text-ink-muted">Form body — narrow (max-w-2xl) for focused entry</p>{% endcall %}
+</div>
+<p class="text-xs text-ink-muted">List and Detail fill the available width; Form keeps its header and tab strip full width and bounds the body below them to max-w-2xl.</p>
 {% endcall %}
 {% call ui::card(id="specimen-wordmark", title="Wordmark", inner_class="space-y-3") %}
 <div class="flex items-center gap-3"><span class="text-xs text-ink-muted">Sidebar</span>{% call ui::wordmark(href="/", brand=brand) %}{% endcall %}</div>

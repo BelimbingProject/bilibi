@@ -333,8 +333,8 @@ impl BrowserReviewPage {
         Html::render(&bilibi_ui::Page {
             id: "agent-review-page",
             variant: bilibi_ui::PageVariant::Detail,
-            class: "max-w-none!",
             body,
+            ..Default::default()
         })
         .map(|html| html.to_string())
         .map_err(|_| Error::Internal)

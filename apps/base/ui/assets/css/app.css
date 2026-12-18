@@ -764,7 +764,7 @@ body:has(#app-shell[data-framed="true"]) {
   max-width: 100%;
 }
 
-.ui-compact-controls .ui-field:not(dialog .ui-field) {
+.ui-compact-controls .ui-field:not(:where(dialog:not([data-filter-sheet]), dialog[data-filter-sheet]:modal) .ui-field) {
   min-height: var(--spacing-control-sm);
   padding-block: 0.25rem;
   font-size: var(--text-sm);
@@ -792,7 +792,7 @@ body:has(#app-shell[data-framed="true"]) {
   [data-shared-ui] label:has(input:is([type="checkbox"], [type="radio"])),
   [data-pagination] button,
   [data-pagination] select,
-  .ui-compact-controls .ui-field:not(dialog .ui-field) {
+  .ui-compact-controls .ui-field:not(:where(dialog:not([data-filter-sheet])) .ui-field) {
     min-height: var(--spacing-control);
   }
 
@@ -1105,6 +1105,14 @@ dialog .ui-form > [data-form-actions] {
   gap: --spacing(4);
   min-width: 0;
   max-width: 100%;
+}
+
+/* Entry forms keep a full-width header and tab strip so title, subtitle, Back
+ * and tabs stay aligned with list and detail pages, while the form body below
+ * them stops at the narrow reading width (max-w-2xl, 42rem), even when that
+ * child is a .ui-surface, .ui-stack or .ui-form (which set max-width: 100%). */
+[data-page="form"] > :not([data-page-header], [data-hook="TabStrip"], dialog, #flash-group) {
+  max-width: min(42rem, 100%);
 }
 
 /* A replaced `mt-6` / `p-5` on one element. The stack above owns the gap

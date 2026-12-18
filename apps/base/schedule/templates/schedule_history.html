@@ -1,6 +1,9 @@
 <section id="schedule-history-panel" data-hook="BrowserTimeZone" data-timezone-request="{{ timezone_request }}" aria-labelledby="schedule-tab-history" class="ui-stack">
-{{ toolbar|safe }}
-{{ alert|safe }}
-{{ card|safe }}
-{{ pagination|safe }}
+<div id="schedule-history-filter-region" class="mb-2 flex flex-wrap items-start gap-3">
+{{ toolbar }}
+{{ period }}
+</div>
+{{ alert }}
+{{ card }}
+{{ pagination }}
 </section>
