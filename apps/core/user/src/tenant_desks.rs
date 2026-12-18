@@ -103,6 +103,9 @@ struct Assign {
     /// Set when Add desks is pressed with no staff member chosen; shown
     /// under the Staff member box, where the person is looking.
     staff_missing: bool,
+    /// Set when Add desks is pressed with no company chosen; shown under
+    /// the Company box, and the box stays empty instead of refilling.
+    company_missing: bool,
 }
 
 struct PendingRemoval {
@@ -744,6 +747,11 @@ impl TenantDesks {
                 ""
             })
             .placeholder("Choose a company")
+            .errors(if assign.company_missing {
+                vec!["Choose a company for the desk.".into()]
+            } else {
+                Vec::new()
+            })
             .options(
                 companies
                     .iter()
@@ -754,6 +762,7 @@ impl TenantDesks {
             );
         let suggested = match assign.company {
             Some(id) => Some(id),
+            None if assign.company_missing => None,
             None => {
                 let current = scope
                     .current_company()
@@ -944,6 +953,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 company: None,
                                 error: None,
                                 staff_missing: false,
+                                company_missing: false,
                             });
                             self.pending = None;
                             self.notice = None;
@@ -962,6 +972,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 company: None,
                                 error: None,
                                 staff_missing: false,
+                                company_missing: false,
                             });
                             self.pending = None;
                             self.notice = None;
@@ -1030,7 +1041,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 .map(|_| ());
                             self.finish_write(written, true).await?;
                         }
-                        ASSIGN_OWN => {
+                        ASSIGN_OWN => 'own: {
                             let company = match params::positive_id(value["company_id"].as_str()) {
                                 Some(company) => {
                                     if let Some(assign) = &mut self.assign {
@@ -1042,6 +1053,7 @@ impl LiveState<Scope, Error> for TenantDesks {
                                             return Err(Error::Invalid);
                                         }
                                         assign.company = Some(company);
+                                        assign.company_missing = false;
                                     }
                                     company
                                 }
@@ -1062,9 +1074,11 @@ impl LiveState<Scope, Error> for TenantDesks {
                                     }
                                 }
                                 None => {
-                                    return Err(Error::Refused(
-                                        "Choose a company for the desk.".into(),
-                                    ));
+                                    if let Some(assign) = &mut self.assign {
+                                        assign.company = None;
+                                        assign.company_missing = true;
+                                    }
+                                    break 'own;
                                 }
                             };
                             let written = self
@@ -1082,16 +1096,16 @@ impl LiveState<Scope, Error> for TenantDesks {
                         }
                         "tenant_assign" => 'assign: {
                             let assign = self.assign.as_mut().ok_or(Error::Invalid)?;
-                            // Keep the chosen company before the staff check: the
+                            // Keep the chosen company before the missing checks: the
                             // accepted form is reset to what the server renders.
                             assign.company = params::positive_id(value["company_id"].as_str());
-                            let Some(target) = assign.target.clone() else {
-                                assign.staff_missing = true;
+                            assign.company_missing = assign.company.is_none();
+                            assign.staff_missing = assign.target.is_none();
+                            let (Some(target), Some(company)) =
+                                (assign.target.clone(), assign.company)
+                            else {
                                 break 'assign;
                             };
-                            let company = assign.company.ok_or_else(|| {
-                                Error::Refused("Choose a company for the desk.".into())
-                            })?;
                             let payload = match target.person {
                                 Some(person) => {
                                     json!({"company_id": company, "person_id": person, "assigned": true})
