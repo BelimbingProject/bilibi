@@ -197,6 +197,7 @@ impl Grants {
             )
             .await?;
         let tenant = actor.tenant();
+        let (role_name, _) = custom_role(tx.sql(), actor, role).await?;
         let edits = changes
             .added
             .iter()
@@ -204,6 +205,7 @@ impl Grants {
             .chain(changes.removed.iter().map(|key| (key.clone(), false)))
             .collect::<BTreeMap<_, _>>();
         for (key, granted) in edits {
+            let role_name = role_name.clone();
             tx.mutate(|sql| Box::pin(async move {
                 let old: Option<String> = sql.query_opt("SELECT reach FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 AND capability=$3", &[&tenant, &role, &key]).await?.map(|row| row.get(0));
                 let reach = granted.then(|| Reach::All.code());
@@ -212,7 +214,7 @@ impl Grants {
                 } else {
                     sql.execute("DELETE FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 AND capability=$3", &[&tenant, &role, &key]).await?;
                 }
-                Ok(((), vec![Change { kind: "authz.role_capability".into(), id: role, old: json!({"capability": key, "granted": old.is_some(), "reach": old}), new: json!({"capability": key, "granted": granted, "reach": reach}) }]))
+                Ok(((), vec![Change { kind: "authz.role_capability".into(), id: role, old: json!({"role_name": role_name, "capability": key, "granted": old.is_some(), "reach": old}), new: json!({"role_name": role_name, "capability": key, "granted": granted, "reach": reach}) }]))
             })).await?;
         }
         Ok(changes)
@@ -259,17 +261,18 @@ impl Grants {
         let tenant = actor.tenant();
         tx.mutate(|sql| Box::pin(async move {
             let row = sql.query_one("SELECT company_id,name,code,description FROM roles WHERE tenant_id=$1 AND id=$2 AND NOT is_system FOR UPDATE", &[&tenant, &role]).await?;
+            let role_name: String = row.get(1);
             let mut changes = Vec::new();
             for row in sql.query("DELETE FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 RETURNING capability,reach", &[&tenant, &role]).await? {
                 let (key, reach): (String, String) = (row.get(0), row.get(1));
-                changes.push(Change { kind: "authz.role_capability".into(), id: role, old: json!({"capability": key, "granted": true, "reach": reach}), new: json!({"capability": key, "granted": false, "reach": null}) });
+                changes.push(Change { kind: "authz.role_capability".into(), id: role, old: json!({"role_name": role_name, "capability": key, "granted": true, "reach": reach}), new: json!({"role_name": role_name, "capability": key, "granted": false, "reach": null}) });
             }
             for row in sql.query("DELETE FROM field_restrictions WHERE tenant_id=$1 AND role_id=$2 RETURNING table_id,field_id", &[&tenant, &role]).await? {
                 let (table, field): (String, String) = (row.get(0), row.get(1));
-                changes.push(Change { kind: "authz.field_restriction".into(), id: role, old: json!({"table_id": table, "field_id": field, "restricted": true}), new: json!({"table_id": table, "field_id": field, "restricted": false}) });
+                changes.push(Change { kind: "authz.field_restriction".into(), id: role, old: json!({"role_name": role_name, "table_id": table, "field_id": field, "restricted": true}), new: json!({"role_name": role_name, "table_id": table, "field_id": field, "restricted": false}) });
             }
             sql.execute("DELETE FROM roles WHERE tenant_id=$1 AND id=$2", &[&tenant, &role]).await?;
-            changes.push(Change { kind: "authz.role".into(), id: role, old: json!({"company_id": row.get::<_, Option<i64>>(0), "name": row.get::<_, String>(1), "code": row.get::<_, Option<String>>(2), "description": row.get::<_, String>(3), "is_system": false, "grant_all": false}), new: json!({}) });
+            changes.push(Change { kind: "authz.role".into(), id: role, old: json!({"company_id": row.get::<_, Option<i64>>(0), "name": role_name, "code": row.get::<_, Option<String>>(2), "description": row.get::<_, String>(3), "is_system": false, "grant_all": false}), new: json!({}) });
             Ok(((), changes))
         })).await
     }

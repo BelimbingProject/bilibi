@@ -402,14 +402,14 @@ impl Grants {
         }
         self.validate_assignment(tx.sql(), actor, user, role, assigned, bounds)
             .await?;
-        let grant_all: bool = tx
+        let role_row = tx
             .sql()
             .query_one(
-                "SELECT grant_all FROM roles WHERE tenant_id=$1 AND id=$2",
+                "SELECT grant_all,name FROM roles WHERE tenant_id=$1 AND id=$2",
                 &[&actor.tenant(), &role],
             )
-            .await?
-            .get(0);
+            .await?;
+        let (grant_all, role_name): (bool, String) = (role_row.get(0), role_row.get(1));
         let target = format!(
             "user:{user} role:{role} assigned:{assigned} bounds:{}",
             serde_json::to_string(bounds).map_err(|_| Error::Invalid)?
@@ -425,13 +425,22 @@ impl Grants {
         let tenant = actor.tenant();
         let bounds = bounds.clone();
         tx.mutate(|sql| Box::pin(async move {
-            let old = sql.query_opt("SELECT to_jsonb(p) FROM principal_roles p WHERE tenant_id=$1 AND user_id=$2 AND role_id=$3 AND company_id IS NOT DISTINCT FROM $4 FOR UPDATE", &[&tenant,&user,&role,&bounds.company_id]).await?.map(|r|r.get::<_,serde_json::Value>(0));
+            let prev = sql.query_opt("SELECT company_id,valid_from::text,valid_until::text,purpose FROM principal_roles WHERE tenant_id=$1 AND user_id=$2 AND role_id=$3 AND company_id IS NOT DISTINCT FROM $4 FOR UPDATE", &[&tenant,&user,&role,&bounds.company_id]).await?;
+            let old = match prev {
+                Some(r) => json!({"user_id":user,"role_name":role_name,"assigned":true,"company_id":r.get::<_,Option<i64>>(0),"valid_from":r.get::<_,Option<String>>(1),"valid_until":r.get::<_,Option<String>>(2),"purpose":r.get::<_,String>(3)}),
+                None => json!({"user_id":user,"role_name":role_name,"assigned":false,"company_id":null,"valid_from":null,"valid_until":null,"purpose":""}),
+            };
             if assigned {
                 sql.execute("INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id,valid_from,valid_until,purpose) VALUES($1,$2,$3,$4,$5::text::date,$6::text::date,$7) ON CONFLICT ON CONSTRAINT principal_roles_scope DO UPDATE SET valid_from=EXCLUDED.valid_from,valid_until=EXCLUDED.valid_until,purpose=EXCLUDED.purpose", &[&tenant,&user,&role,&bounds.company_id,&bounds.valid_from,&bounds.valid_until,&bounds.purpose]).await?;
             } else {
                 sql.execute("DELETE FROM principal_roles WHERE tenant_id=$1 AND user_id=$2 AND role_id=$3 AND company_id IS NOT DISTINCT FROM $4", &[&tenant,&user,&role,&bounds.company_id]).await?;
             }
-            Ok(((),vec![Change { kind:"authz.principal_role".into(),id:role,old:json!({"user":user,"assignment":old}),new:json!({"user":user,"assigned":assigned,"assignment":bounds}) }]))
+            let new = if assigned {
+                json!({"user_id":user,"role_name":role_name,"assigned":true,"company_id":bounds.company_id,"valid_from":bounds.valid_from,"valid_until":bounds.valid_until,"purpose":bounds.purpose})
+            } else {
+                json!({"user_id":user,"role_name":role_name,"assigned":false,"company_id":null,"valid_from":null,"valid_until":null,"purpose":""})
+            };
+            Ok(((),vec![Change { kind:"authz.principal_role".into(),id:role,old,new }]))
         })).await
     }
     /// Direct deny always overrides direct allow, role grants and grant_all.
@@ -644,14 +653,15 @@ impl Grants {
         let key = key.to_owned();
         let reach = grant.map(Reach::code);
         tx.mutate(|sql|Box::pin(async move {
-            let row=sql.query_opt("SELECT is_system FROM roles WHERE tenant_id=$1 AND id=$2 FOR UPDATE",&[&tenant,&role]).await?.ok_or(Error::Invalid)?;
+            let row=sql.query_opt("SELECT is_system,name FROM roles WHERE tenant_id=$1 AND id=$2 FOR UPDATE",&[&tenant,&role]).await?.ok_or(Error::Invalid)?;
             if row.get::<_,bool>(0) {return Err(Error::Forbidden);}
+            let role_name:String=row.get(1);
             let old:Option<String>=sql.query_opt("SELECT reach FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 AND capability=$3",&[&tenant,&role,&key]).await?.map(|row|row.get(0));
             match reach {
                 Some(reach)=>{sql.execute("INSERT INTO role_capabilities(tenant_id,role_id,capability,reach) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,role_id,capability) DO UPDATE SET reach=EXCLUDED.reach",&[&tenant,&role,&key,&reach]).await?;},
                 None=>{sql.execute("DELETE FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 AND capability=$3",&[&tenant,&role,&key]).await?;},
             }
-            Ok(((),vec![Change{kind:"authz.role_capability".into(),id:role,old:json!({"capability":key,"granted":old.is_some(),"reach":old}),new:json!({"capability":key,"granted":reach.is_some(),"reach":reach})}]))
+            Ok(((),vec![Change{kind:"authz.role_capability".into(),id:role,old:json!({"role_name":role_name,"capability":key,"granted":old.is_some(),"reach":old}),new:json!({"role_name":role_name,"capability":key,"granted":reach.is_some(),"reach":reach})}]))
         })).await?;
         Ok(())
     }
@@ -790,6 +800,7 @@ impl Grants {
                 )
                 .await?;
         }
+        let role_name = role.name.clone();
         let role = role.clone();
         let owner = company.get();
         let id = tx.mutate(|sql|Box::pin(async move {
@@ -801,9 +812,10 @@ impl Grants {
             .map(|(key, reach)| (key.clone(), reach.code()))
             .collect::<std::collections::BTreeMap<_, _>>();
         for (key, reach) in capabilities {
+            let role_name = role_name.clone();
             tx.mutate(|sql| Box::pin(async move {
                 sql.execute("INSERT INTO role_capabilities(tenant_id,role_id,capability,reach) VALUES($1,$2,$3,$4)", &[&tenant,&id,&key,&reach]).await?;
-                Ok(((), vec![Change {kind:"authz.role_capability".into(), id, old:json!({"capability":key,"granted":false,"reach":null}), new:json!({"capability":key,"granted":true,"reach":reach})}]))
+                Ok(((), vec![Change {kind:"authz.role_capability".into(), id, old:json!({"role_name":role_name,"capability":key,"granted":false,"reach":null}), new:json!({"role_name":role_name,"capability":key,"granted":true,"reach":reach})}]))
             })).await?;
         }
         Ok(CreatedRole::Created(id))
@@ -1228,34 +1240,11 @@ impl Grants {
         if held {
             return Err(Error::Conflict);
         }
-        let role: i64 = tx
-            .sql()
-            .query_opt(
-                "SELECT id FROM roles WHERE tenant_id=$1 AND code='tenant_owner' AND is_system AND NOT grant_all",
-                &[&tenant],
-            )
-            .await?
-            .map(|row| row.get(0))
-            .ok_or_else(role_unavailable)?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                sql.execute(
-                    "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
-                    &[&tenant, &user, &role],
-                )
-                .await?;
-                Ok((
-                    (),
-                    vec![Change {
-                        kind: "authz.principal_role".into(),
-                        id: role,
-                        old: json!({"user":user,"tenant":tenant,"assigned":false}),
-                        new: json!({"user":user,"tenant":tenant,"assigned":true}),
-                    }],
-                ))
-            })
-        })
-        .await?;
+        let (role, role_name): (i64, String) = tx.sql().query_opt("SELECT id,name FROM roles WHERE tenant_id=$1 AND code='tenant_owner' AND is_system AND NOT grant_all", &[&tenant]).await?.map(|row| (row.get(0), row.get(1))).ok_or_else(role_unavailable)?;
+        tx.mutate(move |sql| Box::pin(async move {
+            sql.execute("INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&tenant, &user, &role]).await?;
+            Ok(((), vec![Change { kind: "authz.principal_role".into(), id: role, old: json!({"user_id":user,"role_name":role_name,"tenant":tenant,"assigned":false}), new: json!({"user_id":user,"role_name":role_name,"tenant":tenant,"assigned":true}) }]))
+        })).await?;
         Ok(role)
     }
 
@@ -1271,34 +1260,11 @@ impl Grants {
             return Err(Error::Forbidden);
         }
         self.reconcile_tenant_in(tx.sql(), tenant).await?;
-        let role: i64 = tx
-            .sql()
-            .query_opt(
-                "SELECT id FROM roles WHERE tenant_id=$1 AND code=$2 AND is_system AND grant_all=$3",
-                &[&tenant, &code, &grant_all],
-            )
-            .await?
-            .map(|row| row.get(0))
-            .ok_or_else(role_unavailable)?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                sql.execute(
-                    "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
-                    &[&tenant, &user, &role],
-                )
-                .await?;
-                Ok((
-                    (),
-                    vec![Change {
-                        kind: "authz.principal_role".into(),
-                        id: role,
-                        old: json!({"user":user,"assigned":false}),
-                        new: json!({"user":user,"assigned":true}),
-                    }],
-                ))
-            })
-        })
-        .await?;
+        let (role, role_name): (i64, String) = tx.sql().query_opt("SELECT id,name FROM roles WHERE tenant_id=$1 AND code=$2 AND is_system AND grant_all=$3", &[&tenant, &code, &grant_all]).await?.map(|row| (row.get(0), row.get(1))).ok_or_else(role_unavailable)?;
+        tx.mutate(move |sql| Box::pin(async move {
+            sql.execute("INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&tenant, &user, &role]).await?;
+            Ok(((), vec![Change { kind: "authz.principal_role".into(), id: role, old: json!({"user_id":user,"role_name":role_name,"assigned":false}), new: json!({"user_id":user,"role_name":role_name,"assigned":true}) }]))
+        })).await?;
         Ok(role)
     }
 }

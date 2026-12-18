@@ -254,6 +254,14 @@ impl Grants {
             .resolve_reconciled_role_id(tx.sql(), tenant, code, true, true)
             .await?
             .ok_or(Error::Invalid)?;
+        let role_name: String = tx
+            .sql()
+            .query_one(
+                "SELECT name FROM roles WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &role],
+            )
+            .await?
+            .get(0);
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let added = sql
@@ -267,8 +275,8 @@ impl Grants {
                     vec![Change {
                         kind: "authz.principal_role".into(),
                         id: role,
-                        old: json!({"user": user, "assigned": added == 0}),
-                        new: json!({"user": user, "assigned": true}),
+                        old: json!({"user_id": user, "role_name": role_name, "assigned": added == 0}),
+                        new: json!({"user_id": user, "role_name": role_name, "assigned": true}),
                     }],
                 ))
             })
@@ -333,6 +341,14 @@ impl Grants {
             return Ok(false);
         }
         let code_owned = code.to_owned();
+        let role_name: String = tx
+            .sql()
+            .query_one(
+                "SELECT name FROM roles WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &role_id],
+            )
+            .await?
+            .get(0);
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let changed = if assigned {
@@ -356,8 +372,8 @@ impl Grants {
                     vec![Change {
                         kind: "authz.principal_role".into(),
                         id: role_id,
-                        old: json!({"user": user, "code": code_owned, "assigned": had}),
-                        new: json!({"user": user, "code": code_owned, "assigned": assigned}),
+                        old: json!({"user_id": user, "role_name": role_name, "code": code_owned, "assigned": had}),
+                        new: json!({"user_id": user, "role_name": role_name, "code": code_owned, "assigned": assigned}),
                     }],
                 ))
             })

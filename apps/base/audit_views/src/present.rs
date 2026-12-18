@@ -96,10 +96,41 @@ impl<'a> From<&'a MutationEntry> for Actor<'a> {
     }
 }
 
+/// A system principal identifier (`invitation-accept`, `domain-events`,
+/// `user.sso`) in plain sentence-case words (`Invitation accept`, `Domain
+/// events`, `User SSO`).
+pub(crate) fn principal_words(name: &str) -> String {
+    let mut out = String::new();
+    for word in name
+        .split(['.', '-', '_', '/'])
+        .filter(|word| !word.is_empty())
+    {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if word.eq_ignore_ascii_case("ai") {
+            out.push_str("AI");
+        } else if word.eq_ignore_ascii_case("sso") {
+            out.push_str("SSO");
+        } else if word.eq_ignore_ascii_case("id") {
+            out.push_str("ID");
+        } else if out.is_empty() {
+            let mut chars = word.chars();
+            if let Some(first) = chars.next() {
+                out.extend(first.to_uppercase());
+                out.push_str(chars.as_str());
+            }
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
 /// The actor label, shared by every Audit surface.
 /// `name` is the principal directory's name for the account. Without one, the
 /// label is the directory's durable form (`User 7`, `Customer 9`, `Employee 3`),
-/// a principal word, or `System · name`. An account of another tenant (the
+/// a principal word, or `System · Name`. An account of another tenant (the
 /// platform operator on this tenant's setup, ADR 36, or a parent under
 /// oversight) keeps the existing `of tenant #1` suffix.
 pub fn actor_label(actor: &Actor<'_>, name: Option<&str>) -> String {
@@ -128,7 +159,10 @@ pub fn actor_label(actor: &Actor<'_>, name: Option<&str>) -> String {
         "scheduler" => "Scheduler".into(),
         "queue" => "Queue".into(),
         "system" if actor.principal.is_some() => {
-            format!("System · {}", actor.principal.unwrap_or_default())
+            format!(
+                "System · {}",
+                principal_words(actor.principal.unwrap_or_default())
+            )
         }
         other if !other.is_empty() => {
             let mut word = other.chars();
@@ -168,12 +202,17 @@ pub fn impersonated_suffix(actor: &Actor<'_>, name: Option<&str>) -> String {
 }
 
 /// The line under the actor label on the lists: the recorded role, else the
-/// principal kind, then the impersonation suffix.
+/// principal kind (with the system principal key when named), then the
+/// impersonation suffix.
 pub fn actor_sub(actor: &Actor<'_>, impersonator: Option<&str>) -> String {
-    let base = actor
-        .role
-        .filter(|role| !role.is_empty())
-        .unwrap_or(actor.kind);
+    let base = match actor.role.filter(|role| !role.is_empty()) {
+        Some(role) => role.to_owned(),
+        None if actor.kind == "system" => match actor.principal.filter(|p| !p.is_empty()) {
+            Some(principal) => format!("system · {principal}"),
+            None => "system".to_owned(),
+        },
+        None => actor.kind.to_owned(),
+    };
     format!("{base}{}", impersonated_suffix(actor, impersonator))
 }
 

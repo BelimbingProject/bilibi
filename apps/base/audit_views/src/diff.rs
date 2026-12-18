@@ -16,24 +16,27 @@
 //! shared restricted marker. That is different from a sensitive key, whose
 //! value capture itself redacted: it renders in the muted treatment.
 //!
-//! A row reads in words, as the record's own page does: the field's Grid label
-//! when a Grid table holds the kind, otherwise the stored key in words
-//! (`company_id` is "Company"); yes or no for a flag; and the name of the
-//! record a stored id points at (`company_id`) when `base/records`
-//! names it for this reader. A record it cannot name keeps its number.
-use crate::present;
+//! Nested objects are flattened into dotted keys (`assignment.company_id` ->
+//! "Assignment › Company") so a diff never dumps raw JSON blobs. A row reads
+//! in words, as the record's own page does: the field's Grid label when a Grid
+//! table holds the kind, otherwise the stored key in words; yes or no for a
+//! flag; plain labels for access rules, reach and setting scopes; and the name
+//! of any record a stored id (or id list) points at when `base/records` or the
+//! principal directory names it for this reader.
+use crate::{names::Names, present, subjects};
 use askama::Template;
 use bilibi_audit::MutationEntry;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Precision};
 use bilibi_records::{Records, Reference};
+use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
 use bilibi_ui::Html;
 use jiff::{civil, tz::TimeZone, Timestamp};
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashMap},
-    sync::LazyLock,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
 };
 
 const SENSITIVE_FRAGMENTS: [&str; 5] = ["password", "secret", "token", "key", "hash"];
@@ -58,36 +61,84 @@ pub struct DiffRow {
     pub withheld: bool,
 }
 
-fn object(value: &Value) -> Option<&serde_json::Map<String, Value>> {
-    value.as_object()
+fn flatten_object(value: &Value, prefix: &str, out: &mut BTreeMap<String, Value>) {
+    let Some(map) = value.as_object() else {
+        return;
+    };
+    for (key, val) in map {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match val {
+            Value::Object(inner) => {
+                if !inner.is_empty() {
+                    flatten_object(val, &path, out);
+                }
+            }
+            other => {
+                out.insert(path, other.clone());
+            }
+        }
+    }
+}
+
+fn flattened(value: &Value) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    flatten_object(value, "", &mut out);
+    out
+}
+
+fn is_empty_value(val: Option<&Value>) -> bool {
+    match val {
+        None | Some(Value::Null) => true,
+        Some(Value::String(text)) => text.is_empty(),
+        _ => false,
+    }
+}
+
+fn has_nested(map: &BTreeMap<String, Value>, prefix: &str) -> bool {
+    let dot = format!("{prefix}.");
+    map.keys().any(|key| key.starts_with(&dot))
 }
 
 /// The keys `rows` would render, in field-name order, before their values are
 /// classified: a create lists every recorded attribute, a delete the reverse,
 /// an update only the fields whose stored old and new values differ.
-fn data_keys(entry: &MutationEntry) -> Vec<&str> {
+fn data_keys(entry: &MutationEntry) -> Vec<String> {
     match entry.event.as_str() {
-        "created" => object(&entry.new_values)
-            .map(|new| new.keys().map(String::as_str).collect::<BTreeSet<_>>())
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
-        "deleted" => object(&entry.old_values)
-            .map(|old| old.keys().map(String::as_str).collect::<BTreeSet<_>>())
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
+        "created" => flattened(&entry.new_values).into_keys().collect(),
+        "deleted" => flattened(&entry.old_values).into_keys().collect(),
         _ => {
-            static EMPTY: LazyLock<serde_json::Map<String, Value>> =
-                LazyLock::new(serde_json::Map::new);
-            let old = object(&entry.old_values).unwrap_or(&EMPTY);
-            let new = object(&entry.new_values).unwrap_or(&EMPTY);
+            let old = flattened(&entry.old_values);
+            let new = flattened(&entry.new_values);
             old.keys()
                 .chain(new.keys())
-                .map(String::as_str)
+                .cloned()
                 .collect::<BTreeSet<_>>()
                 .into_iter()
-                .filter(|key| old.get(*key) != new.get(*key))
+                .filter(|key| {
+                    let old_val = old.get(key);
+                    let new_val = new.get(key);
+                    if old_val == new_val {
+                        return false;
+                    }
+                    // When one side had `field: null` and the other expanded
+                    // `field.*`, drop the bare null placeholder.
+                    if (is_empty_value(old_val) && new_val.is_none() && has_nested(&new, key))
+                        || (is_empty_value(new_val) && old_val.is_none() && has_nested(&old, key))
+                    {
+                        return false;
+                    }
+                    // On nested subfields (e.g. a newly expanded legacy
+                    // assignment object), empty string / null vs absent is not
+                    // a real change.
+                    if key.contains('.') && is_empty_value(old_val) && is_empty_value(new_val) {
+                        return false;
+                    }
+                    true
+                })
                 .collect()
         }
     }
@@ -96,22 +147,22 @@ fn data_keys(entry: &MutationEntry) -> Vec<&str> {
 /// The changed fields of a mutation, sorted by field name, withheld ones
 /// among them.
 pub fn rows(entry: &MutationEntry) -> Vec<DiffRow> {
+    let old_map = flattened(&entry.old_values);
+    let new_map = flattened(&entry.new_values);
     let mut rows: Vec<DiffRow> = data_keys(entry)
         .into_iter()
         .map(|key| {
             let (old, new) = match entry.event.as_str() {
-                "created" => (DiffValue::Absent, value(entry.new_values.get(key))),
-                "deleted" => (value(entry.old_values.get(key)), DiffValue::Absent),
-                _ => (
-                    value(entry.old_values.get(key)),
-                    value(entry.new_values.get(key)),
-                ),
+                "created" => (DiffValue::Absent, value(new_map.get(&key))),
+                "deleted" => (value(old_map.get(&key)), DiffValue::Absent),
+                _ => (value(old_map.get(&key)), value(new_map.get(&key))),
             };
+            let sensitive = sensitive_key(&key) && !is_non_secret_key(entry, &key);
             DiffRow {
-                field: key.to_owned(),
+                field: key,
                 old,
                 new,
-                sensitive: sensitive_key(key),
+                sensitive,
                 withheld: false,
             }
         })
@@ -127,29 +178,33 @@ pub fn rows(entry: &MutationEntry) -> Vec<DiffRow> {
     rows
 }
 
+/// `base/settings`'s own `"key"` field names the setting, never a secret value.
+fn is_non_secret_key(entry: &MutationEntry, field: &str) -> bool {
+    entry.auditable_type == "base/settings" && field == "key"
+}
+
 /// The names of the fields `rows` would render, without their values: the
 /// collapsed table row paints these without walking every value.
 pub fn changed_fields(entry: &MutationEntry) -> Vec<String> {
     let mut fields: Vec<String> = data_keys(entry)
         .into_iter()
-        .map(str::to_owned)
         .chain(entry.withheld.iter().cloned())
         .collect();
     fields.sort();
     fields
 }
 
-/// One line naming the changed fields of a `kind` record by their labels,
-/// without their values. At most four names are written out; a longer change
-/// says how many more there are.
-pub fn summary_from_fields(records: &Records, kind: &str, fields: &[String]) -> String {
+/// One line naming the changed fields of `entry` by their labels, without
+/// their values. At most four names are written out; a longer change says how
+/// many more there are.
+pub fn summary_from_fields(records: &Records, entry: &MutationEntry, fields: &[String]) -> String {
     match fields {
         [] => "No field changes recorded.".into(),
-        [field] => field_label(records, kind, field),
+        [field] => field_label(records, entry, field),
         _ => {
             let shown = fields[..fields.len().min(SUMMARY_NAMES)]
                 .iter()
-                .map(|field| field_label(records, kind, field))
+                .map(|field| field_label(records, entry, field))
                 .collect::<Vec<_>>()
                 .join(", ");
             let rest = fields.len().saturating_sub(SUMMARY_NAMES);
@@ -162,39 +217,101 @@ pub fn summary_from_fields(records: &Records, kind: &str, fields: &[String]) -> 
     }
 }
 
-/// Classifies one stored value for rendering.
+fn plain_scalar(stored: &Value) -> Option<String> {
+    match stored {
+        Value::Null => None,
+        Value::String(text) if text.is_empty() => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(if *flag { "Yes" } else { "No" }.into()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().filter_map(plain_scalar).collect();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        }
+        Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .filter_map(|(k, v)| Some(format!("{}: {}", words(k), plain_scalar(v)?)))
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        }
+    }
+}
+
+/// Classifies one stored value for rendering without ever dumping raw JSON.
 pub fn value(stored: Option<&Value>) -> DiffValue {
     match stored {
         None | Some(Value::Null) => DiffValue::Absent,
+        Some(Value::String(text)) if text.is_empty() => DiffValue::Absent,
         Some(Value::String(text)) => instant(text)
             .map(DiffValue::Instant)
             .unwrap_or_else(|| DiffValue::Text(text.clone())),
         Some(Value::Bool(flag)) => DiffValue::Text(if *flag { "Yes" } else { "No" }.into()),
         Some(Value::Number(number)) => DiffValue::Text(number.to_string()),
-        Some(other) => DiffValue::Text(other.to_string()),
+        Some(other) => plain_scalar(other)
+            .map(DiffValue::Text)
+            .unwrap_or(DiffValue::Absent),
     }
 }
 
-/// What a reader calls `field` of a `kind` record: the label of the Grid field
-/// a table holding the kind declares, otherwise the key in words, where an id
-/// that points at a registered kind of record is named for it (`company_id`
-/// is "Company", `scope_id` is "Scope ID").
-pub fn field_label(records: &Records, kind: &str, field: &str) -> String {
-    bilibi_grid::installed()
-        .ok()
-        .and_then(|installed| {
-            installed
-                .tables()
-                .filter(|table| table.record_kinds().any(|held| held == kind))
-                .find_map(|table| table.field(field).map(|found| table.field_label(found)))
-        })
-        .map_or_else(
-            || match field.strip_suffix("_id") {
-                Some(stem) if records.kind(stem).is_some() => words(stem),
-                _ => words(field),
-            },
-            str::to_owned,
-        )
+/// What a reader calls `field` of `entry`: the label of the Grid field a table
+/// holding the kind declares, a domain-specific plain label for settings and
+/// authz rules, or the key in words where an id pointing at a registered kind
+/// of record is named for it (`company_id` is "Company", `assignment.company_id`
+/// is "Assignment › Company").
+pub fn field_label(records: &Records, entry: &MutationEntry, field: &str) -> String {
+    let kind = entry.auditable_type.as_str();
+    if let Some(grid_label) = bilibi_grid::installed().ok().and_then(|installed| {
+        installed
+            .tables()
+            .filter(|table| table.record_kinds().any(|held| held == kind))
+            .find_map(|table| table.field(field).map(|found| table.field_label(found)))
+    }) {
+        return grid_label.to_owned();
+    }
+    match (kind, field) {
+        ("base/settings", "key") => return "Setting".into(),
+        ("base/settings", "is_encrypted") => return "Encrypted".into(),
+        ("base/settings", "scope_id") => {
+            return match subjects::entry_str(entry, "scope") {
+                Some("user") => "User",
+                Some("company") => "Company",
+                Some("tenant") => "Tenant",
+                Some("global") => "Scope",
+                _ => "Scope target",
+            }
+            .into();
+        }
+        ("authz.system_principal" | "authz.principal_capability", "allowed") => {
+            return "Access rule".into();
+        }
+        ("authz.system_principal", "company_ids") => return "Companies".into(),
+        _ => {}
+    }
+    let parts: Vec<&str> = field.split('.').collect();
+    if let Some((last, prefix)) = parts.split_last() {
+        let leaf = if let Some(stem) = last.strip_suffix("_id") {
+            if records.kind(stem).is_some() || stem == "user" {
+                Some(words(stem))
+            } else {
+                None
+            }
+        } else if let Some(stem) = last.strip_suffix("_ids") {
+            records
+                .kind(stem)
+                .map(|_| crate::mutations::capitalize(&records.kind_nouns(stem).1))
+        } else {
+            None
+        };
+        if let Some(leaf) = leaf {
+            if prefix.is_empty() {
+                return leaf;
+            }
+            let head = prefix.iter().map(|part| words(part)).collect::<Vec<_>>();
+            return format!("{} › {leaf}", head.join(" › "));
+        }
+    }
+    words(field)
 }
 
 /// A stored key or kind segment in words, sentence case: `grant_all` is
@@ -207,7 +324,13 @@ pub fn words(key: &str) -> String {
             let spaced = part
                 .split(['_', '-', ' '])
                 .filter(|word| !word.is_empty())
-                .map(|word| if word == "id" { "ID" } else { word })
+                .map(|word| match word {
+                    "id" => "ID",
+                    "ui" => "UI",
+                    "ai" => "AI",
+                    "sso" => "SSO",
+                    other => other,
+                })
                 .collect::<Vec<_>>()
                 .join(" ");
             crate::mutations::capitalize(&spaced)
@@ -218,80 +341,317 @@ pub fn words(key: &str) -> String {
 }
 
 /// The names of the records the open entries' stored ids point at, as
-/// `base/records` gives them to this reader.
-#[derive(Default)]
+/// `base/records` and the principal directory give them to this reader.
 pub struct References {
     names: HashMap<(String, String), String>,
+    users: HashMap<i64, String>,
+    settings: Arc<Settings>,
+    tenant_id: i64,
+    tenant_name: String,
 }
 
 impl References {
-    /// The kind a stored value points at when its key names a registered one
-    /// (`company_id`), and the id it holds.
-    fn reference(records: &Records, field: &str, value: Option<&Value>) -> Option<Reference> {
-        let kind = records.kind(field.strip_suffix("_id")?)?.key;
-        let id = match value? {
-            Value::Number(number) => number.as_i64()?.to_string(),
-            Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => {
-                text.clone()
+    fn parse_id(value: &Value) -> Option<String> {
+        match value {
+            Value::Number(number) => number
+                .as_i64()
+                .filter(|id| *id > 0)
+                .map(|id| id.to_string()),
+            Value::String(text)
+                if !text.is_empty()
+                    && text.bytes().all(|b| b.is_ascii_digit())
+                    && text.parse::<i64>().is_ok_and(|id| id > 0) =>
+            {
+                Some(text.clone())
             }
-            _ => return None,
+            _ => None,
+        }
+    }
+
+    fn leaf(field: &str) -> &str {
+        field.rsplit('.').next().unwrap_or(field)
+    }
+
+    /// The kind and ids a stored value points at when its key names a
+    /// registered kind (`company_id`, `assignment.company_id`, `company_ids`,
+    /// or `base/settings` `scope_id`).
+    fn references_for(
+        records: &Records,
+        entry: &MutationEntry,
+        field: &str,
+        value: Option<&Value>,
+    ) -> Vec<Reference> {
+        let Some(value) = value else {
+            return Vec::new();
         };
-        Some(Reference::new(kind, id))
+        let leaf = Self::leaf(field);
+        if entry.auditable_type == "base/settings" && leaf == "scope_id" {
+            let kind = match subjects::entry_str(entry, "scope") {
+                Some("company") => "company",
+                Some("user") => "user",
+                _ => return Vec::new(),
+            };
+            if records.kind(kind).is_some() {
+                return Self::parse_id(value)
+                    .map(|id| Reference::new(kind, id))
+                    .into_iter()
+                    .collect();
+            }
+            return Vec::new();
+        }
+        if let Some(stem) = leaf.strip_suffix("_id") {
+            let Some(kind) = records.kind(stem).map(|k| k.key) else {
+                return Vec::new();
+            };
+            return Self::parse_id(value)
+                .map(|id| Reference::new(kind, id))
+                .into_iter()
+                .collect();
+        }
+        if let Some(stem) = leaf.strip_suffix("_ids") {
+            let Some(kind) = records.kind(stem).map(|k| k.key) else {
+                return Vec::new();
+            };
+            if let Value::Array(items) = value {
+                return items
+                    .iter()
+                    .filter_map(Self::parse_id)
+                    .map(|id| Reference::new(kind, id))
+                    .collect();
+            }
+        }
+        Vec::new()
     }
 
     /// Reads the names behind every stored id of `entries` in one batch.
     /// Call it with no connection of the caller's held: it takes its own.
     pub async fn read<'a>(
         records: &Records,
+        settings: Arc<Settings>,
+        names: &Names,
         db: &mut Db,
         scope: &Scope,
         entries: impl IntoIterator<Item = &'a MutationEntry>,
     ) -> Self {
         let mut wanted = BTreeSet::new();
+        let mut user_ids = BTreeSet::new();
         for entry in entries {
+            let old = flattened(&entry.old_values);
+            let new = flattened(&entry.new_values);
             for field in data_keys(entry) {
-                for values in [&entry.old_values, &entry.new_values] {
-                    if let Some(reference) = Self::reference(records, field, values.get(field)) {
+                for values in [&old, &new] {
+                    let val = values.get(&field);
+                    for reference in Self::references_for(records, entry, &field, val) {
                         wanted.insert((reference.kind, reference.id));
+                    }
+                    let leaf = Self::leaf(&field);
+                    let is_user_field = leaf == "user_id"
+                        || (entry.auditable_type.starts_with("authz.") && leaf == "user")
+                        || (entry.auditable_type == "base/settings"
+                            && leaf == "scope_id"
+                            && subjects::entry_str(entry, "scope") == Some("user"));
+                    if is_user_field {
+                        if let Some(id) = val.and_then(Self::parse_id).and_then(|s| s.parse().ok())
+                        {
+                            user_ids.insert(id);
+                        }
                     }
                 }
             }
         }
-        if wanted.is_empty() {
-            return Self::default();
+        let mut users = HashMap::new();
+        for id in user_ids {
+            if let Some(name) = names.get(id) {
+                users.insert(id, name.to_owned());
+            }
         }
-        let references: Vec<Reference> = wanted
-            .iter()
-            .map(|(kind, id)| Reference::new(kind, id))
-            .collect();
-        let Ok(resolved) = records.resolve(db, scope, &references).await else {
-            return Self::default();
+        let resolved_names = if wanted.is_empty() {
+            HashMap::new()
+        } else {
+            let references: Vec<Reference> = wanted
+                .iter()
+                .map(|(kind, id)| Reference::new(kind, id))
+                .collect();
+            match records.resolve(db, scope, &references).await {
+                Ok(resolved) => references
+                    .into_iter()
+                    .zip(resolved)
+                    .filter_map(|(reference, row)| {
+                        Some(((reference.kind, reference.id), row.label?))
+                    })
+                    .collect(),
+                Err(_) => HashMap::new(),
+            }
         };
         Self {
-            names: references
-                .into_iter()
-                .zip(resolved)
-                .filter_map(|(reference, row)| Some(((reference.kind, reference.id), row.label?)))
-                .collect(),
+            names: resolved_names,
+            users,
+            settings,
+            tenant_id: scope.tenant(),
+            tenant_name: scope.tenant_name.clone(),
         }
     }
 
-    /// The name of the record `value` of `field` points at, when it was read.
-    fn name(&self, records: &Records, field: &str, value: Option<&Value>) -> Option<String> {
-        let reference = Self::reference(records, field, value)?;
-        self.names.get(&(reference.kind, reference.id)).cloned()
+    fn user_name(&self, id: i64) -> String {
+        self.users
+            .get(&id)
+            .cloned()
+            .or_else(|| self.names.get(&("user".into(), id.to_string())).cloned())
+            .unwrap_or_else(|| format!("User {id}"))
     }
 
-    /// `row` with each stored id that names a record replaced by its name.
+    fn format_side(
+        &self,
+        records: &Records,
+        entry: &MutationEntry,
+        field: &str,
+        raw: Option<&Value>,
+    ) -> Option<DiffValue> {
+        let kind = entry.auditable_type.as_str();
+        let leaf = Self::leaf(field);
+        match (kind, leaf) {
+            ("authz.system_principal" | "authz.principal_capability", "allowed") => {
+                let text = match raw {
+                    Some(Value::Bool(true)) => "Allowed",
+                    Some(Value::Bool(false)) => "Denied",
+                    _ => "No saved rule",
+                };
+                return Some(DiffValue::Text(text.into()));
+            }
+            ("authz.role_capability" | "authz.principal_capability", "reach") => {
+                if let Some(Value::String(code)) = raw {
+                    if let Some(reach) = bilibi_authz::Reach::parse(code) {
+                        return Some(DiffValue::Text(reach.label().into()));
+                    }
+                }
+            }
+            (
+                "authz.role_capability" | "authz.system_principal" | "authz.principal_capability",
+                "capability",
+            ) => {
+                if let Some(Value::String(key)) = raw {
+                    return Some(DiffValue::Text(subjects::capability_words(key)));
+                }
+            }
+            ("authz.system_principal", "principal") => {
+                if let Some(Value::String(principal)) = raw {
+                    return Some(DiffValue::Text(present::principal_words(principal)));
+                }
+            }
+            ("base/settings", "key") => {
+                if let Some(Value::String(key)) = raw {
+                    return Some(DiffValue::Text(subjects::setting_label(
+                        &self.settings,
+                        key,
+                    )));
+                }
+            }
+            ("base/settings", "scope") => {
+                if let Some(Value::String(scope)) = raw {
+                    let label = match scope.as_str() {
+                        "global" => "Global",
+                        "tenant" => "Tenant",
+                        "company" => "Company",
+                        "user" => "User",
+                        other => return Some(DiffValue::Text(words(other))),
+                    };
+                    return Some(DiffValue::Text(label.into()));
+                }
+            }
+            ("base/settings", "scope_id") => {
+                let raw = raw?;
+                let id = match raw {
+                    Value::Number(n) => n.as_i64(),
+                    Value::String(s) => s.trim().parse::<i64>().ok(),
+                    _ => None,
+                }?;
+                let label = match subjects::entry_str(entry, "scope") {
+                    Some("user") if id > 0 => self.user_name(id),
+                    Some("company") if id > 0 => self
+                        .names
+                        .get(&("company".into(), id.to_string()))
+                        .cloned()
+                        .unwrap_or_else(|| format!("Company #{id}")),
+                    Some("tenant") => {
+                        if id == self.tenant_id && !self.tenant_name.is_empty() {
+                            self.tenant_name.clone()
+                        } else {
+                            format!("Tenant #{id}")
+                        }
+                    }
+                    Some("global") => "Installation".into(),
+                    _ => return None,
+                };
+                return Some(DiffValue::Text(label));
+            }
+            _ => {}
+        }
+        // User reference by `user_id` or legacy `authz.*` `user`.
+        if leaf == "user_id" || (kind.starts_with("authz.") && leaf == "user") {
+            if let Some(id) = raw.and_then(Self::parse_id).and_then(|s| s.parse().ok()) {
+                return Some(DiffValue::Text(self.user_name(id)));
+            }
+        }
+        // Single registered record reference (`*_id`).
+        if let Some(stem) = leaf.strip_suffix("_id") {
+            if let Some(rec_kind) = records.kind(stem) {
+                if let Some(id) = raw.and_then(Self::parse_id) {
+                    if let Some(name) = self.names.get(&(rec_kind.key.into(), id)) {
+                        return Some(DiffValue::Text(name.clone()));
+                    }
+                }
+            }
+        }
+        // List of registered record references (`*_ids`, e.g. `company_ids`).
+        if let Some(stem) = leaf.strip_suffix("_ids") {
+            if let Some(rec_kind) = records.kind(stem) {
+                if let Some(Value::Array(items)) = raw {
+                    if items.is_empty() {
+                        return if kind == "authz.system_principal" && leaf == "company_ids" {
+                            Some(DiffValue::Text("All companies".into()))
+                        } else {
+                            Some(DiffValue::Absent)
+                        };
+                    }
+                    let labels: Vec<String> = items
+                        .iter()
+                        .filter_map(|item| {
+                            let id = Self::parse_id(item)?;
+                            Some(
+                                self.names
+                                    .get(&(rec_kind.key.into(), id.clone()))
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("#{id}")),
+                            )
+                        })
+                        .collect();
+                    if !labels.is_empty() {
+                        return Some(DiffValue::Text(labels.join(", ")));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `row` with stored ids, rules, reach and setting scopes replaced by
+    /// plain human words.
     pub fn apply(&self, records: &Records, entry: &MutationEntry, row: &mut DiffRow) {
-        if row.withheld || row.sensitive || self.names.is_empty() {
+        if row.withheld || row.sensitive {
             return;
         }
-        if let Some(name) = self.name(records, &row.field, entry.old_values.get(&row.field)) {
-            row.old = DiffValue::Text(name);
+        let old_map = flattened(&entry.old_values);
+        let new_map = flattened(&entry.new_values);
+        let (old_raw, new_raw) = match entry.event.as_str() {
+            "created" => (None, new_map.get(&row.field)),
+            "deleted" => (old_map.get(&row.field), None),
+            _ => (old_map.get(&row.field), new_map.get(&row.field)),
+        };
+        if let Some(formatted) = self.format_side(records, entry, &row.field, old_raw) {
+            row.old = formatted;
         }
-        if let Some(name) = self.name(records, &row.field, entry.new_values.get(&row.field)) {
-            row.new = DiffValue::Text(name);
+        if let Some(formatted) = self.format_side(records, entry, &row.field, new_raw) {
+            row.new = formatted;
         }
     }
 }

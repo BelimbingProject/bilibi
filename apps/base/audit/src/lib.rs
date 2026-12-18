@@ -12,6 +12,7 @@ pub use account_actions::{count_account_actions, export_account_actions};
 pub use latest_changes::{latest_changes, LatestChange};
 pub use partitions::{partition_preview, remove_partition, AuditLedger, PartitionRemoval};
 mod read;
+mod search;
 mod verification;
 pub use erasure::{
     due_evidence, erase_actions, erase_deferred, erase_record, holds_values, ActionsErased,
@@ -22,6 +23,9 @@ pub use read::{
     subject_history, toggle_retained, ActionEntry, ActionPage, ActionQuery, MutationEntry,
     MutationPage, MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT, MAX_EXACT,
     MAX_PAGE_SIZE, MAX_SEARCH,
+};
+pub use search::{
+    mutation_principal_candidates, MutationPrincipalCandidates, MutationSearchMatches,
 };
 pub use verification::{
     advance_verification, hold_verification_start, latest_verification, request_verification,

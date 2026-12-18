@@ -11,6 +11,7 @@ use bilibi_ui::{choices, Choice, ToolbarControl};
 const ACTOR_NEEDS_TYPE: &str = "Choose an actor type to filter by actor ID.";
 const ACTOR_ID_NUMBER: &str = "Actor ID must be a whole number.";
 const RECORD_NEEDS_KIND: &str = "Enter the record kind to filter by record ID.";
+const RECORD_ID_NUMBER: &str = "Record ID must be a whole number.";
 
 /// The URL and form keys.
 pub(crate) const ACTOR_TYPE: &str = "actor_type";
@@ -36,13 +37,22 @@ pub(crate) fn actor_id(actor_type: &str, typed: &str) -> Result<Option<i64>, &'s
     Ok(Some(id))
 }
 
-/// The record kind and ID the reader typed, trimmed; an ID needs a kind.
+/// The record kind and ID the reader typed, trimmed; an ID must be a whole
+/// number and needs a kind.
 pub(crate) fn record(kind: &str, id: &str) -> Result<(String, String), &'static str> {
     let (kind, id) = (kind.trim(), id.trim());
-    if kind.is_empty() && !id.is_empty() {
+    if id.is_empty() {
+        return Ok((kind.to_owned(), String::new()));
+    }
+    let parsed = id
+        .parse::<i64>()
+        .ok()
+        .filter(|parsed| *parsed >= 0)
+        .ok_or(RECORD_ID_NUMBER)?;
+    if kind.is_empty() {
         return Err(RECORD_NEEDS_KIND);
     }
-    Ok((kind.to_owned(), id.to_owned()))
+    Ok((kind.to_owned(), parsed.to_string()))
 }
 
 /// The actor type choices, `extra` (Actions' AI Connect) last.

@@ -19,6 +19,16 @@ impl Names {
         scope: &Scope,
         actors: impl IntoIterator<Item = (&'a str, i64, Option<i64>, Option<i64>)>,
     ) -> Self {
+        Self::read_with_users(directory, client, scope, actors, std::iter::empty()).await
+    }
+
+    pub(crate) async fn read_with_users<'a>(
+        directory: &PrincipalDirectory,
+        client: &dyn DirectoryClient,
+        scope: &Scope,
+        actors: impl IntoIterator<Item = (&'a str, i64, Option<i64>, Option<i64>)>,
+        extra_users: impl IntoIterator<Item = i64>,
+    ) -> Self {
         let mut candidates = Vec::new();
         for (actor_type, actor_id, impersonator_id, connection_id) in actors {
             if actor_type == "user" || (actor_type == "agent" && connection_id.is_some()) {
@@ -35,6 +45,11 @@ impl Names {
                 if let Ok(principal) = PrincipalRef::new(PrincipalKind::AgentConnection, id) {
                     candidates.push(principal);
                 }
+            }
+        }
+        for id in extra_users {
+            if let Ok(principal) = PrincipalRef::new(PrincipalKind::User, id) {
+                candidates.push(principal);
             }
         }
         candidates.sort();

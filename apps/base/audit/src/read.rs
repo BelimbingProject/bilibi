@@ -465,6 +465,9 @@ pub struct MutationQuery {
     /// One-based.
     pub page: u64,
     pub page_size: u64,
+    /// Resolved actor/subject/kind matches supplied by the caller so search
+    /// finds the human names shown on screen.
+    pub search_matches: crate::MutationSearchMatches,
 }
 impl Default for MutationQuery {
     fn default() -> Self {
@@ -481,6 +484,7 @@ impl Default for MutationQuery {
             descending: true,
             page: 1,
             page_size: 25,
+            search_matches: crate::MutationSearchMatches::default(),
         }
     }
 }
@@ -615,32 +619,16 @@ pub async fn list_mutations(
         return Err(Error::Invalid);
     }
     let tenant = scope.tenant();
-    let pattern = format!("%{}%", escape_like(search));
-    let skip_label = format!(
-        "AI Connect · {}",
-        bilibi_tenancy::AgentPermission::SkipReview.label()
-    );
-    let full_label = format!(
-        "AI Connect · {}",
-        bilibi_tenancy::AgentPermission::Full.label()
-    );
+    let prepared = (!search.is_empty()).then(|| {
+        crate::search::PreparedSearch::new(
+            format!("%{}%", escape_like(search)),
+            &query.search_matches,
+        )
+    });
     let mut filters = vec!["m.tenant_id=$1 AND m.occurred_at>=$2 AND m.occurred_at<$3".to_owned()];
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&tenant, &query.since, &query.until];
-    if !search.is_empty() {
-        params.push(&pattern);
-        let n = params.len();
-        params.push(&skip_label);
-        let skip = params.len();
-        params.push(&full_label);
-        let full = params.len();
-        filters.push(format!(
-            "(m.auditable_type ILIKE ${n} OR m.event ILIKE ${n} OR coalesce(m.subject_name,'') ILIKE ${n} \
-              OR coalesce(m.subject_identifier,'') ILIKE ${n} OR m.auditable_id ILIKE ${n} \
-              OR coalesce(m.subject_id,'') ILIKE ${n} OR coalesce(m.trace_id,'') ILIKE ${n} OR coalesce(m.agent_self_report,'') ILIKE ${n} OR coalesce(m.client_identity,'') ILIKE ${n} \
-              OR coalesce(m.agent_permission,'') ILIKE ${n} \
-              OR (m.agent_permission='skip_review' AND ${skip}::text ILIKE ${n}) OR (m.agent_permission='full' AND ${full}::text ILIKE ${n}) \
-              OR coalesce(m.actor_role,'') ILIKE ${n} OR m.actor_type ILIKE ${n})"
-        ));
+    if let Some(prepared) = &prepared {
+        prepared.push_filter(&mut filters, &mut params);
     }
     if !query.event.is_empty() {
         params.push(&query.event);

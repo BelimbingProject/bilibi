@@ -25,6 +25,7 @@ mod partitions;
 mod period;
 pub use partitions::{Partitions, REMOVE, RETENTION_DAYS, SERVICE as PARTITIONS_SERVICE};
 mod present;
+mod subjects;
 mod withhold;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
@@ -201,6 +202,7 @@ inventory::submit! {
                     locales: services.get("base/locale.locales")?,
                     directory: services.get("base/principal_directory.directory")?,
                     records: services.get(bilibi_records::SERVICE)?,
+                    settings: services.get("base/settings.store")?,
                 }))))
             } },
             Service { id: "base/audit_views.history", factory: |services| {
@@ -209,6 +211,7 @@ inventory::submit! {
                     locales: services.get("base/locale.locales")?,
                     directory: services.get("base/principal_directory.directory")?,
                     records: services.get(bilibi_records::SERVICE)?,
+                    settings: services.get("base/settings.store")?,
                     extensions: Arc::new(extensions::by_record()?),
                 }))))
             } },
