@@ -913,6 +913,8 @@
       this.hidden = read('sidebarHidden') === '1';
       this.width = this.readWidth();
       this.expandedBranches = this.readExpandedBranches();
+      this.closedCurrentBranches = new Set();
+      this.navVisitKey = this.currentNavVisitKey();
       this.pinnedEntries = this.readRenderedPins();
       this.pinning = false;
       this.drawerOpen = false;
@@ -927,6 +929,7 @@
       this.onToggle = () => this.toggleSidebar();
       this.onBackdrop = () => this.closeDrawer();
       this.onKey = (event) => this.onGlobalKey(event);
+      this.onLocation = () => this.applyNavBranches();
       this.onMq = () => this.onViewportChange();
       this.onNav = (event) => this.onSidebarClick(event);
       this.onDragStart = (event) => this.startDrag(event);
@@ -951,6 +954,7 @@
       this.pinnedItems?.addEventListener('mouseover', this.onPinnedHover);
       this.pinnedItems?.addEventListener('focusin', this.onPinnedHover);
       window.addEventListener('keydown', this.onKey);
+      window.addEventListener('bilibi:location', this.onLocation);
       this.mq.addEventListener('change', this.onMq);
       if (typeof ResizeObserver === 'function' && this.pinned) {
         this.pinnedResize = new ResizeObserver(() => this.schedulePinnedFit());
@@ -1007,6 +1011,7 @@
       window.removeEventListener('mousemove', this.onDragMove);
       window.removeEventListener('mouseup', this.onDragEnd);
       window.removeEventListener('keydown', this.onKey);
+      window.removeEventListener('bilibi:location', this.onLocation);
       this.pinnedResize?.disconnect();
       if (this.pinnedFitFrame !== null) cancelAnimationFrame(this.pinnedFitFrame);
       this.mq?.removeEventListener('change', this.onMq);
@@ -1315,28 +1320,58 @@
       if (!document.dispatchEvent(patch)) event.preventDefault();
     },
 
+    currentNavVisitKey() {
+      const current = this.sidebar?.querySelector('[aria-current="page"]');
+      return `${window.location.pathname}::${current?.id || ''}`;
+    },
+
+    branchContainsCurrent(branch) {
+      return Boolean(branch?.querySelector('[aria-current="page"]'));
+    },
+
     toggleNavBranch(branch) {
       if (!branch) return;
+      const id = branch.dataset.navBranch;
       const expanded = branch.dataset.navExpanded !== 'true';
-      this.expandedBranches[branch.dataset.navBranch] = expanded;
+      this.expandedBranches[id] = expanded;
       write(NAV_EXPANSION_STORAGE, JSON.stringify(this.expandedBranches));
+      if (!expanded && this.branchContainsCurrent(branch)) {
+        this.closedCurrentBranches.add(id);
+      } else {
+        this.closedCurrentBranches.delete(id);
+      }
       this.setNavBranch(branch, expanded);
     },
 
+    // Every ancestor branch of the current page opens on each page visit so the
+    // highlighted entry is always in view, even if the reader closed that
+    // section earlier. Closing an active section still holds during the current
+    // visit, while all other sections follow the reader's saved open/closed state.
     applyNavBranches() {
+      const visitKey = this.currentNavVisitKey();
+      if (visitKey !== this.navVisitKey) {
+        this.navVisitKey = visitKey;
+        this.closedCurrentBranches.clear();
+      }
       for (const branch of this.sidebar?.querySelectorAll('[data-nav-branch]') ?? []) {
         const id = branch.dataset.navBranch;
-        const expanded = Object.hasOwn(this.expandedBranches, id)
-          ? this.expandedBranches[id]
-          : branch.dataset.navDefaultExpanded === 'true';
+        const holdsCurrent = this.branchContainsCurrent(branch);
+        const expanded = holdsCurrent && !this.closedCurrentBranches.has(id)
+          ? true
+          : Object.hasOwn(this.expandedBranches, id)
+            ? Boolean(this.expandedBranches[id])
+            : branch.dataset.navDefaultExpanded === 'true';
         this.setNavBranch(branch, expanded);
       }
     },
 
     setNavBranch(branch, expanded) {
-      branch.dataset.navExpanded = expanded ? 'true' : 'false';
-      branch.querySelector('[data-nav-toggle]')?.setAttribute('aria-expanded', String(expanded));
-      branch.querySelector('.app-nav-children')?.toggleAttribute('hidden', !expanded);
+      const value = expanded ? 'true' : 'false';
+      if (branch.dataset.navExpanded !== value) branch.dataset.navExpanded = value;
+      const toggle = branch.querySelector('[data-nav-toggle]');
+      if (toggle && toggle.getAttribute('aria-expanded') !== value) toggle.setAttribute('aria-expanded', value);
+      const children = branch.querySelector('.app-nav-children');
+      if (children && children.hasAttribute('hidden') === expanded) children.toggleAttribute('hidden', !expanded);
     },
 
     // The sidebar row a pin control names: its page and label.

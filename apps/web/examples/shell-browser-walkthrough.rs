@@ -17,6 +17,9 @@
 //!   reload;
 //! - every sidebar row is at most 16 px tall with a mouse and at least 40 px
 //!   tall with a coarse pointer (DESIGN.md, Compact scale);
+//! - closing an active sidebar section collapses it during the current visit,
+//!   while navigating to or reloading a page inside it opens every ancestor
+//!   branch automatically and keeps other sections' saved state;
 //! - no browser process is left behind.
 //!
 //! Each line says what was checked; a line starting `FAIL` makes the run exit
@@ -676,7 +679,171 @@ async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
     );
     browser.width(None).await?;
     println!("== the sidebar keeps its compact pitch");
-    check_menu_pitch(browser, run, host).await
+    check_menu_pitch(browser, run, host).await?;
+    println!("== a closed sidebar section reopens for the current page");
+    check_active_branch_expansion(browser, run, host).await
+}
+
+/// Signs in as the fixture administrator (whose menu contains nested sections
+/// under Administration), closes a section and its nested branches by hand,
+/// then navigates to and reloads a page inside them to prove the active path
+/// always opens while other sections keep the reader's saved state.
+async fn check_active_branch_expansion(
+    browser: &mut Browser,
+    run: &mut Run,
+    host: &str,
+) -> Result<()> {
+    browser
+        .call("Network.clearBrowserCookies", json!({}))
+        .await?;
+    browser.width(Some(1280)).await?;
+    browser.go(&format!("{host}/login")).await?;
+    browser
+        .until(
+            "the sign-in form for admin",
+            "!!document.querySelector('#login-form')",
+        )
+        .await?;
+    let password = bilibi_walkthrough_fixture::PASSWORD;
+    browser
+        .read(&format!(
+            "document.querySelector('#login-form input[type=email]').value = 'admin@example.test';\
+             document.querySelector('#login-form input[type=password]').value = '{password}';\
+             document.querySelector('#login-submit').click()"
+        ))
+        .await;
+    browser
+        .until(
+            "the signed-in admin shell",
+            "location.pathname !== '/login'",
+        )
+        .await?;
+    browser
+        .read("localStorage.removeItem('sidebarExpandedBranches')")
+        .await;
+
+    browser.go(&format!("{host}/privacy/requests")).await?;
+    browser
+        .until(
+            "the Requests link in the sidebar",
+            "!!document.querySelector('#app-nav a[href=\"/privacy/requests\"][aria-current=\"page\"]')",
+        )
+        .await?;
+    let initial = browser
+        .read(
+            "(() => {\
+                const admin = document.querySelector('#app-nav [data-nav-branch=\"admin\"]');\
+                const privacy = document.querySelector('#app-nav [data-nav-branch=\"admin.privacy\"]');\
+                const link = document.querySelector('#app-nav a[href=\"/privacy/requests\"][aria-current=\"page\"]');\
+                return {\
+                    adminOpen: admin?.dataset.navExpanded === 'true',\
+                    privacyOpen: privacy?.dataset.navExpanded === 'true',\
+                    visible: !!link?.offsetParent\
+                };\
+            })()",
+        )
+        .await;
+    run.expect(
+        "on /privacy/requests, Administration and Personal data open with Requests visible",
+        initial["adminOpen"] == json!(true)
+            && initial["privacyOpen"] == json!(true)
+            && initial["visible"] == json!(true),
+        &initial,
+    );
+
+    // Close Core (an unrelated section) and close Administration by hand.
+    let after_close = browser
+        .read(
+            "(() => {\
+                const close = (id) => {\
+                    const branch = document.querySelector(`#app-nav [data-nav-branch=\"${id}\"]`);\
+                    if (branch?.dataset.navExpanded === 'true') {\
+                        branch.querySelector(':scope > .app-nav-parent [data-nav-toggle]')?.click();\
+                    }\
+                    return branch?.dataset.navExpanded ?? null;\
+                };\
+                const core = document.querySelector('#app-nav [data-nav-branch=\"core\"]');\
+                if (core && core.dataset.navExpanded !== 'true') {\
+                    core.querySelector(':scope > .app-nav-parent [data-nav-toggle]')?.click();\
+                }\
+                const coreState = close('core');\
+                const adminState = close('admin');\
+                const link = document.querySelector('#app-nav a[href=\"/privacy/requests\"][aria-current=\"page\"]');\
+                return {coreState, adminState, visible: !!link?.offsetParent};\
+            })()",
+        )
+        .await;
+    run.expect(
+        "closing Administration by hand collapses it immediately during the current visit",
+        after_close["coreState"] == json!("false")
+            && after_close["adminState"] == json!("false")
+            && after_close["visible"] == json!(false),
+        &after_close,
+    );
+
+    let check_roles = "(() => {\
+        const admin = document.querySelector('#app-nav [data-nav-branch=\"admin\"]');\
+        const security = document.querySelector('#app-nav [data-nav-branch=\"admin.security\"]');\
+        const access = document.querySelector('#app-nav [data-nav-branch=\"admin.authz\"]');\
+        const core = document.querySelector('#app-nav [data-nav-branch=\"core\"]');\
+        const link = document.querySelector('#app-nav a[href=\"/authz/roles\"][aria-current=\"page\"]');\
+        return {\
+            adminOpen: admin?.dataset.navExpanded === 'true',\
+            securityOpen: security?.dataset.navExpanded === 'true',\
+            accessOpen: access?.dataset.navExpanded === 'true',\
+            coreOpen: core?.dataset.navExpanded === 'true',\
+            visible: !!link?.offsetParent\
+        };\
+    })()";
+
+    browser.go(&format!("{host}/authz/roles")).await?;
+    browser
+        .until(
+            "the Roles link in the sidebar",
+            "!!document.querySelector('#app-nav a[href=\"/authz/roles\"][aria-current=\"page\"]')",
+        )
+        .await?;
+    let navigated = browser.read(check_roles).await;
+    run.expect(
+        "navigating to /authz/roles reopens Administration > Security > Access while Core stays closed",
+        navigated["adminOpen"] == json!(true)
+            && navigated["securityOpen"] == json!(true)
+            && navigated["accessOpen"] == json!(true)
+            && navigated["coreOpen"] == json!(false)
+            && navigated["visible"] == json!(true),
+        &navigated,
+    );
+
+    // Close nested branches as well, then reload and verify the whole active path reopens.
+    browser
+        .read(
+            "for (const id of ['admin.authz', 'admin.security', 'admin']) {\
+                const branch = document.querySelector(`#app-nav [data-nav-branch=\"${id}\"]`);\
+                if (branch?.dataset.navExpanded === 'true') {\
+                    branch.querySelector(':scope > .app-nav-parent [data-nav-toggle]')?.click();\
+                }\
+            }",
+        )
+        .await;
+
+    reload(browser).await?;
+    browser
+        .until(
+            "the Roles link after reload",
+            "!!document.querySelector('#app-nav a[href=\"/authz/roles\"][aria-current=\"page\"]')",
+        )
+        .await?;
+    let reloaded = browser.read(check_roles).await;
+    run.expect(
+        "reloading /authz/roles reopens every nested ancestor branch while Core stays closed",
+        reloaded["adminOpen"] == json!(true)
+            && reloaded["securityOpen"] == json!(true)
+            && reloaded["accessOpen"] == json!(true)
+            && reloaded["coreOpen"] == json!(false)
+            && reloaded["visible"] == json!(true),
+        &reloaded,
+    );
+    browser.width(None).await
 }
 
 /// The tallest and shortest visible sidebar row, measured as drawn.
