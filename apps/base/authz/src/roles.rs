@@ -605,3 +605,47 @@ pub async fn active_role_codes(client: &dyn ProofClient, scope: &Scope) -> Resul
         any: row.get(2),
     })
 }
+
+/// Live role names in `scope.tenant()` for the given role IDs. Deleted or
+/// cross-tenant IDs are omitted.
+pub async fn names_by_ids(
+    client: &impl GenericClient,
+    scope: &Scope,
+    ids: &[i64],
+) -> Result<std::collections::HashMap<i64, String>> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    Ok(client
+        .query(
+            "SELECT id, name FROM roles WHERE tenant_id=$1 AND id = ANY($2)",
+            &[&scope.tenant(), &ids],
+        )
+        .await?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
+}
+
+/// IDs of live roles in `scope.tenant()` whose name or code matches `search`.
+pub async fn search_ids(
+    client: &impl GenericClient,
+    scope: &Scope,
+    search: &str,
+    limit: i64,
+) -> Result<Vec<i64>> {
+    let search = search.trim();
+    if search.is_empty() || search.len() > MAX_SEARCH || !(1..=2000).contains(&limit) {
+        return Ok(Vec::new());
+    }
+    let pattern = format!("%{}%", escape_like(search));
+    Ok(client
+        .query(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND (name ILIKE $2 OR coalesce(code, '') ILIKE $2) ORDER BY id LIMIT $3",
+            &[&scope.tenant(), &pattern, &limit],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}

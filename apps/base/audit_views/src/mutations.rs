@@ -27,10 +27,12 @@ use crate::{
     diff,
     exact::{self, ACTOR_ID, ACTOR_TYPE, RECORD_ID, RECORD_KIND},
     period::{Changed, ListPeriod},
-    present,
+    present, subjects,
 };
 use askama::Template;
-use bilibi_audit::{MutationEntry, MutationPage, MutationQuery, ACTOR_TYPES, MAX_PAGE_SIZE};
+use bilibi_audit::{
+    MutationEntry, MutationPage, MutationQuery, MutationSearchMatches, ACTOR_TYPES, MAX_PAGE_SIZE,
+};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
@@ -111,6 +113,7 @@ pub(crate) struct Pages {
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     pub records: Arc<bilibi_records::Records>,
+    pub settings: Arc<bilibi_settings::Settings>,
 }
 impl Pages {
     /// The reader's clock and date format.
@@ -182,7 +185,13 @@ impl Mutations {
         })
     }
 
-    fn query(&self, since: SystemTime, until: SystemTime, exact: &Exact) -> MutationQuery {
+    fn query(
+        &self,
+        since: SystemTime,
+        until: SystemTime,
+        exact: &Exact,
+        search_matches: MutationSearchMatches,
+    ) -> MutationQuery {
         MutationQuery {
             search: self.list.search.clone(),
             event: self.list.filters["event"].clone(),
@@ -195,21 +204,40 @@ impl Mutations {
             descending: self.list.sort_dir != Some(SortDir::Asc),
             page: self.list.page,
             page_size: self.list.page_size.min(MAX_PAGE_SIZE),
+            search_matches,
         }
     }
 
     /// Reads the page and the reader's clock. An out-of-range page lands on
     /// the last real page instead of an empty one with no pager.
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        let client = db.get_mut().await?;
-        let display = self.pages.display(&**client, scope).await?;
+        let display = {
+            let client = db.get().await?;
+            self.pages.display(&**client, scope).await?
+        };
         let (since, until, range_error) = self.period.resolve(&display);
         let (page, filter_error) = match self.exact() {
             Ok(exact) => {
+                let search_matches = if self.list.search.trim().is_empty() {
+                    MutationSearchMatches::default()
+                } else {
+                    subjects::resolve_search(
+                        db,
+                        scope,
+                        &self.pages.directory,
+                        &self.pages.records,
+                        &self.pages.settings,
+                        since,
+                        until,
+                        &self.list.search,
+                    )
+                    .await?
+                };
+                let client = db.get_mut().await?;
                 let mut page = bilibi_audit::list_mutations(
                     &mut *client,
                     scope,
-                    &self.query(since, until, &exact),
+                    &self.query(since, until, &exact, search_matches.clone()),
                 )
                 .await?;
                 // A read that timed out has no total to clamp against.
@@ -221,7 +249,7 @@ impl Mutations {
                     page = bilibi_audit::list_mutations(
                         &mut *client,
                         scope,
-                        &self.query(since, until, &exact),
+                        &self.query(since, until, &exact, search_matches),
                     )
                     .await?;
                 }
@@ -299,6 +327,7 @@ impl Mutations {
                     "Record ID",
                     &form[RECORD_ID],
                 )
+                .numeric()
                 .hint("With a record kind: the number after # under the subject."),
                 ToolbarControl::select(
                     "mutations-actor-type",
@@ -329,18 +358,11 @@ impl Mutations {
         for (reference, row) in refs.iter().zip(resolved) {
             subjects.insert((reference.kind.as_str(), reference.id.as_str()), row);
         }
-        let references = diff::References::read(
-            &self.pages.records,
-            db,
-            scope,
-            entries
-                .iter()
-                .filter(|mutation| self.open.contains(&mutation.id)),
-        )
-        .await;
-        let names = {
+        let extra_users = subjects::referenced_user_ids(&entries);
+        let role_ids = subjects::referenced_role_ids(&entries);
+        let (names, roles) = {
             let client = db.get().await?;
-            crate::names::Names::read(
+            let names = crate::names::Names::read_with_users(
                 &self.pages.directory,
                 &**client,
                 scope,
@@ -352,9 +374,31 @@ impl Mutations {
                         m.agent_connection_id,
                     )
                 }),
+                extra_users,
             )
-            .await
+            .await;
+            let roles = bilibi_authz::roles::names_by_ids(&**client, scope, &role_ids)
+                .await
+                .unwrap_or_default();
+            (names, roles)
         };
+        let companies = subjects::company_names(&self.pages.records, db, scope, &entries).await;
+        let subject_ctx = subjects::SubjectContext {
+            roles,
+            companies,
+            settings: self.pages.settings.clone(),
+        };
+        let references = diff::References::read(
+            &self.pages.records,
+            self.pages.settings.clone(),
+            &names,
+            db,
+            scope,
+            entries
+                .iter()
+                .filter(|mutation| self.open.contains(&mutation.id)),
+        )
+        .await;
         let mut rows = Vec::new();
         for mutation in &entries {
             let resolved = subjects.get(&(
@@ -366,6 +410,7 @@ impl Mutations {
                 self.open.contains(&mutation.id),
                 mutation,
                 &names,
+                &subject_ctx,
                 (&self.pages.records, &references),
                 resolved,
             )?);
@@ -467,7 +512,7 @@ pub(crate) fn diff_lines(
                 &row.new,
                 new_class,
             )?,
-            label: diff::field_label(records, &entry.auditable_type, &row.field),
+            label: diff::field_label(records, entry, &row.field),
             sensitive: row.sensitive,
             withheld: row.withheld,
         });
@@ -520,65 +565,12 @@ pub(crate) fn capitalize(word: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The fields whose stored value names the record itself, in the order tried.
-const NAME_FIELDS: [&str; 3] = ["name", "title", "label"];
-
-/// The kind in words: the noun `base/records` registers for it, otherwise the
-/// last segment of the recorded kind (`authz.field_restriction`,
-/// `base/settings`, a PHP or Elixir module name) in words.
-fn kind_words(records: &bilibi_records::Records, kind: &str) -> String {
-    if records.kind(kind).is_some() {
-        return capitalize(&records.kind_nouns(kind).0);
-    }
-    diff::words(kind.rsplit(['\\', '.', '/']).next().unwrap_or(kind))
-}
-
-/// What the record is called, for this reader: its current name from
-/// `base/records`, the name recorded with the change, or the name the change
-/// itself holds. A field withheld from the reader has no value left to name it.
-fn subject_name(
-    mutation: &MutationEntry,
-    resolved: Option<&bilibi_records::Resolved>,
-) -> Option<String> {
-    let present = |text: Option<&str>| {
-        text.filter(|text| !text.trim().is_empty())
-            .map(str::to_owned)
-    };
-    present(resolved.and_then(|row| row.label.as_deref()))
-        .or_else(|| present(mutation.subject_identifier.as_deref()))
-        .or_else(|| present(mutation.subject_name.as_deref()))
-        .or_else(|| {
-            NAME_FIELDS.iter().find_map(|field| {
-                [&mutation.new_values, &mutation.old_values]
-                    .into_iter()
-                    .find_map(|values| present(values.get(*field).and_then(Value::as_str)))
-            })
-        })
-}
-
-/// The subject in words ("Role · QA Test Role"), and the kind and ID as
-/// recorded, which the exact filters take.
-fn subject(
-    mutation: &MutationEntry,
-    records: &bilibi_records::Records,
-    resolved: Option<&bilibi_records::Resolved>,
-) -> (String, String) {
-    let kind = kind_words(records, &mutation.auditable_type);
-    let label = match subject_name(mutation, resolved) {
-        Some(name) => format!("{kind} · {name}"),
-        None => kind,
-    };
-    (
-        label,
-        format!("{} #{}", mutation.auditable_type, mutation.auditable_id),
-    )
-}
-
 fn row(
     display: &DisplayContext,
     open: bool,
     mutation: &MutationEntry,
     names: &crate::names::Names,
+    subject_ctx: &subjects::SubjectContext,
     (records, references): (&bilibi_records::Records, &diff::References),
     resolved: Option<&bilibi_records::Resolved>,
 ) -> Result<FlexRow> {
@@ -586,7 +578,8 @@ fn row(
     let mut flex = FlexRow::new(mutation.id.to_string());
     flex.dom_id = Some(format!("mutations-{}", mutation.id));
     let (kind, label) = event_badge(&mutation.event);
-    let (subject_label, subject_sub) = subject(mutation, records, resolved);
+    let (subject_label, subject_sub) =
+        subjects::subject(mutation, records, resolved, names, subject_ctx);
     let fields = diff::changed_fields(mutation);
     let details_id = format!("mutation-{}-details", mutation.id);
     let lines = if open && !fields.is_empty() {
@@ -638,7 +631,7 @@ fn row(
             cell(Cell::Details {
                 id: details_id,
                 mutation: mutation.id,
-                summary: diff::summary_from_fields(records, &mutation.auditable_type, &fields),
+                summary: diff::summary_from_fields(records, mutation, &fields),
                 open: open && !fields.is_empty(),
                 lines,
             })?,

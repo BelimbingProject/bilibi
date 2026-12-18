@@ -55,6 +55,7 @@ pub(crate) struct Panels {
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     /// Names the records a change's stored ids point at.
     pub records: Arc<bilibi_records::Records>,
+    pub settings: Arc<bilibi_settings::Settings>,
     /// Other modules' kinds that extend a record kind (`HISTORY_KINDS`).
     pub extensions: Arc<std::collections::BTreeMap<&'static str, Vec<&'static str>>>,
 }
@@ -243,6 +244,7 @@ impl Page<Scope, Error> for Panels {
                     locales: self.locales.clone(),
                     directory: self.directory.clone(),
                     records: self.records.clone(),
+                    settings: self.settings.clone(),
                     extensions: self.extensions.clone(),
                 },
                 id,
@@ -278,7 +280,15 @@ impl Panel {
     async fn read(&self, db: &mut Db, scope: &Scope) -> Result<String> {
         let (display, trail, names) = self.trail(db, scope).await?;
         // After the trail's connection is back: names take their own.
-        let references = diff::References::read(&self.pages.records, db, scope, trail.iter()).await;
+        let references = diff::References::read(
+            &self.pages.records,
+            self.pages.settings.clone(),
+            &names,
+            db,
+            scope,
+            trail.iter(),
+        )
+        .await;
         let mut entries = Vec::new();
         for entry in &trail {
             entries.push(self.entry(&display, &names, &references, entry)?);
@@ -333,7 +343,8 @@ impl Panel {
             }
         };
         crate::withhold::withhold(&**client, scope, &mut trail).await?;
-        let names = crate::names::Names::read(
+        let extra_users = crate::subjects::referenced_user_ids(&trail);
+        let names = crate::names::Names::read_with_users(
             &self.pages.directory,
             &**client,
             scope,
@@ -345,6 +356,7 @@ impl Panel {
                     entry.agent_connection_id,
                 )
             }),
+            extra_users,
         )
         .await;
         Ok((display, trail, names))

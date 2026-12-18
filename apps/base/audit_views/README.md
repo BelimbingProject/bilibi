@@ -50,34 +50,28 @@ AI Connect uses the same operation for actions in the current workspace. Review 
 
 ## Data Mutations (`/audit/mutations`)
 
-Newest first, one period at a time (Period and bounds, above). Search (record kind, event, subject name/identifier/id, trace,
-actor role and type) and the event (Created, Updated, Deleted) narrow the list
-in SQL; the URL keeps the search, the filters, the period, the order and `page_size`.
+Newest first, one period at a time (Period and bounds, above). Search narrows the list in SQL across displayed actor names (resolved through `base/principal_directory`, plus system principals in words), displayed subject names (live records from `base/records`, live roles, stored record names when not withheld from the reader, humanized kind labels, capability phrases and setting labels), recorded kinds, events, IDs, trace IDs and actor roles/types; the event filter (Created, Updated, Deleted) narrows alongside it, and the URL keeps the search, the filters, the period, the order and `page_size`.
 
 **Exact filters show one record's or one actor's changes; search matches parts of words, so `4` also finds job 4 and document 14.**
 
 | Filter | URL | Matches |
 | --- | --- | --- |
-| Record kind, Record ID | `record_kind`, `record_id` | The whole recorded kind and ID: `record_kind=core.document.document&record_id=4` is document 4 only |
+| Record kind, Record ID | `record_kind`, `record_id` | The whole recorded kind and whole-number ID: `record_kind=core.document.document&record_id=4` is document 4 only |
 | Actor type, Actor ID | `actor_type`, `actor_id` | One actor, as on Actions; actor type alone is every actor of that type |
 
-A record ID without a kind, or an actor ID without a type, lists nothing and says what is missing. The facade contract is `apps/base/audit/README.md` (Exact filters). The
-table is the shared FlexTable over `ListColumns`.
+A non-numeric record ID or actor ID, a record ID without a kind, or an actor ID without a type, lists nothing and explains what is wrong. The facade contract is `apps/base/audit/README.md` (Exact filters). The table is the shared FlexTable over `ListColumns`.
 
 **A row names what changed in words; the recorded kind and ID stay underneath for the exact filters.**
 
 | Part | Reads |
 | --- | --- |
-| Subject | The kind in words and the record's name: "Role · QA Test Role", "Company · Company 002". The name is the record's current name from `base/records` when the reader may see it, else the name the change recorded or holds (`name`, `title`, `label`); a withheld field never names it. Under it, the kind and ID as recorded (`authz.role #7`) |
-| Kind in words | The noun `base/records` registers for the kind, else the last segment of the recorded kind in words (`authz.field_restriction` is "Field restriction") |
+| Subject | The kind in words and the record's name: "Role · QA Test Role", "Role assignment · Mary Lee · QA Test Role", "Role permission · QA Test Role · View user", "System principal · Domain events · Deliver events", "Setting · Time display mode · Mary Lee", "Company · Company 002". The name comes from `base/records`, live roles, the principal directory, or the name the change recorded or holds (`name`, `title`, `label`, `role_name`); a withheld field never names it. Under it, the kind and ID as recorded (`authz.role #7`, or just the kind when there is no single numeric record ID) |
+| Kind in words | The noun `base/records` registers for the kind, a plain name for Authz and Settings kinds (`authz.principal_role` is "Role assignment", `authz.role_capability` is "Role permission", `base/settings` is "Setting"), else the last segment of the recorded kind in words (`authz.field_restriction` is "Field restriction") |
 | Details | The changed fields by label (at most four, then a count); a press opens the diff. The values stay on the server until the row is open, as in the source |
-| Field label | The Grid field's label when a Grid table holds the kind, else the key in words (`grant_all` is "Grant all", `scope_id` is "Scope ID", `custom_fields.segment` is "Custom fields › Segment"); an id that points at a registered kind of record is named for it (`company_id` is "Company") |
-| Value | A flag reads Yes or No. An id that points at a registered kind of record (`company_id`) reads as that record's name when the reader may see it, else as the number. A value shaped like an instant renders through the page's clock with seconds. A key naming a password, secret, token, key or hash is capture-redacted and reads muted |
+| Field label | The Grid field's label when a Grid table holds the kind, domain labels for settings (`Setting`, `User`/`Company`/`Tenant`) and access rules (`Access rule`), else the key in words (`grant_all` is "Grant all", `custom_fields.segment` is "Custom fields › Segment"); an id or id list that points at a registered kind of record is named for it (`company_id` is "Company", `company_ids` is "Companies") |
+| Value | Nested objects flatten into dotted fields so diffs never dump raw JSON blobs. A flag reads Yes or No; access rules read Allowed, Denied or No saved rule; reach reads Mine, My team's or All. An id or id list pointing at a registered record or user (including setting `scope_id`) reads as that record's or person's name when the reader may see it. A value shaped like an instant renders through the page's clock with seconds. A key naming a password, secret, token, key or hash is capture-redacted and reads muted |
 
-`src/diff.rs` is the one diff model both this screen and the history panel
-render, so a change reads the same on both, field labels and named values included. Actor labels are the person's
-directory name, or the durable `User 7` / `Employee 3` / `Customer 3` when
-the directory has none (`System · name`, `… · impersonated by User 5`).
+`src/diff.rs` is the one diff model both this screen and the history panel render, so a change reads the same on both, field labels and named values included. Actor labels are the person's directory name, or the durable `User 7` / `Employee 3` / `Customer 3` when the directory has none (`System · Invitation accept` with `system · invitation-accept` underneath, `… · impersonated by User 5`).
 When a change came through AI Connect, Record History, Data Mutations and Audit Actions resolve the durable AI connection through `PrincipalKind::AgentConnection` (`core/agent`) and show the **AI Connect** badge (with the permission level for direct writes), the AI connection (`Name (@handle) #id`, or `AI connection #id` when unresolved), and `on behalf of <user> (#id)`. Human edits in Record History show `<user> (#id)` (or `User #id` when unresolved, plus any impersonator) with no AI badge. A subject whose record resolves is a
 link to that record. Actor labels are `src/present.rs`, shared with Actions.
 
