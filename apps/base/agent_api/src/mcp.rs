@@ -756,6 +756,7 @@ fn attach_commit_outcome(name: &str, body: &mut Value, unknown_outcome: bool) {
     };
     if unknown_outcome {
         object.insert("write_outcome".into(), json!("unknown"));
+        object.insert("next_step".into(), json!(crate::UNKNOWN_COMMIT_GUIDANCE));
     } else {
         object.insert("committed".into(), json!(false));
         object.insert("write_outcome".into(), json!("rolled_back"));

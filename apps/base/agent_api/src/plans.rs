@@ -497,7 +497,6 @@ impl Plans {
     ) -> Result<String> {
         let max = max_operations(&self.settings, tx).await?;
         if operations.is_empty()
-            || operations.len() as u64 > max
             || operations
                 .iter()
                 .any(|op| op.key.len() > 255 || !op.input.is_object())
@@ -505,6 +504,14 @@ impl Plans {
             return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
                 "operations".into(),
                 vec!["must be a bounded non-empty list of key/input objects".into()],
+            )])));
+        }
+        if operations.len() as u64 > max {
+            return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
+                "operations".into(),
+                vec![format!(
+                    "This Bilibi accepts at most {max} operations in one plan. Split the batch and send the rest in another plan."
+                )],
             )])));
         }
         if operations.len() > 1

@@ -12,7 +12,8 @@ pub const HELLO_MESSAGE_LIMIT: usize = 200;
 /// the active working context (`tenant_id`, `tenant_name`, and `work_company_id` when a
 /// working company is active on the scope or resolved for a deskless agent
 /// connection), and for an agent connection the live AI Connect permission
-/// and role cap.
+/// and role cap, and the installation's operation limit per plan
+/// (`plan_max_operations`), so a caller can chunk a batch before sending it.
 /// It reads no business data and needs no capability, so a working call
 /// proves the transport and the session; a later refusal of a business
 /// operation is then a permission answer. `None` when the message is longer
@@ -83,11 +84,13 @@ impl crate::plans::Plans {
         } else {
             None
         };
-        Ok(with_work_company(
-            &instance,
-            Some(scope),
-            work_company_id,
-            message,
-        ))
+        let Some(mut body) = with_work_company(&instance, Some(scope), work_company_id, message)
+        else {
+            return Ok(None);
+        };
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        body["plan_max_operations"] =
+            json!(crate::plans::max_operations(&self.settings, &**client).await?);
+        Ok(Some(body))
     }
 }
