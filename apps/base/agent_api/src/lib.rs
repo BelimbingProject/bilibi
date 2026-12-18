@@ -420,6 +420,11 @@ pub fn record_changed(current_revision: impl Into<Value>) -> Error {
 /// Wire description returned with every `403 ai_tenant_off` refusal.
 pub const TENANT_OFF_MESSAGE: &str = "An administrator turned AI Connect off in this tenant. Nothing was done. Ask a tenant administrator to turn AI Connect back on.";
 
+/// Wire guidance returned with a `commit` whose write outcome is unknown
+/// (a lost response or an unrecovered transaction): check before retrying so
+/// the same change is not posted twice.
+pub const UNKNOWN_COMMIT_GUIDANCE: &str = "The write may or may not have been saved. Re-read the affected records (or the review status) before retrying, so the same change is not posted twice.";
+
 pub(crate) fn settings_url(instance: &bilibi_system::Instance) -> String {
     format!(
         "{}/settings/ai-connections",

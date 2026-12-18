@@ -1773,6 +1773,10 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                 if let Some(object) = refused.body.as_object_mut() {
                     if unknown_outcome {
                         object.insert("write_outcome".into(), json!("unknown"));
+                        object.insert(
+                            "next_step".into(),
+                            json!(bilibi_base::agent_api::UNKNOWN_COMMIT_GUIDANCE),
+                        );
                     } else {
                         object.insert("committed".into(), json!(false));
                         object.insert("write_outcome".into(), json!("rolled_back"));
