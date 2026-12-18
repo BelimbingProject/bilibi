@@ -1630,6 +1630,38 @@ dialog .ui-form > [data-form-actions] {
   }
 }
 
+/* The tooltip of a `hint_tip`, which can sit in a table header inside a
+ * viewport that scrolls. Like `floating-list` it is fixed to the viewport and
+ * placed by its button (a `floating-scope` wrapper around a `floating-anchor`
+ * button), so a short or empty table neither cuts it off nor grows a
+ * scrollbar; it keeps its own width. `data-end` opens it leftward, for a
+ * right-aligned heading. A browser without anchor positioning keeps it
+ * absolute beneath the button. */
+@utility floating-tip {
+  position: absolute;
+  top: 100%;
+  left: 0;
+
+  &[data-end] {
+    left: auto;
+    right: 0;
+  }
+
+  @supports (anchor-scope: --floating-list) {
+    position: fixed;
+    position-anchor: --floating-list;
+    top: anchor(bottom);
+    left: anchor(left);
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-visibility: anchors-visible;
+
+    &[data-end] {
+      left: auto;
+      right: anchor(right);
+    }
+  }
+}
+
 /* A combobox choice with a code (`Choice::detail`) draws name and code over the
  * plain input, whose text goes transparent until the person edits it. The
  * Combobox hook sets `data-editing` on the wrapper from the first input until
