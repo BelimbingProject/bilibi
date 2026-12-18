@@ -8,6 +8,7 @@ use crate::{HOLD_MANAGE, HOLD_VIEW};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::PersonId;
 use bilibi_personal_data::{HandlerFuture, HoldSession, HoldSource};
+use bilibi_records::{Records, Refusal};
 use bilibi_tenancy::{ReadClient, Scope};
 use serde::Serialize;
 use serde_json::Value;
@@ -195,6 +196,7 @@ const PLACE_BUSY: &str =
 pub(crate) async fn place_in(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
+    records: &Records,
     target: HoldTarget,
     text: &str,
 ) -> Result<Hold> {
@@ -209,6 +211,21 @@ pub(crate) async fn place_in(
         }
     };
     bilibi_authz::authorize_key(tx.sql(), scope, HOLD_MANAGE).await?;
+    // A record of a kind Base Records knows must exist in the tenant, so a
+    // hold never names a record that is not there. One the actor may not
+    // select still exists and may be held.
+    if let (Some(kind), Some(id)) = (&kind, record) {
+        if records.kind(kind).is_some()
+            && matches!(
+                records
+                    .check(tx.sql(), scope, kind, &id.to_string())
+                    .await?,
+                Err(Refusal::NotFound | Refusal::MalformedId)
+            )
+        {
+            return Err(Error::NotFound);
+        }
+    }
     tx.sql().batch_execute(PLACE_WAIT).await?;
     match tx
         .sql()

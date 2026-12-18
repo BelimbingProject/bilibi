@@ -1,6 +1,6 @@
 //! The person picker of the Personal data dialogs (New request, Place a
-//! legal hold): it searches Contacts by name through Base Records, so a
-//! person is chosen by name rather than typed as an ID.
+//! legal hold): it searches Contacts by name or email through Base Records,
+//! so a person is chosen by name rather than typed as an ID.
 use bilibi_database::{Db, Error, Result};
 use bilibi_records::{Records, Reference};
 use bilibi_tenancy::Scope;
@@ -26,7 +26,7 @@ pub(crate) struct PersonChoice {
     chosen: Option<(i64, String)>,
 }
 impl PersonChoice {
-    /// Searches Contacts by name when the typed text changed.
+    /// Searches Contacts by name or email when the typed text changed.
     pub(crate) async fn search(
         &mut self,
         records: &Records,

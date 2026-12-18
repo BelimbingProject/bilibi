@@ -32,12 +32,13 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 
 | Call | Needs | Does |
 | --- | --- | --- |
-| `place_hold(client, scope, target, reason)` | `privacy.hold.manage` | `HoldTarget::Person` or `HoldTarget::Record { kind, id }`. A second active hold on the same target is `Conflict`, also when two arrive at once |
+| `place_hold(client, scope, target, reason)` | `privacy.hold.manage` | `HoldTarget::Person` or `HoldTarget::Record { kind, id }`. A record of a Base Records kind must exist in the tenant, checked after the capability (`NotFound` otherwise; the agent operation names `record_id`). A second active hold on the same target is `Conflict`, also when two arrive at once |
 | `release_hold(client, scope, id, reason)` | `privacy.hold.manage` | Once. Another tenant's hold is `NotFound` |
 | `holds(client, scope, search, offset, limit)` | `privacy.hold.view` | One page, active first, and the total; `search` matches a hold, person or record ID or a record kind |
 | `hold_history(client, scope, id)` | `privacy.hold.view` | Placed and released events |
 
 - A record is named by a kind some module declared (`RECORD_KINDS`); another kind is `Invalid`.
+- **Page:** Place a legal hold chooses one record with a picker over the kinds that are both Base Records kinds and declared by a mounted store (on the Platform: contact, user, company and address), found by name; a record of another kind is held through `base.privacy.hold.place`. Empty reasons in Verify identity, Refuse request and Release hold are named under the box by the page, not by the browser.
 - A reason is 1–255 characters, no control characters: a case reference.
 - **Guard:** erasures and sweeps hold the tenant's hold guard (a shared advisory lock on the working connection) from before their transaction until after it commits; placement takes it exclusively. A hold placed meanwhile waits up to 5 seconds, then is refused with "try again"; the next erasure sees it.
 - Erasure and sweep reads ask only about the records in hand (`Holds::records`, `persons`), never every hold in the tenant.
@@ -73,7 +74,7 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 - Erasing an account deletes its sign-in, reset, external identity and credential rows, each recorded as its own change (keys only, never a token or external subject).
 - Finish (`base/privacy-request-finish`): serializes request checks and completion per request with a finish guard, releasing it while building an access export so the pooled connection is not held across storage work. A failure is recorded on the request (`finish_attempts`, `finish_error`) and shown on its page. An export whose filing rolls back is discarded off-guard, and any earlier unfiled export is deleted once a finish attempt completes and files its export; a certificate an earlier attempt rendered is filed instead of rendering another.
 - On erasure completion every request about the person forgets its personal text (identifiers, identity note, refusal reason), staged exports are dropped and every export of the person's requests deleted, filed or not (found by each request's Artifacts subject), whichever company it was filed under (request documents answer `erasure_subject` for their request's person).
-- Lists page, count and search in SQL. Agents: `base.privacy.request.*` and `base.privacy.erasure.submit`; the erasure decision is the case's contract `base.privacy.erasure.decide`.
+- Lists page, count and search in SQL. The request list search matches the person's name (asked of the principal directory about the 10,000 most recent requesters), a request or person ID, a kind or a status. Agents: `base.privacy.request.*` and `base.privacy.erasure.submit`; the erasure decision is the case's contract `base.privacy.erasure.decide`.
 
 ## Portal self-service requests
 

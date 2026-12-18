@@ -550,7 +550,8 @@ impl Records {
     }
 
     /// Records whose name contains `text`, for a picker: each allowed kind's
-    /// `label_field` is matched inside the owner's own source (Grid's
+    /// `label_field`, and the fields it declares with `RecordKind::searches`
+    /// (a contact's email), are matched inside the owner's own source (Grid's
     /// `text_search_sql`), so the tenant predicate, soft delete and the
     /// reader's permissions apply. Matches are read in key order and named
     /// as `resolve` names them, so a merged record is its survivor, once, and
@@ -622,6 +623,9 @@ impl Records {
             else {
                 continue;
             };
+            let fields: Vec<&str> = std::iter::once(label_field)
+                .chain(kind.search_fields.iter().copied())
+                .collect();
             let mut seen = BTreeSet::new();
             let mut offset = 0;
             while seen.len() < limit && offset < SEARCH_SCAN {
@@ -634,14 +638,7 @@ impl Records {
                 };
                 let page_size = batch.min(SEARCH_SCAN - offset);
                 let Some(page) = self
-                    .matches_on(
-                        tx,
-                        scope,
-                        kind.table,
-                        label_field,
-                        &needle,
-                        (offset, page_size),
-                    )
+                    .matches_on(tx, scope, kind.table, &fields, &needle, (offset, page_size))
                     .await?
                 else {
                     break;
@@ -686,21 +683,21 @@ impl Records {
         Ok(hits)
     }
 
-    /// One page of keys whose label contains `needle`, read in a savepoint
+    /// One page of keys whose label or a search field contains `needle`, read in a savepoint
     /// so the picker's statement bounds end with it.
     async fn matches_on(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         table: &str,
-        label_field: &str,
+        fields: &[&str],
         needle: &str,
         (offset, page_size): (i64, i64),
     ) -> Result<Option<Vec<String>>> {
         tx.batch_execute("SAVEPOINT records_matches").await?;
         let page = async {
             tx.batch_execute(BOUNDS).await?;
-            let sql = match text_search_sql(tx, scope, table, &[label_field]).await {
+            let sql = match text_search_sql(tx, scope, table, fields).await {
                 Ok(sql) => sql,
                 Err(QueryError::ForbiddenRoot) => return Ok(None),
                 Err(error) => return Err(Error::from(error)),

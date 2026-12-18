@@ -219,10 +219,25 @@ async fn main() -> Result<()> {
             .await,
     );
 
+    show(
+        "record that does not exist",
+        privacy
+            .place_hold(
+                &mut client,
+                &admin,
+                HoldTarget::Record {
+                    kind: "person".into(),
+                    id: 999_999,
+                },
+                "Regulator inquiry 7",
+            )
+            .await,
+    );
+
     println!("== two placements of the same hold at once");
     let target = HoldTarget::Record {
         kind: "person".into(),
-        id: 4,
+        id: 3,
     };
     // Two people placing at once, each its own unit in its own task.
     let racer = |reason: &'static str| {

@@ -437,10 +437,20 @@ impl WriteHandler for Write {
                         .await
                         .map_err(refusal)?,
                 ),
-                Self::PlaceHold => json!(privacy
-                    .place_hold_in(tx, scope, hold_target(input)?, text(input, "reason")?)
-                    .await
-                    .map_err(refusal)?),
+                Self::PlaceHold => {
+                    let target = hold_target(input)?;
+                    let record = matches!(target, HoldTarget::Record { .. });
+                    json!(privacy
+                        .place_hold_in(tx, scope, target, text(input, "reason")?)
+                        .await
+                        .map_err(|error| match error {
+                            Error::NotFound if record => bilibi_agent_api::invalid(
+                                "record_id",
+                                "names no record of this kind",
+                            ),
+                            error => refusal(error),
+                        })?)
+                }
                 Self::ReleaseHold => json!(privacy
                     .release_hold_in(tx, scope, id(input, "id")?, text(input, "reason")?)
                     .await
