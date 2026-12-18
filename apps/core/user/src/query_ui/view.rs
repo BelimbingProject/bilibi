@@ -19,7 +19,6 @@ struct IndexView {
     header: Html,
     toolbar: Html,
     table: Html,
-    pagination: Html,
     confirm: Html,
 }
 #[derive(Template)]
@@ -176,7 +175,11 @@ pub(super) async fn index(
     let counts = PageCounts::new(list.page, list.page_size, found.total as u64);
     let mut table = FlexTable::new("database-queries-table", columns.flex_columns(), rows)
         .sorted(list.sort_by.as_deref(), list.sort_dir)
-        .counts(counts);
+        .pagination(Pagination::new(
+            "database-queries-pagination",
+            counts,
+            &SIZES,
+        ));
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.framed = false;
@@ -212,11 +215,6 @@ pub(super) async fn index(
             )],
         ))?,
         table: fragment(&table)?,
-        pagination: fragment(&Pagination::new(
-            "database-queries-pagination",
-            counts,
-            &SIZES,
-        ))?,
         confirm: confirm(pending)?,
     }
     .render()
@@ -259,7 +257,6 @@ struct ResultsHeading {
 struct ResultsView {
     heading: Html,
     table: Html,
-    pagination: Html,
 }
 
 fn action(
@@ -494,9 +491,12 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
         result.per_page as u64,
         result.total as u64,
     );
+    let mut pagination = Pagination::new("query-results-pagination", counts, &SIZES);
+    pagination.filters_event = "result_page_size";
+    pagination.page_event = "page_results";
     let mut table = FlexTable::new("query-results-table", columns, rows)
         .sorted(state.sort.as_deref(), state.sort_dir())
-        .counts(counts);
+        .pagination(pagination);
     table.event = "results_grid";
     table.caption = "Query results";
     table.framed = false;
@@ -508,9 +508,6 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
     }
-    let mut pagination = Pagination::new("query-results-pagination", counts, &SIZES);
-    pagination.filters_event = "result_page_size";
-    pagination.page_event = "page_results";
     fragment(&ResultsView {
         heading: fragment(&ResultsHeading {
             summary: fragment(&Summary {
@@ -522,6 +519,5 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
             })?,
         })?,
         table: fragment(&table)?,
-        pagination: fragment(&pagination)?,
     })
 }

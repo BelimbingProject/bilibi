@@ -508,7 +508,7 @@ impl Index {
             table_rows.push(table_row);
         }
         let mut table = FlexTable::new("templates-table", self.columns.flex_columns(), table_rows)
-            .counts(counts);
+            .pagination(Pagination::new("templates-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Templates";
@@ -519,16 +519,10 @@ impl Index {
                 "No template has this status.",
             )));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "templates-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "templates-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let dialog = match &self.detail {

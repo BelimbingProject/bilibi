@@ -464,8 +464,10 @@ impl Index {
             }
             rows.push(row);
         }
-        let mut table = FlexTable::new("customisations-table", self.columns.flex_columns(), rows)
-            .counts(counts);
+        let mut table =
+            FlexTable::new("customisations-table", self.columns.flex_columns(), rows).pagination(
+                Pagination::new("customisations-pagination", counts, &PAGE_SIZES),
+            );
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = match self.mode {
@@ -487,12 +489,7 @@ impl Index {
                 },
             )));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "customisations-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body = render(table)?;
         // Everyone who can open the page, even with no rows, learns how to make a change.
         let mut ai_body = Html::text("To make a change, connect your AI bot in ");
         ai_body.push(&render(ActionLink {

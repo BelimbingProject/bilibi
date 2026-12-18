@@ -1359,7 +1359,11 @@ impl Editor {
         }
         let mut table = FlexTable::new("settings-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new(
+                "settings-pagination",
+                counts,
+                &SPEC.page_sizes,
+            ));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         let empty = if plan.fields.is_empty() && !plan.withheld.is_empty() {
@@ -1377,11 +1381,6 @@ impl Editor {
         };
         table.empty = Some(bilibi_ui::TableEmpty::State(empty));
         let table = render(table)?;
-        let pagination = render(Pagination::new(
-            "settings-pagination",
-            counts,
-            &SPEC.page_sizes,
-        ))?;
         let header = render(Header {
             title: Html::text(TITLE),
             subtitle: "",
@@ -1440,7 +1439,6 @@ impl Editor {
             scopes,
             table,
             toolbar,
-            pagination,
             restore: if protected_override {
                 Html::render(&bilibi_ui::StepUpCode::setup(
                     "settings-restore-setup",

@@ -376,20 +376,16 @@ pub(super) fn page(
             samples_empty(list, samples_page.is_ok()),
         );
         if let Some(counts) = counts {
-            samples_table = samples_table.counts(counts);
-        }
-        let mut history = render(samples_table)?;
-        if let Some(counts) = counts {
-            history.push(&render(Pagination::new(
+            samples_table = samples_table.pagination(Pagination::new(
                 "performance-pagination",
                 counts,
                 &super::SIZES,
-            ))?);
+            ));
         }
         body.push(&render(Card {
             id: "performance-history",
             inner_class: "p-0",
-            body: history,
+            body: render(samples_table)?,
             ..Card::default()
         })?);
     } else if let Views::Slowdowns {

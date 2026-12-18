@@ -309,9 +309,11 @@ impl Pages {
             rows.push(role_row(role, columns.mode(), owner)?);
         }
         let counts = PageCounts::new(state.page, state.page_size, page.total_entries);
+        let mut pagination = Pagination::new("roles-pagination", counts, &PAGE_SIZES);
+        pagination.filters_event = "search";
         let mut table = FlexTable::new("roles", columns.flex_columns(), rows)
             .sorted(state.sort_by.as_deref(), state.sort_dir)
-            .counts(counts);
+            .pagination(pagination);
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.caption = "Roles";
@@ -325,14 +327,10 @@ impl Pages {
                 },
             )));
         }
-        let mut card = render(table)?;
-        let mut pagination = Pagination::new("roles-pagination", counts, &PAGE_SIZES);
-        pagination.filters_event = "search";
-        card.push(&render(pagination)?);
         html.push(&render(Card {
             id: "roles-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(render(bilibi_ui::Page {

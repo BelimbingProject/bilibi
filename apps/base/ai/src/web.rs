@@ -175,7 +175,6 @@ struct IndexView {
     toolbar: Html,
     operator: bool,
     table: Html,
-    pagination: Html,
 }
 
 #[derive(Template)]
@@ -355,7 +354,14 @@ impl Index {
             page.total_entries.max(0) as u64,
         )
         .or_more(page.more);
-        let mut table = self.columns.flex_table("interactions", rows).counts(counts);
+        let mut table = self
+            .columns
+            .flex_table("interactions", rows)
+            .pagination(Pagination::new(
+                "interactions-pagination",
+                counts,
+                &PAGE_SIZES,
+            ));
         table.framed = false;
         table.caption = "AI interactions";
         table.empty = Some(TableEmpty::State(EmptyState::missing(
@@ -366,11 +372,6 @@ impl Index {
             toolbar: render(toolbar)?,
             operator,
             table: render(table)?,
-            pagination: render(Pagination::new(
-                "interactions-pagination",
-                counts,
-                &PAGE_SIZES,
-            ))?,
         }
         .render()
         .map_err(|_| Error::Internal)

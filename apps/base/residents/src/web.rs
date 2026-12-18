@@ -256,7 +256,7 @@ impl Index {
         );
         let mut table = FlexTable::new("resident-readers", self.columns.flex_columns(), rows)
             .phone_columns(&["key", "status", "last_error"])
-            .counts(counts);
+            .pagination(Pagination::new("readers-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Resident readers";
@@ -275,16 +275,10 @@ impl Index {
                 )
             }));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "readers-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "readers-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         IndexView {

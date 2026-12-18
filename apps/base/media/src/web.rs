@@ -578,7 +578,9 @@ impl Index {
             rows.push(row);
         }
         let mut table =
-            FlexTable::new("media-quarantine", self.columns.flex_columns(), rows).counts(counts);
+            FlexTable::new("media-quarantine", self.columns.flex_columns(), rows).pagination(
+                Pagination::new("media-quarantine-pagination", counts, &PAGE_SIZES),
+            );
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Scanned files";
@@ -591,16 +593,10 @@ impl Index {
                 "No files match this search."
             })));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "media-quarantine-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "media-quarantine-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let dialog = match &self.request {

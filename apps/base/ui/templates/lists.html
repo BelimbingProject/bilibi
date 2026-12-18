@@ -9,7 +9,7 @@
 
 {#- Summary; the rows-per-page form while the results outnumber the smallest size; the pager with more than one page; nothing for an empty list. p is a bilibi_ui::Pagination. -#}
 {% macro pagination(p) %}
-{% if p.counts.total_pages > 0 %}<nav id="{{ p.id }}" aria-label="Pagination" data-pagination class="flex flex-col gap-2 border-t border-low-contrast-line px-2 py-2 sm:flex-row sm:items-center sm:justify-between"{% if !p.target.is_empty() %} data-target="{{ p.target }}"{% endif %}>
+{% if p.counts.total_pages > 0 %}<nav id="{{ p.id }}" aria-label="Pagination" data-pagination class="flex shrink-0 flex-col gap-2 border-t border-low-contrast-line px-2 py-2 sm:flex-row sm:items-center sm:justify-between"{% if !p.target.is_empty() %} data-target="{{ p.target }}"{% endif %}>
 <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
 <p id="{{ p.id }}-summary" class="text-xs tabular-nums text-ink-muted">{{ p.counts.summary() }}</p>
 {% if p.shows_size() %}<form id="{{ p.id }}-page-size-form" data-event="{{ p.filters_event }}" data-change class="flex items-center gap-1.5"><span class="text-xs text-ink-muted">Rows per page</span>{% let size = p.size_field() %}{% call forms::input(field=size) %}{% endcall %}</form>{% endif %}

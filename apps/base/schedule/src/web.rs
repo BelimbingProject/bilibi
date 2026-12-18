@@ -1293,7 +1293,10 @@ impl Board {
         let mut table = FlexTable::new("schedule-runs", self.run_columns.flex_columns(), rows)
             .sorted(self.runs.sort_by.as_deref(), self.runs.sort_dir);
         if let Some(counts) = counts {
-            table = table.counts(counts);
+            table = table.pagination(Pagination {
+                filters_event: "filter_runs",
+                ..Pagination::new("schedule-history-pagination", counts, &PAGE_SIZES)
+            });
         }
         table.zoom = self.run_columns.zoom;
         table.suggestions = self.run_columns.flex_suggestions();
@@ -1331,14 +1334,6 @@ impl Board {
             body: render(table)?,
             ..Card::default()
         })?;
-        let pagination = if let Some(counts) = counts {
-            render(Pagination {
-                filters_event: "filter_runs",
-                ..Pagination::new("schedule-history-pagination", counts, &PAGE_SIZES)
-            })?
-        } else {
-            Html::default()
-        };
         render(HistoryPanel {
             timezone_request: if self.browser_zone.is_none() {
                 self.timezone_request.clone()
@@ -1349,7 +1344,6 @@ impl Board {
             period: render(self.period_filter.clone())?,
             alert,
             card,
-            pagination,
         })
     }
 }
@@ -1707,7 +1701,6 @@ struct HistoryPanel {
     period: Html,
     alert: Html,
     card: Html,
-    pagination: Html,
 }
 #[derive(Template)]
 #[template(path = "schedule_retention.html")]

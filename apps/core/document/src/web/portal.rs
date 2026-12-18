@@ -302,7 +302,11 @@ impl List {
         );
         let mut table = FlexTable::new("portal-documents-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new(
+                "portal-documents-pagination",
+                counts,
+                &PAGE_SIZES,
+            ));
         table.zoom = self.columns.zoom;
         table.framed = false;
         table.caption = "Documents shared with you";
@@ -313,16 +317,10 @@ impl List {
                 "No shared document matches that name."
             },
         )));
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "portal-documents-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         body.push(&render(Card {
             id: "portal-documents-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(render(bilibi_ui::Page {

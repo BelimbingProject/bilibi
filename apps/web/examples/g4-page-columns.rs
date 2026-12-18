@@ -308,7 +308,8 @@ impl State {
         let mut table = self
             .columns
             .flex_table(TABLE_ID, rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .pagination(Pagination::new("g4-pagination", self.counts, &PAGE_SIZES));
         table.caption = "Reference items";
         table.framed = false;
         if self.items.is_empty() {
@@ -327,16 +328,10 @@ impl State {
                 .action(clear),
             ));
         }
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "g4-pagination",
-            self.counts,
-            &PAGE_SIZES,
-        ))?);
         html.push(&render(Card {
             id: "g4-items-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         render(bilibi_ui::Page {

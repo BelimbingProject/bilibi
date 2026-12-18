@@ -636,7 +636,11 @@ impl StepUpPolicy {
             .collect::<Result<Vec<_>>>()?;
         let mut table = FlexTable::new("step-up-operations", self.columns.flex_columns(), rows)
             .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
-            .counts(page.counts);
+            .pagination(Pagination::new(
+                "step-up-pagination",
+                page.counts,
+                &PAGE_SIZES,
+            ));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.framed = false;
@@ -660,16 +664,10 @@ impl StepUpPolicy {
                 "Search by action or module...",
             )],
         ))?;
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "step-up-pagination",
-            page.counts,
-            &PAGE_SIZES,
-        ))?);
         html.push(&render(Card {
             id: "step-up-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(html)

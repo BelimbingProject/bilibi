@@ -400,7 +400,27 @@ impl View<'_> {
         }
         let rows = state::companies(list);
         let counts = PageCounts::new(list.page, list.page_size, rows.len() as u64);
-        table = table.counts(counts);
+        let sample = id == "sample-table";
+        let mut pager = Pagination::new(
+            if sample {
+                "component-pagination"
+            } else {
+                "design-library-pattern-pagination"
+            },
+            counts,
+            &[25, 50, 100, 300],
+        );
+        pager.page_event = if sample {
+            "sample-page"
+        } else {
+            "pattern-page"
+        };
+        pager.filters_event = if sample {
+            "sample-page-size"
+        } else {
+            "pattern-page-size"
+        };
+        table = table.pagination(pager);
         table.rows = rows
             .into_iter()
             .skip(((counts.page - 1) * counts.page_size) as usize)
@@ -490,31 +510,6 @@ impl View<'_> {
             });
         }
         render(table)
-    }
-    fn pagination(&self, id: &str) -> askama::Result<Html> {
-        let sample = id == "component-pagination";
-        let list = if sample {
-            &self.state.list
-        } else {
-            &self.state.pattern
-        };
-        let count = state::companies(list).len() as u64;
-        let mut p = Pagination::new(
-            id,
-            PageCounts::new(list.page, list.page_size, count),
-            &[25, 50, 100, 300],
-        );
-        p.page_event = if sample {
-            "sample-page"
-        } else {
-            "pattern-page"
-        };
-        p.filters_event = if sample {
-            "sample-page-size"
-        } else {
-            "pattern-page-size"
-        };
-        render(p)
     }
     fn flex(&self, id: &str) -> askama::Result<Html> {
         let instant = |seconds| {

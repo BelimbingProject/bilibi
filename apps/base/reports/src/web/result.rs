@@ -169,7 +169,8 @@ pub(crate) fn rows(host: &ListColumns, list: &RowsPage<'_>, sizes: &[u64]) -> Re
         list.page_size as u64,
         list.total.max(0) as u64,
     );
-    let mut table = FlexTable::new("report-rows", host.flex_columns(), flex).counts(counts);
+    let mut table = FlexTable::new("report-rows", host.flex_columns(), flex)
+        .pagination(Pagination::new("report-pagination", counts, sizes));
     table.zoom = host.zoom;
     table.caption = "Report rows";
     table.framed = false;
@@ -178,13 +179,7 @@ pub(crate) fn rows(host: &ListColumns, list: &RowsPage<'_>, sizes: &[u64]) -> Re
             "No records match this report.",
         )));
     }
-    let mut body = render(table)?;
-    body.push(&render(Pagination::new(
-        "report-pagination",
-        counts,
-        sizes,
-    ))?);
-    Ok(body)
+    render(table)
 }
 
 /// The table columns of a summary: its groups, the record count, then

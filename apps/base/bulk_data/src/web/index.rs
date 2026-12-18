@@ -441,7 +441,8 @@ impl Index {
             rows.push(row);
         }
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
-        let mut table = FlexTable::new("imports", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("imports", self.columns.flex_columns(), rows)
+            .pagination(Pagination::new("imports-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Imports";
@@ -454,16 +455,10 @@ impl Index {
                 "No imports yet."
             })));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "imports-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "imports-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let mut parts = vec![header, card];
@@ -581,8 +576,10 @@ impl Index {
             History::Imports => return Err(Error::Internal),
         };
         let id = self.history.id();
+        let pagination_id = format!("{id}-pagination");
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
-        let mut table = FlexTable::new(id, self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new(id, self.columns.flex_columns(), rows)
+            .pagination(Pagination::new(&pagination_id, counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = self.history.title();
@@ -590,12 +587,7 @@ impl Index {
         if total == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(empty)));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            &format!("{id}-pagination"),
-            counts,
-            &PAGE_SIZES,
-        ))?);
+        let body = render(table)?;
         let header = render(Header {
             title: Html::text(self.history.title()),
             subtitle: self.history.description(),

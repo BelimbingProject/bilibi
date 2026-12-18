@@ -466,7 +466,7 @@ fn render_page(
             .collect::<Result<Vec<_>>>()?,
     )
     .sorted(state.sort_by.as_deref(), state.sort_dir)
-    .counts(counts);
+    .pagination(Pagination::new("logs-pagination", counts, &PAGE_SIZES));
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.caption = "Authorization decisions";
@@ -480,16 +480,10 @@ fn render_page(
             },
         )));
     }
-    let mut card = render(table)?;
-    card.push(&render(Pagination::new(
-        "logs-pagination",
-        counts,
-        &PAGE_SIZES,
-    ))?);
     html.push(&render(Card {
         id: "decision-logs-card",
         inner_class: "p-0",
-        body: card,
+        body: render(table)?,
         ..Card::default()
     })?);
     Ok(render(bilibi_ui::Page {

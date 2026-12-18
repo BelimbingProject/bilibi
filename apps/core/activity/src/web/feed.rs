@@ -642,7 +642,7 @@ impl Feed {
         );
         let mut table = FlexTable::new("feed-keys", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new("feed-keys-pagination", counts, &SIZES));
         table.event = "grid";
         table.sort_event = "sort";
         table.zoom = self.columns.zoom;
@@ -693,16 +693,10 @@ impl Feed {
                 body: Html::text("Too many people have a link to search them by name here. Clear the search and sort by Made or Last read instead."),
             })?);
         }
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "feed-keys-pagination",
-            counts,
-            &SIZES,
-        ))?);
         body.push(&render(Card {
             id: "feed-everyone",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(Some(body))

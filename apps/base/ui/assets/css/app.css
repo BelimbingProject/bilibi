@@ -2193,6 +2193,14 @@ dialog .ui-form > [data-form-actions] {
 [data-card] [data-table-frame]:not([data-unframed]) > [data-table-customize] > button[aria-controls] {
   margin-bottom: 0;
 }
+/* A framed table's viewport already draws a bottom border above an attached pager;
+ * inside a card, the card strips the viewport border so the pager keeps its hairline. */
+[data-table-frame]:not([data-unframed]) > [data-table-region] + [data-pagination] {
+  border-top: 0;
+}
+[data-card] [data-table-frame]:not([data-unframed]) > [data-table-region] + [data-pagination] {
+  border-top: 1px solid var(--color-low-contrast-line);
+}
 
 /* Keep the 2px focus indicator on the picker border, clear of the list. */
 [data-hook="ColumnPicker"] input:focus-visible {

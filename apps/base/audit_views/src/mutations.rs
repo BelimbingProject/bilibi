@@ -377,7 +377,7 @@ impl Mutations {
         );
         let mut table = FlexTable::new("mutations-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new("mutations-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.framed = false;
@@ -392,7 +392,6 @@ impl Mutations {
                 "No data changes in this period. Choose a longer period to see earlier ones."
             })));
         }
-        let pagination = render(Pagination::new("mutations-pagination", counts, &PAGE_SIZES))?;
         MutationsView {
             toolbar,
             period: render(self.period.filter.clone())?,
@@ -401,7 +400,6 @@ impl Mutations {
             timed_out: shown.page.timed_out,
             more: shown.page.more,
             table: render(table)?,
-            pagination,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -418,7 +416,6 @@ struct MutationsView {
     timed_out: bool,
     more: bool,
     table: Html,
-    pagination: Html,
 }
 
 /// One rendered field of an open diff: `label` is what the reader calls it.

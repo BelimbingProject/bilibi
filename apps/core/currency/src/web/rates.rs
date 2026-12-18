@@ -667,7 +667,9 @@ impl Rates {
             rows.push(row);
         }
         let mut table =
-            FlexTable::new("currency-rates", self.columns.flex_columns(), rows).counts(counts);
+            FlexTable::new("currency-rates", self.columns.flex_columns(), rows).pagination(
+                Pagination::new("currency-rate-pagination", counts, &PAGE_SIZES),
+            );
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Exchange rates";
@@ -687,16 +689,10 @@ impl Rates {
             }
             table.empty = Some(TableEmpty::Content(empty));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "currency-rate-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "currency-rate-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let mut body = render(SectionHeading {
