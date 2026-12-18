@@ -1965,8 +1965,7 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 return Err(Error::Invalid);
                             }
                             let id = parse_connection_id(&id)?;
-                            let normalized =
-                                value.trim().trim_start_matches('@').to_ascii_lowercase();
+                            let normalized = crate::chat::normalize_handle(&value);
                             let status = match self
                                 .pages
                                 .access

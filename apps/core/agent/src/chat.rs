@@ -63,6 +63,12 @@ pub(crate) fn db_err(error: impl Into<Error>) -> ChatError {
     ChatError::Backend(error.into())
 }
 
+/// Normalizes a connection `@handle` by trimming whitespace, stripping leading
+/// `@` characters, and lowercasing ASCII characters.
+pub(crate) fn normalize_handle(raw: &str) -> String {
+    raw.trim().trim_start_matches('@').to_ascii_lowercase()
+}
+
 /// Validates a connection `@handle`: 1..=63 ASCII lowercase alphanumerics, `-`, `_`,
 /// starting with an ASCII lowercase letter or digit.
 pub(crate) fn valid_handle(value: &str) -> bool {
@@ -341,98 +347,116 @@ impl AgentAccess {
         }
     }
 
-    /// Renames a live connection's `@handle` from `/settings/ai-connections`.
-    pub async fn rename_handle(
+    /// Returns whether another live connection of the same account or portable
+    /// identity already holds `handle`.
+    pub(crate) async fn handle_taken_on(
         &self,
-        db: &mut Db,
-        scope: &Scope,
-        id: i64,
-        expected: Option<&str>,
-        raw_handle: &str,
-    ) -> std::result::Result<Option<String>, OAuthError> {
-        self_service(scope)?;
-        let handle = raw_handle
-            .trim()
-            .trim_start_matches('@')
-            .to_ascii_lowercase();
-        if !valid_handle(&handle) {
-            return Err(OAuthError::InvalidRequest);
-        }
-        let client = db.get_mut().await?;
-        let owner = self.viewer_connections_owner(&**client, scope).await?;
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("agent_access.connection.rename_handle"),
-            )
-            .await?;
-        let row = tx
-            .sql()
-            .query_opt(
-                "SELECT tenant_id,user_id,identity_id,COALESCE(handle,''),agent_id \
-                 FROM core_agent_connections \
-                 WHERE id=$1 AND revoked_at IS NULL FOR UPDATE",
-                &[&id],
-            )
-            .await?
-            .ok_or(OAuthError::NotFound)?;
-        let conn_tenant: i64 = row.get(0);
-        let conn_user: i64 = row.get(1);
-        let conn_identity: Option<i64> = row.get(2);
-        let old: String = row.get(3);
-        if !owner.owns_connection(conn_tenant, conn_user, conn_identity) {
-            return Err(OAuthError::AccessDenied);
-        }
-        if expected.is_some_and(|exp| !exp.is_empty() && exp != old) {
-            return Ok(Some(old));
-        }
-        // Check uniqueness among live connections of the same owner/identity.
+        client: &impl tokio_postgres::GenericClient,
+        connection_id: i64,
+        conn_tenant: i64,
+        conn_user: i64,
+        conn_identity: Option<i64>,
+        handle: &str,
+    ) -> Result<bool> {
         let taken = if let Some(identity) = conn_identity {
-            tx.sql()
+            client
                 .query_opt(
                     "SELECT 1 FROM core_agent_connections \
                      WHERE id<>$1 AND revoked_at IS NULL AND handle=$2 \
                        AND ((tenant_id=$3 AND user_id=$4) OR identity_id=$5)",
-                    &[&id, &handle, &conn_tenant, &conn_user, &identity],
+                    &[&connection_id, &handle, &conn_tenant, &conn_user, &identity],
                 )
                 .await?
                 .is_some()
         } else {
-            tx.sql()
+            client
                 .query_opt(
                     "SELECT 1 FROM core_agent_connections \
                      WHERE id<>$1 AND revoked_at IS NULL AND handle=$2 \
                        AND tenant_id=$3 AND user_id=$4",
-                    &[&id, &handle, &conn_tenant, &conn_user],
+                    &[&connection_id, &handle, &conn_tenant, &conn_user],
                 )
                 .await?
                 .is_some()
         };
-        if taken {
+        Ok(taken)
+    }
+
+    /// Updates a live connection's `@handle` inside the caller's mutation
+    /// transaction, checking uniqueness across the owner's live connections,
+    /// recording the audit change, and notifying AI Connect and AI Chat live.
+    pub(crate) async fn rename_handle_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        connection: &crate::Connection,
+        expected: Option<&str>,
+        raw_handle: &str,
+    ) -> std::result::Result<Option<String>, OAuthError> {
+        let handle = normalize_handle(raw_handle);
+        if !valid_handle(&handle) {
+            return Err(OAuthError::InvalidRequest);
+        }
+        let (id, conn_tenant, conn_user, conn_identity) = (
+            connection.id,
+            connection.tenant,
+            connection.user,
+            connection.identity,
+        );
+        let old: String = tx
+            .sql()
+            .query_opt(
+                "SELECT COALESCE(handle,'') \
+                 FROM core_agent_connections \
+                 WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
+                &[&id, &conn_tenant, &conn_user],
+            )
+            .await?
+            .ok_or(OAuthError::NotFound)?
+            .get(0);
+        if expected.is_some_and(|exp| !exp.is_empty() && exp != old) {
+            return Ok(Some(old));
+        }
+        if self
+            .handle_taken_on(tx.sql(), id, conn_tenant, conn_user, conn_identity, &handle)
+            .await?
+        {
             return Err(OAuthError::HandleTaken);
         }
         let new_handle = handle.clone();
         let old_for_audit = old.clone();
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                sql.execute(
-                    "UPDATE core_agent_connections SET handle=$2, updated_at=now() WHERE id=$1",
-                    &[&id, &new_handle],
-                )
-                .await?;
-                Ok((
-                    (),
-                    vec![Change {
-                        kind: "agent_connection".into(),
-                        id,
-                        old: json!({"handle": old_for_audit}),
-                        new: json!({"handle": new_handle}),
-                    }],
-                ))
+        match tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    if let Err(err) = sql
+                        .execute(
+                            "UPDATE core_agent_connections SET handle=$2, updated_at=now() \
+                             WHERE id=$1 AND tenant_id=$3 AND user_id=$4",
+                            &[&id, &new_handle, &conn_tenant, &conn_user],
+                        )
+                        .await
+                    {
+                        if err.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
+                            return Err(Error::Conflict);
+                        }
+                        return Err(err.into());
+                    }
+                    Ok((
+                        (),
+                        vec![Change {
+                            kind: "agent_connection".into(),
+                            id,
+                            old: json!({"handle": old_for_audit}),
+                            new: json!({"handle": new_handle}),
+                        }],
+                    ))
+                })
             })
-        })
-        .await?;
+            .await
+        {
+            Ok(()) => {}
+            Err(Error::Conflict) => return Err(OAuthError::HandleTaken),
+            Err(error) => return Err(error.into()),
+        }
         let recipients = self
             .connection_owner_recipients(tx.sql(), conn_tenant, conn_user, conn_identity)
             .await?;
@@ -448,8 +472,63 @@ impl AgentAccess {
                 let _ = chat_changes.send(change);
             }
         });
-        tx.commit().await?;
         Ok(None)
+    }
+
+    /// Renames a live connection's `@handle` from `/settings/ai-connections`.
+    pub async fn rename_handle(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        expected: Option<&str>,
+        raw_handle: &str,
+    ) -> std::result::Result<Option<String>, OAuthError> {
+        self_service(scope)?;
+        let handle = normalize_handle(raw_handle);
+        if !valid_handle(&handle) {
+            return Err(OAuthError::InvalidRequest);
+        }
+        let client = db.get_mut().await?;
+        let owner = self.viewer_connections_owner(&**client, scope).await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("agent_access.connection.rename_handle"),
+            )
+            .await?;
+        let connection = match self.connection(tx.sql(), id, true).await {
+            Ok(connection) if connection.live => connection,
+            Ok(_) | Err(OAuthError::InvalidGrant) => {
+                tx.rollback().await?;
+                return Err(OAuthError::NotFound);
+            }
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        if !owner.owns_connection(connection.tenant, connection.user, connection.identity) {
+            tx.rollback().await?;
+            return Err(OAuthError::AccessDenied);
+        }
+        let conflict = match self
+            .rename_handle_in(&mut tx, &connection, expected, &handle)
+            .await
+        {
+            Ok(conflict) => conflict,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        if conflict.is_some() {
+            tx.rollback().await?;
+        } else {
+            tx.commit().await?;
+        }
+        Ok(conflict)
     }
 
     /// Returns the signed-in person's own switched-on AI apps they can chat
