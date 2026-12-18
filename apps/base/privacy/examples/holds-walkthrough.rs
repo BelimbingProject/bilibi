@@ -247,7 +247,7 @@ async fn main() -> Result<()> {
             &viewer,
             HoldTarget::Record {
                 kind: "person".into(),
-                id: 999_999,
+                id: 3,
             },
             "Regulator inquiry 8",
         )
@@ -259,7 +259,7 @@ async fn main() -> Result<()> {
              INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) VALUES(1,'person','777777','1') ON CONFLICT DO NOTHING",
         )
         .await?;
-    println!("PASS a hold manager who may not view the person is refused with NotFound");
+    println!("PASS a hold manager who may not view an existing person is refused with NotFound");
     let merged = privacy
         .place_hold(
             &mut client,
