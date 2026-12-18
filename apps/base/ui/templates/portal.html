@@ -1,6 +1,7 @@
 {#- The customer portal's layout (ADR 16, `src/portal.rs`): the tenant's
-    title and logo, the portal menu as one row of links and the account's
-    links in the top bar. None of the staff shell's chrome: no sidebar, pins,
+    title and logo, the portal menu as one row of links (below `sm`, one
+    "Menu" button that opens the whole list) and the account's links in the
+    top bar. None of the staff shell's chrome: no sidebar, pins,
     tiles, search, bell, company switcher or status bar. -#}
 {% import "components.html" as ui %}
 <div id="app"{% if live %} data-live data-live-socket="/portal/live"{% if !body_digest.is_empty() %} data-body-digest="{{ body_digest }}"{% endif %}{% endif %}>
@@ -14,7 +15,7 @@
 <form method="post" action="/portal/sign-out" class="flex"><input type="hidden" name="csrf" value="{{ csrf }}"><button id="portal-sign-out" type="submit" title="Sign out" class="ui-touch-target inline-flex min-h-6 items-center gap-1 rounded-sm px-1 text-link hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{% call ui::icon(name=bilibi_ui::Icons::shell("logout"), class="size-4") %}{% endcall %}<span class="max-sm:sr-only">Sign out</span></button></form>
 </div>
 </header>
-{% if !links.is_empty() %}<nav id="portal-nav" aria-label="Portal" class="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-surface px-3 py-0.5">{% for link in links %}<a href="{{ link.route }}" id="portal-nav-{{ link.id }}"{% if link.active %} aria-current="page"{% endif %} class="ui-touch-target inline-flex min-h-6 shrink-0 items-center gap-1 rounded-sm px-1.5 text-sm transition {% if link.active %}bg-brand-surface text-brand-ink{% else %}text-link hover:bg-surface-muted hover:text-ink{% endif %}">{% call ui::icon(name=link.icon, class="size-4 shrink-0") %}{% endcall %}<span>{{ link.label }}</span></a>{% endfor %}</nav>{% endif %}
+{% if !links.is_empty() %}<nav id="portal-nav" aria-label="Portal" data-hook="DisclosureDismiss" class="shrink-0 border-b border-line bg-surface px-3 py-0.5"><button id="portal-nav-toggle" type="button" aria-expanded="false" aria-controls="portal-nav-items" class="peer group ui-touch-target inline-flex min-h-6 w-full items-center gap-1 rounded-sm px-1.5 text-sm text-ink hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong sm:hidden">{% call ui::icon(name="bars-3", class="size-4 shrink-0") %}{% endcall %}<span>Menu</span>{% if let Some(current) = active_label() %}<span id="portal-nav-current" class="min-w-0 truncate text-ink-muted">· {{ current }}</span>{% endif %}{% call ui::icon(name=bilibi_ui::Icons::shell("chevron"), class="ms-auto size-4 shrink-0 text-ink-subtle transition-transform motion-reduce:transition-none group-aria-expanded:rotate-180") %}{% endcall %}</button><div id="portal-nav-items" class="hidden flex-col gap-0.5 pb-1 peer-aria-expanded:flex sm:flex sm:flex-row sm:items-center sm:gap-1 sm:overflow-x-auto sm:pb-0">{% for link in links %}<a href="{{ link.route }}" id="portal-nav-{{ link.id }}"{% if link.active %} aria-current="page"{% endif %} class="ui-touch-target inline-flex min-h-6 shrink-0 items-center gap-1 rounded-sm px-1.5 text-sm transition {% if link.active %}bg-brand-surface text-brand-ink{% else %}text-link hover:bg-surface-muted hover:text-ink{% endif %}">{% call ui::icon(name=link.icon, class="size-4 shrink-0") %}{% endcall %}<span>{{ link.label }}</span></a>{% endfor %}</div></nav>{% endif %}
 <main id="app-content" tabindex="-1" class="min-h-0 min-w-0 flex-1 px-1 py-2 sm:px-4 sm:py-1">{{ body|safe }}</main>
 </div>
 </div>

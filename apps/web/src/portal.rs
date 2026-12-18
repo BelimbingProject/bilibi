@@ -22,7 +22,7 @@ use bilibi_tenancy::PortalScope;
 use bilibi_ui::{
     download::DownloadRequest, page::PageRequest, Html, PortalDocument, PortalLayout, PortalLink,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// The portal home, where a customer lands after signing in.
 pub const HOME: &str = "/portal";
@@ -92,30 +92,12 @@ async fn admit(
         Handler::Download(download) => (download.access, false),
     };
     let key = check_access(db, app, access, portal).await?;
-    let destination = if app.portal_gates.is_empty() || factor {
+    let destination = if factor {
         None
     } else {
-        let return_path = address.split_once('?').map_or(address, |(path, _)| path);
-        let return_to = (!crate::credential_path(&app.credential_paths, path)
-            && (return_path == path
-                || !crate::credential_path(&app.credential_paths, return_path)))
-        .then_some(address);
-        bilibi_portal::evaluate_portal_gates(
-            &app.portal_gates,
-            db,
-            &app.services,
-            portal,
-            path,
-            return_to,
-        )
-        .await?
+        onboarding_destination(db, app, portal, path, address, key).await?
     };
     if let Some(destination) = destination {
-        if key != bilibi_portal::PORTAL_ACCOUNT {
-            let client = db.get().await?;
-            bilibi_authz::authorize_key(&**client, portal.scope(), bilibi_portal::PORTAL_ACCOUNT)
-                .await?;
-        }
         return Ok(Admission::Onboarding(destination));
     }
     if holds_step_up(app, access, portal, http.then_some(path)).await? {
@@ -123,6 +105,41 @@ async fn admit(
     } else {
         Ok(Admission::StepUp)
     }
+}
+
+/// The gate page a customer who still owes a contributed onboarding step is
+/// sent to before `path` renders, once that customer is proven to hold the
+/// portal account capability; `key` is the capability already proven.
+pub(crate) async fn onboarding_destination(
+    db: &Db,
+    app: &App,
+    portal: &PortalScope,
+    path: &str,
+    address: &str,
+    key: &str,
+) -> Result<Option<String>> {
+    if app.portal_gates.is_empty() {
+        return Ok(None);
+    }
+    let return_path = address.split_once('?').map_or(address, |(path, _)| path);
+    let return_to = (!crate::credential_path(&app.credential_paths, path)
+        && (return_path == path || !crate::credential_path(&app.credential_paths, return_path)))
+    .then_some(address);
+    let destination = bilibi_portal::evaluate_portal_gates(
+        &app.portal_gates,
+        db,
+        &app.services,
+        portal,
+        path,
+        return_to,
+    )
+    .await?;
+    if destination.is_some() && key != bilibi_portal::PORTAL_ACCOUNT {
+        let client = db.get().await?;
+        bilibi_authz::authorize_key(&**client, portal.scope(), bilibi_portal::PORTAL_ACCOUNT)
+            .await?;
+    }
+    Ok(destination)
 }
 
 async fn check_access(
@@ -474,6 +491,15 @@ pub async fn dispatch(
                         Some(Box::pin(step_up_page(db, &app, &bound, &path, &portal, &uri)).await?),
                     ));
                 }
+                // A record or part that is not there (or a part its tenant
+                // turned off) is drawn inside the portal layout.
+                Err(Error::NotFound) if crate::errors::accepts_html(&headers) => {
+                    let response =
+                        crate::portal_outcome::not_found_page(db, &app, &portal, &credential)
+                            .await
+                            .map_err(|_| Error::NotFound)?;
+                    return Ok((None, Some(response)));
+                }
                 page => page?,
             };
             if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
@@ -576,7 +602,7 @@ pub async fn dispatch(
 /// The title of the customer's portal: its site's (Core Portal),
 /// or the tenant's name while the tenant has none.
 /// Whether the customer's portal site is on.
-async fn portal_on(db: &Db, app: &App, portal: &PortalScope) -> Result<bool> {
+pub(crate) async fn portal_on(db: &Db, app: &App, portal: &PortalScope) -> Result<bool> {
     let access: std::sync::Arc<bilibi_portal::PortalService> =
         app.services.get(bilibi_portal::SERVICE)?;
     Ok(access
@@ -626,8 +652,24 @@ pub(crate) async fn layout(
     let tree = app
         .menu
         .visible_portal_tree(&|key| capabilities.contains(key));
+    // The owners' own visibility checks (a part the tenant turned off) are
+    // asked only for the items the customer's capabilities already show.
+    let hidden = if app.portal_menu_checks.is_empty() {
+        BTreeSet::new()
+    } else {
+        let mut shown = BTreeSet::new();
+        ids(&tree, &mut shown);
+        bilibi_portal::hidden_portal_items(
+            &app.portal_menu_checks,
+            db,
+            &app.services,
+            portal,
+            &shown,
+        )
+        .await?
+    };
     let mut links = Vec::new();
-    flatten(&tree, &mut links);
+    flatten(&tree, &hidden, &mut links);
     // The longest route that is the page or an ancestor of it is current, so
     // a record under a menu page keeps that page marked.
     let current = links
@@ -659,14 +701,26 @@ pub(crate) async fn layout(
     .map_err(|_| Error::Internal)
 }
 
-/// Depth-first, the pages of the portal menu as one row of links. A portal
+/// Every item ID in `nodes` and under them.
+fn ids(nodes: &[menu::Node], into: &mut BTreeSet<&'static str>) {
+    for node in nodes {
+        into.insert(node.item.item.id);
+        ids(&node.children, into);
+    }
+}
+
+/// Depth-first, the pages of the portal menu as one list of links. A portal
 /// menu is a short list its owners arrange, so siblings follow their
-/// `order` (then label), not the staff menu's alphabetical rule.
-fn flatten(nodes: &[menu::Node], links: &mut Vec<PortalLink>) {
+/// `order` (then label), not the staff menu's alphabetical rule. A `hidden`
+/// item is left out with the items under it.
+fn flatten(nodes: &[menu::Node], hidden: &BTreeSet<&str>, links: &mut Vec<PortalLink>) {
     let mut nodes: Vec<&menu::Node> = nodes.iter().collect();
     nodes.sort_by_key(|node| (node.item.item.order, node.item.item.label.to_lowercase()));
     for node in nodes {
         let item = node.item.item;
+        if hidden.contains(item.id) {
+            continue;
+        }
         if let Some(route) = node.route {
             links.push(PortalLink {
                 id: item.id.replace('.', "-"),
@@ -676,7 +730,7 @@ fn flatten(nodes: &[menu::Node], links: &mut Vec<PortalLink>) {
                 active: false,
             });
         }
-        flatten(&node.children, links);
+        flatten(&node.children, hidden, links);
     }
 }
 
@@ -717,7 +771,7 @@ pub async fn sign_out(
     Ok(response)
 }
 
-fn onboarding_redirect(destination: &str) -> Response {
+pub(crate) fn onboarding_redirect(destination: &str) -> Response {
     let mut response = Redirect::to(destination).into_response();
     crate::perf::mark_signed_in(&mut response);
     response

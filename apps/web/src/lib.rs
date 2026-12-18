@@ -21,6 +21,7 @@ mod pdf;
 mod perf;
 mod portal;
 mod portal_auth;
+mod portal_outcome;
 mod provision;
 mod proxies;
 mod public;
@@ -96,6 +97,7 @@ pub struct App {
     /// Validated, ordered pre-route onboarding gates for signed-in portal
     /// customers (`core/portal.gates`). Never run on staff routes.
     pub(crate) portal_gates: Arc<[bilibi_portal::RegisteredPortalGate]>,
+    pub(crate) portal_menu_checks: Arc<[bilibi_portal::RegisteredPortalMenuCheck]>,
     portal_factor_routes: Arc<[&'static str]>,
     api: Arc<api::Edge>,
     webhooks: Arc<webhooks::Boundary>,
@@ -198,6 +200,8 @@ impl App {
         let public = services.get(bilibi_base::public::SERVICE)?;
         let portal_gates: Arc<[bilibi_portal::RegisteredPortalGate]> =
             bilibi_portal::portal_gates(services.catalog()?)?.into();
+        let portal_menu_checks: Arc<[bilibi_portal::RegisteredPortalMenuCheck]> =
+            bilibi_portal::portal_menu_checks(services.catalog()?)?.into();
         let portal_factor_routes: Arc<[&'static str]> = step_up.portal_factor_routes()?.into();
         for &path in portal_factor_routes.iter() {
             if !path.starts_with("/portal/")
@@ -244,6 +248,7 @@ impl App {
             landing: Arc::default(),
             live: Arc::default(),
             portal_gates,
+            portal_menu_checks,
             portal_factor_routes,
             api,
             webhooks,
@@ -509,7 +514,8 @@ pub fn public_router(app: App) -> Router {
         .route("/fonts/{name}", get(embedded_asset))
         .route("/assets/{name}", get(embedded_asset))
         .route("/favicon.svg", get(embedded_asset))
-        .route("/favicon.ico", get(embedded_asset));
+        .route("/favicon.ico", get(embedded_asset))
+        .fallback(portal_outcome::unrouted);
     finish_router(router, app, perf)
 }
 

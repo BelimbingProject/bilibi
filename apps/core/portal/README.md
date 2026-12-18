@@ -100,6 +100,28 @@ A customer reads what the tenant told them on **Notifications** (`/portal/notifi
 - The host (`apps/web`) evaluates gates in deterministic `(order, contribution id)` order on signed-in `PortalScope` HTTP page requests, portal downloads, and `/portal/live` socket mounts, navigation and refreshes. The host checks the session and route capability before onboarding and applies route step-up after onboarding. Staff routes never run portal gates.
 - When a gate returns `Ok(true)`, the host redirects GET requests (and reloads live sockets) to `<gate.path>?return=<encoded>` where `return` is validated through `bilibi_portal::safe_portal_return` for both pages and downloads. The host omits `return` for bearer credential links. Non-GET requests are refused with 403. Sign-out (`POST /portal/sign-out`), host credential recovery routes, 2FA setup and confirmation pages declared by their factor providers and the built-in account pages, and the gate's exact route stay reachable without redirect loops. Earlier gates still run before a later gate's route. Descendants are evaluated independently.
 
+## Menu visibility checks
+
+A Domain hides a portal menu item for a tenant that turned the part off by contributing a `bilibi_portal::PortalMenuVisibility` under `bilibi_portal::PORTAL_MENU_VISIBILITY`.
+
+- **Shape.** `PortalMenuVisibility { item, check }`: `item` is the ID of a menu item under `portal` (any module's); `check` is a `&'static dyn PortalMenuCheck` whose `visible(db, services, portal)` answers `Ok(true)` to show it and `Ok(false)` to hide it, usually from the Domain's own tenant setting read with `portal.scope()`.
+- **Boot.** One check per item. Boot refuses a check whose item is empty, is `portal` itself, or is not a menu item under `portal`.
+- **Host.** While drawing the portal layout (each page, the 404 card and every live reply) the host asks the checks of the items the customer's capabilities already show, and leaves out a hidden item with the items under it. An error fails the page.
+- **Presentation only.** The Domain's route must still refuse the part that is off, with `Error::NotFound`; the host draws that 404 inside the portal layout, with the menu and "Return to the portal".
+
+```rust
+struct PartOn;
+impl bilibi_portal::PortalMenuCheck for PartOn {
+    fn visible<'a>(&'a self, db: &'a Db, services: &'a Services, portal: &'a PortalScope) -> bilibi_portal::GateFuture<'a> {
+        Box::pin(async move { /* read this Domain's setting for portal.scope() */ Ok(true) })
+    }
+}
+static PART_ON: PartOn = PartOn;
+inventory::submit! { Contribution::new(bilibi_portal::PORTAL_MENU_VISIBILITY, "mydomain.portal.part", provenance, &bilibi_portal::PortalMenuVisibility {
+    item: "portal.part", check: &PART_ON,
+}) }
+```
+
 ## Delivery of the invitation email
 
 - A relay that refuses the message when it is sent (an unreachable server, a refused recipient) marks the open invitation **Not delivered**; a bounce an Extension reports through `base/mail`'s delivery reports (`DeliveryReports`, the message's `X-Bilibi-Reference` is `portal.invitation:<id>`) marks it **Bounced**. Either way the invitation stays open, the inviter gets one notification (`portal.invitation_failed`, linking to the contact) and the row is audited as `system · portal`.

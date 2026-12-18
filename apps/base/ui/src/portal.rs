@@ -8,7 +8,8 @@ use askama::Template;
 
 /// One entry of the portal menu, flattened by the host from
 /// `Menu::visible_portal_tree`. A portal menu is short, so it is one row of
-/// links with no branches to open.
+/// links with no branches to open; below `sm` (640 px) the row folds into one
+/// "Menu" button that opens the whole list, so no item is cut off.
 #[derive(Clone, Debug)]
 pub struct PortalLink {
     pub id: String,
@@ -36,6 +37,13 @@ pub struct PortalLayout<'a> {
     pub body: &'a str,
 }
 impl PortalLayout<'_> {
+    /// The current menu page's label, shown beside the phone's "Menu" button.
+    pub fn active_label(&self) -> Option<&str> {
+        self.links
+            .iter()
+            .find(|link| link.active)
+            .map(|link| link.label.as_str())
+    }
     pub fn initials(&self) -> String {
         self.user
             .split_whitespace()
