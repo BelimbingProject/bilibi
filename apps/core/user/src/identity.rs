@@ -388,8 +388,8 @@ pub(crate) async fn password_identity(
         .await?
         .is_some()
     {
-        crate::door_audit::sign_in_refused(&**client, first_tenant, first_user, audience, "locked")
-            .await;
+        db.release();
+        users.record_sign_in_refused_async(first_tenant, first_user, audience, "locked");
         return Err(CredentialError::Rejected);
     }
     if !matched {

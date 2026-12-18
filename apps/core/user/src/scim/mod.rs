@@ -240,9 +240,8 @@ impl UserService {
     ) -> ScimResult<ScimResponse> {
         let (public, bearer) = (request.connection, request.bearer);
         if public.len() != 32 || bearer.len() != 64 {
-            let error = ScimError::unauthorized();
-            crate::door_audit::scim_refused_db(db, None, &error, &request).await;
-            return Err(error);
+            self.count_scim_host_refusal(401, "unauthorized");
+            return Err(ScimError::unauthorized());
         }
         let client = db.get_mut().await.map_err(Error::from)?;
         let Some(located) = client
@@ -252,14 +251,12 @@ impl UserService {
             )
             .await?
         else {
-            let error = ScimError::unauthorized();
-            crate::door_audit::scim_refused(&**client, None, &error, &request).await;
-            return Err(error);
+            self.count_scim_host_refusal(401, "unauthorized");
+            return Err(ScimError::unauthorized());
         };
         let (tenant, provider): (i64, i64) = (located.get(0), located.get(1));
         if let Err(error) = self.scim_verify_bearer(tenant, provider, located.get(2), bearer) {
-            crate::door_audit::scim_refused(&**client, Some((tenant, provider)), &error, &request)
-                .await;
+            crate::door_audit::scim_refused(&**client, tenant, provider, &error, &request).await;
             return Err(error);
         }
         let mut tx = self
@@ -279,13 +276,8 @@ impl UserService {
             }
             Err(error) => {
                 let _ = tx.rollback().await;
-                crate::door_audit::scim_refused(
-                    &**client,
-                    Some((tenant, provider)),
-                    &error,
-                    &request,
-                )
-                .await;
+                crate::door_audit::scim_refused(&**client, tenant, provider, &error, &request)
+                    .await;
                 Err(error)
             }
         }

@@ -106,6 +106,7 @@ fn scim_class_label(class: &str) -> String {
 
 fn scim_host_reason(reason: &str) -> String {
     match reason {
+        "unauthorized" => "Unauthorized".into(),
         "throttled" => "Rate limited".into(),
         "unsupported_media_type" => "Unsupported media type".into(),
         "body_too_large" => "Request too large".into(),

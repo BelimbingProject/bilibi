@@ -261,35 +261,33 @@ fn scim_resource(resource: &str) -> &'static str {
     }
 }
 
-/// Records a SCIM refusal outside any rolled-back transaction, carrying the
-/// error class and the provider ID when located. Never stores the bearer.
+/// Records a SCIM refusal for a located provider outside any rolled-back
+/// transaction, carrying the error class and provider ID. Never stores the bearer.
 pub(crate) async fn scim_refused(
     client: &(impl GenericClient + Sync),
-    proved: Option<(i64, i64)>,
+    tenant: i64,
+    provider: i64,
     error: &ScimError,
     request: &ScimRequest<'_>,
 ) {
-    let principal = proved.map(|(_, provider)| format!("core.user.scim.{provider}"));
-    let Ok(mut who) = Attribution::system(Some(principal.as_deref().unwrap_or("core.user.scim")))
-    else {
+    let principal = format!("core.user.scim.{provider}");
+    let Ok(mut who) = Attribution::system(Some(&principal)) else {
         return;
     };
-    who.tenant = proved.map(|(tenant, _)| tenant);
+    who.tenant = Some(tenant);
     let result = if error.status >= 500 {
         "failed"
     } else {
         "refused"
     };
-    let mut payload = json!({
+    let payload = json!({
         "result": result,
         "class": scim_class(error),
         "status": error.status,
         "method": scim_method(request.method),
         "resource": scim_resource(request.resource),
+        "provider": provider,
     });
-    if let Some((_, provider)) = proved {
-        payload["provider"] = json!(provider);
-    }
     if let Err(err) = record_action(client, &who, None, SCIM_REFUSED, payload, false).await {
         bilibi_module_registry::server_log!(
             Warning,
@@ -298,25 +296,30 @@ pub(crate) async fn scim_refused(
     }
 }
 
-/// Convenience wrapper for SCIM refusals before a connection has been checked out.
-pub(crate) async fn scim_refused_db(
-    db: &Db,
-    proved: Option<(i64, i64)>,
-    error: &ScimError,
-    request: &ScimRequest<'_>,
-) {
-    match db.get().await {
-        Ok(client) => scim_refused(&**client, proved, error, request).await,
-        Err(err) => {
-            bilibi_module_registry::server_log!(
-                Warning,
-                "warning: a {SCIM_REFUSED} action was not recorded: {err}"
-            );
-        }
-    }
-}
-
 impl UserService {
+    /// Records a sign-in refusal asynchronously on a background unit so the
+    /// response does not wait for the audit write.
+    pub(crate) fn record_sign_in_refused_async(
+        &self,
+        tenant: i64,
+        user: i64,
+        audience: Audience,
+        reason: &'static str,
+    ) {
+        self.background
+            .spawn("recording locked sign-in refusal", move |db| async move {
+                match db.get().await {
+                    Ok(client) => sign_in_refused(&**client, tenant, user, audience, reason).await,
+                    Err(error) => {
+                        bilibi_module_registry::server_log!(
+                            Warning,
+                            "warning: a {SIGN_IN_REFUSED} action ({reason}) was not recorded: {error}"
+                        );
+                    }
+                }
+            });
+    }
+
     /// Folds an unauthenticated sign-in door refusal (throttle, unknown address,
     /// oversized password, or rejected pending token) into the current minute's
     /// guest aggregate.
@@ -325,7 +328,7 @@ impl UserService {
             .absorb(&self.background, DoorKey::SignIn { kind, reason });
     }
 
-    /// Folds an unauthenticated SCIM host refusal (429, 415, 413, 400) into the
+    /// Folds an unauthenticated SCIM refusal (401, 429, 415, 413, 400) into the
     /// current minute's guest aggregate.
     pub fn count_scim_host_refusal(&self, status: u16, reason: &'static str) {
         self.door_counts

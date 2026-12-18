@@ -98,22 +98,30 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let res = users.login(db, "staff@example.test", pw).await;
+    let mut locked_recorded = false;
+    for _ in 0..40 {
+        if has_action(
+            &check,
+            ActionCheck {
+                after: locked_from,
+                tenant: Some(1),
+                actor_type: "user",
+                actor_id: 3,
+                event: "user.sign_in.refused",
+                key: "reason",
+                value: "locked",
+            },
+        )
+        .await?
+        {
+            locked_recorded = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     run.expect(
-        "locked account returns Rejected and records user.sign_in.refused (locked)",
-        matches!(res, Err(CredentialError::Rejected))
-            && has_action(
-                &check,
-                ActionCheck {
-                    after: locked_from,
-                    tenant: Some(1),
-                    actor_type: "user",
-                    actor_id: 3,
-                    event: "user.sign_in.refused",
-                    key: "reason",
-                    value: "locked",
-                },
-            )
-            .await?,
+        "locked account returns Rejected and records user.sign_in.refused (locked) asynchronously",
+        matches!(res, Err(CredentialError::Rejected)) && locked_recorded,
         format!("{:?}", res.as_ref().err()),
     );
     check
@@ -497,51 +505,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[&1_i64, &provider_id, &sealed],
         )
         .await?;
-    let scim_from = max_audit_id(&check).await?;
     let empty_q = HashMap::new();
-    // 3a. Bad length (unproved).
-    let r = users
-        .scim_request(
-            db,
-            ScimRequest {
-                connection: "short",
-                bearer: "short",
-                method: "GET",
-                resource: "Users",
-                id: None,
-                query: &empty_q,
-                body: Value::Null,
-            },
-        )
-        .await;
-    run.expect(
-        "SCIM bad length records user.scim.refused (unauthorized, no provider)",
-        r.is_err() && has_scim_refusal(&check, scim_from, None, "unauthorized", None).await?,
-        format!("status={:?}", r.err().map(|e| e.status)),
-    );
-    // 3b. Unknown 32-char connection (unproved).
-    let scim_unknown_from = max_audit_id(&check).await?;
-    let r = users
-        .scim_request(
-            db,
-            ScimRequest {
-                connection: "ffffffffffffffffffffffffffffffff",
-                bearer: WRONG_BEARER,
-                method: "GET",
-                resource: "Users",
-                id: None,
-                query: &empty_q,
-                body: Value::Null,
-            },
-        )
-        .await;
-    run.expect(
-        "SCIM unknown connection records user.scim.refused (unauthorized, no provider)",
-        r.is_err()
-            && has_scim_refusal(&check, scim_unknown_from, None, "unauthorized", None).await?,
-        format!("status={:?}", r.err().map(|e| e.status)),
-    );
-    // 3c. Known connection, wrong bearer.
+    // 3a. Known connection, wrong bearer.
     let scim_wrong_from = max_audit_id(&check).await?;
     let r = users
         .scim_request(
@@ -825,7 +790,46 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await;
     }
 
-    // 5d. Host SCIM unauthenticated refusals: 415 ×2, 400 ×2, 413 ×1, then 429 ×2 (limit 6/min).
+    // 5d. Unlocated SCIM requests (bad length + unknown connection) and host SCIM
+    //     unauthenticated refusals: 415 ×2, 400 ×2, 413 ×1, 400 ×1, 429 ×2 (limit 6/min).
+    let bad_len = users
+        .scim_request(
+            db,
+            ScimRequest {
+                connection: "short",
+                bearer: "short",
+                method: "GET",
+                resource: "Users",
+                id: None,
+                query: &empty_q,
+                body: Value::Null,
+            },
+        )
+        .await;
+    let unknown_conn = users
+        .scim_request(
+            db,
+            ScimRequest {
+                connection: "ffffffffffffffffffffffffffffffff",
+                bearer: WRONG_BEARER,
+                method: "GET",
+                resource: "Users",
+                id: None,
+                query: &empty_q,
+                body: Value::Null,
+            },
+        )
+        .await;
+    run.expect(
+        "unlocated SCIM requests return 401 and fold into the per-minute guest aggregate",
+        bad_len.as_ref().err().map(|e| e.status) == Some(401)
+            && unknown_conn.as_ref().err().map(|e| e.status) == Some(401),
+        format!(
+            "bad_len={:?}, unknown_conn={:?}",
+            bad_len.err().map(|e| e.status),
+            unknown_conn.err().map(|e| e.status)
+        ),
+    );
     let scim_path = format!("/scim/v2/{public_id}/Users");
     let mut host_statuses = Vec::new();
     for _ in 0..2 {
@@ -880,18 +884,18 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         format!("{host_statuses:?}"),
     );
 
-    // Before the minute closes, zero guest aggregate rows should exist yet.
-    let immediate_guest: i64 = check
+    // Before the minute closes, zero unauthenticated aggregate or tenantless SCIM rows should exist.
+    let immediate_unauth: i64 = check
         .query_one(
-            "SELECT count(*) FROM base_audit_actions WHERE id>$1 AND actor_type='guest' AND tenant_id IS NULL AND event IN ('user.sign_in.refused','user.scim.refused')",
+            "SELECT count(*) FROM base_audit_actions WHERE id>$1 AND tenant_id IS NULL AND event IN ('user.sign_in.refused','user.scim.refused')",
             &[&agg_from],
         )
         .await?
         .get(0);
     run.expect(
         "unauthenticated bursts write zero rows before the minute window closes",
-        immediate_guest == 0,
-        format!("immediate_guest={immediate_guest}"),
+        immediate_unauth == 0,
+        format!("immediate_unauth={immediate_unauth}"),
     );
 
     println!("== waiting for minute boundary to flush guest aggregates");
@@ -933,6 +937,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ]);
     let expected_scim = BTreeMap::from([
         ((400_i64, "invalid_json".into()), 3_i64),
+        ((401_i64, "unauthorized".into()), 2_i64),
         ((413_i64, "body_too_large".into()), 1_i64),
         ((415_i64, "unsupported_media_type".into()), 2_i64),
         ((429_i64, "throttled".into()), 2_i64),
