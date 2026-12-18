@@ -32,7 +32,7 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 
 | Call | Needs | Does |
 | --- | --- | --- |
-| `place_hold(client, scope, target, reason)` | `privacy.hold.manage` | `HoldTarget::Person` or `HoldTarget::Record { kind, id }`. A record of a Base Records kind must exist in the tenant, checked after the capability (`NotFound` otherwise; the agent operation names `record_id`). A second active hold on the same target is `Conflict`, also when two arrive at once |
+| `place_hold(client, scope, target, reason)` | `privacy.hold.manage` | `HoldTarget::Person` or `HoldTarget::Record { kind, id }`. A record of a Base Records kind must exist and be visible to the actor, checked after the capability (`NotFound` otherwise; the agent operation names `record_id`); a merged record is held as its survivor. A second active hold on the same target is `Conflict`, also when two arrive at once |
 | `release_hold(client, scope, id, reason)` | `privacy.hold.manage` | Once. Another tenant's hold is `NotFound` |
 | `holds(client, scope, search, offset, limit)` | `privacy.hold.view` | One page, active first, and the total; `search` matches a hold, person or record ID or a record kind |
 | `hold_history(client, scope, id)` | `privacy.hold.view` | Placed and released events |

@@ -12,7 +12,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_personal_data::{Confirmed, Identifier, Located, Subject, MAX_CANDIDATES};
-use bilibi_principal_directory::{DirectoryError, PrincipalKind, PrincipalRef, Query, MAX_CEILING};
+use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query, MAX_CEILING};
 use bilibi_tenancy::{Channel, Scope};
 use bilibi_workflow::{
     Contribution as Flowing, Edge, Flow, Guard, Load, Operation, OwnerFuture, Request as Move,
@@ -1502,10 +1502,7 @@ impl Privacy {
                 .iter()
                 .map(|named| named.principal.id())
                 .collect()),
-            Err(DirectoryError::InvalidSearch | DirectoryError::NameSearchUnavailable(_)) => {
-                Ok(Vec::new())
-            }
-            Err(_) => Err(Error::Internal),
+            Err(_) => Ok(Vec::new()),
         }
     }
 }

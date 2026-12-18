@@ -140,7 +140,8 @@ impl Privacy {
     /// Places a legal hold. A second active hold on the same target is `Conflict`;
     /// a record kind no mounted store declares is `Invalid`, since a hold on it
     /// would protect nothing; a record of a Base Records kind that does not
-    /// exist is `NotFound`.
+    /// exist or that the actor may not see is `NotFound`; a merged record is
+    /// held as its survivor.
     pub async fn place_hold(
         &self,
         client: &mut Client,

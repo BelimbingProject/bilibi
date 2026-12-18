@@ -234,6 +234,52 @@ async fn main() -> Result<()> {
             .await,
     );
 
+    println!("== a hold manager who may not see the record, and a merged record");
+    client
+        .batch_execute(
+            "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,2,'privacy.hold.manage') ON CONFLICT DO NOTHING; \
+             DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=2 AND capability='admin.person.view'",
+        )
+        .await?;
+    let unseen = privacy
+        .place_hold(
+            &mut client,
+            &viewer,
+            HoldTarget::Record {
+                kind: "person".into(),
+                id: 999_999,
+            },
+            "Regulator inquiry 8",
+        )
+        .await;
+    assert!(matches!(unseen, Err(bilibi_database::Error::NotFound)));
+    client
+        .batch_execute(
+            "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=2 AND capability='privacy.hold.manage'; \
+             INSERT INTO base_records_redirects(tenant_id,kind,from_id,to_id) VALUES(1,'person','777777','1') ON CONFLICT DO NOTHING",
+        )
+        .await?;
+    println!("PASS a hold manager who may not view the person is refused with NotFound");
+    let merged = privacy
+        .place_hold(
+            &mut client,
+            &admin,
+            HoldTarget::Record {
+                kind: "person".into(),
+                id: 777_777,
+            },
+            "Regulator inquiry 9",
+        )
+        .await?;
+    assert_eq!(
+        merged.target,
+        HoldTarget::Record {
+            kind: "person".into(),
+            id: 1,
+        }
+    );
+    println!("PASS a hold on a merged-away person is stored on its survivor");
+
     println!("== two placements of the same hold at once");
     let target = HoldTarget::Record {
         kind: "person".into(),

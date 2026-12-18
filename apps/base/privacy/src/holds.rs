@@ -8,7 +8,7 @@ use crate::{HOLD_MANAGE, HOLD_VIEW};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::PersonId;
 use bilibi_personal_data::{HandlerFuture, HoldSession, HoldSource};
-use bilibi_records::{Records, Refusal};
+use bilibi_records::Records;
 use bilibi_tenancy::{ReadClient, Scope};
 use serde::Serialize;
 use serde_json::Value;
@@ -201,7 +201,7 @@ pub(crate) async fn place_in(
     text: &str,
 ) -> Result<Hold> {
     let text = reason(text)?;
-    let (person, kind, record) = match &target {
+    let (person, kind, mut record) = match &target {
         HoldTarget::Person { person } => (Some(person.get()), None, None),
         HoldTarget::Record { kind, id } => {
             if kind.is_empty() || kind.len() > 255 || *id <= 0 {
@@ -211,19 +211,22 @@ pub(crate) async fn place_in(
         }
     };
     bilibi_authz::authorize_key(tx.sql(), scope, HOLD_MANAGE).await?;
-    // A record of a kind Base Records knows must exist in the tenant, so a
-    // hold never names a record that is not there. One the actor may not
-    // select still exists and may be held.
+    // A record of a kind Base Records knows must exist in the tenant and be
+    // visible to the actor; a merged record is held as its survivor.
     if let (Some(kind), Some(id)) = (&kind, record) {
-        if records.kind(kind).is_some()
-            && matches!(
-                records
-                    .check(tx.sql(), scope, kind, &id.to_string())
-                    .await?,
-                Err(Refusal::NotFound | Refusal::MalformedId)
-            )
-        {
-            return Err(Error::NotFound);
+        if records.kind(kind).is_some() {
+            let survivor = records
+                .check(tx.sql(), scope, kind, &id.to_string())
+                .await?
+                .map_err(|_| Error::NotFound)?;
+            record = Some(
+                survivor
+                    .id
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::NotFound)?,
+            );
         }
     }
     tx.sql().batch_execute(PLACE_WAIT).await?;
