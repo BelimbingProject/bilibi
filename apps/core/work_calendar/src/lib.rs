@@ -319,7 +319,7 @@ pub(crate) use provenance;
 inventory::submit! { Contribution::new(VOCABULARY, "core/work_calendar", provenance!(), &VocabularyContribution {
     domains: &[],
     verbs: &[],
-    capabilities: &[CapabilityDefinition::tenant(VIEW), CapabilityDefinition::tenant(LIST), CapabilityDefinition::tenant(MANAGE), CapabilityDefinition::platform(INSTALLATION_MANAGE), CapabilityDefinition::tenant(PUBLISH)],
+    capabilities: &[CapabilityDefinition::tenant(VIEW), CapabilityDefinition::tenant(LIST), CapabilityDefinition::tenant(MANAGE), CapabilityDefinition::platform(INSTALLATION_MANAGE), CapabilityDefinition::tenant(PUBLISH).describe("Publish work calendar updates")],
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, LIST, MANAGE] }],
     system_principals: &[SystemPrincipalDefinition { name: PUBLISHER, capabilities: &[PUBLISH] }],
 }) }

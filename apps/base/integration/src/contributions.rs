@@ -36,7 +36,7 @@ macro_rules! provenance {
 inventory::submit! { Contribution::new(VOCABULARY, "base/integration", provenance!(), &VocabularyContribution {
     domains: &["integration"],
     verbs: &["ingest"],
-    capabilities: &[CapabilityDefinition::tenant(LIST), CapabilityDefinition::tenant(PAYLOAD), CapabilityDefinition::tenant(DELETE), CapabilityDefinition::tenant(crate::reference_webhook::INGEST)],
+    capabilities: &[CapabilityDefinition::tenant(LIST), CapabilityDefinition::tenant(PAYLOAD), CapabilityDefinition::tenant(DELETE), CapabilityDefinition::tenant(crate::reference_webhook::INGEST).describe("Receive incoming reference webhooks")],
     // Auditor and system viewer may list, never inspect payloads or delete.
     roles: &[
         RoleDefinition { code: "auditor", name: "Auditor", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[LIST] },

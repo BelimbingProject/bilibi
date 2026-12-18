@@ -358,8 +358,8 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/events.vocabulary", pro
     domains: &["events"],
     verbs: &["deliver", "replay", "fail"],
     capabilities: &[
-        CapabilityDefinition::tenant(DELIVER),
-        CapabilityDefinition::tenant(DELIVERY_FAIL),
+        CapabilityDefinition::tenant(DELIVER).describe("Deliver cross-domain events"),
+        CapabilityDefinition::tenant(DELIVERY_FAIL).describe("Mark failed event deliveries"),
         CapabilityDefinition::tenant(VIEW),
         CapabilityDefinition::tenant(REPLAY),
     ],

@@ -253,7 +253,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/privacy.vocabulary", pr
         CapabilityDefinition::tenant(REQUEST_VIEW), CapabilityDefinition::tenant(REQUEST_RECEIVE),
         CapabilityDefinition::tenant(REQUEST_APPROVE), CapabilityDefinition::tenant(APPROVAL_MANAGE),
         CapabilityDefinition::tenant(RETENTION_VIEW), CapabilityDefinition::tenant(RETENTION_MANAGE),
-        CapabilityDefinition::tenant(FIELD_REVEAL), CapabilityDefinition::tenant(REQUEST_FAIL),
+        CapabilityDefinition::tenant(FIELD_REVEAL), CapabilityDefinition::tenant(REQUEST_FAIL).describe("Mark failed personal-data requests"),
         CapabilityDefinition::portal(PORTAL_REQUEST),
     ],
     roles: &[],

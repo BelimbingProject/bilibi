@@ -1952,7 +1952,7 @@ impl Engine {
         tx.commit().await
     }
 }
-inventory::submit! {bilibi_module_registry::Contribution::new(bilibi_authz::VOCABULARY,"workflow.approval.maintenance.vocabulary",bilibi_module_registry::Provenance{module:"base/workflow",source:file!(),line:line!()},&bilibi_authz::VocabularyContribution{domains:&[],verbs:&["maintain"],capabilities:&[bilibi_authz::CapabilityDefinition::tenant(MAINTAIN)],roles:&[],system_principals:&[bilibi_authz::SystemPrincipalDefinition{name:PRINCIPAL,capabilities:&[MAINTAIN]}]})}
+inventory::submit! {bilibi_module_registry::Contribution::new(bilibi_authz::VOCABULARY,"workflow.approval.maintenance.vocabulary",bilibi_module_registry::Provenance{module:"base/workflow",source:file!(),line:line!()},&bilibi_authz::VocabularyContribution{domains:&[],verbs:&["maintain"],capabilities:&[bilibi_authz::CapabilityDefinition::tenant(MAINTAIN).describe("Maintain waiting workflow approvals")],roles:&[],system_principals:&[bilibi_authz::SystemPrincipalDefinition{name:PRINCIPAL,capabilities:&[MAINTAIN]}]})}
 
 impl Engine {
     pub async fn approval_delegations(

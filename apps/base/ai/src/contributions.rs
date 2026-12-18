@@ -67,7 +67,7 @@ inventory::submit! { Contribution::new(VOCABULARY, crate::MODULE, provenance!(),
     verbs: &[],
     capabilities: &[
         CapabilityDefinition::tenant(LIST),
-        CapabilityDefinition::tenant(PROVIDER_KEYS_READ),
+        CapabilityDefinition::tenant(PROVIDER_KEYS_READ).describe("Read AI provider API keys"),
     ],
     // As for API exchanges: auditors and system viewers may read the log.
     // `PROVIDER_KEYS_READ` is never granted to any staff role.

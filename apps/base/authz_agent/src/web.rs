@@ -271,6 +271,9 @@ impl State {
                     || ["name", "task", "owner"]
                         .iter()
                         .any(|key| text(&item[*key]).to_lowercase().contains(search))
+                    || words::work(text(&item["task"]), text(&item["owner"]))
+                        .to_lowercase()
+                        .contains(search)
                     || words::module(text(&item["owner"]))
                         .to_lowercase()
                         .contains(search)
@@ -279,10 +282,12 @@ impl State {
         let rows: Vec<_> = entries
             .iter()
             .map(|item| {
+                let owner = text(&item["owner"]);
+                let work = words::work(text(&item["task"]), owner);
                 FlexRow::new(text(&item["key"]))
                     .slot("name", Html::text(text(&item["name"])))
-                    .slot("task", Html::text(text(&item["task"])))
-                    .slot("owner", Html::text(&words::module(text(&item["owner"]))))
+                    .slot("task", Html::text(&work))
+                    .slot("owner", Html::text(&words::module(owner)))
             })
             .collect();
         self.schedule_columns.load(&rows, |row| row.key.clone());
@@ -308,7 +313,7 @@ impl State {
             title: "Scheduled work",
             count: Some(entries.len()),
             title_actions: Self::status(group)?,
-            description: "One choice covers every schedule below; withdrawing it stops work before it starts.",
+            description: "This consent covers every schedule below. Withdraw the consent and those schedules do not start.",
             actions: Self::action(group, Kind::Schedule)?,
             ..SectionHeading::default()
         })?;
@@ -380,7 +385,7 @@ impl State {
         let description = if group["standing"] == true {
             "Cross-domain event delivery is on by default for your organisation. Withdrawing it pauses delivery and leaves new events waiting."
         } else {
-            "One choice covers every subscription below; withdrawing it leaves new events waiting."
+            "This consent covers every subscription below. Withdraw the consent and new events wait."
         };
         let heading = render(SectionHeading {
             id: "automation-events-heading",

@@ -506,7 +506,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/schedule", Provenance {
     domains: &[],
     verbs: &["execute"],
     // Installation-global: the persistent operator identity is required too.
-    capabilities: &[CapabilityDefinition::platform(VIEW), CapabilityDefinition::platform(EXECUTE), CapabilityDefinition::platform(MANAGE), CapabilityDefinition::tenant(TENANT_WORK), CapabilityDefinition::tenant(TENANT_RUN), CapabilityDefinition::tenant(TENANT_VIEW)],
+    capabilities: &[CapabilityDefinition::platform(VIEW), CapabilityDefinition::platform(EXECUTE).describe("Run installation-wide scheduled work"), CapabilityDefinition::platform(MANAGE), CapabilityDefinition::tenant(TENANT_WORK).describe("Run scheduled work for this tenant"), CapabilityDefinition::tenant(TENANT_RUN), CapabilityDefinition::tenant(TENANT_VIEW)],
     roles: &[RoleDefinition { code: "system_viewer", name: "System Viewer", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW] }],
     system_principals: &[SystemPrincipalDefinition { name: PRINCIPAL, capabilities: &[EXECUTE, TENANT_WORK, bilibi_tenancy::LIST] }],
 }) }
