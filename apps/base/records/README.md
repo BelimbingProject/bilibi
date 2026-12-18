@@ -44,7 +44,7 @@ Each refusal names the kind and its source line.
 | --- | --- |
 | Key | The audit kind the owner writes in `Change.kind`, lower case (`person`, `finance.receivables.document`); registered once. |
 | Dependency | The contributing module depends on `base/records`. |
-| Grid table | Exists, claims the key in `record_types`, and names a `label_field` (checked by the service factory). |
+| Grid table | Exists, claims the key in `record_types`, names a `label_field`, and has every `searches` field as a text field (checked by the service factory). |
 | Page path | Exactly one `{id}`, and a contributed GET page route (checked by the service factory). |
 | Holder | Its Grid table exists with both named fields (checked by the service factory). |
 
