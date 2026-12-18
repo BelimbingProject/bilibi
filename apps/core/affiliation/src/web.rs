@@ -825,9 +825,12 @@ impl Panel {
             rows.push(row);
         }
         let table_id = self.dom("table");
+        let pagination_id = self.dom("pagination");
+        let mut pagination = Pagination::new(&pagination_id, counts, &SIZES);
+        pagination.target = &self.anchor;
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(pagination);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.target = &self.anchor;
@@ -921,10 +924,6 @@ impl Panel {
         toolbar.target = &self.anchor;
         body.push(&render(toolbar)?);
         body.push(&render(table)?);
-        let pagination_id = self.dom("pagination");
-        let mut pagination = Pagination::new(&pagination_id, counts, &SIZES);
-        pagination.target = &self.anchor;
-        body.push(&render(pagination)?);
         let card = render(Card {
             id: &self.dom("card"),
             role: "region",

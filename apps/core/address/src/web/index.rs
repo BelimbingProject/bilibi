@@ -575,7 +575,7 @@ impl Index {
             .columns
             .flex_table("addresses-table", rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new("addresses-pagination", counts, &PAGE_SIZES));
         table.framed = false;
         table.caption = "Addresses";
         table.actions = can_delete;
@@ -609,16 +609,10 @@ impl Index {
                 }
             }));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "addresses-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "addresses-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let dialog = match &self.pending {

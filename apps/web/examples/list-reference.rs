@@ -255,19 +255,17 @@ fn body(state: &mut ListState, columns: &ListColumns) -> Result<String> {
                 .action(clear),
         ));
     }
-    let counts = page.counts;
-    let mut card = render(table)?;
-    card.push(&render(Pagination::new(
+    table.pagination = Some(Pagination::new(
         "vendors-pagination",
-        counts,
+        page.counts,
         &PAGE_SIZES,
-    ))?);
+    ));
     let mut html = header;
     html.push(&toolbar);
     html.push(&render(Card {
         id: "vendors-card",
         inner_class: "p-0",
-        body: card,
+        body: render(table)?,
         ..Card::default()
     })?);
     page_html(html)

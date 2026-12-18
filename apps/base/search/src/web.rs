@@ -573,7 +573,11 @@ impl Results {
             updated.kind = ColumnKind::Field;
         }
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
-        let mut table = FlexTable::new("search-results", views, rows).counts(counts);
+        let mut table = FlexTable::new("search-results", views, rows).pagination(Pagination::new(
+            "search-results-pagination",
+            counts,
+            &SIZES,
+        ));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Search results";
@@ -586,16 +590,10 @@ impl Results {
                 selected,
             )?));
         }
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "search-results-pagination",
-            counts,
-            &SIZES,
-        ))?);
         body.push(&render(Card {
             id: "search-results-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         let html = render(bilibi_ui::Page {

@@ -154,7 +154,6 @@ pub(super) struct SettingsView<'a> {
     pub scopes: Html,
     pub table: Html,
     pub toolbar: Html,
-    pub pagination: Html,
     pub restore: Html,
     pub dialog: Html,
 }

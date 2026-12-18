@@ -686,7 +686,9 @@ impl Index {
             rows.push(row);
         }
         let mut table =
-            FlexTable::new("custom-fields", self.columns.flex_columns(), rows).counts(counts);
+            FlexTable::new("custom-fields", self.columns.flex_columns(), rows).pagination(
+                Pagination::new("custom-fields-pagination", counts, &PAGE_SIZES),
+            );
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Custom fields";
@@ -717,16 +719,10 @@ impl Index {
                 TableEmpty::Content(Html::text("No field matches this search."))
             });
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "custom-fields-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "custom-fields-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let dialog = match (&self.confirm, &self.draft) {

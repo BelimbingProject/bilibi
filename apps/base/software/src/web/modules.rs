@@ -316,9 +316,13 @@ impl Modules {
         html.push(&render(toolbar)?);
 
         let rows = page.entries.iter().map(row).collect::<Result<Vec<_>>>()?;
+        let mut pagination =
+            Pagination::new("software-modules-pagination", page.counts, &PAGE_SIZES);
+        pagination.filters_event = "modules_filters";
+        pagination.page_event = "modules_page";
         let mut table = FlexTable::new("software-modules", self.columns.flex_columns(), rows)
             .phone_columns(&["name", "installed", "latest"])
-            .counts(page.counts);
+            .pagination(pagination);
         table.event = "modules_grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -332,16 +336,10 @@ impl Modules {
                 "No domains or extensions are installed or listed."
             })));
         }
-        let mut card = render(table)?;
-        let mut pagination =
-            Pagination::new("software-modules-pagination", page.counts, &PAGE_SIZES);
-        pagination.filters_event = "modules_filters";
-        pagination.page_event = "modules_page";
-        card.push(&render(pagination)?);
         html.push(&render(Card {
             id: "software-modules-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(html)

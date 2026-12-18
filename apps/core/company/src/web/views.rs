@@ -479,7 +479,11 @@ pub(super) async fn list(
                 SortDir::Asc
             }),
         )
-        .counts(counts);
+        .pagination(Pagination::new(
+            "companies-pagination",
+            counts,
+            &[25, 50, 100, 300],
+        ));
     table.phone_columns = vec!["name", "status", "code", "jurisdiction"];
     table.caption = "Companies";
     table.framed = false;
@@ -528,12 +532,7 @@ pub(super) async fn list(
         )
         .action(recovery),
     ));
-    let mut contents = render(&table)?;
-    contents.push(&render(&Pagination::new(
-        "companies-pagination",
-        counts,
-        &[25, 50, 100, 300],
-    ))?);
+    let contents = render(&table)?;
     page(
         "companies-index",
         PageVariant::List,

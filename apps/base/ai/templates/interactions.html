@@ -7,5 +7,5 @@
 {{ toolbar }}
 </div>
 {% if operator %}<p class="mb-2 text-xs text-warning-ink">{% call ui::icon(name="warning", class="size-3.5") %}{% endcall %} Includes every organisation.</p>{% endif %}
-{% call ui::card(id="interactions-card", inner_class="p-0") %}{{ table }}{{ pagination }}{% endcall %}
+{% call ui::card(id="interactions-card", inner_class="p-0") %}{{ table }}{% endcall %}
 {% endcall %}

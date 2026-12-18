@@ -164,5 +164,6 @@
 <tbody id="{{ t.id }}-rows" class="divide-y divide-low-contrast-line">{% for row in t.rows %}{% call body_row(t=t, row=row) %}{% endcall %}{% endfor %}</tbody>
 {% if t.has_empty() %}{% if let Some(empty) = t.empty %}<tbody><tr id="{{ t.id }}-empty"><td data-phone-role="empty" colspan="{{ t.colspan() }}" class="px-2 py-4 text-center text-sm text-ink-muted">{% match empty %}{% when bilibi_ui::lists::TableEmpty::Content(content) %}{{ content|safe }}{% when bilibi_ui::lists::TableEmpty::State(state) %}{% call lists::empty_state(e=state) %}{% endcall %}{% endmatch %}</td></tr></tbody>{% endif %}{% endif %}
 </table></div>
+{% if let Some(p) = t.pagination %}{% call lists::pagination(p=p) %}{% endcall %}{% endif %}
 </div>
 {% endmacro %}

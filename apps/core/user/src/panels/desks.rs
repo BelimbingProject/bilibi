@@ -529,9 +529,14 @@ impl Desks {
         }
 
         let table_id = format!("{}-table", self.anchor);
+        let page_id = format!("{}-pages", self.anchor);
+        let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
+        pagination.page_event = "desk_page";
+        pagination.filters_event = "desk_filters";
+        pagination.target = &self.anchor;
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(pagination);
         if entries.is_empty() {
             let state = if !self.list.search.is_empty() {
                 EmptyState::missing(
@@ -571,15 +576,6 @@ impl Desks {
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         card_body.push(&render(&table)?);
-
-        if total > 0 {
-            let page_id = format!("{}-pages", self.anchor);
-            let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
-            pagination.page_event = "desk_page";
-            pagination.filters_event = "desk_filters";
-            pagination.target = &self.anchor;
-            card_body.push(&render(&pagination)?);
-        }
 
         let card = render(&Card {
             id: &format!("{}-card", self.anchor),

@@ -89,7 +89,6 @@ struct View<'a> {
     flash: FlashMap<'a>,
     facts: Html,
     table: Html,
-    pagination: Html,
     editor: Html,
     activity: Html,
     dialog: Html,
@@ -252,7 +251,7 @@ impl State {
             self.columns.flex_columns(),
             page.entries.to_vec(),
         )
-        .counts(page.counts);
+        .pagination(Pagination::new("oversight-pagination", page.counts, &[25]));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(if self.received {
@@ -260,7 +259,6 @@ impl State {
         } else {
             "No record types are shared with your parent."
         })));
-        let pagination = render(Pagination::new("oversight-pagination", page.counts, &[25]))?;
         let table = render(table)?;
         let facts = if self.received {
             Html::EMPTY
@@ -380,7 +378,6 @@ impl State {
             flash,
             facts,
             table,
-            pagination,
             editor,
             activity,
             dialog,

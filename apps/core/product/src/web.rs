@@ -828,7 +828,7 @@ impl State {
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
         let mut table = columns
             .flex_table(if price { "product-prices" } else { "products" }, rows)
-            .counts(counts);
+            .pagination(Pagination::new("product-pagination", counts, &SIZES));
         if !price {
             table.sort_by = self.list.sort_by.as_deref();
             table.sort_dir = self.list.sort_dir;
@@ -849,14 +849,8 @@ impl State {
                 "Create your first product.",
             ))
         });
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "product-pagination",
-            counts,
-            &SIZES,
-        ))?);
         render(Card {
-            body,
+            body: render(table)?,
             inner_class: "p-0",
             ..Card::default()
         })

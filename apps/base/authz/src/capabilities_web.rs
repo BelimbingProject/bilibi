@@ -126,7 +126,11 @@ pub(crate) fn view(state: &mut ListState, columns: &ListColumns) -> Result<Strin
         page.entries.iter().map(row).collect::<Result<Vec<_>>>()?,
     )
     .sorted(state.sort_by.as_deref(), state.sort_dir)
-    .counts(page.counts);
+    .pagination(Pagination::new(
+        "capabilities-pagination",
+        page.counts,
+        &PAGE_SIZES,
+    ));
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.framed = false;
@@ -139,16 +143,10 @@ pub(crate) fn view(state: &mut ListState, columns: &ListColumns) -> Result<Strin
             },
         )));
     }
-    let mut card = render(table)?;
-    card.push(&render(Pagination::new(
-        "capabilities-pagination",
-        page.counts,
-        &PAGE_SIZES,
-    ))?);
     html.push(&render(Card {
         id: "capabilities-card",
         inner_class: "p-0",
-        body: card,
+        body: render(table)?,
         ..Card::default()
     })?);
     Ok(render(bilibi_ui::Page {

@@ -486,7 +486,7 @@ impl Index {
         }
         let mut table = FlexTable::new("sessions", self.columns.flex_columns(), rows)
             .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new("sessions-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Sessions";
@@ -495,16 +495,10 @@ impl Index {
         if page.total_entries == 0 {
             table.empty = Some(TableEmpty::Content(Html::text("No sessions found.")));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "sessions-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "sessions-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let dialog = match &self.pending {
@@ -896,7 +890,11 @@ impl Own {
         }
         let mut table = FlexTable::new("own-sessions", self.columns.flex_columns(), rows)
             .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new(
+                "own-sessions-pagination",
+                counts,
+                &PAGE_SIZES,
+            ));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Your sessions";
@@ -907,16 +905,10 @@ impl Own {
                 "No sessions match your search. Try another device or IP address.",
             )));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "own-sessions-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "own-sessions-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let form = self.state.filters_form();

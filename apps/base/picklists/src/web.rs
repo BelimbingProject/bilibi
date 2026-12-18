@@ -893,8 +893,8 @@ impl Values {
             row.dom_id = Some(format!("picklist-value-{}", value.id));
             rows.push(row);
         }
-        let mut table =
-            FlexTable::new("picklist-values", self.columns.flex_columns(), rows).counts(counts);
+        let mut table = FlexTable::new("picklist-values", self.columns.flex_columns(), rows)
+            .pagination(Pagination::new("picklist-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = &list.label;
@@ -913,16 +913,10 @@ impl Values {
                 },
             )));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "picklist-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "picklist-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let dialog = match (&self.confirm, &self.draft) {

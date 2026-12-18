@@ -391,7 +391,7 @@ impl Index {
             .columns
             .flex_table("persons", rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new("persons-pagination", counts, &SIZES));
         // Ticks and the bar only for people who may act on what they tick.
         if may_export || !bulk_fields.is_empty() || !add_to.is_empty() {
             let mut bar = Html::EMPTY;
@@ -494,16 +494,10 @@ impl Index {
                 }
             }));
         }
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "persons-pagination",
-            counts,
-            &SIZES,
-        ))?);
         body.push(&render(Card {
             id: "persons-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         if self.draft.is_some() && !self.pages.allowed(db, scope, CREATE).await? {

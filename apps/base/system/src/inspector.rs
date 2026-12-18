@@ -198,8 +198,10 @@ impl Inspector {
         toolbar.event = "filter";
         body.push(&render(toolbar)?);
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
-        let mut table =
-            FlexTable::new("menu-inspector", self.columns.flex_columns(), rows).counts(counts);
+        let mut pagination = Pagination::new("menu-inspector-pagination", counts, &SIZES);
+        pagination.filters_event = "filter";
+        let mut table = FlexTable::new("menu-inspector", self.columns.flex_columns(), rows)
+            .pagination(pagination);
         table.caption = "Menu items";
         table.event = "grid";
         table.framed = false;
@@ -212,14 +214,10 @@ impl Inspector {
                 "No menu items match the current filters."
             },
         )));
-        let mut content = render(table)?;
-        let mut pagination = Pagination::new("menu-inspector-pagination", counts, &SIZES);
-        pagination.filters_event = "filter";
-        content.push(&render(pagination)?);
         body.push(&render(Card {
             id: "menu-inspector-card",
             inner_class: "p-0",
-            body: content,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(render(bilibi_ui::Page {

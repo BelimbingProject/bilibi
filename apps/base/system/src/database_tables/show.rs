@@ -478,13 +478,15 @@ impl Show {
             }
         };
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let mut pagination = Pagination::new("database-table-pagination", counts, &SIZES);
+        pagination.filters_event = "filter";
         let mut flex = FlexTable::new("database-table-data", data.flex_columns(), flex_rows)
             .sorted(
                 order.map(|(column, _)| column.name.as_str()),
                 self.list.sort_dir,
             );
         if rows.total.is_some() {
-            flex = flex.counts(counts);
+            flex = flex.pagination(pagination.clone());
         }
         flex.caption = "Table data";
         flex.event = "grid";
@@ -499,10 +501,8 @@ impl Show {
             },
         )));
         content.push(&render(flex)?);
-        let mut pagination = Pagination::new("database-table-pagination", counts, &SIZES);
-        pagination.filters_event = "filter";
-        content.push(&render(pagination)?);
         if rows.total.is_none() {
+            content.push(&render(pagination)?);
             content.push(&text(
                 "Counting rows took too long; the total is not known.",
                 "block px-4 pb-2 text-xs text-ink-muted",

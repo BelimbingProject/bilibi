@@ -427,7 +427,11 @@ impl Calendars {
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
         let mut table = FlexTable::new("work-calendars", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
-            .counts(counts);
+            .pagination(Pagination::new(
+                "work-calendar-pagination",
+                counts,
+                &PAGE_SIZES,
+            ));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Work calendars";
@@ -443,16 +447,10 @@ impl Calendars {
                 },
             )));
         }
-        let mut list = render(table)?;
-        list.push(&render(Pagination::new(
-            "work-calendar-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "work-calendars-card",
             inner_class: "p-0",
-            body: list,
+            body: render(table)?,
             ..Card::default()
         })?;
         let dialog = match &self.draft {

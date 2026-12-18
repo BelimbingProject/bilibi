@@ -206,12 +206,14 @@ impl Index {
             )
         })?;
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let mut pagination = Pagination::new("database-tables-pagination", counts, &SIZES);
+        pagination.filters_event = "filter";
         let mut table = FlexTable::new("database-tables-table", self.columns.flex_columns(), rows)
             .sorted(
                 Some(key.as_str()),
                 Some(self.list.sort_dir.unwrap_or_default()),
             )
-            .counts(counts);
+            .pagination(pagination);
         table.caption = "Database tables";
         table.event = "grid";
         table.framed = true;
@@ -225,9 +227,6 @@ impl Index {
             },
         )));
         content.push(&render(table)?);
-        let mut pagination = Pagination::new("database-tables-pagination", counts, &SIZES);
-        pagination.filters_event = "filter";
-        content.push(&render(pagination)?);
         layout("database-tables-index", header, content)
     }
 }

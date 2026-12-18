@@ -406,7 +406,7 @@ impl Index {
         // A phone card shows the system label, the editable custom label and
         // where the item is found, so a label can be changed on a phone too.
         let mut table = FlexTable::new("labels-table", self.columns.flex_columns(), rows)
-            .counts(counts)
+            .pagination(Pagination::new("labels-pagination", counts, &PAGE_SIZES))
             .phone_columns(&["default", "label", "item"]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -418,16 +418,10 @@ impl Index {
                 "No menu item, record type or field matches this search.",
             )));
         }
-        let mut body = render(table)?;
-        body.push(&render(Pagination::new(
-            "labels-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         let card = render(Card {
             id: "labels-card",
             inner_class: "p-0",
-            body,
+            body: render(table)?,
             ..Card::default()
         })?;
         let mut messages = NO_FLASH;

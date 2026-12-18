@@ -25,7 +25,7 @@
 //! list has one, and up to two key fields ([`FlexTable::phone_columns`]).
 //! The desktop table is unchanged. Tapping a card follows the row's record link.
 use crate::list_state::SortDir;
-use crate::lists::{Column, SortView, TableEmpty};
+use crate::lists::{Column, Pagination, SortView, TableEmpty};
 pub use crate::phone_list::PhoneRole;
 use crate::Html;
 use askama::Template;
@@ -806,8 +806,13 @@ pub struct FlexTable<'a> {
     pub selection: Option<Selection>,
     /// The saved views strip and the save form; `None` draws neither.
     pub views: Option<ViewsBar>,
-    /// Total record count shown beside the customization notch; `None` hides it.
+    /// Total record count shown beside the customization notch; overrides
+    /// [`Self::pagination`]'s counts when both are set. For paginated tables,
+    /// prefer [`Self::pagination`] so the top count and bottom pager stay in sync.
     pub counts: Option<crate::list_state::PageCounts>,
+    /// Pagination controls rendered directly beneath the table; also supplies
+    /// the top-of-grid record count unless [`Self::counts`] is set explicitly.
+    pub pagination: Option<Pagination<'a>>,
 }
 
 /// One saved list view on the views strip: a link to the page's own address
@@ -953,17 +958,29 @@ impl<'a> FlexTable<'a> {
             selection: None,
             views: None,
             counts: None,
+            pagination: None,
         }
     }
 
+    /// Attaches pagination controls directly beneath the table and populates
+    /// the top-of-grid record count beside the customization notch.
+    pub fn pagination(mut self, pagination: Pagination<'a>) -> Self {
+        self.pagination = Some(pagination);
+        self
+    }
+
     /// Shows the total record count beside the table's customization notch.
+    /// Paginated tables should call [`Self::pagination`] instead, which sets
+    /// the count automatically.
     pub fn counts(mut self, counts: crate::list_state::PageCounts) -> Self {
         self.counts = Some(counts);
         self
     }
 
     pub fn total_label(&self) -> Option<String> {
-        let counts = self.counts?;
+        let counts = self
+            .counts
+            .or_else(|| self.pagination.as_ref().map(|p| p.counts))?;
         let n = counts.total_entries;
         Some(match (n, counts.more) {
             (1, false) => "1 record".into(),
