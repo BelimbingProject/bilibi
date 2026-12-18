@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from catalogue import REPO, Refused, expect, github
+from compatibility import breaking_declaration
 
 ROOT = Path(__file__).resolve().parent.parent
 SEMVER = re.compile(r'\d+\.\d+\.\d+')
@@ -111,7 +112,7 @@ def ready():
 
 
 def require_notes():
-    """Refuse a pull request whose body has no upgrade notes."""
+    """Refuse a pull request whose body has no upgrade notes or Breaking declaration."""
     if os.environ.get('GITHUB_EVENT_NAME') != 'pull_request':
         print('not a pull request')
         return
@@ -123,7 +124,12 @@ def require_notes():
            'Add an "Upgrade notes for agents" section to the pull request. '
            'Say what a Domain or Extension owner must change, and how, or write None. '
            'The heading is in the pull request template (docs/versions.md).')
-    print('upgrade notes present')
+    expect(breaking_declaration(body),
+           'Write "Breaking: yes" or "Breaking: no" in the pull request body: yes when this change can '
+           'break an official Domain or Extension, no when it cannot. A breaking change bumps the version, '
+           'carries the upgrade notes and opens a companion PR for every affected official entry '
+           '(docs/versions.md).')
+    print('upgrade notes and Breaking declaration present')
 
 
 def previous_tag(version):

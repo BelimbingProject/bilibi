@@ -1,5 +1,7 @@
 # See docs/domain-ci/README.md for the mounted gates and Finance phase inputs.
-# See docs/versions.md for companion branches and tested-set publishing.
+# See docs/versions.md for the Breaking declaration, companion branches and tested-set publishing.
+# A pull request mounts Domains only when it declares Breaking: yes; the daily run on
+# main repeats the full check as a report that never blocks a pull request.
 name: Domains on this change
 
 on:
@@ -8,6 +10,10 @@ on:
   push:
     branches:
       - main
+  # The backstop for a pull request that wrongly declared Breaking: no. Report
+  # only: a scheduled run is attached to no pull request, so it can never block one.
+  schedule:
+    - cron: '47 4 * * *'
   workflow_dispatch:
     inputs:
       domains_at:
@@ -48,6 +54,7 @@ jobs:
       matrix: ${{ steps.select.outputs.matrix || steps.decide.outputs.matrix }}
       has_containers: ${{ steps.select.outputs.has_containers || steps.decide.outputs.has_containers }}
       affected: ${{ steps.decide.outputs.affected }}
+      reason: ${{ steps.decide.outputs.reason }}
       platform_base: ${{ steps.select.outputs.platform_base }}
     steps:
       - uses: actions/checkout@v7
@@ -321,7 +328,9 @@ jobs:
           MOUNTED: ${{ needs.domain.result }}
           HAS_CONTAINERS: ${{ needs.catalogue.outputs.has_containers }}
           AFFECTED: ${{ needs.catalogue.outputs.affected }}
+          REASON: ${{ needs.catalogue.outputs.reason }}
           MATRIX: ${{ needs.catalogue.outputs.matrix }}
+          EVENT: ${{ github.event_name }}
           FINANCE_LINT: ${{ needs.domain.outputs.finance_lint }}
           FINANCE_DEBUG: ${{ needs.domain.outputs.finance_debug }}
           FINANCE_RELEASE: ${{ needs.domain.outputs.finance_release }}
@@ -337,7 +346,7 @@ jobs:
             exit 1
           }
           if [ "$SELECTION" = success ] && [ "$AFFECTED" = false ]; then
-            pass 'No changed file can affect an official Domain or Extension. Official compatibility passes without mounting.'
+            pass "Official compatibility passes without mounting: $REASON"
             exit 0
           fi
           if [ "$SELECTION" = success ] && { [ "$MOUNTED" = success ] || { [ "$HAS_CONTAINERS" = false ] && [ "$MOUNTED" = skipped ]; }; }; then
@@ -353,7 +362,11 @@ jobs:
             fi
             pass 'Every official Domain and Extension passed.'
           else
-            fail 'Official compatibility failed. Read the failing domains/<id> or extensions/<id> job. A break requires a companion PR in the same task, linked from the Platform PR (docs/versions.md#platform-changes-and-companion-prs). If you create or update a Finance companion branch, choose Re-run all jobs to refresh its selected revision.'
+            note=''
+            if [ "$EVENT" = schedule ]; then
+              note=' This daily run on main is a report: it never blocks a pull request. A failure means main no longer mounts cleanly against an official Domain or Extension, or a pull request declared Breaking: no wrongly.'
+            fi
+            fail "Official compatibility failed.$note Read the failing catalogue, domains/<id> or extensions/<id> job. A break requires a companion PR in the same task, linked from the Platform PR (docs/versions.md#platform-changes-and-companion-prs). If you create or update a Finance companion branch, choose Re-run all jobs to refresh its selected revision."
           fi
 
   # Publishes catalogue.json from this change plus every tested set so far to

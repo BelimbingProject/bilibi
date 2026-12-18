@@ -38,6 +38,17 @@ SHELL_BROWSER_ONLY = frozenset({'apps/base/ui/assets/shell.js'})
 # The shell's server-drawn markup. Walkthroughs and mounted pages read it, so a
 # change to it is never browser-only.
 SHELL_MARKUP = 'apps/base/ui/templates/shell.html'
+# The line every pull request body states (docs/versions.md). It is the whole
+# decision to mount Domains or not, so it is a plain string match, not a parse.
+BREAKING = re.compile(r'^Breaking:\s*(yes|no)\s*$', re.IGNORECASE | re.MULTILINE)
+
+
+def breaking_declaration(body):
+    """The pull request's `Breaking: yes|no` line, or '' when it states none."""
+    values = {match.group(1).lower() for match in BREAKING.finditer(body or '')}
+    expect(len(values) <= 1,
+           'Write one Breaking line: the pull request body states both Breaking: yes and Breaking: no.')
+    return values.pop() if values else ''
 
 
 def builds(event_name, ref):
@@ -88,6 +99,17 @@ def matrix(event, event_name, ref, domains_at):
     check(catalogue)
 
     overrides = companion_refs(event, event_name, catalogue)
+    if event_name == 'pull_request' and breaking_declaration((event.get('pull_request') or {}).get('body')) == 'yes':
+        missing = [f'{role}/{container}'
+                   for role in ('domains', 'extensions')
+                   for container in catalogue.get(role, {})
+                   if (role, container) not in overrides]
+        expect(not missing,
+               'Breaking: yes needs a Bilibi-Companion line for every official Domain and Extension, because '
+               'the change can break any of them. Missing: ' + ', '.join(missing) + '. Add one line per entry, '
+               'for example Bilibi-Companion: domains/finance=fix/platform-change, or point an entry that needs '
+               'no change at its main branch, Bilibi-Companion: domains/people=main '
+               '(docs/versions.md#platform-changes-and-companion-prs).')
     latest_release = ref.startswith('refs/tags/v') or domains_at == 'latest-release'
     profiles = builds(event_name, ref)
     entries = []
@@ -206,8 +228,19 @@ def decide(which, event_name, event, paths):
     """
     if event_name != 'pull_request':
         return True, 'not a pull request'
-    if which == 'domains' and companion_requested(event):
-        return True, 'a companion branch is selected'
+    if which == 'domains':
+        body = (event.get('pull_request') or {}).get('body') or ''
+        breaking = breaking_declaration(body)
+        expect(breaking,
+               'Write "Breaking: yes" or "Breaking: no" in the pull request body: yes when this change can '
+               'break an official Domain or Extension, no when it cannot (docs/versions.md).')
+        if breaking == 'no':
+            expect(not companion_requested(event),
+                   'A Bilibi-Companion line selects a branch for a breaking change: write Breaking: yes, or '
+                   'remove the line (docs/versions.md#platform-changes-and-companion-prs).')
+            return False, 'declared Breaking: no'
+        if companion_requested(event):
+            return True, 'a companion branch is selected'
     if not paths:
         return True, 'the pull request diff is empty'
     predicate = affects_domains if which == 'domains' else affects_platform
@@ -242,6 +275,7 @@ def affected_main(which):
     affected, reason = decide(which, event_name, event, paths)
     print(f'affected={str(affected).lower()}: {reason}')
     write_output('affected', str(affected).lower())
+    write_output('reason', reason)
     # A skipped select step must still leave a valid matrix. fromJSON('') fails
     # the workflow even when the domain job's `if` is false.
     write_output('matrix', '{"include":[]}')
@@ -271,7 +305,7 @@ def main(argv):
     if len(argv) == 3 and argv[1] == 'affected' and argv[2] in ('domains', 'platform'):
         try:
             affected_main(argv[2])
-        except (OSError, ValueError, KeyError) as refusal:
+        except (Refused, OSError, ValueError, KeyError) as refusal:
             raise SystemExit(f'compatibility: {refusal}') from None
         return
     if len(argv) == 4 and argv[1] == 'companion-ref':

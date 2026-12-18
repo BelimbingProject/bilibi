@@ -6,6 +6,16 @@ Agents:
 
 <!-- For changed pages, list the pages and the desktop and phone review, screenshots and console/page errors. If there is no visible change, write "no visible change: <reason>". -->
 
+## Breaking
+
+<!--
+Write `Breaking: no` unless this change can break an official Domain or Extension. `Breaking: yes`
+bumps the version, needs Upgrade notes and a `Bilibi-Companion:` line for every official entry
+(docs/versions.md#platform-changes-and-companion-prs). The Upgrade notes check reads this line.
+-->
+
+Breaking: <!-- yes or no -->
+
 ## Upgrade notes for agents
 
 <!--
