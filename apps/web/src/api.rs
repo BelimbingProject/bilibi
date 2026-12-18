@@ -82,6 +82,7 @@ pub struct Edge {
     bulk_data: Arc<bilibi_base::bulk_data::BulkData>,
     integration: Arc<Integration>,
     pub(crate) settings: Arc<Settings>,
+    users: Arc<bilibi_user::UserService>,
     /// Per-sender minutes of the machine edges: OAuth, MCP, SCIM and the SSO
     /// back-channel.
     machines: Throttle,
@@ -103,6 +104,7 @@ impl Edge {
             bulk_data: services.get(bilibi_base::bulk_data::SERVICE)?,
             integration: services.get(bilibi_base::integration::SERVICE)?,
             settings: services.get("base/settings.store")?,
+            users: services.get("core/user.accounts")?,
             machines: Throttle::default(),
             people: Throttle::default(),
             gate: crate::api_gate::Gate::default(),
@@ -120,15 +122,20 @@ impl Edge {
         self.machines.allow_among(&key, per_minute, SENDER_KEYS)
     }
     /// The same for a person signing in, recovering a password or starting
-    /// SSO, counted apart from the machine edges.
+    /// SSO, counted apart from the machine edges. Throttled requests fold into
+    /// the per-minute guest audit aggregate.
     pub(crate) fn admit_person(
         &self,
-        kind: &str,
+        kind: &'static str,
         address: Option<IpAddr>,
         per_minute: u32,
     ) -> bool {
         let key = format!("{kind}:{}", sender_key(address));
-        self.people.allow_among(&key, per_minute, SENDER_KEYS)
+        let allowed = self.people.allow_among(&key, per_minute, SENDER_KEYS);
+        if !allowed {
+            self.users.count_sign_in_refusal(kind, "throttled");
+        }
+        allowed
     }
 }
 

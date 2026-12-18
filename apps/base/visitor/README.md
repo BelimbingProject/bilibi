@@ -131,7 +131,7 @@ Counts are per server, as the HTTP throttles' are. A sender is its IPv4 address,
 
 ## Staff side
 
-`Visitors::revoke_session(client, scope, channel, session)` and `revoke_subject(client, scope, channel, subject)` end sessions of the staff scope's own tenant, record who did it as `visitor.session.revoked`, and close open sockets. **Check your own capability first**; the Platform proves only that the scope is live. Opening and ending a session are audited as `visitor.session.opened` and `visitor.session.ended` by a guest of the tenant. Refusals are not audited one by one, because a public caller could flood the ledger; they are rate-limited instead. A row is removed a day after its `visitor.session_max_hours` limit passed, by the next session opened, in batches of 100.
+`Visitors::revoke_session(client, scope, channel, session)` and `revoke_subject(client, scope, channel, subject)` end sessions of the staff scope's own tenant, record who did it as `visitor.session.revoked`, and close open sockets. **Check your own capability first**; the Platform proves only that the scope is live. Opening, renewing and ending a session are audited as `visitor.session.opened`, `visitor.session.renewed` and `visitor.session.ended` by a guest of the tenant. Refusals are not audited one by one, because a public caller could flood the ledger; they are rate-limited instead. A row is removed a day after its `visitor.session_max_hours` limit passed, by the next session opened, in batches of 100.
 
 ## Checks
 

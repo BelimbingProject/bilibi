@@ -20,6 +20,7 @@ pub mod database_queries;
 mod desks;
 mod desks_agent;
 mod directory;
+mod door_audit;
 mod factor_choice;
 mod first_owner;
 mod tenant_desks;
@@ -292,6 +293,7 @@ async fn logout(
     let client = db.get_mut().await?;
     let scope = guard(&**client, token, sessions).await?;
     if scope.csrf != csrf {
+        door_audit::sign_out_refused(&**client, &scope).await;
         return Err(Error::Forbidden);
     }
     // Any signed-in session may end itself. Through Session, so every other
@@ -333,6 +335,7 @@ pub struct UserService {
     staff_assignments: staff_choices::Assignments,
     pin_routes: Vec<&'static str>,
     tenant_switch: std::sync::OnceLock<std::sync::Arc<dyn TenantSessionSwitch>>,
+    door_counts: std::sync::Arc<door_audit::DoorCounts>,
 }
 inventory::submit! {
     bilibi_module_registry::Module {
@@ -365,7 +368,7 @@ inventory::submit! {
                     Err(error) => Some(Err(error)),
                 })
                 .collect::<bilibi_module_registry::Result<Vec<_>>>()?;
-            let users = std::sync::Arc::new(UserService {staff_assignments,pin_routes,identities:sso::Registry::default(),sso_grants:services.get("base/authz.grants")?,sso_parties:services.get("base/tenancy.parties")?,sessions:services.get("base/session.sessions")?,mutations:services.get("base/database.mutations")?,authentication:services.get("base/tenancy.authentication")?,persons:services.get(bilibi_person::SERVICE)?,affiliations:services.get(bilibi_affiliation::SERVICE)?,notification_boundary:services.get("base/notifications.sink")?,notifications,mailer:services.get("base/mail.mailer")?,background:services.get(bilibi_database::BACKGROUND)?,independent:services.get(bilibi_database::INDEPENDENT)?,templates:services.get(bilibi_templates::SERVICE)?,media:services.get(bilibi_media::SERVICE)?,settings:services.get("base/settings.store")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,signer:Signer::from_hex(std::env::var("BILIBI_USER_SIGNING_KEY").ok().as_deref()),origin:std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),step_up:services.get(bilibi_step_up::SERVICE)?,tenant_switch:std::sync::OnceLock::new()});
+            let users = std::sync::Arc::new(UserService {staff_assignments,pin_routes,identities:sso::Registry::default(),sso_grants:services.get("base/authz.grants")?,sso_parties:services.get("base/tenancy.parties")?,sessions:services.get("base/session.sessions")?,mutations:services.get("base/database.mutations")?,authentication:services.get("base/tenancy.authentication")?,persons:services.get(bilibi_person::SERVICE)?,affiliations:services.get(bilibi_affiliation::SERVICE)?,notification_boundary:services.get("base/notifications.sink")?,notifications,mailer:services.get("base/mail.mailer")?,background:services.get(bilibi_database::BACKGROUND)?,independent:services.get(bilibi_database::INDEPENDENT)?,templates:services.get(bilibi_templates::SERVICE)?,media:services.get(bilibi_media::SERVICE)?,settings:services.get("base/settings.store")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,signer:Signer::from_hex(std::env::var("BILIBI_USER_SIGNING_KEY").ok().as_deref()),origin:std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),step_up:services.get(bilibi_step_up::SERVICE)?,tenant_switch:std::sync::OnceLock::new(),door_counts:std::sync::Arc::new(door_audit::DoorCounts::default())});
             users.register_identity_provider("oidc", std::sync::Arc::new(sso::oidc::Oidc(services.get("base/integration.exchanges")?)))?;
             users.step_up.register(sso::factor::METHOD, std::sync::Arc::new(sso::factor::Factor(users.clone())))?;
             let authenticator = std::sync::Arc::new(two_factor::Authenticator(users.clone()));
@@ -415,6 +418,7 @@ impl UserService {
         password: &str,
     ) -> std::result::Result<Login, CredentialError> {
         if tenant <= 0 {
+            self.count_unproved_sign_in(identity::Audience::Staff, "unknown_address");
             return Err(CredentialError::Rejected);
         }
         self.begin_sign_in(db, identity::Audience::Staff, Some(tenant), email, password)
@@ -434,6 +438,7 @@ impl UserService {
         password: &str,
     ) -> std::result::Result<Login, CredentialError> {
         if tenant <= 0 {
+            self.count_unproved_sign_in(identity::Audience::Customer { tenant }, "unknown_address");
             return Err(CredentialError::Rejected);
         }
         self.begin_sign_in(
@@ -452,6 +457,7 @@ impl UserService {
         let client = db.get_mut().await?;
         let scope = self.sessions.check_portal(&**client, token).await?;
         if scope.csrf != csrf {
+            door_audit::sign_out_refused(&**client, &scope).await;
             return Err(Error::Forbidden);
         }
         let mut tx = self
@@ -464,11 +470,13 @@ impl UserService {
     pub async fn logout(&self, db: &mut Db, token: &str, csrf: &str) -> Result<()> {
         let scope = {
             let client = db.get().await?;
-            guard(&**client, token, &self.sessions).await?
+            let scope = guard(&**client, token, &self.sessions).await?;
+            if scope.csrf != csrf {
+                door_audit::sign_out_refused(&**client, &scope).await;
+                return Err(Error::Forbidden);
+            }
+            scope
         };
-        if scope.csrf != csrf {
-            return Err(Error::Forbidden);
-        }
         self.forget_external_session(db, &scope, token).await?;
         logout(db, &self.mutations, token, csrf, &self.sessions).await
     }

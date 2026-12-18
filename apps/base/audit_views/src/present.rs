@@ -363,7 +363,7 @@ pub struct Presentation {
 }
 
 /// `Map.get(payload, key)` read the way Elixir's `to_string/1` reads it.
-fn text(payload: &Value, key: &str) -> Option<String> {
+pub(crate) fn text(payload: &Value, key: &str) -> Option<String> {
     match payload.get(key)? {
         Value::String(text) => Some(text.clone()),
         Value::Number(number) => Some(number.to_string()),
@@ -395,7 +395,7 @@ fn refused_context(payload: &Value) -> String {
     }
 }
 
-fn integer(payload: &Value, key: &str) -> Option<i64> {
+pub(crate) fn integer(payload: &Value, key: &str) -> Option<i64> {
     match payload.get(key)? {
         Value::Number(number) => number.as_i64(),
         Value::String(text) => text.parse().ok(),
@@ -404,7 +404,7 @@ fn integer(payload: &Value, key: &str) -> Option<i64> {
 }
 
 /// Splits on `.`, `_` and `-` and capitalizes each word.
-fn humanize(text: &str) -> String {
+pub(crate) fn humanize(text: &str) -> String {
     text.split(['.', '_', '-'])
         .map(capitalize)
         .collect::<Vec<_>>()
@@ -462,7 +462,7 @@ fn connect_step(step: &str) -> Option<&'static str> {
     })
 }
 
-fn plain(
+pub(crate) fn plain(
     source: &'static str,
     summary: String,
     context: String,
@@ -722,6 +722,9 @@ pub fn present(action: &ActionEntry) -> Presentation {
                 BadgeKind::Success
             },
         );
+    }
+    if let Some(presented) = crate::present_doors::present(event, payload) {
+        return presented;
     }
     plain(
         "System",

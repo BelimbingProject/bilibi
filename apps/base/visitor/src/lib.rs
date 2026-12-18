@@ -258,6 +258,15 @@ impl Visitors {
             )
             .await?
             .ok_or(Error::Unauthorized)?;
+        record_action(
+            client,
+            &guest(scope.tenant),
+            None,
+            "visitor.session.renewed",
+            json!({"session": scope.session, "channel": scope.channel, "site": scope.site}),
+            false,
+        )
+        .await?;
         Ok(Renewed {
             expires_in: row.get::<_, i64>(0).max(0) as u64,
         })

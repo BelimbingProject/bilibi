@@ -911,6 +911,7 @@ async fn logout(
         app.user.sessions.check(&**client, &bearer).await?
     };
     if scope.csrf != form.csrf {
+        app.user.record_sign_out_refused(db, &scope).await;
         return Err(Error::Forbidden.into());
     }
     let destination = app

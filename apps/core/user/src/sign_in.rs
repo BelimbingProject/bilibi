@@ -170,10 +170,19 @@ impl UserService {
         }
         let mut tx = self.mutations.begin(&mut *client, context).await?;
         // Serialize against password replacement between verification and admission.
-        let row = tx.sql().query_opt("SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR SHARE OF i", &[&tenant,&user]).await?.ok_or(CredentialError::Rejected)?;
-        if row.get::<_, String>(0) != stored {
+        let row = tx.sql().query_opt("SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR SHARE OF i", &[&tenant,&user]).await?;
+        let Some(row) = row.filter(|row| row.get::<_, String>(0) == stored) else {
+            let _ = tx.rollback().await;
+            crate::door_audit::sign_in_refused(
+                &**client,
+                tenant,
+                user,
+                audience,
+                "credential_changed",
+            )
+            .await;
             return Err(CredentialError::Rejected);
-        }
+        };
         let identity: i64 = row.get(1);
         let scope = self
             .authentication
@@ -181,6 +190,15 @@ impl UserService {
             .await?;
         // Company sign-in governs staff; customers have no single sign-on yet.
         if audience == Audience::Staff && !self.password_sso_allowed(tx.sql(), &scope).await? {
+            let _ = tx.rollback().await;
+            crate::door_audit::sign_in_refused(
+                &**client,
+                tenant,
+                user,
+                audience,
+                "company_sign_in_required",
+            )
+            .await;
             return Err(CredentialError::CompanySignInRequired);
         }
         let login = credential(pending);
@@ -271,11 +289,15 @@ impl UserService {
     // into a staff session, nor the portal's a staff member's.
     async fn pending(&self, db: &mut Db, token: &str, kind: AccountKind) -> Result<Pending> {
         if token.len() != 32 {
+            self.count_pending_rejected(kind);
             return Err(Error::Unauthorized);
         }
         let hash = fingerprint(token);
         let client = db.get_mut().await?;
-        let row = client.query_opt("SELECT p.id,p.tenant_id,p.user_id,p.csrf,p.credential_hash,c.company_id,p.identity_provider_id IS NULL FROM user_sign_ins p LEFT JOIN user_identity_providers c ON c.tenant_id=p.tenant_id AND c.id=p.identity_provider_id WHERE p.token_hash=$1 AND p.state='pending' AND p.audience=$2", &[&hash,&kind.as_str()]).await?.ok_or(Error::Unauthorized)?;
+        let Some(row) = client.query_opt("SELECT p.id,p.tenant_id,p.user_id,p.csrf,p.credential_hash,c.company_id,p.identity_provider_id IS NULL FROM user_sign_ins p LEFT JOIN user_identity_providers c ON c.tenant_id=p.tenant_id AND c.id=p.identity_provider_id WHERE p.token_hash=$1 AND p.state='pending' AND p.audience=$2", &[&hash,&kind.as_str()]).await? else {
+            self.count_pending_rejected(kind);
+            return Err(Error::Unauthorized);
+        };
         let (id, tenant, user, csrf, stored, company): (
             i64,
             i64,
@@ -296,7 +318,19 @@ impl UserService {
             context.actor_role = Some("customer".into());
         }
         let mut tx = self.mutations.begin(&mut *client, context).await?;
-        let expired = tx.sql().query_opt("SELECT expires_at<=clock_timestamp() FROM user_sign_ins WHERE tenant_id=$1 AND id=$2 AND state='pending' FOR UPDATE", &[&tenant,&id]).await?.ok_or(Error::Unauthorized)?.get::<_,bool>(0);
+        let Some(expired_row) = tx
+            .sql()
+            .query_opt(
+                "SELECT expires_at<=clock_timestamp() FROM user_sign_ins WHERE tenant_id=$1 AND id=$2 AND state='pending' FOR UPDATE",
+                &[&tenant, &id],
+            )
+            .await?
+        else {
+            let _ = tx.rollback().await;
+            self.count_pending_rejected(kind);
+            return Err(Error::Unauthorized);
+        };
+        let expired: bool = expired_row.get(0);
         if expired {
             tx.mutate(move |sql| {
                 Box::pin(async move {
@@ -313,11 +347,20 @@ impl UserService {
             return Err(Error::Unauthorized);
         }
         tx.rollback().await?;
-        let scope = self
+        let scope = match self
             .authentication
             .authenticate_session(&**client, tenant, user, None, company, csrf)
-            .await?;
+            .await
+        {
+            Ok(scope) => scope,
+            Err(error @ (Error::Unauthorized | Error::Forbidden | Error::NotFound)) => {
+                self.count_pending_rejected(kind);
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         if scope.actor().kind() != kind {
+            self.count_pending_rejected(kind);
             return Err(Error::Unauthorized);
         }
         let current = client
@@ -327,9 +370,15 @@ impl UserService {
             )
             .await?;
         if !current.is_some_and(|row| fingerprint(&row.get::<_, String>(0)) == stored) {
+            self.count_pending_rejected(kind);
             return Err(Error::Unauthorized);
         }
-        self.external_pending_live(&**client, &scope, id).await?;
+        if let Err(error) = self.external_pending_live(&**client, &scope, id).await {
+            if matches!(error, Error::Unauthorized) {
+                self.count_pending_rejected(kind);
+            }
+            return Err(error);
+        }
         let operation = match kind {
             AccountKind::Staff => SIGN_IN,
             AccountKind::Customer => PORTAL_SIGN_IN,
@@ -411,7 +460,15 @@ impl UserService {
             .await?;
         crate::two_factor::lock_reset_target(&tx, pending.scope.tenant(), pending.scope.user())
             .await?;
-        let held = self.hold_pending(&tx, &pending, csrf).await?;
+        let held = match self.hold_pending(&tx, &pending, csrf).await {
+            Ok(held) => held,
+            Err(error) => {
+                tx.rollback().await?;
+                db.release();
+                self.pending(db, token, kind).await?;
+                return Err(error);
+            }
+        };
         if !held.password_origin {
             return Err(Error::Forbidden);
         }
@@ -630,6 +687,15 @@ impl UserService {
             && held.password_origin
             && !self.password_sso_allowed(tx.sql(), &held.scope).await?
         {
+            let _ = tx.rollback().await;
+            crate::door_audit::sign_in_refused(
+                &**client,
+                held.scope.tenant(),
+                held.scope.user(),
+                Audience::Staff,
+                "company_sign_in_required",
+            )
+            .await;
             return Err(Error::Unauthorized);
         }
         // Delivery/verification can take time. Expiry and standing still win.

@@ -240,12 +240,28 @@ impl UserService {
     ) -> ScimResult<ScimResponse> {
         let (public, bearer) = (request.connection, request.bearer);
         if public.len() != 32 || bearer.len() != 64 {
-            return Err(ScimError::unauthorized());
+            let error = ScimError::unauthorized();
+            crate::door_audit::scim_refused_db(db, None, &error, &request).await;
+            return Err(error);
         }
         let client = db.get_mut().await.map_err(Error::from)?;
-        let located=client.query_opt("SELECT p.tenant_id,p.id,p.sealed_scim_token FROM user_identity_providers p JOIN tenants t ON t.id=p.tenant_id AND t.status='active' AND t.deleted_at IS NULL WHERE p.public_id=$1 AND p.sealed_scim_token IS NOT NULL", &[&public]).await?.ok_or_else(ScimError::unauthorized)?;
+        let Some(located) = client
+            .query_opt(
+                "SELECT p.tenant_id,p.id,p.sealed_scim_token FROM user_identity_providers p JOIN tenants t ON t.id=p.tenant_id AND t.status='active' AND t.deleted_at IS NULL WHERE p.public_id=$1 AND p.sealed_scim_token IS NOT NULL",
+                &[&public],
+            )
+            .await?
+        else {
+            let error = ScimError::unauthorized();
+            crate::door_audit::scim_refused(&**client, None, &error, &request).await;
+            return Err(error);
+        };
         let (tenant, provider): (i64, i64) = (located.get(0), located.get(1));
-        self.scim_verify_bearer(tenant, provider, located.get(2), bearer)?;
+        if let Err(error) = self.scim_verify_bearer(tenant, provider, located.get(2), bearer) {
+            crate::door_audit::scim_refused(&**client, Some((tenant, provider)), &error, &request)
+                .await;
+            return Err(error);
+        }
         let mut tx = self
             .mutations
             .begin(
@@ -253,20 +269,61 @@ impl UserService {
                 Context::system(tenant, &source(provider), "user.scim.request"),
             )
             .await?;
+        let outcome = self
+            .scim_execute(&mut tx, tenant, public, bearer, &request)
+            .await;
+        match outcome {
+            Ok(response) => {
+                tx.commit().await?;
+                Ok(response)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                crate::door_audit::scim_refused(
+                    &**client,
+                    Some((tenant, provider)),
+                    &error,
+                    &request,
+                )
+                .await;
+                Err(error)
+            }
+        }
+    }
+    async fn scim_execute(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        tenant: i64,
+        public: &str,
+        bearer: &str,
+        request: &ScimRequest<'_>,
+    ) -> ScimResult<ScimResponse> {
         // Company lock precedes connection, Person, Affiliation and account locks.
-        let company:i64=tx.sql().query_one("SELECT company_id FROM user_identity_providers WHERE tenant_id=$1 AND public_id=$2",&[&tenant,&public]).await?.get(0);
+        let company: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT company_id FROM user_identity_providers WHERE tenant_id=$1 AND public_id=$2",
+                &[&tenant, &public],
+            )
+            .await?
+            .get(0);
         let company_id =
             bilibi_party_ids::OrganisationId::new(company).map_err(|_| ScimError::invalid())?;
         bilibi_company::lock_account_company_in(tx.sql(), tenant, company_id)
             .await
             .map_err(|_| ScimError::unauthorized())?;
-        let row=tx.sql().query_opt("SELECT id,sealed_scim_token FROM user_identity_providers WHERE tenant_id=$1 AND public_id=$2 FOR UPDATE",&[&tenant,&public]).await?.ok_or_else(ScimError::unauthorized)?;
+        let row = tx
+            .sql()
+            .query_opt(
+                "SELECT id,sealed_scim_token FROM user_identity_providers WHERE tenant_id=$1 AND public_id=$2 FOR UPDATE",
+                &[&tenant, &public],
+            )
+            .await?
+            .ok_or_else(ScimError::unauthorized)?;
         let provider: i64 = row.get(0);
         self.scim_verify_bearer(tenant, provider, row.get(1), bearer)?;
         let c = self.sso_connection_in(tx.sql(), public, false).await?;
-        let response = self.scim_dispatch(&mut tx, &c, &request).await?;
-        tx.commit().await?;
-        Ok(response)
+        self.scim_dispatch(tx, &c, request).await
     }
     fn scim_verify_bearer(
         &self,

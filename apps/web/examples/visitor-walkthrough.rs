@@ -2035,8 +2035,9 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         origin_removed.body.clone(),
     );
     run.expect(
-        "opening, ending and revoking are audited; no token or digest is",
+        "opening, renewing, ending and revoking are audited; no token or digest is",
         count(db, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.opened'").await >= 4
+            && count(db, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.renewed'").await >= 1
             && count(db, "SELECT count(*) FROM base_audit_actions WHERE event = 'visitor.session.revoked'").await == 1
             && count(db, "SELECT count(*) FROM base_audit_actions WHERE event LIKE 'visitor.%' AND payload::text LIKE '%vst_%'").await == 0,
         "guest actions for the tenant",

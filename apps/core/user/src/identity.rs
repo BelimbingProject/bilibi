@@ -358,8 +358,12 @@ pub(crate) async fn password_identity(
     email: &str,
     password: &str,
 ) -> std::result::Result<(i64, i64, String), CredentialError> {
-    let email = crate::reset::normalize_email(email).map_err(|_| CredentialError::Rejected)?;
+    let Ok(email) = crate::reset::normalize_email(email) else {
+        users.count_unproved_sign_in(audience, "unknown_address");
+        return Err(CredentialError::Rejected);
+    };
     if password.len() > password::MAX_LENGTH {
+        users.count_unproved_sign_in(audience, "password_too_long");
         return Err(CredentialError::Rejected);
     }
     let client = db.get().await.map_err(Error::from)?;
@@ -374,13 +378,18 @@ pub(crate) async fn password_identity(
     // An unknown account still pays for one verification.
     let stored: Option<String> = rows.first().map(|row| row.get(2));
     let matched = password::verify(password, stored.as_deref()).await?;
-    let first = rows.first().ok_or(CredentialError::Rejected)?;
+    let Some(first) = rows.first() else {
+        users.count_unproved_sign_in(audience, "unknown_address");
+        return Err(CredentialError::Rejected);
+    };
     let (first_user, first_tenant): (i64, i64) = (first.get(0), first.get(1));
     let kind = crate::credential_attempts::Kind::SignIn;
     if crate::credential_attempts::locked(&**client, first_tenant, first_user, kind)
         .await?
         .is_some()
     {
+        crate::door_audit::sign_in_refused(&**client, first_tenant, first_user, audience, "locked")
+            .await;
         return Err(CredentialError::Rejected);
     }
     if !matched {
@@ -406,17 +415,27 @@ pub(crate) async fn password_identity(
         return Err(CredentialError::Rejected);
     }
     let mut chosen: Option<(i64, i64)> = None;
-    let mut first_refusal: Option<CredentialError> = None;
+    let mut first_refusal: Option<(CredentialError, i64, i64, &'static str)> = None;
     for row in &rows {
         let (candidate_user, candidate_tenant): (i64, i64) = (row.get(0), row.get(1));
         match standing(&**client, candidate_tenant, candidate_user).await? {
             Standing::Live(_) => {}
             Standing::Frozen(Freeze::CompanyArchived) => {
-                first_refusal.get_or_insert(CredentialError::CompanyArchived);
+                first_refusal.get_or_insert((
+                    CredentialError::CompanyArchived,
+                    candidate_tenant,
+                    candidate_user,
+                    "company_archived",
+                ));
                 continue;
             }
             Standing::Frozen(Freeze::Identity) | Standing::Unknown => {
-                first_refusal.get_or_insert(CredentialError::WorkspaceUnavailable);
+                first_refusal.get_or_insert((
+                    CredentialError::WorkspaceUnavailable,
+                    candidate_tenant,
+                    candidate_user,
+                    "workspace_unavailable",
+                ));
                 continue;
             }
         }
@@ -428,13 +447,23 @@ pub(crate) async fn password_identity(
             {
                 Ok(scope) => scope,
                 Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {
-                    first_refusal.get_or_insert(CredentialError::WorkspaceUnavailable);
+                    first_refusal.get_or_insert((
+                        CredentialError::WorkspaceUnavailable,
+                        candidate_tenant,
+                        candidate_user,
+                        "workspace_unavailable",
+                    ));
                     continue;
                 }
                 Err(error) => return Err(error.into()),
             };
             if !users.password_sso_allowed(&**client, &scope).await? {
-                first_refusal.get_or_insert(CredentialError::CompanySignInRequired);
+                first_refusal.get_or_insert((
+                    CredentialError::CompanySignInRequired,
+                    candidate_tenant,
+                    candidate_user,
+                    "company_sign_in_required",
+                ));
                 continue;
             }
         }
@@ -442,7 +471,13 @@ pub(crate) async fn password_identity(
         break;
     }
     let Some((tenant, user)) = chosen else {
-        return Err(first_refusal.unwrap_or(CredentialError::Rejected));
+        return match first_refusal {
+            Some((error, tenant, user, reason)) => {
+                crate::door_audit::sign_in_refused(&**client, tenant, user, audience, reason).await;
+                Err(error)
+            }
+            None => Err(CredentialError::Rejected),
+        };
     };
     db.release();
     users.sign_in_passed(db, tenant, user, audience).await?;
