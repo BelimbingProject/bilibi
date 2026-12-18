@@ -27,7 +27,7 @@ use bilibi_locale::Locales;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::{Identifier, Located};
 use bilibi_principal_directory::PrincipalDirectory;
-use bilibi_records::Records;
+use bilibi_records::{Records, Reference, Resolved};
 use bilibi_tenancy::{OrganisationSearch, PartyProofs, Scope};
 use bilibi_ui::{
     download::{Download, DownloadFuture, DownloadRequest, FileBody},
@@ -1847,6 +1847,8 @@ enum HoldDialog {
     },
     Release {
         hold: i64,
+        /// What the hold keeps, as the list names it.
+        target: String,
         values: HashMap<String, String>,
         errors: BTreeMap<String, Vec<String>>,
     },
@@ -1857,13 +1859,40 @@ struct Holds {
     columns: ListColumns,
     rows_changed: bool,
     rows: Vec<Hold>,
+    /// What each listed hold keeps, as the list names it, by hold ID.
+    targets: HashMap<i64, String>,
     dialog: Option<HoldDialog>,
     flash: Option<(StatusKind, String)>,
 }
-fn target_text(target: &HoldTarget, names: &Names) -> String {
+/// What a hold keeps, named as the hold's pickers name it: a person with
+/// "(everything)", one record by its name and the noun of its kind ("John
+/// Smith (contact)"). A record the reader cannot see, or that was removed,
+/// is named by its kind alone.
+fn target_text(
+    target: &HoldTarget,
+    names: &Names,
+    records: &Records,
+    resolved: &HashMap<(String, String), Resolved>,
+) -> String {
     match target {
         HoldTarget::Person { person } => format!("{} (everything)", names.person(person.get())),
-        HoldTarget::Record { kind, id } => format!("{kind} {id}"),
+        HoldTarget::Record { kind, id } => {
+            let noun = records.kind_nouns(kind).0;
+            match resolved
+                .get(&(kind.clone(), id.to_string()))
+                .and_then(|record| record.label.as_deref())
+            {
+                Some(label) => format!("{label} ({noun})"),
+                None => {
+                    let mut chars = noun.chars();
+                    let noun = chars
+                        .next()
+                        .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                        .unwrap_or_default();
+                    format!("{noun} not available to you")
+                }
+            }
+        }
     }
 }
 impl Holds {
@@ -1875,6 +1904,7 @@ impl Holds {
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
             rows: Vec::new(),
+            targets: HashMap::new(),
             dialog: None,
             flash: None,
         })
@@ -1930,6 +1960,7 @@ impl Holds {
                     self.flash = None;
                     self.dialog = Some(HoldDialog::Release {
                         hold,
+                        target: self.targets.get(&hold).cloned().unwrap_or_default(),
                         values: HashMap::new(),
                         errors: BTreeMap::new(),
                     });
@@ -2087,10 +2118,10 @@ impl Holds {
                 }
             }
             "release" => {
-                let Some(HoldDialog::Release { hold, .. }) = &self.dialog else {
+                let Some(HoldDialog::Release { hold, target, .. }) = &self.dialog else {
                     return Ok(());
                 };
-                let hold = *hold;
+                let (hold, target) = (*hold, target.clone());
                 let values = params::form_values_checked(value, NOTE_FORM, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 let note = values.get("note").cloned().unwrap_or_default();
@@ -2098,6 +2129,7 @@ impl Holds {
                     self.flash = None;
                     self.dialog = Some(HoldDialog::Release {
                         hold,
+                        target,
                         values,
                         errors: BTreeMap::from([(
                             "note".to_owned(),
@@ -2133,6 +2165,7 @@ impl Holds {
                         )?);
                         self.dialog = Some(HoldDialog::Release {
                             hold,
+                            target,
                             values,
                             errors,
                         });
@@ -2143,18 +2176,13 @@ impl Holds {
         }
         Ok(())
     }
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let client = db.get().await?;
-        let display = display(&pages, client, scope).await?;
-        let can_manage = effective_capabilities(&**client, scope)
-            .await?
-            .contains(HOLD_MANAGE);
         let search = self.state.search.trim().to_lowercase();
         let size = self.state.page_size as i64;
         let mut page = pages
             .privacy
-            .holds(&**client, scope, &search, self.state.offset() as i64, size)
+            .holds_shown(db, scope, &search, self.state.offset() as i64, size)
             .await?;
         if self
             .state
@@ -2162,9 +2190,14 @@ impl Holds {
         {
             page = pages
                 .privacy
-                .holds(&**client, scope, &search, self.state.offset() as i64, size)
+                .holds_shown(db, scope, &search, self.state.offset() as i64, size)
                 .await?;
         }
+        let client = db.get().await?;
+        let display = display(&pages, client, scope).await?;
+        let can_manage = effective_capabilities(&**client, scope)
+            .await?
+            .contains(HOLD_MANAGE);
         let counts = PageCounts::new(self.state.page, self.state.page_size, page.total as u64);
         self.rows = page.holds;
         let names = Names::read(
@@ -2180,6 +2213,44 @@ impl Holds {
             }),
         )
         .await;
+        // Held records are named with the reader's permissions, as the
+        // picker that chose them named them.
+        let references: Vec<Reference> = self
+            .rows
+            .iter()
+            .filter_map(|hold| match &hold.target {
+                HoldTarget::Record { kind, id } => {
+                    Some(Reference::new(kind.as_str(), id.to_string()))
+                }
+                HoldTarget::Person { .. } => None,
+            })
+            .collect();
+        let resolved: HashMap<(String, String), Resolved> = if references.is_empty() {
+            HashMap::new()
+        } else {
+            pages
+                .records
+                .resolve(db, scope, &references)
+                .await?
+                .into_iter()
+                .map(|record| {
+                    (
+                        (record.reference.kind.clone(), record.reference.id.clone()),
+                        record,
+                    )
+                })
+                .collect()
+        };
+        self.targets = self
+            .rows
+            .iter()
+            .map(|hold| {
+                (
+                    hold.id,
+                    target_text(&hold.target, &names, &pages.records, &resolved),
+                )
+            })
+            .collect();
         if self.rows_changed {
             self.columns.load(&self.rows, |row| row.id.to_string());
         }
@@ -2238,7 +2309,10 @@ impl Holds {
                         text: &format!("#{key}"),
                     })?,
                 )
-                .slot("target", Html::text(&target_text(&hold.target, &names)))
+                .slot(
+                    "target",
+                    Html::text(self.targets.get(&hold.id).map_or("", String::as_str)),
+                )
                 .slot("reason", Html::text(&hold.reason))
                 .slot("placed", {
                     let mut v = when(
@@ -2367,9 +2441,10 @@ impl Holds {
                 })?
             }
             Some(HoldDialog::Release {
-                hold,
+                target,
                 values,
                 errors,
+                ..
             }) => {
                 let field = Field::in_form(NOTE_FORM, "note")
                     .id("privacy-release-note")
@@ -2385,7 +2460,7 @@ impl Holds {
                     body: Html::text("Release hold"),
                     ..Button::default()
                 })?);
-                let title = format!("Release hold #{hold}");
+                let title = format!("Release hold on {target}");
                 render(Modal {
                     id: "privacy-release-modal",
                     title: &title,

@@ -473,7 +473,7 @@ fn list_schema() -> Value {
 }
 fn holds_schema() -> Value {
     json!({"type":"object","properties":{
-        "search":{"type":"string","maxLength":100,"description":"A hold, person or record ID, or a record kind"},
+        "search":{"type":"string","maxLength":100,"description":"A hold, person or record ID, a record kind, or part of the reason"},
         "offset":{"type":"integer","minimum":0,"description":"Holds to skip; default 0"},
         "limit":{"type":"integer","minimum":1,"maximum":500,"description":"Default 100"}}})
 }
