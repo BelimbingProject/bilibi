@@ -358,6 +358,10 @@
   --color-day-holiday-ink: var(--color-orange-800);
 }
 
+:root {
+  color-scheme: light;
+}
+
 /*
  * Dark theme (#657). The palette is the steward-approved draft: the same
  * product at night — warm stone base, lime orientation-only, every light
@@ -370,6 +374,7 @@
  */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
+    color-scheme: dark;
     --color-canvas: var(--color-stone-950);
     --color-surface: var(--color-stone-900);
     --color-surface-sunken: color-mix(in srgb, var(--color-stone-800) 70%, var(--color-stone-900));
@@ -438,6 +443,7 @@
 }
 
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --color-canvas: var(--color-stone-950);
   --color-surface: var(--color-stone-900);
   --color-surface-sunken: color-mix(in srgb, var(--color-stone-800) 70%, var(--color-stone-900));
@@ -513,7 +519,6 @@
  * Security Policy allows no inline style, and none is a status colour.
  */
 :root[data-accent] {
-  color-scheme: light;
   --color-action: light-dark(var(--accent-950), var(--accent-400));
   --color-action-hover: light-dark(var(--accent-600), var(--accent-300));
   --color-action-ink: light-dark(var(--accent-50), var(--accent-950));
@@ -523,16 +528,6 @@
   --color-brand-ink: light-dark(var(--accent-950), var(--accent-100));
   --color-selection-line: light-dark(var(--accent-300), var(--accent-800));
   --color-selection-ink: var(--accent-950);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root[data-accent]:not([data-theme='light']) {
-    color-scheme: dark;
-  }
-}
-
-:root[data-accent][data-theme='dark'] {
-  color-scheme: dark;
 }
 
 :root[data-accent='teal'],
