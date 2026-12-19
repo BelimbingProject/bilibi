@@ -113,9 +113,20 @@ pub(crate) async fn check(
             .ok_or(Error::Forbidden)?;
     }
     check_person(client, scope, person, lock, assigned).await?;
+    // A write that changes nothing fails at commit as a bare Invalid, so
+    // preview and commit both say why here.
+    let held = has_desk(client, scope.tenant(), company, person).await?;
+    if assigned && held {
+        return Err(already_seated());
+    }
     if !assigned {
+        if !held {
+            return Err(Error::Refused(
+                "This person has no desk in that company.".into(),
+            ));
+        }
         let last: bool = client.query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3) AND NOT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND d.person_id=$2 AND d.company_id<>$3 AND c.deleted_at IS NULL)",
+            "SELECT NOT EXISTS(SELECT 1 FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND d.person_id=$2 AND d.company_id<>$3 AND c.deleted_at IS NULL)",
             &[&scope.tenant(), &person, &company],
         ).await?.get(0);
         if last {
@@ -125,6 +136,23 @@ pub(crate) async fn check(
         }
     }
     Ok(())
+}
+fn already_seated() -> Error {
+    Error::Refused("This person already has a desk in that company.".into())
+}
+async fn has_desk(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    person: i64,
+) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND company_id=$2 AND person_id=$3)",
+            &[&tenant, &company, &person],
+        )
+        .await?
+        .get(0))
 }
 /// The Person half of a desk check: a live Person of a live staff account, and
 /// never the caller removing their own desk. Shared with a preview whose
@@ -253,22 +281,28 @@ pub(crate) async fn check_staff_desk(
     bilibi_company::authorize_target(client, scope, company, crate::DESK_MANAGE).await?;
     writable(client, scope.tenant(), company, false).await?;
     require_operating(client, scope.tenant(), company).await?;
-    check_staff_account(client, scope, user_id).await?;
+    if let Some(person) = check_staff_account(client, scope, user_id).await? {
+        if has_desk(client, scope.tenant(), company, person).await? {
+            return Err(already_seated());
+        }
+    }
     Ok(())
 }
 /// The account half of a staff desk check, without the company: an existing
 /// staff account, its Person when linked (a live staff Person), and for an
 /// unlinked one the update authority and rank checks provisioning needs.
+/// Returns the linked Person, if any.
 pub(crate) async fn check_staff_account(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     user_id: i64,
-) -> Result<()> {
+) -> Result<Option<i64>> {
     let account = read_account(client, scope, user_id, false)
         .await?
         .ok_or(Error::NotFound)?;
     if let Some(person) = account.links.person {
-        return check_person(client, scope, person.get(), false, true).await;
+        check_person(client, scope, person.get(), false, true).await?;
+        return Ok(Some(person.get()));
     }
     if scope.user() == user_id {
         return Err(Error::Unauthorized);
@@ -279,7 +313,7 @@ pub(crate) async fn check_staff_account(
     if bilibi_authz::holds_owner_authority(client, scope, user_id).await? {
         return Err(Error::Refused(crate::AccountError::Outranked.to_string()));
     }
-    Ok(())
+    Ok(None)
 }
 /// Maps a `bilibi_person::WriteError` inside a desk-assignment transaction.
 fn person_write_error(error: bilibi_person::WriteError) -> Error {
