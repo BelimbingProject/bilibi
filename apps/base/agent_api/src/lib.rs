@@ -494,7 +494,9 @@ pub trait WriteHandler: Send + Sync {
     /// setting key).
     fn scrub_input(&self, _input: &mut Value) {}
     /// The characters of an inline base64 file in `input`, which a plan admits
-    /// on top of its own size bound, up to [`INLINE_FILE_BASE64`].
+    /// on top of its own size bound, up to [`INLINE_FILE_BASE64`]. A handler
+    /// that accepts files must count them here (boot checks it): above zero,
+    /// a commit that staged nothing is refused.
     fn inline_file_len(&self, _input: &Value) -> usize {
         0
     }
@@ -507,12 +509,15 @@ pub trait WriteHandler: Send + Sync {
     ) -> OperationFuture<'a>;
     /// Whether this operation accepts live-page uploaded files through
     /// [`plans::Plans::submit_with_files`] / [`page::PageContracts::submit_with_files`].
-    /// Handlers returning `true` must also return `true` from [`WriteHandler::prepares`].
+    /// Handlers returning `true` must also return `true` from [`WriteHandler::prepares`]
+    /// and implement [`WriteHandler::prepare_with_files`], not `prepare`.
     fn accepts_files(&self) -> bool {
         false
     }
     /// Whether this owner prepares external or disk facts outside the database
     /// connection before `preview` and `commit` transactions run.
+    /// When the handler accepts files, an `InvalidInput` from
+    /// `prepare_preview` is the step's refusal, shown to the caller as it is.
     fn prepares_preview(&self) -> bool {
         false
     }
@@ -642,6 +647,9 @@ pub trait WriteHandler: Send + Sync {
     /// `MutationBoundary` as any write does, and clean up what nothing bound.
     /// Doors that already hold a transaction (queued jobs) do not call it:
     /// `commit_prepared` then gets `None` and must do without.
+    /// A handler that accepts files implements
+    /// [`WriteHandler::prepare_with_files`] instead; no door calls `prepare`
+    /// on it directly.
     fn prepare<'a>(
         &'a self,
         _db: &'a mut bilibi_database::Db,
@@ -651,9 +659,13 @@ pub trait WriteHandler: Send + Sync {
     ) -> PrepareFuture<'a> {
         Box::pin(async { Ok(None) })
     }
-    /// [`WriteHandler::prepare`] receiving files submitted directly from a live
-    /// page via [`plans::Plans::submit_with_files`]. Defaults to delegating to
-    /// [`WriteHandler::prepare`] when `files` is empty and refusing otherwise.
+    /// The staging hook every door calls. `files` holds what a live page
+    /// submitted through [`plans::Plans::submit_with_files`]; it is empty for
+    /// AI Connect, whose files are inline in `input`
+    /// ([`decode_inline_files`]). A handler that accepts files implements only
+    /// this one and stages both. It returns `None` only when there was no file:
+    /// a write that carried files and staged nothing is refused. Defaults to
+    /// [`WriteHandler::prepare`] when `files` is empty and refuses otherwise.
     fn prepare_with_files<'a>(
         &'a self,
         db: &'a mut bilibi_database::Db,
@@ -957,6 +969,14 @@ impl RegisteredDefinitions {
                 let input = (op.input)();
                 schema::check(&input)
                     .map_err(|reason| contribution_error(format!("{}: {reason}", op.key)))?;
+                if let Handler::SafeWrite(handler) = op.handler {
+                    if let Some(field) = file::uncounted_files(handler, &input) {
+                        return Err(contribution_error(format!(
+                            "write operation {} accepts files but its inline_file_len ignores `{field}`",
+                            op.key
+                        )));
+                    }
+                }
                 let output = (op.output)();
                 if !output.is_object() {
                     return Err(contribution_error(format!(

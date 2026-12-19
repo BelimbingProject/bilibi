@@ -18,21 +18,28 @@
 //!    `refuse_review_files`, mutual exclusion of uploaded + inline files, AI
 //!    Connect parity through `Plans::preview`/`Plans::commit`, and boot-time
 //!    rejection of `accepts_files() && !prepares()`.
+//! 7. A handler implements only `prepare_with_files`, and its files are saved
+//!    from a page and over AI Connect. An AI caller reads why a file was
+//!    refused. A write whose files were not stored is refused at every door:
+//!    plan and commit, a page submit, a step linked to a new record, and a
+//!    queued job. Boot refuses a file list `inline_file_len` does not count.
 //!
 //! Never prints credentials.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_agent_api::{
     decode_inline_files, has_inline_files, inline_files_len, inline_files_schema, invalid,
+    job::JobContracts,
     page::{Call, PageContracts},
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    refuse_review_files, schema, Channels, ContractFileRef, Definitions, Error as AgentError,
-    Handler, Operation, OperationClient, OperationFuture, PrepareFuture, Registry, WriteHandler,
-    DEFINITIONS, INLINE_FILE_BASE64, INLINE_FILE_BYTES, MAX_CONTRACT_FILES, SIGNED_IN,
+    refuse_review_files, schema, Channels, ContractFileRef, CreatedRecord, Definitions,
+    Error as AgentError, Handler, Operation, OperationClient, OperationFuture, PlanReferences,
+    PrepareFuture, Registry, WriteHandler, DEFINITIONS, INLINE_FILE_BASE64, INLINE_FILE_BYTES,
+    MAX_CONTRACT_FILES, SIGNED_IN,
 };
 use bilibi_base::{authz::grants::Grants, session::Sessions};
 use bilibi_database::{
     page_write::{self, Event},
-    Db, Error as DbError, MutationTransaction,
+    Db, Error as DbError, MutationBoundary, MutationTransaction,
 };
 use bilibi_media::{
     AttachmentBatchError, AttachmentState, AttachmentSubject, Error as MediaError, Media, Rules,
@@ -40,7 +47,11 @@ use bilibi_media::{
 };
 use bilibi_module_registry::{
     contributions::{PageWrites, Pending, PAGE_WRITES},
-    Catalog, Consumer, Contribution, Provenance, RegistryError,
+    Catalog, Consumer, Contribution, Layer, Module, Provenance, RegistryError, Service,
+};
+use bilibi_queue::{
+    Config, Execution, Executor, Handler as JobHandler, HandlerBinding, HandlerFuture,
+    HandlerService, Outcome, Queue, State, Worker,
 };
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 use bilibi_ui::upload::{ClientEntry, UploadBudget, UploadSpec, Uploads};
@@ -52,6 +63,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc, OnceLock,
     },
+    time::Duration,
 };
 use tokio_postgres::Transaction;
 
@@ -64,6 +76,9 @@ const SUBJECT_KIND: &str = "walkthrough.contract_ticket";
 const PAGE_SERVICE: &str = "base/media.pages";
 const OP_ATTACH: &str = "base.media.walkthrough_attach";
 const OP_PLAIN: &str = "base.media.walkthrough_plain";
+const OP_OPEN: &str = "base.media.walkthrough_open";
+const OP_FORGETFUL: &str = "base.media.walkthrough_forgetful";
+const TICKET_RECORD: &str = "walkthrough_ticket";
 
 /// Tiny valid 1x1 PNG.
 const PNG: &[u8] = &[
@@ -78,6 +93,7 @@ const SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)<
 
 static MEDIA_HANDLE: OnceLock<Arc<Media>> = OnceLock::new();
 static PREPARE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static FORGETFUL_COMMITS: AtomicUsize = AtomicUsize::new(0);
 
 fn media_handle() -> bilibi_agent_api::Result<&'static Arc<Media>> {
     MEDIA_HANDLE.get().ok_or(DbError::Internal.into())
@@ -198,6 +214,18 @@ impl WriteHandler for AttachWrite {
             Ok(Some(json!({ "inspected": summary })))
         })
     }
+    fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
+        &[("ticket_id", TICKET_RECORD)]
+    }
+    fn preview_dependent<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+        _references: &'a PlanReferences,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Ok(json!({ "ticket_id": "new" }).into()) })
+    }
     fn check_review_draft<'a>(
         &'a self,
         _client: &'a dyn OperationClient,
@@ -252,15 +280,6 @@ impl WriteHandler for AttachWrite {
     }
     fn prepares_input(&self, input: &Value) -> bool {
         has_inline_files(input, "files")
-    }
-    fn prepare<'a>(
-        &'a self,
-        db: &'a mut Db,
-        scope: &'a Scope,
-        input: &'a Value,
-        authority: &'a dyn PlanAuthority,
-    ) -> PrepareFuture<'a> {
-        self.prepare_with_files(db, scope, input, authority, &[])
     }
     fn prepare_with_files<'a>(
         &'a self,
@@ -395,6 +414,193 @@ impl WriteHandler for PlainWrite {
     }
 }
 
+/// Creates the ticket a later step of the same plan links to.
+struct OpenWrite;
+impl WriteHandler for OpenWrite {
+    fn owner(&self) -> &'static str {
+        "base/media"
+    }
+    fn uses_selected_work_company(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: TICKET_RECORD,
+            id_pointer: "/ticket_id",
+        })
+    }
+    fn preview<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Ok(json!({ "ticket_id": input["ticket_id"] }).into()) })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            tx.sql()
+                .execute(
+                    "INSERT INTO walkthrough_contract_tickets(id, tenant_id) VALUES ($1, $2)",
+                    &[&input["ticket_id"].as_str(), &scope.tenant()],
+                )
+                .await
+                .map_err(DbError::from)?;
+            Ok(json!({ "ticket_id": input["ticket_id"] }).into())
+        })
+    }
+}
+
+/// Declares files but stages none: the mistake Base must refuse.
+struct ForgetfulWrite;
+impl WriteHandler for ForgetfulWrite {
+    fn owner(&self) -> &'static str {
+        "base/media"
+    }
+    fn uses_selected_work_company(&self) -> bool {
+        false
+    }
+    fn accepts_files(&self) -> bool {
+        true
+    }
+    fn prepares(&self) -> bool {
+        true
+    }
+    fn inline_file_len(&self, input: &Value) -> usize {
+        inline_files_len(input, "files")
+    }
+    fn preview<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Ok(json!({ "ok": true }).into()) })
+    }
+    fn prepare_with_files<'a>(
+        &'a self,
+        _db: &'a mut Db,
+        _scope: &'a Scope,
+        _input: &'a Value,
+        _authority: &'a dyn PlanAuthority,
+        _files: &'a [ContractFileRef<'a>],
+    ) -> PrepareFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
+    fn commit<'a>(
+        &'a self,
+        _tx: &'a mut MutationTransaction<'_>,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async {
+            FORGETFUL_COMMITS.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({ "ok": true }).into())
+        })
+    }
+}
+
+/// Accepts files but leaves `inline_file_len` at its default.
+struct BadUncountedFiles;
+impl WriteHandler for BadUncountedFiles {
+    fn owner(&self) -> &'static str {
+        "base/media"
+    }
+    fn accepts_files(&self) -> bool {
+        true
+    }
+    fn prepares(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Ok(json!({}).into()) })
+    }
+    fn commit<'a>(
+        &'a self,
+        _tx: &'a mut MutationTransaction<'_>,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Ok(json!({}).into()) })
+    }
+}
+
+/// A queued job that calls the attach contract as the person who started it:
+/// with inline files it must be refused, without them it goes through.
+struct AttachJob {
+    contracts: Arc<JobContracts>,
+}
+impl JobHandler for AttachJob {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let outcome: bilibi_agent_api::Result<()> = async {
+                let client = db.get_mut().await.map_err(DbError::from)?;
+                let mut tx = execution.begin(client, "walkthrough.attach").await?;
+                self.contracts
+                    .commit(&mut tx, execution, OP_ATTACH, &args)
+                    .await?;
+                tx.commit().await?;
+                Ok(())
+            }
+            .await;
+            match outcome {
+                Ok(()) => Outcome::Completed,
+                Err(AgentError::InvalidInput(fields))
+                    if fields.get("files").is_some_and(|messages| {
+                        messages.iter().any(|m| m.contains("background job"))
+                    }) =>
+                {
+                    Outcome::Cancel("files_refused")
+                }
+                Err(error) => {
+                    eprintln!("attach job failed: {error}");
+                    Outcome::Cancel("unexpected")
+                }
+            }
+        })
+    }
+}
+
+const JOB_MODULE: &str = "extensions/contract_uploads_walkthrough";
+const JOB_WORKER: &str = "contract-uploads-walkthrough/attach";
+const JOB_SERVICE: &str = "extensions/contract_uploads_walkthrough.worker";
+const JOB_SOURCE: Provenance = Provenance {
+    module: JOB_MODULE,
+    source: file!(),
+    line: line!(),
+};
+inventory::submit! { Module {
+    id: JOB_MODULE, layer: Layer::Extensions,
+    dependencies: &["base/agent_api", "base/database", "base/queue"],
+    migrations: &[], services: &[Service { id: JOB_SERVICE, factory: |services| {
+        Ok(Arc::new(HandlerService(Arc::new(AttachJob {
+            contracts: services.get(bilibi_agent_api::job::SERVICE)?,
+        }))))
+    }}],
+} }
+inventory::submit! { Contribution::new(bilibi_queue::WORKERS, JOB_WORKER, JOB_SOURCE, &Worker {
+    max_attempts: 1,
+    validate: Ok,
+}) }
+inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, JOB_WORKER, JOB_SOURCE, &HandlerBinding {
+    service: JOB_SERVICE, capability: "companies.view",
+}) }
+
 struct BadAcceptsWithoutPrepare;
 impl WriteHandler for BadAcceptsWithoutPrepare {
     fn owner(&self) -> &'static str {
@@ -437,12 +643,30 @@ fn plain_schema() -> Value {
     json!({ "type": "object", "properties": {} })
 }
 
+fn open_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["ticket_id"],
+        "properties": { "ticket_id": { "type": "string", "maxLength": 64 } }
+    })
+}
+
+fn files_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "files": inline_files_schema("Optional inline base64 files") }
+    })
+}
+
 fn generic_output() -> Value {
     json!({ "type": "object" })
 }
 
 static ATTACH_WRITE: AttachWrite = AttachWrite;
 static PLAIN_WRITE: PlainWrite = PlainWrite;
+static OPEN_WRITE: OpenWrite = OpenWrite;
+static FORGETFUL_WRITE: ForgetfulWrite = ForgetfulWrite;
+static BAD_UNCOUNTED: BadUncountedFiles = BadUncountedFiles;
 static BAD_WRITE: BadAcceptsWithoutPrepare = BadAcceptsWithoutPrepare;
 
 inventory::submit! {
@@ -476,6 +700,30 @@ inventory::submit! {
                     channels: Channels::Every,
                     step_up: &[],
                 },
+                Operation {
+                    key: OP_OPEN,
+                    title: "Open walkthrough ticket",
+                    summary: "Create the ticket a later step links to.",
+                    keywords: &["walkthrough", "ticket"],
+                    capability: SIGNED_IN,
+                    input: open_schema,
+                    output: generic_output,
+                    handler: Handler::SafeWrite(&OPEN_WRITE),
+                    channels: Channels::Every,
+                    step_up: &[],
+                },
+                Operation {
+                    key: OP_FORGETFUL,
+                    title: "Walkthrough write that stages nothing",
+                    summary: "Accepts files but never stores them, so Base must refuse it.",
+                    keywords: &["walkthrough", "upload"],
+                    capability: SIGNED_IN,
+                    input: files_schema,
+                    output: generic_output,
+                    handler: Handler::SafeWrite(&FORGETFUL_WRITE),
+                    channels: Channels::Every,
+                    step_up: &[],
+                },
             ],
             guides: &[],
         },
@@ -484,7 +732,11 @@ inventory::submit! {
 
 static WALKTHROUGH_PAGE_WRITES: PageWrites = PageWrites {
     service: PAGE_SERVICE,
-    contracts: &[("submit", OP_ATTACH), ("plain", OP_PLAIN)],
+    contracts: &[
+        ("submit", OP_ATTACH),
+        ("plain", OP_PLAIN),
+        ("forgetful", OP_FORGETFUL),
+    ],
     pending: Pending::None,
 };
 
@@ -705,7 +957,7 @@ async fn main() -> WalkthroughResult<()> {
     let mut bad_contributions: Vec<&Contribution> =
         inventory::iter::<Contribution>.into_iter().collect();
     bad_contributions.push(&bad_contrib);
-    let boot_err = Catalog::build(&modules, consumers, bad_contributions)
+    let boot_err = Catalog::build(&modules, consumers.clone(), bad_contributions)
         .err()
         .expect("accepts_files() without prepares() must fail boot validation");
     assert!(
@@ -713,6 +965,42 @@ async fn main() -> WalkthroughResult<()> {
         "unexpected boot error: {boot_err}"
     );
     println!("boot invariant refused as expected: {boot_err}");
+
+    static UNCOUNTED_DEFS: Definitions = Definitions {
+        operations: &[Operation {
+            key: "base.media.walkthrough_uncounted_files",
+            title: "Uncounted files contract",
+            summary: "Must fail boot validation because inline_file_len ignores its files.",
+            keywords: &["invalid"],
+            capability: SIGNED_IN,
+            input: files_schema,
+            output: generic_output,
+            handler: Handler::SafeWrite(&BAD_UNCOUNTED),
+            channels: Channels::Every,
+            step_up: &[],
+        }],
+        guides: &[],
+    };
+    let uncounted_contrib = Contribution::new(
+        DEFINITIONS,
+        "base/media.walkthrough_uncounted_files",
+        Provenance {
+            module: "base/media",
+            source: file!(),
+            line: line!(),
+        },
+        &UNCOUNTED_DEFS,
+    );
+    let mut uncounted_contributions: Vec<&Contribution> =
+        inventory::iter::<Contribution>.into_iter().collect();
+    uncounted_contributions.push(&uncounted_contrib);
+    let uncounted_err = Catalog::build(&modules, consumers, uncounted_contributions)
+        .err()
+        .expect("a file list inline_file_len ignores must fail boot validation");
+    assert!(
+        matches!(uncounted_err, RegistryError::Contribution(ref msg) if msg.contains("inline_file_len ignores `files`")),
+        "unexpected boot error: {uncounted_err}"
+    );
 
     // -------------------------------------------------------------------------
     // Check 1: Uploads::ready borrows completed entries without draining.
@@ -1506,6 +1794,212 @@ async fn main() -> WalkthroughResult<()> {
         AttachmentState::Submitted.as_str()
     );
     assert_eq!(count_disk_files(root_path)?, disk_before + 2);
+
+    // -------------------------------------------------------------------------
+    // Check 7: files reach storage through `prepare_with_files` alone (the
+    // commits above), an AI caller sees why a file was refused, and no door
+    // reports success after dropping a file.
+    // -------------------------------------------------------------------------
+    println!("== check 7: refusal reasons, and no door drops a file silently");
+    let stored = count_disk_files(root_path)?;
+    let says = |fields: &std::collections::BTreeMap<String, Vec<String>>, text: &str| {
+        fields
+            .get("files")
+            .is_some_and(|messages| messages.iter().any(|message| message.contains(text)))
+    };
+
+    // The dry run and the commit both name the refused file and the reason.
+    let svg_op = PlannedOperation {
+        key: OP_ATTACH.into(),
+        input: json!({
+            "ticket_id": "T-1",
+            "files": [
+                { "file_name": "fine.png", "content": png_b64 },
+                { "file_name": "evil.svg", "content": STANDARD.encode(SVG) }
+            ]
+        }),
+    };
+    let refused = plans
+        .preview(db, &authority, std::slice::from_ref(&svg_op))
+        .await?;
+    assert_eq!(refused["valid"], false, "{refused}");
+    let reason = refused["results"][0]["error"]["fields"]["files.1"][0]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains("evil.svg") && reason.contains(&MediaError::DisallowedType.to_string()),
+        "the dry run must say why the file was refused: {refused}"
+    );
+    println!("dry run answers: {reason}");
+    let refused_commit = plans
+        .commit(db, &scope, &authority, std::slice::from_ref(&svg_op))
+        .await;
+    assert!(
+        matches!(refused_commit, Err(AgentError::PlanRejected(ref results))
+            if results[0]["error"]["fields"]["files.1"][0].as_str() == Some(reason)),
+        "commit must give the same reason, got {refused_commit:?}"
+    );
+
+    // A handler that stages nothing: plan and commit, then the page's door
+    // with inline and with uploaded files. Without files it saves.
+    let inline = json!({ "files": [{ "file_name": "lost.png", "content": png_b64 }] });
+    let dropped = plans
+        .commit(
+            db,
+            &scope,
+            &authority,
+            &[PlannedOperation {
+                key: OP_FORGETFUL.into(),
+                input: inline.clone(),
+            }],
+        )
+        .await;
+    assert!(
+        matches!(dropped, Err(AgentError::InvalidInput(ref fields)) if says(fields, "were not stored")),
+        "commit must refuse files nothing stored, got {dropped:?}"
+    );
+    let uploaded = [ContractFileRef {
+        filename: "lost.png",
+        bytes: PNG,
+    }];
+    for (input, files) in [(inline, &[][..]), (json!({}), &uploaded[..])] {
+        let dropped = page_write::during(
+            Event {
+                service: PAGE_SERVICE,
+                name: "forgetful".into(),
+                permit: page_contracts.permit(PAGE_SERVICE, "forgetful"),
+            },
+            page_contracts.submit_with_files(
+                db,
+                &Call {
+                    scope: &scope,
+                    credential: &login.token,
+                    service: PAGE_SERVICE,
+                    event: "forgetful",
+                    contract: OP_FORGETFUL,
+                },
+                input,
+                files,
+            ),
+        )
+        .await;
+        assert!(
+            matches!(dropped, Err(AgentError::InvalidInput(ref fields)) if says(fields, "were not stored")),
+            "a page submit must refuse files nothing stored, got {dropped:?}"
+        );
+    }
+    assert_eq!(FORGETFUL_COMMITS.load(Ordering::SeqCst), 0);
+    plans
+        .commit(
+            db,
+            &scope,
+            &authority,
+            &[PlannedOperation {
+                key: OP_FORGETFUL.into(),
+                input: json!({}),
+            }],
+        )
+        .await?;
+    assert_eq!(FORGETFUL_COMMITS.load(Ordering::SeqCst), 1);
+
+    // A step linked to an earlier step's new record is never prepared, so the
+    // dry run already refuses its files. Without files the plan saves.
+    let linked = |files: Value| {
+        [
+            PlannedOperation {
+                key: OP_OPEN.into(),
+                input: json!({ "ticket_id": "T-2" }),
+            },
+            PlannedOperation {
+                key: OP_ATTACH.into(),
+                input: json!({ "ticket_id": { "$ref": "1.id" }, "files": files }),
+            },
+        ]
+    };
+    let with_files = linked(json!([{ "file_name": "linked.png", "content": png_b64 }]));
+    let linked_preview = plans.preview(db, &authority, &with_files).await?;
+    assert_eq!(linked_preview["valid"], false, "{linked_preview}");
+    assert!(
+        linked_preview["results"][1]["error"]["fields"]["files"][0]
+            .as_str()
+            .is_some_and(|message| message.contains("save that record first")),
+        "{linked_preview}"
+    );
+    let linked_commit = plans.commit(db, &scope, &authority, &with_files).await;
+    assert!(
+        matches!(linked_commit, Err(AgentError::PlanRejected(_))),
+        "a linked step with files must not commit, got {linked_commit:?}"
+    );
+    assert_eq!(
+        count_sql(
+            db,
+            "SELECT count(*) FROM walkthrough_contract_tickets WHERE id='T-2'"
+        )
+        .await?,
+        0
+    );
+    plans
+        .commit(db, &scope, &authority, &linked(json!([])))
+        .await?;
+
+    // A queued job holds its transaction, so it refuses files too.
+    let queue = app.services.get::<Queue>(bilibi_queue::SERVICE)?;
+    let boundary = app
+        .services
+        .get::<MutationBoundary>("base/database.mutations")?;
+    let mut tx = boundary
+        .begin(
+            db.get_mut().await?,
+            scope.mutation_context("walkthrough.attach_job"),
+        )
+        .await?;
+    let mut jobs = Vec::new();
+    for args in [
+        json!({ "ticket_id": "T-1", "files": [{ "file_name": "job.png", "content": png_b64 }] }),
+        json!({ "ticket_id": "T-1" }),
+    ] {
+        jobs.push(
+            queue
+                .enqueue_for(&mut tx, &scope, JOB_WORKER, args)
+                .await?
+                .id(),
+        );
+    }
+    tx.commit().await?;
+    db.release();
+    let executor = Executor::from_services(&app.services, &pool, Config::default())?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(executor.run(stopped));
+    let mut ended = Vec::new();
+    for id in jobs {
+        let status = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let client = db.get().await?;
+                let status = bilibi_queue::lookup(&**client, scope.tenant(), id).await?;
+                if status.state.terminal() {
+                    break Ok::<_, DbError>(status);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await??;
+        ended.push((status.state, status.failure_code));
+    }
+    let _ = stop.send(true);
+    worker.await??;
+    assert_eq!(ended[0].0, State::Cancelled, "{ended:?}");
+    assert_eq!(
+        ended[0].1.as_deref(),
+        Some("files_refused"),
+        "a job must refuse inline files"
+    );
+    assert_eq!(ended[1].0, State::Completed, "{ended:?}");
+    assert_eq!(
+        count_disk_files(root_path)?,
+        stored,
+        "a refused write must store no file"
+    );
+    println!("refusal reasons and the plan, page, linked-step and job doors verified.");
 
     // Clean up browser session.
     app.user.logout(db, &login.token, &login.csrf).await?;

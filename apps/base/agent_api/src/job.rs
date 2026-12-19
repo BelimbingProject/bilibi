@@ -411,6 +411,9 @@ impl JobContracts {
     ) -> Result<()> {
         crate::schema::validate(&registered.input, input).map_err(Error::InvalidInput)?;
         crate::authorize_target(client, scope, registered.definition.capability, input).await?;
+        if let Handler::SafeWrite(owner) = registered.definition.handler {
+            crate::file::refuse_files_in_job(owner, input)?;
+        }
         Ok(())
     }
 }

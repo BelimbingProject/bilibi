@@ -1,6 +1,9 @@
 //! Dry-run reviews and writes, with same-request record references.
 //! Owners validate/lock reference facts and write through the outer audit transaction.
-use crate::{DoorError, Error, Handler, MissingCapability, Registry, Result, CONTENT_NOTICE};
+use crate::{
+    plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability, Registry, Result,
+    CONTENT_NOTICE,
+};
 use bilibi_database::{Context, Db, MutationBoundary};
 use bilibi_party_ids::OrganisationId;
 pub use bilibi_session::CredentialHold;
@@ -626,7 +629,7 @@ impl Plans {
         client: &mut tokio_postgres::Client,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
-        prepared: &[Option<Value>],
+        prepared: &[PreviewFacts],
     ) -> Result<Value> {
         let mut tx = client
             .transaction()
@@ -866,7 +869,7 @@ impl Plans {
         scope: &Scope,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
-        prepared: (&[Option<Value>], &[Option<Value>]),
+        prepared: (&[PreviewFacts], &[Option<Value>]),
         review: CommitReview,
         review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
     ) -> std::result::Result<Value, DoorError> {
@@ -946,7 +949,7 @@ impl Plans {
         session: CommitSession<'_>,
         request: &CommitRequest<'_>,
         reservations: crate::PreviewReservations<'_>,
-        prepared: (&[Option<Value>], &[Option<Value>]),
+        prepared: (&[PreviewFacts], &[Option<Value>]),
         preview_before_step: bool,
     ) -> std::result::Result<Value, DoorError> {
         let (preview_prepared, prepared) = prepared;
@@ -1046,14 +1049,14 @@ impl Plans {
                             &crate::TransactionRead(tx.sql(), &step_reservations),
                             &work_scope,
                             &input,
-                            preview_prepared[index].as_ref(),
+                            preview_prepared[index].value(),
                         )
                         .await
                         .map_err(map_owner_error)?;
                 }
-                let staged = prepared[index]
-                    .as_ref()
-                    .or(preview_prepared[index].as_ref());
+                let staged = prepared[index].as_ref();
+                crate::file::require_staged(owner, &input, staged)?;
+                let staged = staged.or(preview_prepared[index].value());
                 let result = owner
                     .commit_prepared(&mut tx, &work_scope, &input, staged)
                     .await

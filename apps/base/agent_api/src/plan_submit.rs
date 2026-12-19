@@ -1,6 +1,7 @@
 //! Single-operation submit path for browser forms (`Plans::submit` and
 //! `Plans::submit_with_files`).
 use crate::{
+    plan_prepare::PreviewFacts,
     plans::{binding, PlanAuthority, PlannedOperation, Plans, PreviewTransaction},
     ContractFileRef, Error, Handler, Result,
 };
@@ -39,7 +40,7 @@ impl Plans {
     ) -> Result<Value> {
         let preview_prepared = self.prepare_preview_one(db, scope, authority, op).await?;
         let prepared = self
-            .prepared_one_with_files(db, scope, authority, op, preview_prepared.as_ref(), files)
+            .prepared_one_with_files(db, scope, authority, op, &preview_prepared, files)
             .await?;
         self.on_connection(db, async |client| {
             self.submit_on(
@@ -47,7 +48,7 @@ impl Plans {
                 scope,
                 authority,
                 op,
-                (preview_prepared.as_ref(), prepared.as_ref()),
+                (&preview_prepared, prepared.as_ref()),
             )
             .await
         })
@@ -60,7 +61,7 @@ impl Plans {
         scope: &Scope,
         authority: &dyn PlanAuthority,
         op: &PlannedOperation,
-        prepared: (Option<&Value>, Option<&Value>),
+        prepared: (&PreviewFacts, Option<&Value>),
     ) -> Result<Value> {
         let (preview_prepared, prepared) = prepared;
         let registered = self
@@ -101,8 +102,14 @@ impl Plans {
                 &binding_key,
             )
             .await?;
+            crate::file::require_staged(owner, &op.input, prepared)?;
             let result = owner
-                .commit_prepared(&mut tx, scope, &op.input, prepared.or(preview_prepared))
+                .commit_prepared(
+                    &mut tx,
+                    scope,
+                    &op.input,
+                    prepared.or(preview_prepared.value()),
+                )
                 .await?;
             let final_identity = self
                 .workplace_proof(tx.sql(), async {
