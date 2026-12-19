@@ -1,9 +1,10 @@
 //! Askama fragments and value controls for `/system/settings`.
 use crate::{
     access,
+    choices::{ChoiceOption, FieldChoices},
     form::{self, Field, Plan},
     web::{Core, Picked, GLOBAL, GLOBAL_LABEL, IMAGE_UPLOAD, TENANT, TENANT_LABEL},
-    ChoiceOption, FieldChoices, ImageSetting, COMPANY_MANAGE,
+    ImageSetting, COMPANY_MANAGE,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};

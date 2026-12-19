@@ -15,8 +15,7 @@ mod web;
 
 pub use access::{admit_page, has_delegated_company, may_open_company};
 pub use choices::{
-    ChoiceControl, ChoiceFuture, ChoiceOption, ChoiceRead, ChoiceSetting, ChoiceSource,
-    FieldChoices, KeyedChoice, CHOICE_SETTINGS,
+    ChoiceControl, ChoiceFuture, ChoiceRead, ChoiceSetting, ChoiceSource, CHOICE_SETTINGS,
 };
 pub use company_agent::{COMPANY_LIST, COMPANY_RESTORE, COMPANY_SET};
 pub use image_panel::EMBED as IMAGE_EMBED;

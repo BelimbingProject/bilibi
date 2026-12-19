@@ -35,7 +35,7 @@ pub struct Field {
     /// The owner's choice contribution for this setting, if any.
     pub choices: Option<&'static crate::ChoiceSetting>,
     /// Those choices resolved against the value above.
-    pub resolved: Option<crate::FieldChoices>,
+    pub resolved: Option<crate::choices::FieldChoices>,
 }
 impl Field {
     pub fn dom(&self) -> String {
@@ -219,7 +219,7 @@ fn present(value: &Value) -> bool {
 pub fn submitted(payload: &Value, field: &Field) -> Option<String> {
     let name = format!("settings[{}]", field.key);
     match field.resolved.as_ref() {
-        Some(crate::FieldChoices::MultiSelect { selected, .. }) => {
+        Some(crate::choices::FieldChoices::MultiSelect { selected, .. }) => {
             if let Some(items) = payload.get(format!("{name}[]")).and_then(Value::as_array) {
                 let posted: Vec<&str> = items
                     .iter()
@@ -243,7 +243,7 @@ pub fn submitted(payload: &Value, field: &Field) -> Option<String> {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         }
-        Some(crate::FieldChoices::Keyed(_)) => keyed(payload, field).or_else(|| {
+        Some(crate::choices::FieldChoices::Keyed(_)) => keyed(payload, field).or_else(|| {
             payload
                 .get(&name)
                 .and_then(Value::as_str)
