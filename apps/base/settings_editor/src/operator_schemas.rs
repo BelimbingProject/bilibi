@@ -123,6 +123,7 @@ pub(crate) async fn plan_for_target(
         scope,
         target,
         crate::form::Mode::Operator,
+        &HashMap::new(),
     )
     .await
     .map_err(Into::into)

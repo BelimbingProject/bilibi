@@ -3,6 +3,7 @@
 //! See `README.md` for the contract and the running proof.
 mod access;
 mod agent;
+mod choices;
 mod company_agent;
 mod controls;
 mod form;
@@ -13,6 +14,9 @@ mod reveal;
 mod web;
 
 pub use access::{admit_page, has_delegated_company, may_open_company};
+pub use choices::{
+    ChoiceControl, ChoiceFuture, ChoiceRead, ChoiceSetting, ChoiceSource, CHOICE_SETTINGS,
+};
 pub use company_agent::{COMPANY_LIST, COMPANY_RESTORE, COMPANY_SET};
 pub use image_panel::EMBED as IMAGE_EMBED;
 pub use operator_agent::{
@@ -198,6 +202,7 @@ inventory::submit! {
             let step_up: Arc<bilibi_step_up::StepUp> = services.get(bilibi_step_up::SERVICE)?;
             let image_entries = catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?;
             validate_image_delegation(&catalog)?;
+            choices::validate(&catalog)?;
             let images: std::collections::HashMap<_, _> = image_entries.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?;
             let panels = catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?;
             if !agent::bind(settings.clone(), parties.clone(), step_up.clone(), images.clone())
@@ -218,6 +223,7 @@ inventory::submit! {
             let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;
             let image_entries = catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?;
             validate_image_delegation(&catalog)?;
+            choices::validate(&catalog)?;
             Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages::new(web::Core {
                 settings,
                 boundary: services.get("base/database.mutations")?,
@@ -226,6 +232,7 @@ inventory::submit! {
                 media: services.get(bilibi_media::SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 images: image_entries.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?,
+                choices: catalog.entries::<ChoiceSetting>(CHOICE_SETTINGS)?.iter().map(|entry| Ok((entry.id, entry.get::<ChoiceSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?,
                 panels: catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?,
             })))))
         } }],

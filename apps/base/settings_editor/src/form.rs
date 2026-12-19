@@ -12,10 +12,10 @@
 use bilibi_authz::effective_grants_in_company;
 use bilibi_database::{Error, Result};
 use bilibi_settings::{Definition, Editor, ScopeKind, Settings, Target, ValueType};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ReadClient, Scope};
 use bilibi_ui::SECRET_MASK;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokio_postgres::GenericClient;
 
 /// One rendered field. `value` is null for an encrypted field: storage is
@@ -32,6 +32,10 @@ pub struct Field {
     pub stored_secret: bool,
     /// Where an inherited value comes from; `None` is the declared default.
     pub source: Option<ScopeKind>,
+    /// The owner's choice contribution for this setting, if any.
+    pub choices: Option<&'static crate::ChoiceSetting>,
+    /// Those choices resolved against the value above.
+    pub resolved: Option<crate::choices::FieldChoices>,
 }
 impl Field {
     pub fn dom(&self) -> String {
@@ -82,6 +86,7 @@ pub async fn plan(
     scope: &Scope,
     target: Target,
     mode: Mode,
+    choices: &HashMap<&'static str, &'static crate::ChoiceSetting>,
 ) -> Result<Plan> {
     // The company target shows company-scoped definitions only, the tenant target tenant-scoped ones, and the
     // global page global ones.
@@ -179,9 +184,24 @@ pub async fn plan(
                 },
                 overridden: resolved.overridden,
                 source: resolved.source.map(|source| source.kind),
+                choices: choices.get(key).copied(),
+                resolved: None,
             })
         })
         .collect();
+    let mut fields: Vec<Field> = fields;
+    for field in &mut fields {
+        if let Some(setting) = field.choices {
+            field.resolved = crate::choices::resolve(
+                client as &dyn ReadClient,
+                scope,
+                target,
+                setting,
+                &field.value,
+            )
+            .await?;
+        }
+    }
     Ok(Plan {
         fields,
         withheld,
@@ -191,6 +211,102 @@ pub async fn plan(
 
 fn present(value: &Value) -> bool {
     !(value.is_null() || value.as_str() == Some(""))
+}
+
+/// The string one submitted field sends the owner: a single value as typed,
+/// or the JSON a choice control's several fields assemble into, blank when
+/// every choice was removed. `None` when the form carried nothing for it.
+pub fn submitted(payload: &Value, field: &Field) -> Option<String> {
+    let name = format!("settings[{}]", field.key);
+    match field.resolved.as_ref() {
+        Some(crate::choices::FieldChoices::MultiSelect { selected, .. }) => {
+            if let Some(items) = payload.get(format!("{name}[]")).and_then(Value::as_array) {
+                let posted: Vec<&str> = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .collect();
+                let mut ordered: Vec<&str> = selected
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|value| posted.contains(value))
+                    .collect();
+                ordered.extend(
+                    posted
+                        .iter()
+                        .filter(|value| !selected.iter().any(|kept| kept == *value)),
+                );
+                return assembled(field, ordered.into());
+            }
+            payload
+                .get(&name)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }
+        Some(crate::choices::FieldChoices::Keyed(_)) => keyed(payload, field).or_else(|| {
+            payload
+                .get(&name)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }),
+        _ => payload
+            .get(&name)
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
+/// A keyed control posts one hidden key and one select per row, indexed
+/// together as `settings[<key>][k<index>]` and `settings[<key>][v<index>]`.
+fn keyed(payload: &Value, field: &Field) -> Option<String> {
+    let prefix = format!("settings[{}][", field.key);
+    let map = payload.as_object()?;
+    let mut keys = BTreeMap::new();
+    let mut values = BTreeMap::new();
+    for (name, value) in map {
+        let Some(row) = name
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(']'))
+        else {
+            continue;
+        };
+        let Some(value) = value.as_str() else {
+            continue;
+        };
+        let Some((kind, index)) = row.split_at_checked(1) else {
+            continue;
+        };
+        let Ok(index) = index.parse::<u32>() else {
+            continue;
+        };
+        match kind {
+            "k" => keys.insert(index, value.to_owned()),
+            "v" => values.insert(index, value.to_owned()),
+            _ => None,
+        };
+    }
+    if keys.is_empty() {
+        return None;
+    }
+    let mut object = serde_json::Map::new();
+    for (index, key) in keys {
+        let value = values.get(&index).cloned().unwrap_or_default();
+        if !key.is_empty() && !value.is_empty() {
+            object.insert(key, Value::String(value));
+        }
+    }
+    assembled(field, Value::Object(object))
+}
+
+/// No choice left is the text control's blank, so the field inherits again,
+/// unless the setting already holds that empty value.
+fn assembled(field: &Field, value: Value) -> Option<String> {
+    let empty = value.as_array().is_some_and(Vec::is_empty)
+        || value.as_object().is_some_and(serde_json::Map::is_empty);
+    if empty && value != field.value {
+        return Some(String::new());
+    }
+    serde_json::to_string(&value).ok()
 }
 
 /// The text a control shows for a non-secret value.

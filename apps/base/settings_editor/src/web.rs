@@ -133,6 +133,7 @@ pub struct Core {
     pub media: Arc<bilibi_media::Media>,
     pub contracts: Arc<PageContracts>,
     pub images: HashMap<&'static str, &'static ImageSetting>,
+    pub choices: HashMap<&'static str, &'static crate::ChoiceSetting>,
     pub panels: HashMap<&'static str, &'static crate::ImagePanel>,
 }
 pub struct Pages(Arc<Core>);
@@ -310,6 +311,7 @@ impl Editor {
                 scope,
                 self.target(),
                 Mode::Operator,
+                &self.core.choices,
             )
             .await;
         }
@@ -334,6 +336,7 @@ impl Editor {
                     scope,
                     Target::Company(id),
                     Mode::Delegated(proved),
+                    &self.core.choices,
                 )
                 .await
             }
@@ -366,6 +369,7 @@ impl Editor {
                     scope,
                     Target::Company(other_id),
                     Mode::Delegated(proved),
+                    &self.core.choices,
                 )
                 .await
             }
@@ -398,6 +402,7 @@ impl Editor {
                     scope,
                     Target::Company(other_id),
                     Mode::Delegated(proved),
+                    &self.core.choices,
                 )
                 .await
             }
@@ -929,10 +934,7 @@ impl Editor {
         else {
             return Ok(());
         };
-        let Some(submitted) = payload
-            .get(format!("settings[{}]", field.key))
-            .and_then(Value::as_str)
-        else {
+        let Some(submitted) = form::submitted(payload, field) else {
             return Ok(());
         };
         if field.encrypted() != secret_event {
@@ -940,7 +942,7 @@ impl Editor {
         }
         // Keep non-secret drafts when the live transport resets an answered
         // form. Never retain or render a secret submission after refusal.
-        self.draft = (!secret_event).then(|| submitted.to_owned());
+        self.draft = (!secret_event).then(|| submitted.clone());
         let outcome = if secret_event {
             reveal::save_secret(
                 db,
@@ -956,11 +958,11 @@ impl Editor {
                 self.target(),
                 self.picked.audit_name(),
                 field,
-                submitted,
+                &submitted,
             )
             .await
         } else {
-            let clear = match form::decide(field, submitted) {
+            let clear = match form::decide(field, &submitted) {
                 Ok(Step::Skip) => {
                     self.flash(StatusKind::Info, form::saved_message(0, 0));
                     return Ok(());
@@ -974,7 +976,7 @@ impl Editor {
                     return Ok(());
                 }
             };
-            let (contract, input) = self.setting_call(field, clear, submitted);
+            let (contract, input) = self.setting_call(field, clear, &submitted);
             self.submit_contract(db, scope, credential, "save_settings", contract, input)
                 .await
                 .map(|_| if clear { (0, 1) } else { (1, 0) })

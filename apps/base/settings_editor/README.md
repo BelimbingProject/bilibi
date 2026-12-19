@@ -53,6 +53,26 @@ Values are read with `Settings::resolve_masked`, so an encrypted value is never 
 
 A module can contribute `ImageSetting` under `base/settings_editor.image-settings` with the same ID as one of its settings, in whichever scope that setting has (a company's image). The row shows the current image as a thumbnail; its Value editor becomes a PNG/JPEG/WebP file input backed by Media, with Upload and Remove actions. Real bytes are inspected and the stored setting is the Media asset ID, which the page never shows. Image settings are operator-only: boot refuses `.manage_capability(...)` on an `ImageSetting` key (`validate_image_delegation`), and `base.settings_editor.company.{list, set, restore}` excludes them in favour of `base.settings_editor.image.set` and `.remove`.
 
+### Choice controls
+
+A module can supply the choices for one of its settings by contributing `ChoiceSetting` under `base/settings_editor.choice-settings` with the setting key as the ID. The definition stays the one source of label, validation, capability and storage; the contribution only says how the value control draws and reads it.
+
+```rust
+inventory::submit! { Contribution::new(bilibi_settings_editor::CHOICE_SETTINGS, "your.setting", provenance!(), &bilibi_settings_editor::ChoiceSetting {
+    control: bilibi_settings_editor::ChoiceControl::Select(
+        bilibi_settings_editor::ChoiceSource::Fixed(&[("Fast", "fast"), ("Careful", "careful")]),
+    ),
+}) }
+```
+
+- `Select` draws one choice for a string setting, `MultiSelect` any number for a list setting, and `Keyed { keys, values }` one choice per row for a map setting.
+- `ChoiceSource::Fixed` names `(label, value)` pairs. `ChoiceSource::Owner(read)` is an async function of the reader's sealed scope, the settings target and a `ReadClient`, for choices that come from the owner's own tenant data.
+- Boot refuses a contribution that names no exact setting, is not from that setting's owner, has no editor metadata, is encrypted or an image setting, has no global, tenant or company scope, or whose control does not match the declared type and default shape.
+- The stored value format is unchanged. A stored value the control cannot read keeps the text field, and a current value the owner no longer offers stays as an option so it is not lost.
+- MultiSelect posts `settings[key][]`; keyed rows post `settings[key][k<row>]` and `settings[key][v<row>]`. The editor assembles them into the same JSON string the text field would have sent, so the definition still validates and stores it. A MultiSelect keeps the stored order. Unticking every value, or setting every keyed row to None, is a blank: it clears this scope's override.
+
+The source is [`src/choices.rs`](src/choices.rs).
+
 ### Image setting on its owner's page
 
 **Contribute an `ImagePanel` and mount `IMAGE_EMBED` to change one Global image setting on your own page**, beside the thing the image belongs to, with no settings row. Branding's Brand page changes the installation logo this way.
