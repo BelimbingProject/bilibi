@@ -194,10 +194,8 @@ impl Fact {
         };
         let workflow = &self.metadata["_workflow"];
         let mut facts = Vec::new();
-        event.person = if self.actor_type == "agent" || workflow["agent_connection"].is_i64() {
-            if self.actor_type == "user" {
-                facts.push(("Acting for".into(), actor));
-            }
+        event.person = if workflow["agent_connection"].is_i64() {
+            facts.push(("Acting for".into(), actor));
             Person::ai(workflow["agent_handle"].as_str())
         } else {
             Person::named(actor)
