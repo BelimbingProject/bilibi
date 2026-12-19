@@ -20,13 +20,15 @@ use serde_json::{json, Value};
 use tokio_postgres::{Client, GenericClient, Row};
 
 /// Never more than this many attachments in one submit or retain.
-const MAX_BIND: usize = 200;
+pub(super) const MAX_BIND: usize = 200;
 const CLEANUP_BATCH: i64 = 500;
 
+mod batch;
 mod drafts;
 mod personal_data;
 mod playback;
 mod store;
+pub use batch::{AttachmentBatchError, InspectedAttachment, UploadRef};
 pub(crate) use drafts::{CleanupJob, DRAFT_HANDLER};
 pub use personal_data::{
     AttachmentErasure, ErasedAttachment, Removal, ASSET_KIND, ATTACHMENT_KIND,

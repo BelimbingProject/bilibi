@@ -1,12 +1,53 @@
 //! Out-of-transaction preparation for plan previews and commits (ADR 38).
 use crate::{
     plans::{CommitReview, PlanAuthority, PlannedOperation, Plans, PreviewTransaction},
-    Error, Handler, Result, WriteHandler,
+    ContractFileRef, Error, Handler, Result, WriteHandler, MAX_CONTRACT_FILES,
 };
 use bilibi_database::Db;
 use bilibi_system::Instance;
 use bilibi_tenancy::Scope;
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// What a step's [`WriteHandler::prepare_preview`] answered before any
+/// transaction opened.
+#[derive(Clone, Default)]
+pub(crate) enum PreviewFacts {
+    /// The owner prepared nothing, or the preview itself answers why.
+    #[default]
+    Nothing,
+    Ready(Value),
+    /// A file-accepting owner refused the input. The preview answers with
+    /// this, so the caller sees why its file was refused.
+    Refused(BTreeMap<String, Vec<String>>),
+}
+
+impl PreviewFacts {
+    pub(crate) fn value(&self) -> Option<&Value> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Nothing | Self::Refused(_) => None,
+        }
+    }
+
+    fn from_answer(owner: &dyn WriteHandler, answer: Result<Option<Value>>) -> Result<Self> {
+        match answer {
+            Ok(value) => Ok(value.map_or(Self::Nothing, Self::Ready)),
+            Err(Error::InvalidInput(fields)) if owner.accepts_files() => Ok(Self::Refused(fields)),
+            Err(
+                Error::InvalidInput(_)
+                | Error::Backend(
+                    bilibi_database::Error::Forbidden
+                    | bilibi_database::Error::Conflict
+                    | bilibi_database::Error::Stale { .. }
+                    | bilibi_database::Error::Invalid
+                    | bilibi_database::Error::NotFound,
+                ),
+            ) => Ok(Self::Nothing),
+            Err(error) => Err(error),
+        }
+    }
+}
 
 impl Plans {
     /// Owners that prepare external or disk facts before preview/commit
@@ -27,7 +68,8 @@ impl Plans {
                 let independent =
                     crate::plan_references::collect(&self.registry, operations, index)
                         .is_ok_and(|references| references.is_empty());
-                (owner.prepares_preview() && independent).then_some(owner)
+                (owner.prepares_preview_input(&operations[index].input) && independent)
+                    .then_some(owner)
             })
             .collect()
     }
@@ -49,7 +91,7 @@ impl Plans {
                 let independent =
                     crate::plan_references::collect(&self.registry, operations, index)
                         .is_ok_and(|references| references.is_empty());
-                (owner.prepares() && independent).then_some(owner)
+                (owner.prepares_input(&operations[index].input) && independent).then_some(owner)
             })
             .collect()
     }
@@ -64,9 +106,9 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         review: Option<CommitReview>,
-    ) -> Result<Vec<Option<Value>>> {
+    ) -> Result<Vec<PreviewFacts>> {
         let stagers = self.preview_stagers(operations);
-        let mut prepared = vec![None; operations.len()];
+        let mut prepared = vec![PreviewFacts::default(); operations.len()];
         if stagers.iter().all(Option::is_none) {
             return Ok(prepared);
         }
@@ -151,20 +193,8 @@ impl Plans {
                 continue;
             };
             db.release();
-            match owner.prepare_preview(db, &work_scope, &op.input).await {
-                Ok(value) => *slot = value,
-                Err(
-                    Error::InvalidInput(_)
-                    | Error::Backend(
-                        bilibi_database::Error::Forbidden
-                        | bilibi_database::Error::Conflict
-                        | bilibi_database::Error::Stale { .. }
-                        | bilibi_database::Error::Invalid
-                        | bilibi_database::Error::NotFound,
-                    ),
-                ) => {}
-                Err(error) => return Err(error),
-            }
+            let answer = owner.prepare_preview(db, &work_scope, &op.input).await;
+            *slot = PreviewFacts::from_answer(owner, answer)?;
             db.release();
         }
         Ok(prepared)
@@ -177,10 +207,10 @@ impl Plans {
         scope: &Scope,
         authority: &dyn PlanAuthority,
         op: &PlannedOperation,
-    ) -> Result<Option<Value>> {
+    ) -> Result<PreviewFacts> {
         let operations = std::slice::from_ref(op);
         let Some(Some(owner)) = self.preview_stagers(operations).pop() else {
-            return Ok(None);
+            return Ok(PreviewFacts::Nothing);
         };
         let eligible = {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
@@ -212,22 +242,10 @@ impl Plans {
         };
         db.release();
         if !eligible {
-            return Ok(None);
+            return Ok(PreviewFacts::Nothing);
         }
-        let prepared = match owner.prepare_preview(db, scope, &op.input).await {
-            Ok(value) => value,
-            Err(
-                Error::InvalidInput(_)
-                | Error::Backend(
-                    bilibi_database::Error::Forbidden
-                    | bilibi_database::Error::Conflict
-                    | bilibi_database::Error::Stale { .. }
-                    | bilibi_database::Error::Invalid
-                    | bilibi_database::Error::NotFound,
-                ),
-            ) => None,
-            Err(error) => return Err(error),
-        };
+        let answer = owner.prepare_preview(db, scope, &op.input).await;
+        let prepared = PreviewFacts::from_answer(owner, answer)?;
         db.release();
         Ok(prepared)
     }
@@ -246,7 +264,7 @@ impl Plans {
         operations: &[PlannedOperation],
         review: CommitReview,
         review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
-        preview_prepared: &[Option<Value>],
+        preview_prepared: &[PreviewFacts],
     ) -> Result<Vec<Option<Value>>> {
         let stagers = self.stagers(operations);
         let mut prepared = vec![None; operations.len()];
@@ -311,26 +329,61 @@ impl Plans {
         for ((slot, owner), op) in prepared.iter_mut().zip(stagers).zip(operations) {
             if let Some(owner) = owner {
                 db.release();
-                *slot = owner.prepare(db, &work_scope, &op.input, authority).await?;
+                *slot = owner
+                    .prepare_with_files(db, &work_scope, &op.input, authority, &[])
+                    .await?;
             }
         }
         Ok(prepared)
     }
 
-    /// `prepared` for `submit`'s one write: its checks (the authority, the
-    /// shape and the owner's preview, on the caller's scope), then the
-    /// owner's `prepare` with no connection held.
-    pub(crate) async fn prepared_one(
+    /// `prepared` for `submit_with_files`'s one write: enforces file admission,
+    /// runs the rolled-back pre-check transaction (authority, shape and owner
+    /// preview on the caller's scope), then calls `prepare_with_files` with no
+    /// connection held.
+    pub(crate) async fn prepared_one_with_files(
         &self,
         db: &mut Db,
         scope: &Scope,
         authority: &dyn PlanAuthority,
         op: &PlannedOperation,
-        preview_prepared: Option<&Value>,
+        preview_prepared: &PreviewFacts,
+        files: &[ContractFileRef<'_>],
     ) -> Result<Option<Value>> {
         let operations = std::slice::from_ref(op);
-        let Some(Some(owner)) = self.stagers(operations).pop() else {
-            return Ok(None);
+        let owner = if !files.is_empty() {
+            let registered = self
+                .registry
+                .operations
+                .get(op.key.as_str())
+                .ok_or(Error::UnknownOperation)?;
+            let Handler::SafeWrite(owner) = registered.definition.handler else {
+                return Err(Error::WritesNotEnabled);
+            };
+            if !owner.accepts_files() {
+                return Err(crate::invalid(
+                    "files",
+                    "this operation does not accept uploaded files",
+                ));
+            }
+            if files.len() > MAX_CONTRACT_FILES {
+                return Err(crate::invalid(
+                    "files",
+                    format!("must contain at most {MAX_CONTRACT_FILES} files"),
+                ));
+            }
+            if owner.inline_file_len(&op.input) > 0 {
+                return Err(crate::invalid(
+                    "files",
+                    "cannot supply both inline files and uploaded files",
+                ));
+            }
+            owner
+        } else {
+            let Some(Some(owner)) = self.stagers(operations).pop() else {
+                return Ok(None);
+            };
+            owner
         };
         {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
@@ -359,6 +412,12 @@ impl Plans {
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
         }
         db.release();
-        owner.prepare(db, scope, &op.input, authority).await
+        let staged = owner
+            .prepare_with_files(db, scope, &op.input, authority, files)
+            .await?;
+        if staged.is_none() && !files.is_empty() {
+            return Err(crate::file::not_stored());
+        }
+        Ok(staged)
     }
 }

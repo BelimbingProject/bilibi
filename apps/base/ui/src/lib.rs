@@ -159,8 +159,8 @@ pub use step_up_code::{
 };
 pub use step_up_gate::StepUpGate;
 pub use upload::{
-    ChunkOutcome, ClientEntry, FileInput, Registration, UploadBudget, UploadEntry, UploadError,
-    UploadSpec, UploadedFile, Uploads,
+    ChunkOutcome, ClientEntry, FileInput, ReadyFile, Registration, UploadBudget, UploadEntry,
+    UploadError, UploadSpec, UploadedFile, Uploads,
 };
 pub use wordmark::WordmarkSize;
 

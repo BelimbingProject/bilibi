@@ -153,6 +153,20 @@ When the connection requires review, the caller shows the dry-run result and wai
   - audits what prepare writes through `MutationBoundary`, as any write;
   - cleans up staged work no commit bound, on its own schedule (an expiry and a job), never relying on commit to do it.
 - **Doors that hold a transaction** (queued jobs, `job::JobContracts::commit`) do not prepare: they call `commit_prepared` with `None`, and the owner does without, as it did before.
+- **Files on a write contract.** One handler serves files uploaded on a live page and inline base64 files from AI Connect. Implement `prepare_with_files` and leave `prepare` at its default: every door that stages calls `prepare_with_files`.
+
+  | Implement | Answer |
+  |---|---|
+  | `accepts_files()`, `prepares()` | `true` for both (boot refuses the first without the second) |
+  | `prepare_with_files(db, scope, input, authority, files)` | Stage the files and return what `commit_prepared` binds. `files` holds a page's uploads (`ContractFileRef`: filename and bytes only, never a caller-claimed content type, disk or path). When it is empty, read the inline ones with `decode_inline_files(input, …)`. Return `None` only when there was no file |
+  | `inline_file_len(input)` | `inline_files_len(input, "<field>")` (boot refuses a file list it does not count) |
+  | `prepares_preview()`, `prepare_preview(db, scope, input)` | Check inline files for the dry run without storing them. An `InvalidInput` from it is the step's refusal, so the AI caller reads which file was refused and why |
+  | `prepares_input(input)`, `prepares_preview_input(input)` | Optional: `has_inline_files(input, "<field>")`, which skips the extra pre-check transaction when a call carries no files |
+  | `check_review_draft(…)` | `refuse_review_files(input, "<field>")`: a review card does not keep file content |
+
+  - **A dropped file is an error.** A write that carried files and staged nothing is refused and saves nothing. A queued job stages nothing, so it refuses inline files. So does a step with a `$ref`, already in the dry run: save the new record first, then send the files with its ID.
+  - **Shared helpers** are in [src/file.rs](src/file.rs). `inline_files_schema` marks the content `writeOnly: true`, so dry runs omit it. Count, names and total size (`MAX_CONTRACT_FILES`, `INLINE_FILE_BASE64`, then `INLINE_FILE_BYTES`, 8 MiB) are checked, the encoded size before decoding.
+  - Supplying both uploaded files and inline files in one submission is refused.
 - **Slow reads before preview and commit.** When a handler's own preview needs slow disk or network I/O (such as checking remote releases or trust files), it answers `prepares_preview() == true` and implements `prepare_preview(db, scope, input)` and `preview_prepared(client, scope, input, prepared)`. For eligible steps that do not reference an earlier step, `Plans::preview`, `Plans::commit` and `Plans::submit` first run a rolled-back admission and capability precheck, release `db`, call `prepare_preview` with no connection held (and release `db` again afterward), then hand the snapshot to `preview_prepared`. A write passes the result of `prepare` to `commit_prepared`, or the preview snapshot when `prepare` returned none. The handler still rechecks authority and live database state inside the write transaction before writing.
 - **Preview inside the write transaction.** Non-simulated steps without references use `WriteHandler::preview_for_commit` inside the mutation transaction, including jobs. It defaults to `preview_prepared`. An owner can skip information used only for display when its write still performs the live checks. When a dependent multi-step commit retries through a rolled-back simulation preview, the fresh write transaction runs `preview_for_commit` right before each non-simulated step's `commit_prepared` (after resolving `$ref` inputs) so transaction-local review fences see prior steps' writes and survive into `commit_prepared`.
 
@@ -312,6 +326,7 @@ A page's write event calls the contract the agent doors call, through `base/agen
 | Call | Use for | Path |
 |---|---|---|
 | `submit(call, input)` | A form the person just reviewed (inline edit, create, a dialog that collects input) | `Plans::submit`: the owner's preview, then its commit, in one transaction; no code |
+| `submit_with_files(call, input, files)` | A single-form page write with files borrowed from `bilibi_ui::Uploads::ready` | `Plans::submit_with_files`: checks admission and preview, stages files in `WriteHandler::prepare_with_files`, then commits; consume the upload buffer only on success so refusals keep the person's chosen files |
 | `submit_many(call, inputs)` | A form applying the same contract to several records | `Plans::commit`: rechecks every input and commits all in one transaction, within the configured plan limit |
 | `preview(call, input)` then `commit(call, input)` | A confirmation dialog (Core Person's retire) | Show the dry-run review, then send the same server-held input to a write that repeats every check |
 | `read(scope, key, input)` | A direct read | `Registry::read` |

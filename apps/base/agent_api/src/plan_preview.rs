@@ -1,6 +1,7 @@
 //! Plan preview execution, carrying database state between steps inside one
 //! rolled-back savepoint so multi-step plans preview and commit chained writes.
 use crate::{
+    plan_prepare::PreviewFacts,
     plans::{PlannedOperation, Plans},
     DoorError, Error, Handler, MissingCapability, PlanReferences, PreviewReservations,
     RegisteredOperation, Result, WriteHandler,
@@ -43,7 +44,7 @@ struct SimulatedPreview<'a> {
     operations: &'a [PlannedOperation],
     admissions: &'a [StepAdmission<'a>],
     reservations: &'a PreviewReservations<'a>,
-    prepared: &'a [Option<Value>],
+    prepared: &'a [PreviewFacts],
     for_commit: bool,
 }
 
@@ -62,7 +63,7 @@ struct PreviewCall<'a> {
     step: &'a AdmittedStep<'a>,
     op: &'a PlannedOperation,
     reservations: &'a PreviewReservations<'a>,
-    prepared: Option<&'a Value>,
+    prepared: Option<&'a PreviewFacts>,
     for_commit: bool,
     carry_simulated: bool,
 }
@@ -181,6 +182,9 @@ impl Plans {
         let Handler::SafeWrite(owner) = registered.definition.handler else {
             return Err(Error::WritesNotEnabled.into());
         };
+        if !references.is_empty() {
+            crate::file::refuse_files_on_linked_step(owner, &op.input)?;
+        }
         Ok(AdmittedStep {
             registered,
             owner,
@@ -197,6 +201,10 @@ impl Plans {
     ) -> std::result::Result<Value, DoorError> {
         let (scope, step, op) = (call.scope, call.step, call.op);
         let owner = step.owner;
+        if let Some(PreviewFacts::Refused(fields)) = call.prepared {
+            return Err(Error::InvalidInput(fields.clone()).into());
+        }
+        let prepared = call.prepared.and_then(PreviewFacts::value);
         let preview = if step.references.is_empty() && owner.simulates_preview() {
             async {
                 owner
@@ -241,7 +249,7 @@ impl Plans {
                     &crate::TransactionRead(tx.sql(), call.reservations),
                     scope,
                     &op.input,
-                    call.prepared,
+                    prepared,
                 )
                 .await
                 .map(|output| output.envelope(&op.key))
@@ -251,7 +259,7 @@ impl Plans {
                     &crate::TransactionRead(tx.sql(), call.reservations),
                     scope,
                     &op.input,
-                    call.prepared,
+                    prepared,
                 )
                 .await
                 .map(|output| output.envelope(&op.key))
@@ -329,7 +337,7 @@ impl Plans {
         mut tx: PreviewTransaction<'_, '_>,
         scope: &Scope,
         operations: &[PlannedOperation],
-        prepared: &[Option<Value>],
+        prepared: &[PreviewFacts],
     ) -> Result<(Value, bool, PreviewReservations<'static>, bool)> {
         let reservations = PreviewReservations::default();
         let for_commit = matches!(tx, PreviewTransaction::Mutation(_));
@@ -356,7 +364,7 @@ impl Plans {
             };
             let _ = reservations.take_account_credentials_touched();
             let _ = reservations.take_plan_locks_touched();
-            let prepared_step = prepared.get(index).and_then(Option::as_ref);
+            let prepared_step = prepared.get(index);
             let result = self
                 .dispatch_preview(
                     &mut tx,
@@ -385,7 +393,7 @@ impl Plans {
                             admitted: &step,
                             reserved_credentials,
                             reserved_plan_locks,
-                            prepared: prepared_step,
+                            prepared: prepared_step.and_then(PreviewFacts::value),
                         };
                         if step.owner.simulates_preview() || self.should_carry_forward(&carry) {
                             has_carryable_earlier_step = true;
@@ -409,7 +417,7 @@ impl Plans {
         tx: PreviewTransaction<'_, '_>,
         scope: &Scope,
         operations: &[PlannedOperation],
-        prepared: &[Option<Value>],
+        prepared: &[PreviewFacts],
     ) -> Result<(Value, bool, PreviewReservations<'static>)> {
         if operations.len() <= 1 {
             let (results, valid, reservations, _) =
@@ -536,7 +544,7 @@ impl Plans {
                 simulated_committed.push(Value::Null);
                 continue;
             };
-            let prepared_step = plan.prepared.get(index).and_then(Option::as_ref);
+            let prepared_step = plan.prepared.get(index);
             let _ = plan.reservations.take_account_credentials_touched();
             let _ = plan.reservations.take_plan_locks_touched();
             let preview_result = self
@@ -567,7 +575,7 @@ impl Plans {
                         admitted,
                         reserved_credentials,
                         reserved_plan_locks,
-                        prepared: prepared_step,
+                        prepared: prepared_step.and_then(PreviewFacts::value),
                     };
                     let carried = if carry_enabled && self.should_carry_forward(&step) {
                         if !locks_taken {
@@ -606,7 +614,7 @@ impl Plans {
         step.index + 1 < step.total
             && !step.admitted.owner.simulates_preview()
             && step.admitted.registered.definition.step_up.is_empty()
-            && !step.admitted.owner.prepares()
+            && !step.admitted.owner.prepares_input(&step.op.input)
             && !step.reserved_credentials
             && !step.reserved_plan_locks
             && !step.admitted.owner.reduces_agent_permission()
@@ -687,7 +695,7 @@ impl Plans {
         op: &PlannedOperation,
         references: &PlanReferences,
         reservations: &PreviewReservations<'_>,
-        prepared: Option<&Value>,
+        prepared: &PreviewFacts,
     ) -> Result<Value> {
         let for_commit = matches!(tx, PreviewTransaction::Mutation(_));
         let step = self
@@ -701,7 +709,7 @@ impl Plans {
                 step: &step,
                 op,
                 reservations,
-                prepared,
+                prepared: Some(prepared),
                 for_commit,
                 carry_simulated: false,
             },

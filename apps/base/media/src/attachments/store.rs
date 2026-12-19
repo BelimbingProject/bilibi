@@ -14,10 +14,10 @@ use serde_json::{json, Value};
 use tokio::io::AsyncRead;
 
 /// Who may store, and the limits that apply, settled before any bytes move.
-struct Admitted {
-    uploader: Uploader,
-    max_bytes: u64,
-    types: Vec<String>,
+pub(super) struct Admitted {
+    pub(super) uploader: Uploader,
+    pub(super) max_bytes: u64,
+    pub(super) types: Vec<String>,
 }
 /// Where the bytes go.
 struct Place {
@@ -96,7 +96,7 @@ impl Media {
     /// The uploader, the owner's `Upload`, the ceiling named by `ceiling` and
     /// the allow-list: the operator's attachment types, plus its audio types
     /// when the subject's owner accepts audio.
-    async fn admit(
+    pub(super) async fn admit(
         &self,
         db: &mut Db,
         scope: &Scope,
@@ -200,64 +200,18 @@ impl Media {
                 self.subjects
                     .authorize(tx.sql(), scope, kind, SubjectAction::Upload, id)
                     .await?;
-                let asset = self
-                    .register_original(
-                        &mut tx,
-                        scope,
-                        Placement {
-                            disk: &disk,
-                            key: &key,
-                        },
-                        NewAsset {
-                            original_filename: Some(inspected.filename),
-                            mime_type: Some(inspected.mime_type),
-                            file_size: Some(inspected.size),
-                            metadata: None,
-                            private: true,
-                        },
-                    )
-                    .await?;
-                let (tenant, subject_type, subject_id, public_id) = (
-                    scope.tenant(),
-                    kind.to_owned(),
-                    id.to_owned(),
-                    ulid::Ulid::generate().to_string(),
-                );
-                let summary = tx
-                    .mutate(move |sql| {
-                        Box::pin(async move {
-                            let row = sql
-                                .query_one(
-                                    "INSERT INTO base_media_attachments(public_id,tenant_id,media_asset_id,subject_type,subject_id,state,uploaded_by_type,uploaded_by_id,uploaded_by_principal) VALUES($1,$2,$3,$4,$5,'draft',$6,$7,$8) RETURNING id",
-                                    &[&public_id, &tenant, &asset.id, &subject_type, &subject_id, &uploader.kind(), &uploader.user(), &uploader.principal()],
-                                )
-                                .await?;
-                            let row_id: i64 = row.get("id");
-                            let summary = Attachment {
-                                public_id,
-                                subject_type,
-                                subject_id,
-                                state: AttachmentState::Draft,
-                                uploaded_by: uploader,
-                                original_filename: asset.original_filename,
-                                mime_type: asset.mime_type,
-                                file_size: asset.file_size,
-                                scan_state: asset.scan_state,
-                                submitted_at: None,
-                                retained_at: None,
-                                created_at: asset.created_at,
-                            };
-                            let change = Change {
-                                kind: "base/media/attachment".into(),
-                                id: row_id,
-                                old: json!({}),
-                                new: facts(&summary),
-                            };
-                            Ok((summary, vec![change]))
-                        })
-                    })
-                    .await?;
-                Ok::<_, Error>(summary)
+                self.insert_draft(
+                    &mut tx,
+                    scope,
+                    subject,
+                    uploader,
+                    Placement {
+                        disk: &disk,
+                        key: &key,
+                    },
+                    inspected,
+                )
+                .await
             }
             .await;
             match step {
@@ -287,5 +241,80 @@ impl Media {
             let _ = storage::delete(&roots, &disk, &key).await;
         }
         result
+    }
+
+    pub(super) async fn insert_draft(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        subject: AttachmentSubject<'_>,
+        uploader: Uploader,
+        placement: Placement<'_>,
+        inspected: upload::Inspected,
+    ) -> Result<Attachment> {
+        let asset = self
+            .register_original(
+                tx,
+                scope,
+                placement,
+                NewAsset {
+                    original_filename: Some(inspected.filename),
+                    mime_type: Some(inspected.mime_type),
+                    file_size: Some(inspected.size),
+                    metadata: None,
+                    private: true,
+                },
+            )
+            .await?;
+        let (tenant, subject_type, subject_id, public_id) = (
+            scope.tenant(),
+            subject.kind.to_owned(),
+            subject.id.to_owned(),
+            ulid::Ulid::generate().to_string(),
+        );
+        let summary = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let row = sql
+                        .query_one(
+                            "INSERT INTO base_media_attachments(public_id,tenant_id,media_asset_id,subject_type,subject_id,state,uploaded_by_type,uploaded_by_id,uploaded_by_principal) VALUES($1,$2,$3,$4,$5,'draft',$6,$7,$8) RETURNING id",
+                            &[
+                                &public_id,
+                                &tenant,
+                                &asset.id,
+                                &subject_type,
+                                &subject_id,
+                                &uploader.kind(),
+                                &uploader.user(),
+                                &uploader.principal(),
+                            ],
+                        )
+                        .await?;
+                    let row_id: i64 = row.get("id");
+                    let summary = Attachment {
+                        public_id,
+                        subject_type,
+                        subject_id,
+                        state: AttachmentState::Draft,
+                        uploaded_by: uploader,
+                        original_filename: asset.original_filename,
+                        mime_type: asset.mime_type,
+                        file_size: asset.file_size,
+                        scan_state: asset.scan_state,
+                        submitted_at: None,
+                        retained_at: None,
+                        created_at: asset.created_at,
+                    };
+                    let change = Change {
+                        kind: "base/media/attachment".into(),
+                        id: row_id,
+                        old: json!({}),
+                        new: facts(&summary),
+                    };
+                    Ok((summary, vec![change]))
+                })
+            })
+            .await?;
+        Ok(summary)
     }
 }

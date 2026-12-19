@@ -10,8 +10,15 @@ pub use chat::{
     valid_chat_id, ChatError, ChatFuture, ChatNextInput, ChatRefusal, ChatReplyInput,
     ChatTransport, CHAT_MESSAGE_ID_ARGUMENT, CHAT_MESSAGE_ID_HEADER,
 };
+mod client;
+pub use client::{PlanLock, PlanRowLock, PreviewReservations, ReservedValues};
+use client::{TransactionRead, UnitRead};
 mod file;
-pub use file::{file_too_large, inline_file, inline_file_output, InlineFile, INLINE_READ_BYTES};
+pub use file::{
+    decode_inline_files, file_too_large, has_inline_files, inline_file, inline_file_output,
+    inline_files_len, inline_files_schema, refuse_review_files, ContractFile, ContractFileRef,
+    InlineFile, INLINE_READ_BYTES, MAX_CONTRACT_FILES,
+};
 mod hello;
 pub use hello::{hello, HELLO_MESSAGE_LIMIT};
 mod input;
@@ -31,6 +38,7 @@ mod plan_preview;
 pub const INLINE_FILE_BYTES: usize = 8 << 20;
 pub const INLINE_FILE_BASE64: usize = INLINE_FILE_BYTES.div_ceil(3) * 4;
 mod plan_references;
+mod plan_submit;
 mod plan_work_company;
 pub mod plans;
 /// The door argument (MCP `read`, `plan`, `commit`; the HTTP body of
@@ -58,12 +66,7 @@ use bilibi_module_registry::{Catalog, Consumer, Contribution, Entry, Provenance,
 use bilibi_tenancy::{Channel, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio_postgres::GenericClient;
 
 /// Shared business context for MCP initialization and generated plugin skills.
@@ -161,208 +164,6 @@ pub fn preview_on<'a, P: PreviewOn>(
             }
         }
     })
-}
-
-pub type ReservedValues = BTreeSet<(String, String)>;
-pub type PlanRowLock =
-    for<'a> fn(&'a tokio_postgres::Transaction<'_>, &'a Scope, i64) -> OperationFuture<'a, ()>;
-pub type PlanLock = Box<
-    dyn for<'a> Fn(&'a tokio_postgres::Transaction<'_>, &'a Scope, i64) -> OperationFuture<'a, ()>
-        + Send
-        + Sync,
->;
-type PlanLocks = BTreeMap<(&'static str, String, i64), PlanLock>;
-type PreviewLinks = BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>;
-
-#[derive(Default)]
-pub struct PreviewReservations<'a> {
-    prior: Option<&'a ReservedValues>,
-    added: Mutex<BTreeMap<(String, String), bool>>,
-    rows: Mutex<PlanLocks>,
-    plan_locks_touched: std::sync::atomic::AtomicBool,
-    account_credentials: Mutex<BTreeSet<(i64, i64)>>,
-    account_credentials_touched: std::sync::atomic::AtomicBool,
-    links: Mutex<PreviewLinks>,
-}
-
-impl PreviewReservations<'_> {
-    pub(crate) fn take_plan_locks_touched(&self) -> bool {
-        self.plan_locks_touched
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-    }
-    pub(crate) fn take_account_credentials_touched(&self) -> bool {
-        self.account_credentials_touched
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-    }
-    pub(crate) fn take_account_credentials(&self) -> Result<Vec<(i64, i64)>> {
-        let mut guard = self
-            .account_credentials
-            .lock()
-            .map_err(|_| bilibi_database::Error::Internal)?;
-        Ok(std::mem::take(&mut *guard).into_iter().collect())
-    }
-    pub(crate) async fn lock_rows(
-        self,
-        tx: &tokio_postgres::Transaction<'_>,
-        scope: &Scope,
-        owner: &str,
-    ) -> Result<()> {
-        for ((module, _, id), lock) in self
-            .rows
-            .into_inner()
-            .map_err(|_| bilibi_database::Error::Internal)?
-        {
-            if module == owner {
-                lock(tx, scope, id).await?;
-            }
-        }
-        Ok(())
-    }
-    fn reserve(&self, namespace: &str, value: &str, explicit_code: bool) -> bool {
-        let key = (namespace.to_owned(), value.to_owned());
-        if explicit_code && self.prior.is_some_and(|prior| prior.contains(&key)) {
-            return false;
-        }
-        let mut added = self
-            .added
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let std::collections::btree_map::Entry::Vacant(entry) = added.entry(key) {
-            entry.insert(explicit_code);
-            true
-        } else {
-            false
-        }
-    }
-}
-
-// Reviewed previews retain the actual transaction behind the read adapter.
-// This is deliberately not GenericClient, so the blanket read implementation
-// cannot erase its transaction provenance.
-struct TransactionRead<'a, 'b, 'c>(
-    &'a tokio_postgres::Transaction<'b>,
-    &'c PreviewReservations<'c>,
-);
-impl bilibi_tenancy::ProofClient for TransactionRead<'_, '_, '_> {
-    fn query_opt<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> bilibi_tenancy::ProofFuture<'a, Option<tokio_postgres::Row>> {
-        Box::pin(async move { Ok(self.0.query_opt(sql, params).await?) })
-    }
-}
-impl bilibi_tenancy::ReadClient for TransactionRead<'_, '_, '_> {
-    fn query<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> bilibi_tenancy::ProofFuture<'a, Vec<tokio_postgres::Row>> {
-        Box::pin(async move { Ok(self.0.query(sql, params).await?) })
-    }
-}
-impl OperationClient for TransactionRead<'_, '_, '_> {
-    fn sql_client(&self) -> bilibi_tenancy::ProofFuture<'_, &tokio_postgres::Client> {
-        Box::pin(async move { Ok(self.0.client()) })
-    }
-    fn transaction(&self) -> Option<&tokio_postgres::Transaction<'_>> {
-        Some(self.0)
-    }
-    fn reserve_preview_value(&self, namespace: &'static str, value: &str) -> bool {
-        self.1.reserve(namespace, value, false)
-    }
-    fn preview_value_reserved(&self, namespace: &'static str, value: &str) -> bool {
-        self.1
-            .added
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&(namespace.to_owned(), value.to_owned()))
-    }
-    fn reserve_plan_row(&self, kind: &'static str, id: i64, lock: PlanRowLock) {
-        self.reserve_plan_lock(kind, String::new(), id, Box::new(lock));
-    }
-    fn reserve_plan_lock(&self, owner: &'static str, group: String, id: i64, lock: PlanLock) {
-        self.1
-            .plan_locks_touched
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.1
-            .rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((owner, group, id), lock);
-    }
-    fn reserve_account_credentials(&self, tenant: i64, user: i64) {
-        self.1
-            .account_credentials_touched
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.1
-            .account_credentials
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((tenant, user));
-    }
-    fn preview_links(&self, kind: &'static str, source: i64) -> BTreeMap<i64, bool> {
-        self.1
-            .links
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&(kind, source))
-            .cloned()
-            .unwrap_or_default()
-    }
-    fn set_preview_link(&self, kind: &'static str, source: i64, target: i64, linked: bool) {
-        self.1
-            .links
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry((kind, source))
-            .or_default()
-            .insert(target, linked);
-    }
-    fn reserve_explicit_preview_code(&self, namespace: &'static str, value: &str) -> bool {
-        self.1.reserve(namespace, value, true)
-    }
-}
-/// The connection-free read facade used before a handler issues SQL.
-struct UnitRead<'a> {
-    read: bilibi_tenancy::UnitRead<'a>,
-}
-
-impl<'a> UnitRead<'a> {
-    fn new(db: &'a bilibi_database::Db) -> Self {
-        Self {
-            read: bilibi_tenancy::UnitRead(db),
-        }
-    }
-}
-
-impl bilibi_tenancy::ProofClient for UnitRead<'_> {
-    fn query_opt<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> bilibi_tenancy::ProofFuture<'a, Option<tokio_postgres::Row>> {
-        bilibi_tenancy::ProofClient::query_opt(&self.read, sql, params)
-    }
-}
-
-impl bilibi_tenancy::ReadClient for UnitRead<'_> {
-    fn query<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> bilibi_tenancy::ProofFuture<'a, Vec<tokio_postgres::Row>> {
-        bilibi_tenancy::ReadClient::query(&self.read, sql, params)
-    }
-}
-
-impl OperationClient for UnitRead<'_> {
-    fn sql_client(&self) -> bilibi_tenancy::ProofFuture<'_, &tokio_postgres::Client> {
-        Box::pin(async move { Ok(&**self.read.0.get().await?) })
-    }
-    fn unit(&self) -> Option<&bilibi_database::Db> {
-        Some(self.read.0)
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -693,7 +494,9 @@ pub trait WriteHandler: Send + Sync {
     /// setting key).
     fn scrub_input(&self, _input: &mut Value) {}
     /// The characters of an inline base64 file in `input`, which a plan admits
-    /// on top of its own size bound, up to [`INLINE_FILE_BASE64`].
+    /// on top of its own size bound, up to [`INLINE_FILE_BASE64`]. A handler
+    /// that accepts files must count them here (boot checks it): above zero,
+    /// a commit that staged nothing is refused.
     fn inline_file_len(&self, _input: &Value) -> usize {
         0
     }
@@ -704,10 +507,25 @@ pub trait WriteHandler: Send + Sync {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a>;
+    /// Whether this operation accepts live-page uploaded files through
+    /// [`plans::Plans::submit_with_files`] / [`page::PageContracts::submit_with_files`].
+    /// Handlers returning `true` must also return `true` from [`WriteHandler::prepares`]
+    /// and implement [`WriteHandler::prepare_with_files`], not `prepare`.
+    fn accepts_files(&self) -> bool {
+        false
+    }
     /// Whether this owner prepares external or disk facts outside the database
     /// connection before `preview` and `commit` transactions run.
+    /// When the handler accepts files, an `InvalidInput` from
+    /// `prepare_preview` is the step's refusal, shown to the caller as it is.
     fn prepares_preview(&self) -> bool {
         false
+    }
+    /// Input-aware form of [`WriteHandler::prepares_preview`], letting a
+    /// handler skip the extra pre-check transaction when `input` carries no
+    /// external or file work to inspect.
+    fn prepares_preview_input(&self, _input: &Value) -> bool {
+        self.prepares_preview()
     }
     /// Prepares external or disk facts outside any open transaction, after
     /// releasing the unit's connection. Re-checks live authority and database
@@ -810,6 +628,11 @@ pub trait WriteHandler: Send + Sync {
     fn prepares(&self) -> bool {
         false
     }
+    /// Input-aware form of [`WriteHandler::prepares`], letting a handler skip
+    /// the extra pre-check transaction when `input` carries no work to stage.
+    fn prepares_input(&self, _input: &Value) -> bool {
+        self.prepares()
+    }
     /// Work that cannot run in the write's transaction (copying files through
     /// a store that commits on its own connections, say), staged before it
     /// after returning the plan's connection to the pool. The hook can use
@@ -824,6 +647,9 @@ pub trait WriteHandler: Send + Sync {
     /// `MutationBoundary` as any write does, and clean up what nothing bound.
     /// Doors that already hold a transaction (queued jobs) do not call it:
     /// `commit_prepared` then gets `None` and must do without.
+    /// A handler that accepts files implements
+    /// [`WriteHandler::prepare_with_files`] instead; no door calls `prepare`
+    /// on it directly.
     fn prepare<'a>(
         &'a self,
         _db: &'a mut bilibi_database::Db,
@@ -832,6 +658,32 @@ pub trait WriteHandler: Send + Sync {
         _authority: &'a dyn plans::PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async { Ok(None) })
+    }
+    /// The staging hook every door calls. `files` holds what a live page
+    /// submitted through [`plans::Plans::submit_with_files`]; it is empty for
+    /// AI Connect, whose files are inline in `input`
+    /// ([`decode_inline_files`]). A handler that accepts files implements only
+    /// this one and stages both. It returns `None` only when there was no file:
+    /// a write that carried files and staged nothing is refused. Defaults to
+    /// [`WriteHandler::prepare`] when `files` is empty and refuses otherwise.
+    fn prepare_with_files<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        scope: &'a Scope,
+        input: &'a Value,
+        authority: &'a dyn plans::PlanAuthority,
+        files: &'a [ContractFileRef<'a>],
+    ) -> PrepareFuture<'a> {
+        if files.is_empty() {
+            self.prepare(db, scope, input, authority)
+        } else {
+            Box::pin(async {
+                Err(invalid(
+                    "files",
+                    "this operation does not accept uploaded files",
+                ))
+            })
+        }
     }
     /// `commit` with what `prepare` staged. It revalidates the staged work
     /// inside `tx` as it binds it. The default ignores it and commits.
@@ -1080,7 +932,15 @@ impl RegisteredDefinitions {
                         }
                         handler.owner()
                     }
-                    Handler::SafeWrite(handler) => handler.owner(),
+                    Handler::SafeWrite(handler) => {
+                        if handler.accepts_files() && !handler.prepares() {
+                            return Err(contribution_error(format!(
+                                "write operation {} accepts files without preparing them",
+                                op.key
+                            )));
+                        }
+                        handler.owner()
+                    }
                     Handler::UnsupportedWrite => entry.provenance.module,
                 };
                 if handler_owner != entry.provenance.module {
@@ -1109,6 +969,14 @@ impl RegisteredDefinitions {
                 let input = (op.input)();
                 schema::check(&input)
                     .map_err(|reason| contribution_error(format!("{}: {reason}", op.key)))?;
+                if let Handler::SafeWrite(handler) = op.handler {
+                    if let Some(field) = file::uncounted_files(handler, &input) {
+                        return Err(contribution_error(format!(
+                            "write operation {} accepts files but its inline_file_len ignores `{field}`",
+                            op.key
+                        )));
+                    }
+                }
                 let output = (op.output)();
                 if !output.is_object() {
                     return Err(contribution_error(format!(

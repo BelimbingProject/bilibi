@@ -56,6 +56,7 @@ pub struct Inspected {
     pub size: i64,
 }
 
+#[derive(Clone, Copy)]
 pub struct Limits<'a> {
     pub max_bytes: u64,
     pub attachment_types: &'a [String],
@@ -94,24 +95,34 @@ fn check_type(mime: &str, attachment: bool, rules: &Rules, limits: &Limits<'_>) 
     Ok(())
 }
 
+pub(crate) async fn inspect_bytes(
+    filename: &str,
+    bytes: &[u8],
+    attachment: bool,
+    rules: &Rules,
+    limits: Limits<'_>,
+) -> Result<Inspected> {
+    let maximum = maximum(rules, &limits)?;
+    let size = bytes.len() as u64;
+    if size == 0 || size > maximum {
+        return Err(Error::InvalidSize);
+    }
+    let mime = detect(bytes).await?;
+    check_type(&mime, attachment, rules, &limits)?;
+    Ok(Inspected {
+        filename: clean_filename(filename),
+        mime_type: mime,
+        size: size as i64,
+    })
+}
+
 pub async fn inspect(
     upload: &Upload,
     attachment: bool,
     rules: &Rules,
     limits: Limits<'_>,
 ) -> Result<Inspected> {
-    let maximum = maximum(rules, &limits)?;
-    let size = upload.bytes.len() as u64;
-    if size == 0 || size > maximum {
-        return Err(Error::InvalidSize);
-    }
-    let mime = detect(&upload.bytes).await?;
-    check_type(&mime, attachment, rules, &limits)?;
-    Ok(Inspected {
-        filename: clean_filename(&upload.filename),
-        mime_type: mime,
-        size: size as i64,
-    })
+    inspect_bytes(&upload.filename, &upload.bytes, attachment, rules, limits).await
 }
 
 /// Reads a streamed attachment into a new file at `disk`/`key`. Its type is

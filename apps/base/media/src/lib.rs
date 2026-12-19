@@ -28,8 +28,9 @@ mod upload;
 mod web;
 
 pub use attachments::{
-    Attachment, AttachmentErasure, AttachmentState, AttachmentSubject, Cleanup, ErasedAttachment,
-    Removal, Uploader, ASSET_KIND, ATTACHMENT_KIND,
+    Attachment, AttachmentBatchError, AttachmentErasure, AttachmentState, AttachmentSubject,
+    Cleanup, ErasedAttachment, InspectedAttachment, Removal, UploadRef, Uploader, ASSET_KIND,
+    ATTACHMENT_KIND,
 };
 pub use images::{
     ImageClaim, ImageDestination, ImageOwner, ImageRules, ImageTypes, ReferencedFuture,
@@ -63,14 +64,10 @@ use tokio::sync::Semaphore;
 use tokio_postgres::{Client, GenericClient};
 
 pub(crate) fn public_image_rules(max_bytes: u64, allowed_mime_types: &[&str]) -> Rules {
+    let allowed = allowed_mime_types.iter().map(|&m| m.to_owned()).collect();
     Rules {
         max_bytes: Some(max_bytes),
-        allowed_mime_types: Some(
-            allowed_mime_types
-                .iter()
-                .map(|mime| (*mime).to_owned())
-                .collect(),
-        ),
+        allowed_mime_types: Some(allowed),
     }
 }
 
