@@ -94,7 +94,7 @@ A field the reader sees **masked** (ADR 05, `bilibi_authz::fields::masked_by_rec
 
 ### Sensitive fields
 
-A field its owner declares in [`SENSITIVE_FIELDS`](../audit/README.md#sensitive-fields) (a bank account, tax or identity number) shows `••••` in place of each value, on Data Mutations and in record History, whoever reads it. The values never reach this module: `base/audit` masks them as it reads. `examples/sensitive-fields.rs` checks creation, edit, clearing and deletion on both screens.
+A field its owner declares in [`SENSITIVE_FIELDS`](../audit/README.md#sensitive-fields) (a bank account, tax or identity number) shows `••••` in place of each value, on Data Mutations and in record History, whoever reads it; an erased value still reads `[erased]`. The values never reach this module: `base/audit` masks them as it reads. `examples/sensitive-fields.rs` checks creation, edit, clearing, deletion and erasure on both screens.
 
 ## Record History (`record.history` embed)
 

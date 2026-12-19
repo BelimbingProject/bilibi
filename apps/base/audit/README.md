@@ -56,7 +56,7 @@ inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "sales.pa
 | `kind` | The audit kind the change is recorded under. A module that adds fields to another module's record declares its own fields under that record's kind |
 | `fields` | Top-level keys of the recorded values. Declaring an object or a list masks all of it |
 | Where | In this crate's reads (`MutationEntry`, `record_history`), so changes recorded before the declaration are masked too and a screen never holds the value |
-| What shows | `••••` for a side that held a value; an empty side stays empty. `MutationEntry::masked` names the fields whose stored values differ |
+| What shows | `••••` for a side that held a value; an empty side stays empty, and an erased one stays `[erased]`. `MutationEntry::masked` names the fields whose hidden values differ |
 | What stays | The stored evidence. A person's own access request still exports it, and approved erasure still clears it |
 | Restrictions | A field restricted for the reader's role shows as restricted, as before. A role that sees it partly masked elsewhere sees `••••` here |
 | Refused at boot | An empty declaration, a field with a dot, or one of `name`, `title`, `label`, `role_name`, `principal`, `capability` and `key`, which name and find records in the audit screens |

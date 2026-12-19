@@ -525,8 +525,8 @@ pub struct MutationEntry {
     pub agent_connection_id: Option<i64>,
     pub occurred_at: SystemTime,
     pub withheld: Vec<String>,
-    /// Declared sensitive fields ([`crate::SensitiveFields`]) whose stored
-    /// values differ; both sides already read [`crate::MASKED`] or empty.
+    /// Declared sensitive fields ([`crate::SensitiveFields`]) whose hidden
+    /// values differ; each side reads [`crate::MASKED`], empty or erased.
     pub masked: Vec<String>,
 }
 pub struct MutationPage {

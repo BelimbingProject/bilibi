@@ -4,7 +4,8 @@
 //! creation, two edits and a deletion through the audited mutation boundary.
 //! It then checks that the stored evidence keeps the values while neither
 //! `bilibi_audit`'s reads nor the rendered Data Mutations and record History
-//! screens carry one, that each change still shows as a change, and that a
+//! screens carry one, that each change still shows as a change, that an erased
+//! value still reads as erased, and that a
 //! reader whose role restricts the company tax ID still sees it as restricted.
 //!
 //! ```text
@@ -14,6 +15,7 @@
 use bilibi_audit::{subject_history, SensitiveFields, MASKED, SENSITIVE_FIELDS};
 use bilibi_database::{Change, Db, Error, MutationBoundary};
 use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_personal_data::ERASED;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
@@ -177,6 +179,11 @@ async fn main() -> Outcome {
             json!({"tax_id": "TAX-OLD-1"}),
             json!({"tax_id": "TAX-NEW-2"}),
         ),
+        (
+            "company",
+            json!({"tax_id": "TAX-NEW-2"}),
+            json!({"tax_id": ERASED}),
+        ),
     ] {
         let mut tx = boundary
             .begin(
@@ -263,10 +270,30 @@ async fn main() -> Outcome {
         )?;
     }
 
+    let client = db.get_mut().await?;
+    let company = subject_history(&**client, admin.0, &["company".into()], "1", 1).await?;
+    db.release();
+    check(
+        "an erased value reads erased, and the one it replaced masked",
+        company[0].old_values["tax_id"] == MASKED && company[0].new_values["tax_id"] == ERASED,
+    )?;
     let html = history(&app, db, admin, "company", "1").await?;
     check(
-        "a company's tax ID is masked for an administrator",
-        clean(&html) && html.contains(MASKED),
+        "History masks a company's tax ID for an administrator and shows its erasure",
+        clean(&html) && html.contains(MASKED) && html.contains(ERASED),
+    )?;
+    let html = live(
+        &app,
+        db,
+        admin,
+        ("base/audit_views.mutations", "mutations"),
+        &[],
+        json!({"type": "toggle_details", "id": company[0].id.to_string()}),
+    )
+    .await?;
+    check(
+        "Data Mutations shows the erasure",
+        clean(&html) && html.contains(ERASED),
     )?;
     let html = history(&app, db, staff, "company", "1").await?;
     check(

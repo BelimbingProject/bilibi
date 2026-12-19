@@ -4,12 +4,13 @@
 //! caller has the row, so no screen can show one. A value that must never be
 //! stored at all is a [`crate::Redaction`] instead.
 use bilibi_module_registry::{Consumer, Contribution, Entry, RegistryError};
+use bilibi_personal_data::ERASED;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::OnceLock};
 
 /// What every reader sees in place of a sensitive value. It keeps no character
 /// of the value; an empty value stays empty, so setting and clearing a field
-/// still read as such.
+/// still read as such, and an erased one still reads as erased.
 pub const MASKED: &str = "••••";
 
 /// Contributed by the module that records `kind`, or that adds fields to it.
@@ -106,12 +107,12 @@ pub(crate) fn mask(kind: &str, old: &mut Value, new: &mut Value) -> Vec<String> 
 }
 
 /// Replaces the value of `field` with [`MASKED`] and returns what it held.
-/// Nothing is there to hide in a missing or empty value, which stays.
+/// Nothing is there to hide in a missing, empty or erased value, which stays.
 fn cover(values: &mut Value, field: &str) -> Option<Value> {
     let value = values.as_object_mut()?.get_mut(field)?;
     let empty = match &*value {
         Value::Null => true,
-        Value::String(text) => text.is_empty(),
+        Value::String(text) => text.is_empty() || text == ERASED,
         Value::Array(items) => items.is_empty(),
         Value::Object(inner) => inner.is_empty(),
         _ => false,
