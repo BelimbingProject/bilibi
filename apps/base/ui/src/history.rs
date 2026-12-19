@@ -124,14 +124,7 @@ pub struct FileLink {
 
 impl FileLink {
     fn size_label(&self) -> Option<String> {
-        let bytes = self.size?;
-        Some(if bytes < 1024 {
-            format!("{bytes} B")
-        } else if bytes < 1024 * 1024 {
-            format!("{:.1} KB", bytes as f64 / 1024.0)
-        } else {
-            format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-        })
+        self.size.map(crate::file_size)
     }
 }
 
@@ -144,7 +137,7 @@ pub struct Event<'a> {
     pub person: Person,
     pub tags: Vec<String>,
     pub comment: Option<String>,
-    /// Shown under the comment, also when a record entry's fields are folded.
+    /// Listed with the entry, also when a record entry's fields are folded.
     pub files: Vec<FileLink>,
     pub changes: Vec<Change>,
     /// A plain reason in quiet amber. Use `action` for an available recovery.
