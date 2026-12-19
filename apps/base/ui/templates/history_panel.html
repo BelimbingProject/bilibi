@@ -1,0 +1,26 @@
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as forms -%}
+
+{#- The live panel root keeps the disclosure's open state across replies.
+    The owner's read uses these form values and renders the shared History. -#}
+{% macro panel(id, title, field, person, mine, all, limit_note) %}
+<div id="{{ id }}" data-hook="DisclosureDismiss" data-live-expanded data-keep-on-blur data-click-away data-target="{{ id }}" class="relative inline-block text-left">
+  <button type="button" id="{{ id }}-toggle" title="History" data-event="toggle" aria-expanded="false" aria-controls="{{ id }}-panel" class="peer {{ bilibi_ui::DEMOTED_ACTION_CLASS }} cursor-pointer">{% call ui::icon(name="history", class="size-4") %}{% endcall %} History</button>
+  <section id="{{ id }}-panel" aria-labelledby="{{ id }}-heading" class="ui-history-panel hidden peer-aria-expanded:flex">
+    <div class="flex items-center justify-between gap-2">
+      <h2 id="{{ id }}-heading" class="text-base font-semibold text-ink-strong">{{ title }}</h2>
+      {% call ui::icon_button(icon="close", label="Close history", id="{}-close"|format(id), data_role="disclosure-close") %}{% endcall %}
+    </div>
+    <form id="{{ id }}-filters" aria-label="History filters" data-event="history-filter" data-change class="ui-history-filters">
+      {% call ui::button(id="{}-all"|format(id), button_type="button", event="history-all", variant=all) %}All{% endcall %}
+      {% call forms::input(field=field) %}{% endcall %}
+      {% call forms::input(field=person) %}{% endcall %}
+      {% call ui::button(id="{}-mine"|format(id), button_type="button", event="history-mine", variant=mine) %}Mine{% endcall %}
+    </form>
+    {% if !limit_note.is_empty() %}<p class="text-xs text-ink-muted">{{ limit_note }}</p>{% endif %}
+    <div id="{{ id }}-scroll" class="min-h-0 flex-auto overflow-y-auto overscroll-contain">
+      {{ caller() }}
+    </div>
+  </section>
+</div>
+{% endmacro %}

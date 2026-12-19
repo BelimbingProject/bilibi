@@ -265,9 +265,15 @@ pub fn field_label(records: &Records, entry: &MutationEntry, field: &str) -> Str
         installed
             .tables()
             .filter(|table| table.record_kinds().any(|held| held == kind))
-            .find_map(|table| table.field(field).map(|found| table.field_label(found)))
+            .find_map(|table| {
+                let found = table.field(field)?;
+                Some(bilibi_ui::FieldLabels::resolve(
+                    &format!("{}.{}", table.id(), found.id),
+                    table.field_label(found),
+                ))
+            })
     }) {
-        return grid_label.to_owned();
+        return grid_label;
     }
     match (kind, field) {
         ("base/settings", "key") => return "Setting".into(),

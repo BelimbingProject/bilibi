@@ -19,6 +19,11 @@ impl FieldLabels {
     pub fn during<F: Future>(&self, render: F) -> impl Future<Output = F::Output> {
         WORDS.scope(self.clone(), render)
     }
+
+    /// The same scoped label that shared record fields and columns render.
+    pub fn resolve(identity: &str, default: &str) -> String {
+        field_label(identity, default)
+    }
 }
 
 pub(crate) fn field_label(identity: &str, default: &str) -> String {

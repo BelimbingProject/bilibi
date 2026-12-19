@@ -85,6 +85,27 @@ pub struct Change {
     pub to: String,
 }
 
+/// A change whose sides have already been formatted by the record owner,
+/// for example as a zone-aware time or a restricted marker.
+pub enum Diff {
+    Values { from: crate::Html, to: crate::Html },
+    Restricted(crate::Html),
+}
+
+pub struct RecordChange {
+    pub field: String,
+    pub diff: Diff,
+}
+
+/// Record history can name the affected record and fold creation details.
+/// Use the same field labels as the record page and supply authorized values.
+pub struct RecordEvent<'a> {
+    pub event: Event<'a>,
+    pub title: String,
+    pub changes: Vec<RecordChange>,
+    pub collapsed: bool,
+}
+
 /// A display ID and optional, already-authorized label/value pairs, disclosed
 /// under the entry.
 pub struct Details {
@@ -146,6 +167,9 @@ impl Moment {
 
 struct Entry<'a> {
     event: Event<'a>,
+    title: String,
+    record_changes: Vec<RecordChange>,
+    collapsed: bool,
     company: Moment,
     utc: Moment,
 }
@@ -182,14 +206,40 @@ impl<'a> History<'a> {
         company_zone: &str,
         mode: &'a str,
     ) -> Self {
+        let records = events.into_iter().map(|event| RecordEvent {
+            event,
+            title: String::new(),
+            changes: Vec::new(),
+            collapsed: false,
+        });
+        Self::records(id, label, records, company_zone, mode)
+    }
+
+    pub fn records(
+        id: &'a str,
+        label: &'a str,
+        events: impl IntoIterator<Item = RecordEvent<'a>>,
+        company_zone: &str,
+        mode: &'a str,
+    ) -> Self {
         let company_zone = TimeZone::get(company_zone).unwrap_or(TimeZone::UTC);
         let entries = events
             .into_iter()
-            .map(|event| Entry {
-                company: Moment::new(event.when, company_zone.clone()),
-                utc: Moment::new(event.when, TimeZone::UTC),
-                event,
-            })
+            .map(
+                |RecordEvent {
+                     event,
+                     title,
+                     changes,
+                     collapsed,
+                 }| Entry {
+                    company: Moment::new(event.when, company_zone.clone()),
+                    utc: Moment::new(event.when, TimeZone::UTC),
+                    event,
+                    title,
+                    record_changes: changes,
+                    collapsed,
+                },
+            )
             .collect();
         Self {
             id,

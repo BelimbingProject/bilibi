@@ -468,8 +468,10 @@ struct MutationsView {
 
 /// One rendered field of an open diff: `label` is what the reader calls it.
 pub(crate) struct DiffLine {
+    pub field: String,
     pub label: String,
     pub sensitive: bool,
+    pub capture_redacted: bool,
     pub withheld: bool,
     pub restricted: Html,
     pub old: Html,
@@ -495,6 +497,9 @@ pub(crate) fn diff_lines(
             (old_class, new_class)
         };
         lines.push(DiffLine {
+            capture_redacted: [&row.old, &row.new].iter().any(|side| {
+                matches!(side, diff::DiffValue::Text(value) if value == bilibi_audit::REDACTED)
+            }),
             restricted: if row.withheld {
                 render(Restricted::new(format!(
                     "{prefix}-{}-restricted",
@@ -516,6 +521,7 @@ pub(crate) fn diff_lines(
                 new_class,
             )?,
             label: diff::field_label(records, entry, &row.field),
+            field: row.field,
             sensitive: row.sensitive,
             withheld: row.withheld,
         });

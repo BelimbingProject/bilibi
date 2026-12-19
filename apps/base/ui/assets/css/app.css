@@ -2297,6 +2297,54 @@ dialog .ui-form > [data-form-actions] {
 }
 
 /* History groups by the day shown on the same clock as the top bar. */
+[data-live-expanded]:has(> .ui-history-panel) {
+  @apply sm:floating-scope;
+}
+[data-live-expanded]:has(> .ui-history-panel) > button {
+  @apply sm:floating-anchor;
+}
+.ui-history-panel {
+  @apply sm:floating-tip z-40 mt-2 w-[min(38rem,calc(50vw-1rem))] flex-col gap-2 rounded-xl border border-line bg-surface p-3 text-left shadow-xl;
+  max-height: min(34rem, 75dvh);
+}
+@media (width >= 40rem) {
+  @supports not (anchor-scope: --floating-list) {
+    .ui-history-panel {
+      position: fixed;
+      inset: 2.75rem 1rem auto auto;
+    }
+  }
+}
+.ui-history-filters {
+  @apply grid items-center gap-2;
+  grid-template-columns: auto repeat(2, minmax(0, 1fr)) auto;
+}
+.ui-history-filters > * {
+  min-width: 0;
+  margin: 0;
+}
+.ui-history-filters select {
+  width: 100%;
+}
+.ui-history-fields {
+  width: fit-content;
+  margin-block-start: 0.25rem;
+  line-height: 2;
+}
+@media (pointer: coarse) {
+  .ui-history-filters .ui-button {
+    min-height: 40px;
+  }
+  .ui-history-fields {
+    line-height: 40px;
+  }
+}
+@media (width < 40rem) {
+  .ui-history-panel {
+    @apply fixed inset-0 z-50 m-0 w-full rounded-none border-0 shadow-none;
+    max-height: none;
+  }
+}
 .ui-history {
   container-type: inline-size;
   font-size: var(--text-sm);

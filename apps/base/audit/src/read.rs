@@ -14,7 +14,7 @@ use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     time::{Duration, SystemTime},
 };
 use tokio_postgres::{error::SqlState, types::ToSql, Client, GenericClient, Row, Transaction};
@@ -744,5 +744,32 @@ pub async fn subject_history(
         .await?
         .iter()
         .map(MutationEntry::from_row)
+        .collect())
+}
+
+/// Which of a bounded set of traces have an action of the given event and
+/// evidence. Returns only trace IDs, never the action payload.
+pub async fn action_traces(
+    client: &impl GenericClient,
+    scope: &Scope,
+    traces: &[&str],
+    event: &str,
+    evidence: &Value,
+) -> Result<BTreeSet<String>> {
+    if traces.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    if traces.len() > 200 || event.is_empty() || !evidence.is_object() {
+        return Err(Error::Invalid);
+    }
+    Ok(client
+        .query(
+            "SELECT DISTINCT a.trace_id FROM base_audit_actions a \
+             WHERE a.tenant_id=$1 AND a.trace_id=ANY($2) AND a.event=$3 AND a.payload @> $4",
+            &[&scope.tenant(), &traces, &event, &evidence],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
         .collect())
 }

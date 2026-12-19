@@ -1,6 +1,5 @@
 //! The record-history embed (`record.history`): a demoted labelled "History" disclosure a
-//! record page places in its header row, opening the record's latest five
-//! mutations with their field diffs.
+//! record page places in its header row, opening the record's recent mutations with their field diffs.
 //!
 //! A host page mounts it as a panel: `PanelSpec { id: "company-record-history",
 //! embed: "audit.record-history", path: {"panel": "company-record-history",
@@ -19,33 +18,32 @@
 //! embed's access is `admin.audit.log.list`, so a reader without it gets an
 //! empty anchor and no control.
 //!
-//! The trigger's `aria-expanded` is the single record of open, written by the
-//! shared `DisclosureDismiss` hook on every path (click toggles; Escape, a
-//! click outside and focus leaving close) and kept by the patcher through the
-//! wrapper's `data-live-expanded`; the panel shows while it says so. The server does not
-//! track open: every click reaches it as `toggle` and every host update as a
-//! refresh, and each re-reads the trail, so what the reader sees on opening is
-//! the record's history as of that moment, and an open panel follows an
-//! in-page edit. Values the record's owner withholds from this reader render
-//! the restricted marker; capture-time redaction stays "redacted".
-use crate::{diff, mutations, present};
+//! The shared History panel keeps the disclosure open across live replies.
+//! Every read reapplies the record owner's field policy before presentation.
+mod entry;
+
+use crate::{diff, names::Names, withhold::Masks};
 use askama::Template;
 use bilibi_audit::MutationEntry;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
-use bilibi_tenancy::{ClientIdentity, Scope, SelfReport};
+use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    history::History,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageFuture,
         PageRequest,
     },
-    BadgeKind, Html, DEMOTED_ACTION_CLASS,
+    ButtonVariant, Choice, EmptyState, Field, Html, InputKind,
 };
-use serde_json::Value;
-use std::sync::Arc;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-const TRAIL: i64 = 5;
+const TRAIL: i64 = 50;
 const MAX_KINDS: usize = 16;
 const MAX_RECORDS: usize = 8192;
 
@@ -69,6 +67,8 @@ struct Panel {
     /// What the page's kinds hold; empty for one record.
     records: Vec<RecordSet>,
     title: String,
+    field: String,
+    person: String,
 }
 
 /// One set of records among a page's kinds: the changes of `kind` that hold
@@ -153,27 +153,54 @@ fn records(text: &str, kinds: &[String]) -> Result<Vec<RecordSet>> {
         .ok_or(Error::Invalid)
 }
 
-struct Entry {
-    id: i64,
-    /// What changed, on a panel that lists several records; empty for one.
-    subject: String,
-    badge: BadgeKind,
-    event: String,
-    when: Html,
-    ai: bool,
-    ai_permission: Option<&'static str>,
-    actor: String,
-    meta: String,
-    lines: Vec<mutations::DiffLine>,
-}
 #[derive(Template)]
 #[template(path = "history.html")]
-struct History<'a> {
+struct HistoryPanel<'a> {
     id: &'a str,
     title: &'a str,
-    trigger_class: &'static str,
-    count: String,
-    entries: Vec<Entry>,
+    limit_note: String,
+    field: Field,
+    person: Field,
+    all: ButtonVariant,
+    mine: ButtonVariant,
+    history: Html,
+}
+
+struct Trail {
+    display: DisplayContext,
+    entries: Vec<MutationEntry>,
+    names: Names,
+    masks: Masks,
+    import_traces: BTreeSet<String>,
+    custom_labels: Vec<bilibi_grid::CustomTable>,
+    more: bool,
+}
+
+impl Trail {
+    fn field_label(
+        &self,
+        records: &bilibi_records::Records,
+        entry: &MutationEntry,
+        field: &str,
+    ) -> String {
+        if let Some(label) = field.strip_prefix("custom_fields.").and_then(|key| {
+            let installed = bilibi_grid::installed().ok()?;
+            let table = installed.tables().find(|table| {
+                table
+                    .record_kinds()
+                    .any(|kind| kind == entry.auditable_type)
+            })?;
+            self.custom_labels
+                .iter()
+                .filter(|custom| custom.table == table.id())
+                .flat_map(|custom| &custom.columns)
+                .find(|column| column.key == key)
+                .map(|column| column.label.clone())
+        }) {
+            return label;
+        }
+        diff::field_label(records, entry, field)
+    }
 }
 
 impl Page<Scope, Error> for Panels {
@@ -252,53 +279,133 @@ impl Page<Scope, Error> for Panels {
                 record,
                 records,
                 title,
+                field: String::new(),
+                person: String::new(),
             });
             Ok(Some(state))
         })
     }
 }
 
-fn history_count(entries: &[MutationEntry]) -> String {
-    match entries.len() {
-        0 => "No recent mutations".into(),
-        1 => "1 recent mutation".into(),
-        n => format!("{n} recent mutations"),
+fn filter_style(active: bool) -> ButtonVariant {
+    if active {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
     }
 }
 
-/// The panel paints Updated neutral.
-fn event_badge(event: &str) -> (BadgeKind, String) {
-    match event {
-        "created" => (BadgeKind::Success, "Created".into()),
-        "deleted" => (BadgeKind::Danger, "Deleted".into()),
-        "updated" => (BadgeKind::Neutral, "Updated".into()),
-        other => (BadgeKind::Neutral, mutations::capitalize(other)),
-    }
+fn filter_field(
+    id: &str,
+    name: &str,
+    label: &str,
+    selected: &str,
+    mut options: Vec<Choice>,
+) -> Field {
+    options.sort_by_cached_key(|choice| choice.label.to_lowercase());
+    options.insert(0, Choice::new("Any", ""));
+    Field::named(name)
+        .id(format!("{id}-{name}"))
+        .kind(InputKind::Select)
+        .label(label)
+        .value(selected)
+        .options(options)
 }
 
 impl Panel {
     async fn read(&self, db: &mut Db, scope: &Scope) -> Result<String> {
-        let (display, trail, names) = self.trail(db, scope).await?;
-        // After the trail's connection is back: names take their own.
+        let trail = self.trail(db, scope).await?;
+        let records = &self.pages.records;
+        let mut fields = BTreeSet::new();
+        let mut people = BTreeMap::new();
+        let mut matches = Vec::new();
+        for entry in &trail.entries {
+            let labels: Vec<_> = diff::changed_fields(entry)
+                .iter()
+                .map(|field| trail.field_label(records, entry, field))
+                .collect();
+            let matches_field = self.field.is_empty() || labels.contains(&self.field);
+            fields.extend(labels);
+            let actor = entry::Actor::new(entry, &trail);
+            let mine = entry.actor_tenant_id.is_none()
+                && (entry.actor_type == "user"
+                    || (entry.actor_type == "agent" && entry.agent_connection_id.is_some()))
+                && entry.actor_id == scope.user();
+            let matches_person = match self.person.as_str() {
+                "" => true,
+                "mine" => mine,
+                person => person == actor.key,
+            };
+            if matches_field && matches_person {
+                matches.push((entry, actor.clone()));
+            }
+            people.entry(actor.key).or_insert(actor.label);
+        }
+
+        // The trail's connection is back. Resolve references for matching entries only.
         let references = diff::References::read(
-            &self.pages.records,
+            records,
             self.pages.settings.clone(),
-            &names,
+            &trail.names,
             db,
             scope,
-            trail.iter(),
+            matches.iter().map(|(entry, _)| *entry),
         )
         .await;
-        let mut entries = Vec::new();
-        for entry in &trail {
-            entries.push(self.entry(&display, &names, &references, entry)?);
-        }
-        History {
+        let events = matches
+            .into_iter()
+            .map(|(entry, actor)| self.record_event(&trail, &references, entry, actor))
+            .collect::<Result<Vec<_>>>()?;
+        let all = self.field.is_empty() && self.person.is_empty();
+        let empty = if all {
+            EmptyState::missing("No history yet", "Changes appear here after a save.")
+        } else {
+            EmptyState::missing("No matching changes", "Choose All to clear the filters.")
+        };
+        HistoryPanel {
             id: &self.id,
             title: &self.title,
-            trigger_class: DEMOTED_ACTION_CLASS,
-            count: history_count(&trail),
-            entries,
+            limit_note: if trail.more {
+                format!("Latest {TRAIL} changes")
+            } else {
+                String::new()
+            },
+            field: filter_field(
+                &self.id,
+                "field",
+                "Field",
+                &self.field,
+                fields
+                    .into_iter()
+                    .map(|label| Choice::new(&label, &label))
+                    .collect(),
+            ),
+            person: filter_field(
+                &self.id,
+                "person",
+                "Person",
+                &self.person,
+                std::iter::once(Choice::new("Mine", "mine"))
+                    .chain(
+                        people
+                            .into_iter()
+                            .map(|(key, label)| Choice::new(label, key)),
+                    )
+                    .collect(),
+            ),
+            all: filter_style(all),
+            mine: filter_style(self.person == "mine"),
+            history: Html::render(
+                &History::records(
+                    &format!("{}-events", self.id),
+                    &self.title,
+                    events,
+                    &trail.display.timezone,
+                    trail.display.mode.as_str(),
+                )
+                .empty(empty),
+            )
+            .map_err(|_| Error::Internal)?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -306,11 +413,7 @@ impl Panel {
 
     /// The reader's clock, the trail with the reader's withheld fields taken
     /// out, and the actors' names, on one connection given back at the end.
-    async fn trail(
-        &self,
-        db: &Db,
-        scope: &Scope,
-    ) -> Result<(DisplayContext, Vec<MutationEntry>, crate::names::Names)> {
+    async fn trail(&self, db: &Db, scope: &Scope) -> Result<Trail> {
         let client = db.get().await?;
         let locale = self
             .pages
@@ -325,7 +428,8 @@ impl Panel {
             .await?;
         let mut trail = match &self.record {
             Some(record) => {
-                bilibi_audit::subject_history(&**client, scope, &self.kinds, record, TRAIL).await?
+                bilibi_audit::subject_history(&**client, scope, &self.kinds, record, TRAIL + 1)
+                    .await?
             }
             None => {
                 let filters: Vec<(String, Value)> = self
@@ -339,10 +443,38 @@ impl Panel {
                     })
                     .filter_map(|set| Some((set.kind.clone(), Value::Object(set.filter.clone()?))))
                     .collect();
-                bilibi_audit::kinds_history(&**client, scope, &self.kinds, &filters, TRAIL).await?
+                bilibi_audit::kinds_history(&**client, scope, &self.kinds, &filters, TRAIL + 1)
+                    .await?
             }
         };
-        crate::withhold::withhold(&**client, scope, &mut trail).await?;
+        let more = trail.len() > TRAIL as usize;
+        trail.truncate(TRAIL as usize);
+        let masks = crate::withhold::withhold(&**client, scope, &mut trail).await?;
+        let has_custom_fields = trail.iter().any(|entry| {
+            entry.old_values.get("custom_fields").is_some()
+                || entry.new_values.get("custom_fields").is_some()
+                || entry
+                    .withheld
+                    .iter()
+                    .any(|field| field.starts_with("custom_fields."))
+        });
+        let custom_labels = if has_custom_fields {
+            bilibi_grid::custom_tables(&**client, scope).await?
+        } else {
+            Vec::new()
+        };
+        let traces: Vec<_> = trail
+            .iter()
+            .filter_map(|entry| entry.trace_id.as_deref())
+            .collect();
+        let import_traces = bilibi_audit::action_traces(
+            &**client,
+            scope,
+            &traces,
+            "queue.job.finished",
+            &json!({"worker_id": "base/bulk_data-import"}),
+        )
+        .await?;
         let extra_users = crate::subjects::referenced_user_ids(&trail);
         let names = crate::names::Names::read_with_users(
             &self.pages.directory,
@@ -359,79 +491,14 @@ impl Panel {
             extra_users,
         )
         .await;
-        Ok((display, trail, names))
-    }
-
-    /// One drawn entry of the trail.
-    fn entry(
-        &self,
-        display: &DisplayContext,
-        names: &crate::names::Names,
-        references: &diff::References,
-        entry: &MutationEntry,
-    ) -> Result<Entry> {
-        let prefix = format!("{}-entry-{}", self.id, entry.id);
-        let (badge, event) = event_badge(&entry.event);
-        let actor_ref: present::Actor<'_> = entry.into();
-        let user_label = present::actor_with_id(
-            &actor_ref,
-            names.user(&entry.actor_type, entry.actor_id, entry.agent_connection_id),
-            entry.impersonator_id.and_then(|id| names.get(id)),
-        );
-        let ai_permission = crate::permission_label(entry.agent_permission.as_deref());
-        let ai = present::acted_through_ai(
-            entry.agent_connection_id,
-            entry.agent_permission.as_deref(),
-            entry.client_identity.as_deref(),
-            entry.agent_self_report.as_deref(),
-        );
-        let actor = if ai {
-            match entry.agent_connection_id {
-                Some(conn_id) => format!(
-                    "{} · on behalf of {user_label}",
-                    present::connection_label(conn_id, names.connection(conn_id))
-                ),
-                None => format!("on behalf of {user_label}"),
-            }
-        } else {
-            user_label
-        };
-        let mut meta_parts = Vec::new();
-        if let Some(client) = &entry.client_identity {
-            meta_parts.push(format!("{}: {client}", ClientIdentity::LABEL));
-        }
-        if let Some(report) = &entry.agent_self_report {
-            meta_parts.push(format!("{}: {report}", SelfReport::LABEL));
-        }
-        let meta = meta_parts.join(" · ");
-        Ok(Entry {
-            id: entry.id,
-            subject: self
-                .records
-                .iter()
-                .find(|set| set.holds(entry))
-                .map(|set| set.heading(entry))
-                .unwrap_or_default(),
-            badge,
-            event,
-            when: present::time(
-                display,
-                &format!("{prefix}-occurred"),
-                entry.occurred_at,
-                "text-xs text-ink-muted",
-            )?,
-            ai,
-            ai_permission,
-            actor,
-            meta,
-            lines: mutations::diff_lines(
-                display,
-                &prefix,
-                entry,
-                (&self.pages.records, references),
-                "text-danger-ink",
-                "text-success-ink",
-            )?,
+        Ok(Trail {
+            display,
+            entries: trail,
+            names,
+            masks,
+            import_traces,
+            custom_labels,
+            more,
         })
     }
 }
@@ -441,11 +508,24 @@ impl LiveState<Scope, Error> for Panel {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Event(event) => {
-                    if event.get("type").and_then(Value::as_str) != Some("toggle") {
-                        return Err(Error::Invalid);
+                LiveInput::Event(event) => match event["type"].as_str() {
+                    Some("toggle") => {}
+                    Some("history-all") => {
+                        self.field.clear();
+                        self.person.clear();
                     }
-                }
+                    Some("history-mine") => self.person = "mine".into(),
+                    Some("history-filter") => {
+                        let field = event["field"].as_str().ok_or(Error::Invalid)?;
+                        let person = event["person"].as_str().ok_or(Error::Invalid)?;
+                        if field.len() > 8192 || person.len() > 512 {
+                            return Err(Error::Invalid);
+                        }
+                        self.field = field.into();
+                        self.person = person.into();
+                    }
+                    _ => return Err(Error::Invalid),
+                },
                 LiveInput::Params(_) => return Err(Error::Invalid),
             }
             let html = self.read(request.db, request.scope).await?;

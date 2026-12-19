@@ -1069,6 +1069,9 @@
         this.trigger.focus()
       }
       this.toggle = () => this.trigger.setAttribute("aria-expanded", this.isOpen() ? "false" : "true")
+      this.onClose = e => {
+        if (e.target.closest('[data-role="disclosure-close"]')) this.escape()
+      }
 
       this.onPointerDown = () => (this.pressing = true)
       this.onPressEnd = () => (this.pressing = false)
@@ -1135,6 +1138,7 @@
       this.expansion.observe(this.trigger, {attributeFilter: ["aria-expanded"]})
 
       this.trigger.addEventListener("click", this.toggle)
+      this.el.addEventListener("click", this.onClose)
       this.el.addEventListener("pointerdown", this.onPointerDown)
       this.el.addEventListener("focusout", this.onFocusOut)
       window.addEventListener("pointerup", this.onPressEnd)
@@ -1145,6 +1149,7 @@
 
     destroyed() {
       this.expansion.disconnect()
+      this.el.removeEventListener("click", this.onClose)
       window.removeEventListener("keyup", this.onEscapeUp, true)
       this.trigger.removeEventListener("click", this.toggle)
       this.el.removeEventListener("pointerdown", this.onPointerDown)

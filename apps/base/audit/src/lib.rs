@@ -19,10 +19,10 @@ pub use erasure::{
     Cleared, DueEvidence, Minimum,
 };
 pub use read::{
-    kinds_history, list_actions, list_mutations, lock_action, oversight_activity, recent_mutations,
-    subject_history, toggle_retained, ActionEntry, ActionPage, ActionQuery, MutationEntry,
-    MutationPage, MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT, MAX_EXACT,
-    MAX_PAGE_SIZE, MAX_SEARCH,
+    action_traces, kinds_history, list_actions, list_mutations, lock_action, oversight_activity,
+    recent_mutations, subject_history, toggle_retained, ActionEntry, ActionPage, ActionQuery,
+    MutationEntry, MutationPage, MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT,
+    MAX_EXACT, MAX_PAGE_SIZE, MAX_SEARCH,
 };
 pub use search::{
     mutation_principal_candidates, MutationPrincipalCandidates, MutationSearchMatches,

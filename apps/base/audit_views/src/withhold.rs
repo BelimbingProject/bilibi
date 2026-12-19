@@ -6,7 +6,9 @@ use bilibi_audit::MutationEntry;
 use bilibi_database::Result;
 use bilibi_tenancy::Scope;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) type Masks = BTreeMap<String, BTreeMap<String, &'static str>>;
 
 /// Reads the reader's withheld fields for the kinds on this page and takes
 /// their values out of each entry, the one place a stored mutation becomes a
@@ -15,7 +17,7 @@ pub(crate) async fn withhold(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
     entries: &mut [MutationEntry],
-) -> Result<()> {
+) -> Result<Masks> {
     let kinds: Vec<&str> = entries
         .iter()
         .map(|entry| entry.auditable_type.as_str())
@@ -24,7 +26,7 @@ pub(crate) async fn withhold(
         .collect();
     let withheld = bilibi_authz::fields::withheld_by_record_type(client, scope, &kinds).await?;
     if withheld.is_empty() {
-        return Ok(());
+        return Ok(Masks::new());
     }
     // A masked field shows its partial old and new values (ADR 05); only the
     // rest of what is restricted is taken out.
@@ -65,7 +67,7 @@ pub(crate) async fn withhold(
             withhold_custom(entry, &fields);
         }
     }
-    Ok(())
+    Ok(masked)
 }
 
 /// Owners audit a record's tenant custom values as one `custom_fields` object
