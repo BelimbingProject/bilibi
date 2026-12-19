@@ -48,6 +48,11 @@
       {% if !entry.collapsed || entry.record_changes.is_empty() %}
       {% if let Some(comment) = event.comment %}<p class="whitespace-pre-wrap wrap-anywhere">{{ comment }}</p>{% endif %}
       {% endif %}
+      {% if !event.files.is_empty() %}
+      <ul class="ui-history-files" aria-label="Files">
+        {% for file in event.files %}<li><a href="{{ file.href }}" target="_blank" rel="noopener noreferrer" class="text-link underline">{{ file.name }}</a>{% if let Some(size) = file.size_label() %} <span class="text-xs text-ink-muted">{{ size }}</span>{% endif %}</li>{% endfor %}
+      </ul>
+      {% endif %}
       {% if !event.changes.is_empty() %}
       <dl class="ui-history-facts">
         {% for change in event.changes %}<dt>{{ change.field }}</dt><dd><span class="sr-only">From </span>{{ change.from }} <span aria-hidden="true">→</span><span class="sr-only"> to </span> {{ change.to }}</dd>{% endfor %}

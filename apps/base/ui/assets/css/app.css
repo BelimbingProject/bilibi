@@ -2400,6 +2400,22 @@ dialog .ui-form > [data-form-actions] {
 .ui-history-notes > div {
   margin-block-start: 0.25rem;
 }
+.ui-history-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 1rem;
+  margin-block-start: 0.25rem;
+  overflow-wrap: anywhere;
+}
+.ui-history-files li {
+  display: flex;
+  align-items: baseline;
+  column-gap: 0.25rem;
+  min-width: 0;
+}
+.ui-history-files li > span {
+  flex: none;
+}
 .ui-history-facts {
   display: grid;
   grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
@@ -2428,6 +2444,11 @@ dialog .ui-form > [data-form-actions] {
   background: var(--color-surface-sunken);
 }
 @media (pointer: coarse) {
+  .ui-history-files a {
+    display: inline-block;
+    min-height: 40px;
+    padding-block: 0.625rem;
+  }
   .ui-history-body:has(.ui-history-details) {
     min-height: 40px;
   }

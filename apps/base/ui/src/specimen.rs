@@ -76,6 +76,8 @@ pub struct ComponentsSpecimen {
     softphones: Vec<Html>,
     /// Shared message thread specimen.
     chat_thread: Html,
+    /// Shared history specimen: entries with attached files.
+    history: Html,
     /// Shared @handle mention composer specimen.
     mention_input: Html,
     /// The browser location action in both button variants and disabled.
@@ -822,6 +824,7 @@ impl ComponentsSpecimen {
                     screen_pop: Html::text("Example customer"),
                 })
             }).collect::<askama::Result<Vec<_>>>()?,
+            history: specimen_history()?,
             chat_thread: Html::render(&crate::MessageThread {
                 id: "specimen-thread".into(),
                 messages: vec![
@@ -1584,6 +1587,39 @@ fn specimen_calendars() -> askama::Result<Vec<Html>> {
     .iter()
     .map(Calendar::render)
     .collect()
+}
+
+fn specimen_history() -> askama::Result<Html> {
+    use crate::history::{Circle, Event, FileLink, History, Person};
+    let at = |second| jiff::Timestamp::from_second(second).unwrap_or_default();
+    let file = |name: &str, size| FileLink {
+        name: name.into(),
+        href: "/assets/ui-components.html#specimen-history".into(),
+        size,
+    };
+    let mut received = Event::new("specimen-history-1", at(1_790_000_000), "Message received");
+    received.person = Person::named("Example caller");
+    received.comment = Some("Here are the signed form and a photo.".into());
+    received.files =
+        vec![
+        file("signed-form.pdf", Some(48_213)),
+        file("photo of the <damaged> unit & its label.jpg", Some(2_500_000)),
+        file(
+            "a-very-long-file-name-without-any-spaces-that-has-to-wrap-on-a-phone-screen-0001.txt",
+            None,
+        ),
+    ];
+    let mut replied = Event::new("specimen-history-2", at(1_790_003_600), "Replied");
+    replied.circle = Circle::Done;
+    replied.person = Person::named("Example agent");
+    replied.files = vec![file("reply-notes.txt", Some(9))];
+    Html::render(&History::new(
+        "specimen-history-list",
+        "Conversation history",
+        vec![received, replied],
+        "UTC",
+        "company",
+    ))
 }
 
 /// The board specimens: a work-order board over three statuses (a closed one

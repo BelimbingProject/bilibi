@@ -7,3 +7,7 @@
 <p class="text-sm text-ink-muted">Shared @handle mention composer with handle chips and ARIA listbox autocomplete.</p>
 {{ mention_input|safe }}
 {% endcall %}
+{% call ui::card(id="specimen-history", title="History") %}
+<p class="text-sm text-ink-muted">Conversation entries with attached files, with and without a size.</p>
+{{ history|safe }}
+{% endcall %}
