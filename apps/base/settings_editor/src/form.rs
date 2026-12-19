@@ -273,7 +273,9 @@ fn keyed(payload: &Value, field: &Field) -> Option<String> {
         let Some(value) = value.as_str() else {
             continue;
         };
-        let (kind, index) = row.split_at(1);
+        let Some((kind, index)) = row.split_at_checked(1) else {
+            continue;
+        };
         let Ok(index) = index.parse::<u32>() else {
             continue;
         };
@@ -282,6 +284,9 @@ fn keyed(payload: &Value, field: &Field) -> Option<String> {
             "v" => values.insert(index, value.to_owned()),
             _ => None,
         };
+    }
+    if keys.is_empty() {
+        return None;
     }
     let mut object = serde_json::Map::new();
     for (index, key) in keys {
