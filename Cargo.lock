@@ -2072,7 +2072,6 @@ name = "bilibi-settings-editor"
 version = "0.2.1"
 dependencies = [
  "askama",
- "axum",
  "bilibi-agent-api",
  "bilibi-audit",
  "bilibi-authz",
