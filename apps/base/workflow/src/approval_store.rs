@@ -818,9 +818,13 @@ async fn event(
     scope: &Scope,
     request: i64,
     event: &str,
-    detail: Value,
+    mut detail: Value,
     changes: &mut Vec<Change>,
 ) -> Result<()> {
+    if let Some(agent) = scope.agent() {
+        detail["agent_connection"] = json!(agent.connection());
+        detail["agent_handle"] = json!(agent.handle());
+    }
     let id:i64=sql.query_one("INSERT INTO base_workflow_approval_events(tenant_id,request_id,event,actor,impersonator,detail) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",&[&scope.tenant(),&request,&event,&scope.user(),&scope.impersonator().map(|i|i.user()),&detail]).await?.get(0);
     changes.push(change(
         "workflow.approval_event",

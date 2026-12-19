@@ -182,16 +182,6 @@ impl State {
             columns: ListColumns::mount(
                 "approval-rows",
                 match req.operation {
-                    "detail" => vec![
-                        BuiltinColumn::new("request", "Event"),
-                        BuiltinColumn::new("requester", "Person"),
-                        BuiltinColumn::new("requirement", "Step and approver"),
-                        BuiltinColumn::new("stage", "Reason or approvers"),
-                        BuiltinColumn::new("submitted", "When"),
-                        BuiltinColumn::new("cover", "Covering for"),
-                        BuiltinColumn::new("operator", "Operated by"),
-                        BuiltinColumn::new("agent", "Assistant connection"),
-                    ],
                     "exceptions" => vec![
                         BuiltinColumn::new("request", "Exception"),
                         BuiltinColumn::new("company", "Company"),
@@ -770,19 +760,20 @@ impl State {
             "detail" => {
                 if let Some(history) = &self.history {
                     let request = &history.request;
-                    parts.push(Html::text(&format!(
+                    let mut record = vec![Html::text(&format!(
                         "Request {} · {} · Revision {}",
                         request.id,
                         approval_state(&request.state),
                         request.revision
-                    )));
+                    ))];
                     if let Some(prior) = request.prior_request {
-                        parts.push(link(
+                        record.push(link(
                             "Previous approval",
                             &format!("/workflow/approvals/{prior}"),
                         )?);
                     }
-                    parts.push(link("Request details", &history.owner_url)?);
+                    record.push(link("Request details", &history.owner_url)?);
+                    parts.push(render(Cluster { parts: record })?);
                     parts.push(render(Facts {
                         id: "approval-proposal",
                         items: history
@@ -795,6 +786,7 @@ impl State {
                             })
                             .collect(),
                     })?);
+                    let mut actions = Vec::new();
                     if let Some(item) = &self.detail {
                         for seat in &item.seats {
                             let seat_label = item.request.stages[item.request.stage_index]
@@ -802,13 +794,13 @@ impl State {
                                 .iter()
                                 .find(|s| &s.key == seat)
                                 .map_or(seat.as_str(), |s| s.label.as_str());
-                            parts.push(button(
+                            actions.push(button(
                                 &format!("Approve · {seat_label}"),
                                 "decision",
                                 "seat",
                                 seat,
                             )?);
-                            parts.push(button(
+                            actions.push(button(
                                 &format!("Reject · {seat_label}"),
                                 "rejection",
                                 "seat",
@@ -817,14 +809,32 @@ impl State {
                         }
                     }
                     if request.state == "awaiting" && request.initiator == scope.user() {
-                        parts.push(button("Recall", "recall", "", " ")?);
+                        actions.push(button("Recall", "recall", "", " ")?);
                     }
-                    parts.push(Html::text(&format!(
-                        "Rules version {}. {}",
-                        history.policy_version,
-                        history.policy.explanation()
-                    )));
-                    parts.push(self.history_table(db, scope, history).await?);
+                    if !actions.is_empty() {
+                        parts.push(render(Cluster { parts: actions })?);
+                    }
+                    parts.push(render(Cluster {
+                        parts: vec![Html::text(&format!(
+                            "Rules version {}. {}",
+                            history.policy_version,
+                            history.policy.explanation()
+                        ))],
+                    })?);
+                    parts.push(render(SectionHeading {
+                        id: "approval-history-heading",
+                        title: "History",
+                        ..SectionHeading::default()
+                    })?);
+                    parts.push(
+                        crate::approval_history_view::render_history(
+                            &self.pages,
+                            db,
+                            scope,
+                            history,
+                        )
+                        .await?,
+                    );
                     if history.next_cursor.is_some() {
                         parts.push(button("More history", "more", "", "")?);
                     }
@@ -1189,180 +1199,13 @@ impl State {
         .render()
         .map_err(|_| Error::Internal)
     }
-    async fn history_table(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        history: &ApprovalHistory,
-    ) -> Result<Html> {
-        let client = db.get().await?;
-        let locale = self
-            .pages
-            .locales
-            .resolve(&**client, scope, None)
-            .await?
-            .locale;
-        let display = self
-            .pages
-            .display
-            .display(&**client, scope, None, locale)
-            .await?;
-        let mut account_ids = std::collections::BTreeSet::new();
-        for event in &history.events {
-            for id in [
-                event["actor"].as_i64(),
-                event["impersonator"].as_i64(),
-                event["detail"]["grantor"].as_i64(),
-            ]
-            .into_iter()
-            .flatten()
-            .filter(|id| *id > 0)
-            {
-                account_ids.insert(id);
-            }
-            if let Some(recipients) = event["detail"]["recipients"].as_array() {
-                account_ids.extend(recipients.iter().filter_map(Value::as_i64).take(500));
-            }
-        }
-        let principals = account_ids
-            .into_iter()
-            .take(500)
-            .map(|id| {
-                bilibi_principal_directory::PrincipalRef::new(
-                    bilibi_principal_directory::PrincipalKind::User,
-                    id,
-                )
-                .map_err(|_| Error::Invalid)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let names = self
-            .pages
-            .directory
-            .rank(
-                &**client,
-                scope,
-                &principals,
-                &bilibi_principal_directory::Query::default(),
-            )
-            .await
-            .map_err(|_| Error::Internal)?;
-        let account_label = |id: i64| -> Result<String> {
-            if id <= 0 {
-                Ok("System".into())
-            } else {
-                Ok(names.label(
-                    bilibi_principal_directory::PrincipalRef::new(
-                        bilibi_principal_directory::PrincipalKind::User,
-                        id,
-                    )
-                    .map_err(|_| Error::Invalid)?,
-                ))
-            }
-        };
-        let mut rows = Vec::new();
-        for event in &history.events {
-            let kind = event["event"].as_str().unwrap_or_default();
-            let title = match kind {
-                "submitted" => "Submitted",
-                "routed" => "Approvers assigned",
-                "reassigned" => "Approvers changed",
-                "escalated" => "Escalated",
-                "recalled" => "Recalled",
-                "exception_reviewed" => "Exception reviewed",
-                "decision" => {
-                    if event["detail"]["state"] == "rejected" {
-                        "Rejected"
-                    } else {
-                        "Approved"
-                    }
-                }
-                other => other,
-            };
-            let stage = history
-                .request
-                .stages
-                .iter()
-                .find(|s| Some(s.key.as_str()) == event["detail"]["stage"].as_str());
-            let requirement = stage
-                .map(|s| {
-                    let seat = s
-                        .seats
-                        .iter()
-                        .find(|seat| Some(seat.key.as_str()) == event["detail"]["seat"].as_str());
-                    seat.map_or_else(
-                        || s.label.clone(),
-                        |seat| format!("{} · {}", s.label, seat.label),
-                    )
-                })
-                .unwrap_or_default();
-            let mut detail = event["detail"]["reason"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            if let Some(recipients) = event["detail"]["recipients"].as_array() {
-                let labels = recipients
-                    .iter()
-                    .filter_map(Value::as_i64)
-                    .take(5)
-                    .map(&account_label)
-                    .collect::<Result<Vec<_>>>()?;
-                detail = labels.join(", ");
-                if recipients.len() > 5 {
-                    detail.push_str(&format!(" and {} more", recipients.len() - 5));
-                }
-            }
-            let mut row = FlexRow::new(event["id"].to_string())
-                .cell("request", Cell::text(title))
-                .cell(
-                    "requester",
-                    Cell::text(account_label(event["actor"].as_i64().unwrap_or(0))?),
-                )
-                .cell("requirement", Cell::text(requirement))
-                .cell("stage", Cell::text(detail));
-            if let Some(grantor) = event["detail"]["grantor"].as_i64() {
-                row = row.cell("cover", Cell::text(account_label(grantor)?));
-            }
-            if let Some(operator) = event["impersonator"].as_i64() {
-                row = row.cell("operator", Cell::text(account_label(operator)?));
-            }
-            if let Some(connection) = event["detail"]["agent_connection"].as_i64() {
-                row = row.cell("agent", Cell::text(connection.to_string()));
-            }
-            if let Some(at) = event["at"]
-                .as_str()
-                .and_then(|v| v.parse::<jiff::Timestamp>().ok())
-            {
-                let r = display.render(
-                    at,
-                    bilibi_datetime::Format::DateTime,
-                    bilibi_datetime::Precision::Minute,
-                );
-                row = row.cell(
-                    "submitted",
-                    Cell::instant(Instant::new(
-                        &r.iso,
-                        &r.text,
-                        &r.company,
-                        &r.utc,
-                        r.mode.as_str(),
-                    )),
-                );
-            }
-            rows.push(row);
-        }
-        self.table(rows, "Approval history")
-    }
     fn table(&self, rows: Vec<FlexRow>, caption: &str) -> Result<Html> {
         let mut table = FlexTable::new("approval-rows", self.columns.flex_columns(), rows);
         table.caption = caption;
-        table.actions = self.mode != "detail";
+        table.actions = true;
         table.event = "grid";
         table.zoom = self.columns.zoom;
         let (title, detail) = match self.mode {
-            "detail" => (
-                "No history yet",
-                "History appears after a request is submitted.",
-            ),
             "cover" if self.cases.is_empty() => (
                 "No cover arrangements",
                 "Cover arrangements appear here after an approval type allows them.",

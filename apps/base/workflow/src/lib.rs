@@ -5,6 +5,7 @@
 mod approval;
 mod approval_contract;
 mod approval_email;
+mod approval_history_view;
 mod approval_policy;
 mod approval_reads;
 mod approval_store;
@@ -215,6 +216,7 @@ inventory::submit! { bilibi_module_registry::Module {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
             engine: services.get("base/workflow.engine")?, contracts: services.get("base/agent_api.pages")?,
             display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?,
+            directory: services.get("base/principal_directory.directory")?,
         }))))
     }},bilibi_module_registry::Service{id:"base/workflow.approval-reads",factory:|services|{
         let engine: Arc<Engine> = services.get("base/workflow.engine")?;

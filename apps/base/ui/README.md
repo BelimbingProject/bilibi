@@ -24,6 +24,12 @@ Attach a paginated list's `Pagination` directly to its `FlexTable` with `.pagina
 
 `StepUpGate` is the host-owned cover for a page or action that still owes 2FA. It embeds only the factor provider's prompt (or compact setup card when no factor is enrolled yet) over shared skeleton placeholders; the protected page owner is not rendered until proof succeeds. `Page::step_up_title` may retain a route-specific title only from route parameters, never a protected read. Its browser hook moves focus into the prompt, traps Tab there and lets Escape leave the page.
 
+## History
+
+Render `history::History::new(id, label, events, &display.timezone, display.mode.as_str())` with `Html::render`. Pass events in display order with stable page-unique IDs and UTC `jiff::Timestamp` instants. The component groups adjacent events by the date in the top-bar zone and follows changes to the display mode.
+
+Set the event circle, person and tags from the facts the reader may see. Use `Person::ai` with the recorded handle for AI changes. Use `Details` with an entry ID and approved display facts; it opens under the entry. For an AI change, name the account it acted for as a fact. Supply display strings and mask sensitive values before passing anything to the component. A failure takes a plain reason and an optional shared `Button` wired to the owner action.
+
 ## Column picker
 
 The customization bar offers **Add a column…** only when the reader has more columns to choose from. Use `ListColumns::flex_suggestions()` for built-ins or [Grid’s `PageColumns::flex_table`](../grid/README.md) for a scoped catalog. Both supply all remaining choices, including columns removed from the page defaults.

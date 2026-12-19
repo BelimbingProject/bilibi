@@ -72,6 +72,7 @@ pub(crate) async fn append(
     (subject, next): (&Subject, &Subject),
     operation: Operation,
     request: &Request,
+    agent_handle: Option<&str>,
 ) -> Result<(Fact, Change)> {
     let (status, version) = (next.status.as_str(), next.version);
     let kind = match operation {
@@ -85,8 +86,10 @@ pub(crate) async fn append(
         .as_ref()
         .map(|p| json!({"kind":p.kind,"id":p.id}));
     let mut metadata = request.metadata.clone();
-    metadata["_workflow"] =
-        json!({"from_status":subject.status,"kind":kind,"trace_id":context.trace_id});
+    metadata["_workflow"] = json!({
+        "from_status": subject.status, "kind": kind, "trace_id": context.trace_id,
+        "agent_connection": context.agent_connection, "agent_handle": agent_handle,
+    });
     let row=sql.query_one("INSERT INTO base_workflow_status_history(binding_id,from_status,status,kind,subject_version,actor_type,actor_id,impersonator,comment,comment_tag,assignees,attachments,metadata,tat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,CASE WHEN $4='transition' THEN (SELECT greatest(0,floor(extract(epoch FROM clock_timestamp()-transitioned_at)))::bigint FROM base_workflow_status_history WHERE binding_id=$1 AND kind<>'record_comment' ORDER BY id DESC LIMIT 1) END) RETURNING id,from_status,status,kind,subject_version,actor_type,actor_id,impersonator,comment,comment_tag,assignees,attachments,metadata,tat,transitioned_at::text",&[&binding,&subject.status,&status,&kind,&version,&context.actor.kind,&context.actor.id,&impersonator,&request.comment,&request.comment_tag,&request.assignees,&request.attachments,&metadata]).await?;
     let fact = fact(row);
     // Audit the fact identity/status only, not arbitrary input or owner secrets.
@@ -156,5 +159,63 @@ impl Engine {
             entries,
             next_cursor,
         })
+    }
+}
+
+impl Fact {
+    /// The reference flow has two named statuses. Render only the history
+    /// fields that belong on the record page, leaving owner metadata private.
+    pub(crate) fn reference_event(
+        &self,
+        actor: String,
+        operator: Option<String>,
+    ) -> Result<bilibi_ui::history::Event<'static>> {
+        use bilibi_ui::history::{Change, Circle, Details, Event, Person};
+
+        let label = |status: &str| match status {
+            "approved" => "Approved".to_owned(),
+            "pending" => "Pending".to_owned(),
+            other => other.to_owned(),
+        };
+        let at = self.transitioned_at.parse().map_err(|_| Error::Internal)?;
+        let mut event = Event::new(
+            format!("workflow-history-{}", self.id),
+            at,
+            if self.kind == "record_comment" {
+                "Comment added".into()
+            } else {
+                label(&self.status)
+            },
+        );
+        event.circle = match (self.kind.as_str(), self.status.as_str()) {
+            ("record_initial", _) => Circle::Created,
+            ("transition", "approved") => Circle::Done,
+            _ => Circle::Neutral,
+        };
+        let workflow = &self.metadata["_workflow"];
+        let mut facts = Vec::new();
+        event.person = if workflow["agent_connection"].is_i64() {
+            facts.push(("Acting for".into(), actor));
+            Person::ai(workflow["agent_handle"].as_str())
+        } else {
+            Person::named(actor)
+        };
+        if let Some(operator) = operator {
+            facts.push(("Operated by".into(), operator));
+        }
+        event.tags.extend(self.comment_tag.clone());
+        event.comment = self.comment.clone();
+        if self.from_status != self.status {
+            event.changes.push(Change {
+                field: "Status".into(),
+                from: label(&self.from_status),
+                to: label(&self.status),
+            });
+        }
+        event.details = Some(Details {
+            id: self.id.to_string(),
+            facts,
+        });
+        Ok(event)
     }
 }

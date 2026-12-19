@@ -312,6 +312,7 @@ impl Engine {
                 engine.writer(&context,&scope,id)?;
             }
             let scope=engine.live(sql,&scope).await?;
+            let agent_handle = scope.agent().and_then(|agent| agent.handle());
             let (owner,flow)=engine.registry.subject(&kind)?;
             let subject=engine.load(sql,&scope,owner,id,Load::Lock,operation).await?;
             if request.expected_version.is_some_and(|v|v!=subject.version) { return Err(Error::Conflict); }
@@ -332,7 +333,7 @@ impl Engine {
                 if persisted.status!=to || persisted.version<=subject.version { return Err(Error::Invalid); }
                 next.version=persisted.version;
                 let binding=history::bind(sql,&scope,owner,flow,id).await?;
-                let (fact,change)=history::append(sql,&context,binding,(&subject,&next),operation,&request).await?;
+                let (fact,change)=history::append(sql,&context,binding,(&subject,&next),operation,&request,agent_handle).await?;
                 changes.push(change);
                 changes.push(crate::outbox::insert(sql, &fact, &edge).await?);
                 return Ok((fact,changes));
@@ -340,7 +341,7 @@ impl Engine {
             if matches!(operation,Operation::RecordComment) && !request.comment.as_ref().is_some_and(|c|!c.trim().is_empty()) { return Err(Error::Invalid); }
             let binding=history::bind(sql,&scope,owner,flow,id).await?;
             if matches!(operation,Operation::RecordInitial) && sql.query_opt("SELECT id FROM base_workflow_status_history WHERE binding_id=$1 LIMIT 1",&[&binding]).await?.is_some() { return Err(Error::Conflict); }
-            let (fact,change)=history::append(sql,&context,binding,(&subject,&subject),operation,&request).await?;
+            let (fact,change)=history::append(sql,&context,binding,(&subject,&subject),operation,&request,agent_handle).await?;
             changes.push(change);
             Ok((fact,changes))
         })).await?;
