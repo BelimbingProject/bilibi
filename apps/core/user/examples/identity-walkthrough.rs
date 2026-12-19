@@ -680,9 +680,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match concurrent_write? {
         // If archive owns the company row first, desk assignment observes an
         // archived target and is refused. If assignment owns the row first,
-        // the desk already exists, so the write changes nothing and
-        // MutationBoundary refuses it as invalid.
-        Ok(_) | Err(bilibi_database::Error::Forbidden) | Err(bilibi_database::Error::Invalid) => {}
+        // the desk already exists, so the write is refused with that reason.
+        Ok(_) | Err(bilibi_database::Error::Forbidden) => {}
+        Err(bilibi_database::Error::Refused(why))
+            if why == "This person already has a desk in that company." => {}
         Err(error) => return Err(error.into()),
     }
     let other_desk = app.security.guard(db, &other_desk_login.token).await?;
