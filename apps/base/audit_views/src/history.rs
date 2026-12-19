@@ -448,8 +448,18 @@ impl Panel {
             }
         };
         let more = trail.len() > TRAIL as usize;
-        trail.truncate(TRAIL as usize);
+        // A save the limit cuts in two is left out rather than shown in part.
+        let cut = trail.split_off(trail.len().min(TRAIL as usize));
+        if let Some(next) = cut.first() {
+            let whole = trail
+                .iter()
+                .rposition(|entry| !entry::same_save(entry, next));
+            if let Some(last) = whole {
+                trail.truncate(last + 1);
+            }
+        }
         let masks = crate::withhold::withhold(&**client, scope, &mut trail).await?;
+        let trail = entry::by_save(trail);
         let has_custom_fields = trail.iter().any(|entry| {
             entry.old_values.get("custom_fields").is_some()
                 || entry.new_values.get("custom_fields").is_some()

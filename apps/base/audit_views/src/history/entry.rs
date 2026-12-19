@@ -7,6 +7,75 @@ use bilibi_ui::{
     history::{Circle, Details, Diff, Event, Person, RecordChange, RecordEvent},
     Html,
 };
+use serde_json::{Map, Value};
+
+/// Rows the record's owner wrote for one save: it may record a change per field.
+pub(super) fn same_save(a: &MutationEntry, b: &MutationEntry) -> bool {
+    a.event == "updated"
+        && b.event == "updated"
+        && a.trace_id.is_some()
+        && a.trace_id == b.trace_id
+        && a.auditable_type == b.auditable_type
+        && a.auditable_id == b.auditable_id
+}
+
+/// One entry per save and record, holding only what the page shows as
+/// fields. `rows` are newest first and already withheld for this reader.
+pub(super) fn by_save(rows: Vec<MutationEntry>) -> Vec<MutationEntry> {
+    let mut saves: Vec<MutationEntry> = Vec::with_capacity(rows.len());
+    for row in rows {
+        match saves.iter_mut().find(|save| same_save(save, &row)) {
+            Some(save) => add_earlier(save, row),
+            None => saves.push(row),
+        }
+    }
+    for save in &mut saves {
+        let blank = save.event != "updated";
+        for values in [&mut save.old_values, &mut save.new_values] {
+            if let Value::Object(fields) = values {
+                for bookkeeping in ["id", "tenant_id", "version"] {
+                    fields.remove(bookkeeping);
+                }
+                if blank {
+                    drop_blank(fields);
+                }
+            }
+        }
+    }
+    saves
+}
+
+/// The earlier row's old values win; the later row's new values stay.
+fn add_earlier(save: &mut MutationEntry, earlier: MutationEntry) {
+    if let (Value::Object(old), Value::Object(before)) = (&mut save.old_values, earlier.old_values) {
+        old.extend(before);
+    }
+    if let (Value::Object(new), Value::Object(before)) = (&mut save.new_values, earlier.new_values) {
+        for (field, value) in before {
+            new.entry(field).or_insert(value);
+        }
+    }
+    for field in earlier.withheld {
+        if !save.withheld.contains(&field) {
+            save.withheld.push(field);
+        }
+    }
+}
+
+/// A creation or deletion has nothing to say about a field that holds nothing.
+/// An empty `company_ids` means all companies, so it stays.
+fn drop_blank(fields: &mut Map<String, Value>) {
+    fields.retain(|field, value| match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty() || field == "company_ids",
+        Value::Object(inner) => {
+            drop_blank(inner);
+            true
+        }
+        _ => true,
+    });
+}
 
 #[derive(Clone)]
 pub(super) struct Actor {
