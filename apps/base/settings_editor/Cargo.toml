@@ -25,6 +25,7 @@ serde_json.workspace = true
 tokio-postgres.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 bilibi-base = { path = ".." }
 bilibi-core = { path = "../../core" }
 bilibi-database-pool.workspace = true

@@ -3,7 +3,7 @@ use crate::{
     access,
     form::{self, Field, Plan},
     web::{Core, Picked, GLOBAL, GLOBAL_LABEL, IMAGE_UPLOAD, TENANT, TENANT_LABEL},
-    ImageSetting, COMPANY_MANAGE,
+    ChoiceOption, FieldChoices, ImageSetting, COMPANY_MANAGE,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -16,7 +16,7 @@ use bilibi_ui::{
     forms::{Field as Control, InputKind},
     Button, ButtonVariant, Choice, CommitStatus, ConfirmDialog, EmptyState, FilterToolbar,
     FlashMap, FlexRow, Form, Html, IdentityImage, InlineForm, ListState, Modal, ModalWidth,
-    ProofMethod, SecretInput, StepUpSlot, ToolbarControl, Uploads, SECRET_MASK,
+    MultiSelect, ProofMethod, SecretInput, StepUpSlot, ToolbarControl, Uploads, SECRET_MASK,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -35,6 +35,28 @@ pub(super) fn displayed(field: &Field, image: bool) -> String {
             SECRET_MASK.into()
         } else {
             "Not set".into()
+        }
+    } else if let Some(resolved) = &field.resolved {
+        let text = match resolved {
+            FieldChoices::Select(options) => {
+                label_of(options, field.value.as_str().unwrap_or_default())
+            }
+            FieldChoices::MultiSelect { options, selected } => selected
+                .iter()
+                .map(|value| label_of(options, value))
+                .collect::<Vec<_>>()
+                .join(", "),
+            FieldChoices::Keyed(rows) => rows
+                .iter()
+                .filter(|row| !row.value.is_empty())
+                .map(|row| format!("{}: {}", row.key.label, label_of(&row.choices, &row.value)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        if text.is_empty() {
+            "Not set".into()
+        } else {
+            text
         }
     } else {
         match field.value {
@@ -103,6 +125,8 @@ pub(super) fn control(
             secret = secret.readonly();
         }
         render(secret)
+    } else if let Some(resolved) = &field.resolved {
+        choice_control(field, &id, &name, resolved, draft)
     } else {
         render(
             Control::named(name)
@@ -118,6 +142,133 @@ pub(super) fn control(
                 .wrapper_class("mb-0"),
         )
     }
+}
+
+fn choice_control(
+    field: &Field,
+    id: &str,
+    name: &str,
+    resolved: &FieldChoices,
+    draft: Option<&str>,
+) -> Result<Html> {
+    match resolved {
+        FieldChoices::Select(options) => {
+            let current = draft
+                .map(str::to_owned)
+                .unwrap_or_else(|| form::input_value(field));
+            render(
+                Control::named(name)
+                    .id(id)
+                    .kind(InputKind::Select)
+                    .label(field.editor.label)
+                    .options(select_options(options, &current))
+                    .value(current)
+                    .hint("Choose a value, or the inherited one.")
+                    .wrapper_class("mb-0"),
+            )
+        }
+        FieldChoices::MultiSelect { options, selected } => {
+            let values = draft.map(listed).unwrap_or_else(|| selected.clone());
+            render(
+                MultiSelect::new(id, name)
+                    .label(field.editor.label)
+                    .options(ui_options(options))
+                    .values(values)
+                    .placeholder("None selected")
+                    .hint("Tick every value to keep.")
+                    .wrapper_class("mb-0"),
+            )
+        }
+        FieldChoices::Keyed(rows) => {
+            let stored: std::collections::HashMap<String, String> = draft
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|value| value.as_object().cloned())
+                .map(|map| {
+                    map.into_iter()
+                        .filter_map(|(key, value)| Some((key, value.as_str()?.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut body = Html::EMPTY;
+            for (index, row) in rows.iter().enumerate() {
+                let value = stored
+                    .get(&row.key.value)
+                    .cloned()
+                    .unwrap_or_else(|| row.value.clone());
+                body.push(&render(
+                    Control::named(format!("settings[{}][k{index}]", field.key))
+                        .kind(InputKind::Hidden)
+                        .value(&row.key.value),
+                )?);
+                body.push(&render(
+                    Control::named(format!("settings[{}][v{index}]", field.key))
+                        .id(format!("{id}-{index}"))
+                        .kind(InputKind::Select)
+                        .label(&row.key.label)
+                        .options(select_options(&row.choices, &value))
+                        .value(value)
+                        .wrapper_class("mb-0"),
+                )?);
+            }
+            if rows.is_empty() {
+                body.push(&render(
+                    Control::named(name)
+                        .kind(InputKind::Hidden)
+                        .value(form::input_value(field)),
+                )?);
+            }
+            render(KeyedRows { rows: body })
+        }
+    }
+}
+
+fn label_of(options: &[ChoiceOption], value: &str) -> String {
+    options
+        .iter()
+        .find(|option| option.value == value)
+        .map(|option| option.label.clone())
+        .unwrap_or_else(|| value.to_owned())
+}
+
+fn ui_options(options: &[ChoiceOption]) -> Vec<Choice> {
+    options
+        .iter()
+        .map(|option| Choice::new(&option.label, &option.value))
+        .collect()
+}
+
+/// A select keeps a way back to the inherited value first. The current value
+/// is always an option, even when the owner stopped offering it.
+fn select_options(options: &[ChoiceOption], current: &str) -> Vec<Choice> {
+    let mut choices = vec![Choice::new("Use inherited value", "")];
+    choices.extend(ui_options(options));
+    if !current.is_empty() && !options.iter().any(|option| option.value == current) {
+        choices.push(Choice::new(current, current));
+    }
+    choices
+}
+
+/// The list a multi-select draft holds, or nothing when it is not JSON.
+fn listed(text: &str) -> Vec<String> {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="space-y-2">{{ rows|safe }}</div>"#,
+    ext = "html"
+)]
+struct KeyedRows {
+    rows: Html,
 }
 
 /// The six-box field for `keys`, or empty while every key's window holds.

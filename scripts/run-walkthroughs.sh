@@ -161,6 +161,7 @@ WALKTHROUGHS=(
   'base|schedule-agent|apps/base/schedule_agent|schedule-agent-walkthrough|seed|BILIBI_DISPOSABLE_SCHEDULE_AGENT_DEMO=yes|-'
   'base|settings|apps/base/settings|settings-walkthrough|operator|BILIBI_DISPOSABLE_SETTINGS_DEMO=yes|-;inspect'
   'base|operator-settings|apps/base/settings_editor|operator-settings-walkthrough|seed|BILIBI_DISPOSABLE_OPERATOR_SETTINGS_DEMO=yes|-'
+  'base|settings-choices|apps/base/settings_editor|choices|migrate|BILIBI_DISPOSABLE_CHOICES_DEMO=yes|-|serve'
   'base|session-agent|apps/base/session_agent|session-agent-walkthrough|seed|BILIBI_DISPOSABLE_SESSION_AGENT_DEMO=yes|-'
   'base|system-agent|apps/base/system_agent|system-agent-walkthrough|seed|BILIBI_DISPOSABLE_SYSTEM_AGENT_DEMO=yes|-'
   'base|workflow-parity|apps/web|workflow-parity|migrate|BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes|-'

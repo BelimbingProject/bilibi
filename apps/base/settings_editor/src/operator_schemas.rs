@@ -2,7 +2,7 @@
 use crate::{
     form::{Field, Plan, Step},
     operator_agent::{IMAGE_SET, SETTING_SET},
-    ImagePanel, ImageSetting, COMPANY_MANAGE, GLOBAL_MANAGE,
+    ChoiceSetting, ImagePanel, ImageSetting, COMPANY_MANAGE, GLOBAL_MANAGE,
 };
 use bilibi_agent_api::{invalid, Error as AgentError};
 use bilibi_authz::authorize_operator;
@@ -20,6 +20,7 @@ pub(crate) struct Bound {
     pub step_up: Arc<StepUp>,
     pub media: Arc<bilibi_media::Media>,
     pub images: HashMap<&'static str, &'static ImageSetting>,
+    pub choices: HashMap<&'static str, &'static ChoiceSetting>,
     pub panels: HashMap<&'static str, &'static ImagePanel>,
 }
 
@@ -123,6 +124,7 @@ pub(crate) async fn plan_for_target(
         scope,
         target,
         crate::form::Mode::Operator,
+        &bound.choices,
     )
     .await
     .map_err(Into::into)

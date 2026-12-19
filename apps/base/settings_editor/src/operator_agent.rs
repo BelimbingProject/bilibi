@@ -11,7 +11,7 @@ use crate::{
         restore_schema, scope_label, set_schema, setting_image_claim, setting_json, Bound,
         ImageOwner,
     },
-    ImagePanel, ImageSetting, GLOBAL_MANAGE,
+    ChoiceSetting, ImagePanel, ImageSetting, GLOBAL_MANAGE,
 };
 use bilibi_agent_api::{
     invalid, json::Output, text_field, Channels, Definitions, Error as AgentError, Guide, Handler,
@@ -45,6 +45,7 @@ pub(crate) fn bind(
     media: Arc<bilibi_media::Media>,
     images: HashMap<&'static str, &'static ImageSetting>,
     panels: HashMap<&'static str, &'static ImagePanel>,
+    choices: HashMap<&'static str, &'static ChoiceSetting>,
 ) -> bool {
     BOUND
         .set(Bound {
@@ -54,6 +55,7 @@ pub(crate) fn bind(
             media,
             images,
             panels,
+            choices,
         })
         .is_ok()
 }
