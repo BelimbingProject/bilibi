@@ -8,7 +8,7 @@ use bilibi_datetime::{Format, Precision};
 use bilibi_ui::{
     Attrs, Choice, CodeInput, Combobox, CommitOutcome, CommitStatus, Field, Html, InlineChoice,
     InlineEdit, InlineField, InlineLongText, InputKind, MultiSelect, RadioGroup, Restricted,
-    RestrictedField, SecretInput, StatItem, StatKind, StatStrip, StepUpCode, Tab, Tabs,
+    RestrictedField, SecretInput, StatItem, StatStrip, StepUpCode, Tab, Tabs,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -410,15 +410,14 @@ impl View<'_> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|item| StatItem {
-                        label: string(item, "label").into(),
-                        value: string(item, "value").trim_start_matches("EXPR:").into(),
-                        kind: if string(item, "kind") == "EXPR::text" {
-                            StatKind::Text
+                    .map(|item| {
+                        let label = string(item, "label");
+                        let value = string(item, "value").trim_start_matches("EXPR:");
+                        if string(item, "kind") == "EXPR::text" {
+                            StatItem::text(label, value)
                         } else {
-                            StatKind::Number
-                        },
-                        href: String::new(),
+                            StatItem::number(label, value)
+                        }
                     })
                     .collect();
                 render(StatStrip {

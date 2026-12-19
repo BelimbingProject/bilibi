@@ -153,93 +153,6 @@ impl PageVariant {
     }
 }
 
-/// Numeric values use the larger tabular treatment; `Text` is a storage or
-/// scope description.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StatKind {
-    #[default]
-    Number,
-    Text,
-}
-
-impl StatKind {
-    pub fn class(&self) -> &'static str {
-        match self {
-            Self::Text => "truncate text-sm",
-            Self::Number => "text-xl tabular-nums",
-        }
-    }
-}
-
-/// One label and value of a stat strip.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatItem {
-    pub label: String,
-    pub value: String,
-    pub kind: StatKind,
-    /// When set, the value is a link to this address.
-    pub href: String,
-}
-
-impl StatItem {
-    pub fn number(label: impl Into<String>, value: impl ToString) -> Self {
-        Self {
-            label: label.into(),
-            value: group_integer_digits(value.to_string()),
-            kind: StatKind::Number,
-            href: String::new(),
-        }
-    }
-
-    pub fn text(label: impl Into<String>, value: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            value: value.into(),
-            kind: StatKind::Text,
-            href: String::new(),
-        }
-    }
-
-    /// A text value that links somewhere, such as a phone number or a contact.
-    pub fn link(
-        label: impl Into<String>,
-        value: impl Into<String>,
-        href: impl Into<String>,
-    ) -> Self {
-        Self {
-            label: label.into(),
-            value: value.into(),
-            kind: StatKind::Text,
-            href: href.into(),
-        }
-    }
-}
-
-/// Group plain integer strings with `,` thousands separators (`12345` ->
-/// `"12,345"`, `-1234567` -> `"-1,234,567"`). Values that are already
-/// formatted or carry non-digit suffixes are returned unchanged.
-fn group_integer_digits(raw: String) -> String {
-    let (sign, digits) = match raw.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", raw.as_str()),
-    };
-    if digits.len() <= 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return raw;
-    }
-    let mut out = String::with_capacity(raw.len() + (digits.len() - 1) / 3);
-    out.push_str(sign);
-    let first = match digits.len() % 3 {
-        0 => 3,
-        rem => rem,
-    };
-    out.push_str(&digits[..first]);
-    for chunk in digits.as_bytes()[first..].chunks(3) {
-        out.push(',');
-        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
-    }
-    out
-}
-
 /// The one treatment for a demoted secondary action: a quiet labelled control
 /// in `text-link` that darkens on hover. `back_link` and `action_link` apply it
 /// themselves; it is public for the one member that is structurally not a
@@ -434,20 +347,6 @@ pub fn button_class(class: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Stat strip grid columns: one row for up to three figures; more take two
-/// or three a row on a narrow strip and share one row (six at most) once the
-/// strip is wide enough.
-pub fn stat_strip_columns(count: usize) -> &'static str {
-    match count {
-        1 => "grid-cols-1",
-        2 => "grid-cols-2",
-        3 => "grid-cols-3",
-        4 => "grid-cols-2 @md:grid-cols-4",
-        5 => "grid-cols-3 @2xl:grid-cols-5",
-        _ => "grid-cols-3 @3xl:grid-cols-6",
-    }
 }
 
 /// A named action icon or SVG from the embedded `crate::Icons` catalogue.
@@ -1019,30 +918,6 @@ pub struct Fact<'a> {
 pub struct Facts<'a> {
     pub id: &'a str,
     pub items: Vec<Fact<'a>>,
-}
-
-/// Read-only key facts contributed to a record page. Empty strips disappear.
-#[derive(Template, Debug, Default)]
-#[template(
-    source = r#"{% import "components.html" as ui %}{% if !items.is_empty() %}{% call ui::stat_strip(id=id, title="Key facts", items=items) %}{% endcall %}{% endif %}"#,
-    ext = "html"
-)]
-pub struct RecordFacts<'a> {
-    pub id: &'a str,
-    pub items: Vec<StatItem>,
-}
-
-/// A compact strip of related statistics; `href` makes it a quiet link.
-#[derive(Template, Debug, Default)]
-#[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::stat_strip(id=id, title=title, items=items, href=href) %}{% endcall %}"#,
-    ext = "html"
-)]
-pub struct StatStrip<'a> {
-    pub id: &'a str,
-    pub title: &'a str,
-    pub href: &'a str,
-    pub items: Vec<StatItem>,
 }
 
 /// Fragments arranged on one wrapping row with standard 8 px spacing.

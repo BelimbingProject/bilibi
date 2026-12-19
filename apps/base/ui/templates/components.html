@@ -304,6 +304,14 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 <div data-fact class="relative min-w-0 rounded-md has-[pre,[data-hook=InlineLongText]]:col-span-full"><dt class="pointer-events-none absolute left-3 top-1 z-[1] max-w-[calc(100%-1.5rem)] truncate text-[0.6875rem] font-medium leading-3 text-ink-muted">{{ title }}</dt><dd{% if !id.is_empty() %} id="{{ id }}"{% endif %} class="min-h-10 min-w-0 border border-transparent px-3 pt-[0.9375rem] pb-[0.1875rem] text-base leading-5 text-ink wrap-anywhere">{{ caller() }}</dd></div>
 {% endmacro %}
 
+{#- An info button beside a heading whose tooltip says what the heading
+    means. Hover or keyboard focus shows the tooltip, and the button is
+    described by its text, so a screen reader hears it without hovering.
+    end=true opens the tooltip leftward, for a right-aligned heading. -#}
+{% macro hint_tip(id, label, text, end=false) %}
+<span data-hint-tip class="group/tip floating-scope relative -my-1 ml-1 inline-flex align-middle"><button type="button" id="{{ id }}" aria-label="About {{ label }}" aria-describedby="{{ id }}-text" class="floating-anchor grid size-4 place-items-center rounded-sm text-ink-faint transition hover:text-ink focus-visible:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40">{% call icon(name="information", class="size-3.5") %}{% endcall %}</button><span id="{{ id }}-text" role="tooltip"{% if end %} data-end{% endif %} class="floating-tip invisible z-50 pt-1 group-hover/tip:visible group-focus-within/tip:visible"><span class="block w-max max-w-60 whitespace-normal rounded-md border border-line bg-surface px-2.5 py-1.5 text-left text-xs font-normal normal-case tracking-normal text-ink shadow-lg">{{ text }}</span></span></span>
+{% endmacro %}
+
 {#- Compact strip of statistics (items: &[StatItem]); href makes the strip a quiet link.
     Up to three figures share one row; more wrap into rows that each start
     flush with the title. Every figure draws a divider on its left, and the
@@ -317,8 +325,13 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 {%- endif -%}
 {% endmacro %}
 
+{#- A stat value's tone as an icon and, for assistive technology, a word. -#}
+{% macro stat_tone(tone) %}
+{%- if !tone.is_neutral() %}{% call icon(name=tone.icon(), class=tone.icon_class()) %}{% endcall %}<span class="sr-only">{{ tone.word() }}: </span>{% endif -%}
+{% endmacro %}
+
 {% macro stat_strip_content(id, title, items, linked) %}
-<div class="flex items-center justify-between gap-3"><p class="text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-ink">{{ title }}</p>{% if linked %}{% call icon(name="forward", class="size-4 shrink-0 text-brand-strong transition group-hover:translate-x-0.5") %}{% endcall %}{% endif %}</div><div class="@container mt-2.5 -mx-1 overflow-x-clip px-1"><div class="-ml-[calc(0.75rem+1px)] grid gap-y-3 {{ bilibi_ui::stat_strip_columns(items.len()) }}">{% for item in items %}<div id="{{ id }}-item-{{ loop.index0 }}" class="min-w-0 border-l border-line px-3"><p class="text-xs font-medium uppercase tracking-[0.12em] text-ink-muted">{{ item.label }}</p>{% if !item.href.is_empty() %}<a href="{{ item.href }}" class="mt-1 inline-block max-w-full font-semibold text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40 {{ item.kind.class() }}">{{ item.value }}</a>{% else %}<p class="mt-1 font-semibold text-ink-strong {{ item.kind.class() }}">{{ item.value }}</p>{% endif %}</div>{% endfor %}</div></div>
+<div class="flex items-center justify-between gap-3"><p class="text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-ink">{{ title }}</p>{% if linked %}{% call icon(name="forward", class="size-4 shrink-0 text-brand-strong transition group-hover:translate-x-0.5") %}{% endcall %}{% endif %}</div><div class="@container mt-2.5 -mx-1 overflow-x-clip px-1"><div class="-ml-[calc(0.75rem+1px)] grid gap-y-3 {{ bilibi_ui::stat_strip_columns(items.len()) }}">{% for item in items %}<div id="{{ id }}-item-{{ loop.index0 }}"{% if !item.tone.is_neutral() %} data-tone="{{ item.tone.name() }}"{% endif %} class="min-w-0 border-l {{ bilibi_ui::stat_strip_rule_class(items, loop.index0) }} px-3{% if !item.tone.surface_class().is_empty() %} {{ item.tone.surface_class() }}{% endif %}"><p class="text-xs font-medium uppercase tracking-[0.12em] text-ink-muted">{{ item.label }}{% if !item.hint.is_empty() %}{% let idx = loop.index0 %}{% let hint_id = format!("{}-item-{}-hint", id, idx) %}{% call hint_tip(id=hint_id, label=item.label, text=item.hint) %}{% endcall %}{% endif %}</p>{% if !item.href.is_empty() %}<a href="{{ item.href }}" class="mt-1 inline-block max-w-full font-semibold underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40 {% if item.tone.is_neutral() %}text-link{% else %}{{ item.tone.value_class() }}{% endif %} {{ item.kind.class() }}">{% call stat_tone(tone=item.tone) %}{% endcall %}{{ item.value }}</a>{% else %}<p class="mt-1 font-semibold {{ item.tone.value_class() }} {{ item.kind.class() }}">{% call stat_tone(tone=item.tone) %}{% endcall %}{{ item.value }}</p>{% endif %}{% if !item.detail.is_empty() %}<p class="mt-0.5 text-xs text-ink-muted">{{ item.detail }}</p>{% endif %}</div>{% endfor %}</div></div>
 {% endmacro %}
 
 {#- Value-driven progress bar over native `<progress value max>` (no inline styles). -#}

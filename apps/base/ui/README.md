@@ -30,6 +30,14 @@ The customization bar offers **Add a column…** only when the reader has more c
 
 Focus or click the box to browse. Follow a link to see its fields and rollups. Back or Backspace in an empty box returns one level. Typing searches labels and keys across all levels. Arrow keys move the highlight, Enter chooses it and Escape closes the picker. After the last choice, focus returns to Customize table. The browser sends only the chosen spec through the table’s existing `add` operation.
 
+## Column hints
+
+Explain a column whose heading is not enough with `.hint("…")` on a `FlexColumn` or `BuiltinColumn`. The heading gains a small info button; hover or keyboard focus shows the sentence as a tooltip, and the button is described by it, so a screen reader hears it without hovering. Keep it to one short sentence about what the column counts (`DESIGN.md` Writing and tone). The macro is `ui::hint_tip`; the running specimen is the Status column at `/assets/ui-components.html#specimen-flex`.
+
+## Stat strip tone
+
+Construct items with `StatItem::number`, `StatItem::text` or `StatItem::link` and refine them with `.tone(..)`, `.href(..)`, `.kind(..)`, `.detail(..)` and `.hint(..)` (`StatItem` is `#[non_exhaustive]`). Mark a value that needs attention with `StatTone::Warning` or `StatTone::Danger`, or mark a genuine win (a target met, zero breaches, a tie-out matched) sparingly with `StatTone::Success` while keeping routine figures `StatTone::Neutral`. Each non-neutral tone tints the value, adds a matching divider and icon (`Success` wears a subtle `bg-success-surface/65` wash and aligns an adjacent neutral divider to `border-success-line` so `Warning` and `Danger` still draw the eye first), and speaks "Good", "Warning" or "Critical" to a screen reader before the value, so colour is never the only cue. Use `.detail("…")` for a quiet secondary line beneath the value (targets, due dates, period comparisons) and `.hint("…")` for an info tooltip beside the label (`ui::hint_tip`). The owner decides the thresholds. The running specimen is `/assets/ui-components.html#specimen-stat-strip`.
+
 ## Phone lists and header actions
 
 Header action labels and row-link touch targets follow [DESIGN.md’s record-page](../../../DESIGN.md#record-pages) and [list rules](../../../DESIGN.md#lists).
