@@ -424,12 +424,26 @@ impl PageContracts {
     /// envelope, or the owner's refusal typed (`InvalidInput`, `Forbidden`,
     /// `Backend(Conflict)`, `Backend(StepUpRequired)` …).
     pub async fn submit(&self, db: &mut Db, call: &Call<'_>, input: Value) -> Result<Value> {
+        self.submit_with_files(db, call, input, &[]).await
+    }
+
+    /// [`PageContracts::submit`] carrying files borrowed from
+    /// [`bilibi_ui::Uploads::ready`]. A refused submission leaves the upload
+    /// buffer intact; consume the upload input only after this call succeeds.
+    pub async fn submit_with_files(
+        &self,
+        db: &mut Db,
+        call: &Call<'_>,
+        input: Value,
+        files: &[crate::ContractFileRef<'_>],
+    ) -> Result<Value> {
         let op = self.declared(call, input)?;
         let session = self.session(call);
         let authority = self.authority(call, &session);
         let result = page_write::contract(
             call.contract,
-            self.plans.submit(db, call.scope, authority.as_ref(), &op),
+            self.plans
+                .submit_with_files(db, call.scope, authority.as_ref(), &op, files),
         )
         .await;
         note(&result);

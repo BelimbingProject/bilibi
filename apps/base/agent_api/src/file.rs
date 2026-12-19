@@ -1,11 +1,219 @@
-//! Bounded inline file payloads for agent read operations.
-use crate::{invalid, Error, Result};
+//! Bounded inline file payloads for agent read and write operations, plus
+//! borrowed file references for live-page contract submissions.
+use crate::{invalid, Error, Result, INLINE_FILE_BASE64, INLINE_FILE_BYTES};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 /// The largest stored file or prepared export a read operation may return inline (4 MiB).
 pub const INLINE_READ_BYTES: usize = 4 << 20;
+
+/// Maximum files accepted in a single contract submission or inline file array.
+pub const MAX_CONTRACT_FILES: usize = bilibi_ui::upload::MAX_ENTRIES;
+
+/// One decoded file carried into a contract write (deliberately without a
+/// caller-claimed content type, disk, or path).
+#[derive(Clone, Debug)]
+pub struct ContractFile {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
+impl ContractFile {
+    pub fn as_ref(&self) -> ContractFileRef<'_> {
+        ContractFileRef {
+            filename: &self.filename,
+            bytes: &self.bytes,
+        }
+    }
+}
+
+/// Borrowed view of one file submitted to a write contract (deliberately
+/// without a caller-claimed content type, disk, or path).
+#[derive(Clone, Copy, Debug)]
+pub struct ContractFileRef<'a> {
+    pub filename: &'a str,
+    pub bytes: &'a [u8],
+}
+
+impl<'a> From<&'a ContractFile> for ContractFileRef<'a> {
+    fn from(file: &'a ContractFile) -> Self {
+        file.as_ref()
+    }
+}
+
+impl<'a> From<bilibi_ui::upload::ReadyFile<'a>> for ContractFileRef<'a> {
+    fn from(file: bilibi_ui::upload::ReadyFile<'a>) -> Self {
+        Self {
+            filename: file.name,
+            bytes: file.bytes,
+        }
+    }
+}
+
+/// Whether `input[field]` carries one or more inline base64 files.
+pub fn has_inline_files(input: &Value, field: &str) -> bool {
+    input
+        .get(field)
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+}
+
+/// Total base64 character count across inline file items under `input[field]`,
+/// for [`crate::WriteHandler::inline_file_len`].
+pub fn inline_files_len(input: &Value, field: &str) -> usize {
+    input
+        .get(field)
+        .and_then(Value::as_array)
+        .map_or(0, |items| {
+            items.iter().fold(0usize, |total, item| {
+                total.saturating_add(item["content"].as_str().map_or(0, str::len))
+            })
+        })
+}
+
+/// Validates and decodes an array of `{ file_name, content }` base64 file
+/// objects under `input[field]`. Checks count, file names, and cumulative
+/// base64 encoded length (`<= INLINE_FILE_BASE64`) before decoding any bytes,
+/// then enforces cumulative decoded size (`<= INLINE_FILE_BYTES`) and
+/// non-empty content per file.
+pub fn decode_inline_files(
+    input: &Value,
+    field: &str,
+    max_files: usize,
+) -> Result<Vec<ContractFile>> {
+    let Some(value) = input.get(field).filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(invalid(field, "must be a list of files"));
+    };
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = max_files.min(MAX_CONTRACT_FILES);
+    if items.len() > limit {
+        let message = match limit {
+            0 => "does not accept files".into(),
+            1 => "must contain at most 1 file".into(),
+            n => format!("must contain at most {n} files"),
+        };
+        return Err(invalid(field, message));
+    }
+
+    let mut validated = Vec::with_capacity(items.len());
+    let mut total_b64 = 0usize;
+    for (index, item) in items.iter().enumerate() {
+        if !item.is_object() {
+            return Err(invalid(
+                &format!("{field}.{index}"),
+                "must be an object with file_name and content",
+            ));
+        }
+        let name_path = format!("{field}.{index}.file_name");
+        let Some(raw_name) = item.get("file_name").and_then(Value::as_str) else {
+            return Err(invalid(&name_path, "is required"));
+        };
+        if raw_name.chars().any(char::is_control) {
+            return Err(invalid(&name_path, "must not contain control characters"));
+        }
+        let filename = raw_name.trim();
+        if filename.is_empty() {
+            return Err(invalid(&name_path, "must not be blank"));
+        }
+        if filename.chars().count() > 255 {
+            return Err(invalid(&name_path, "must be at most 255 characters"));
+        }
+        let content_path = format!("{field}.{index}.content");
+        let Some(content) = item.get("content").and_then(Value::as_str) else {
+            return Err(invalid(&content_path, "is required as base64"));
+        };
+        if content.is_empty() {
+            return Err(invalid(&content_path, "must not be empty"));
+        }
+        if content.len() > INLINE_FILE_BASE64 {
+            return Err(invalid(
+                &content_path,
+                format!("must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"),
+            ));
+        }
+        total_b64 = total_b64.saturating_add(content.len());
+        if total_b64 > INLINE_FILE_BASE64 {
+            return Err(invalid(
+                field,
+                format!(
+                    "total file content must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"
+                ),
+            ));
+        }
+        validated.push((filename, content));
+    }
+
+    let mut decoded = Vec::with_capacity(validated.len());
+    let mut total_bytes = 0usize;
+    for (index, (filename, content)) in validated.into_iter().enumerate() {
+        let content_path = format!("{field}.{index}.content");
+        let bytes = STANDARD
+            .decode(content)
+            .map_err(|_| invalid(&content_path, "is not valid base64"))?;
+        if bytes.is_empty() {
+            return Err(invalid(&content_path, "must not be empty"));
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > INLINE_FILE_BYTES {
+            return Err(invalid(
+                field,
+                format!(
+                    "total file content must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"
+                ),
+            ));
+        }
+        decoded.push(ContractFile {
+            filename: filename.to_owned(),
+            bytes,
+        });
+    }
+    Ok(decoded)
+}
+
+/// Shared JSON Schema node for an inline base64 files array whose `content`
+/// fields are marked `writeOnly: true` so dry runs and review records scrub
+/// raw file bytes automatically.
+pub fn inline_files_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "description": description,
+        "items": {
+            "type": "object",
+            "required": ["file_name", "content"],
+            "properties": {
+                "file_name": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "description": "Original file name"
+                },
+                "content": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "maxLength": INLINE_FILE_BASE64,
+                    "description": "File bytes as standard base64 (cumulative total at most 8 MiB decoded)"
+                }
+            }
+        }
+    })
+}
+
+/// Refuses `review_entries` when inline base64 files are supplied under
+/// `field`: callers carrying inline files use `plan` and `commit`.
+pub fn refuse_review_files(input: &Value, field: &str) -> Result<()> {
+    if has_inline_files(input, field) {
+        return Err(invalid(
+            field,
+            "cannot go through a review card; use plan and commit",
+        ));
+    }
+    Ok(())
+}
 
 /// One file read from private storage to return inline to an AI caller.
 pub struct InlineFile<'a> {

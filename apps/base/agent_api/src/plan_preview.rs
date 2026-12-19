@@ -606,7 +606,7 @@ impl Plans {
         step.index + 1 < step.total
             && !step.admitted.owner.simulates_preview()
             && step.admitted.registered.definition.step_up.is_empty()
-            && !step.admitted.owner.prepares()
+            && !step.admitted.owner.prepares_input(&step.op.input)
             && !step.reserved_credentials
             && !step.reserved_plan_locks
             && !step.admitted.owner.reduces_agent_permission()

@@ -173,7 +173,7 @@ impl Plans {
             sessions,
         }
     }
-    async fn verify_plan_identity(
+    pub(crate) async fn verify_plan_identity(
         &self,
         tx: &Transaction<'_>,
         scope: &Scope,
@@ -200,7 +200,7 @@ impl Plans {
         let binding = binding(&identity)?;
         Ok((identity, binding))
     }
-    async fn lock_plan_credentials(
+    pub(crate) async fn lock_plan_credentials(
         &self,
         tx: &Transaction<'_>,
         scope: &Scope,
@@ -236,7 +236,7 @@ impl Plans {
         }
         Ok(())
     }
-    fn transaction_context(
+    pub(crate) fn transaction_context(
         &self,
         scope: &Scope,
         operations: &[PlannedOperation],
@@ -604,7 +604,7 @@ impl Plans {
         }
         result
     }
-    async fn on_connection<T>(
+    pub(crate) async fn on_connection<T>(
         &self,
         db: &mut Db,
         work: impl AsyncFnOnce(&mut tokio_postgres::Client) -> Result<T>,
@@ -1205,114 +1205,6 @@ impl Plans {
         }
         Ok(answer)
     }
-    /// One write reviewed and committed in a single transaction, for a caller
-    /// whose person has just reviewed the input (a page's form). The owner's
-    /// preview runs first and its refusal comes back typed, then the same
-    /// checks as `commit` and the owner's commit. No code is issued: the
-    /// review and the write share the transaction, and the owner's version
-    /// fence recognises a repeat.
-    pub async fn submit(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        authority: &dyn PlanAuthority,
-        op: &PlannedOperation,
-    ) -> Result<Value> {
-        let preview_prepared = self.prepare_preview_one(db, scope, authority, op).await?;
-        let prepared = self
-            .prepared_one(db, scope, authority, op, preview_prepared.as_ref())
-            .await?;
-        self.on_connection(db, async |client| {
-            self.submit_on(
-                client,
-                scope,
-                authority,
-                op,
-                (preview_prepared.as_ref(), prepared.as_ref()),
-            )
-            .await
-        })
-        .await
-    }
-    async fn submit_on(
-        &self,
-        client: &mut tokio_postgres::Client,
-        scope: &Scope,
-        authority: &dyn PlanAuthority,
-        op: &PlannedOperation,
-        prepared: (Option<&Value>, Option<&Value>),
-    ) -> Result<Value> {
-        let (preview_prepared, prepared) = prepared;
-        let registered = self
-            .registry
-            .operations
-            .get(op.key.as_str())
-            .ok_or(Error::UnknownOperation)?;
-        let Handler::SafeWrite(owner) = registered.definition.handler else {
-            return Err(Error::WritesNotEnabled);
-        };
-        let context = self.transaction_context(
-            scope,
-            std::slice::from_ref(op),
-            owner.audit_event(&op.key).unwrap_or(&op.key),
-        )?;
-        let mut tx = self.boundary.begin(client, context).await?;
-        let result = match async {
-            let (identity, binding) = self
-                .verify_plan_identity(tx.sql(), scope, authority, false)
-                .await?;
-            self.shape(tx.sql(), std::slice::from_ref(op)).await?;
-            let reservations = crate::PreviewReservations::default();
-            self.preview_one(
-                &mut PreviewTransaction::Mutation(&mut tx),
-                scope,
-                op,
-                &crate::PlanReferences::default(),
-                &reservations,
-                preview_prepared,
-            )
-            .await?;
-            self.lock_plan_credentials(
-                tx.sql(),
-                scope,
-                authority,
-                &reservations,
-                &identity,
-                &binding,
-            )
-            .await?;
-            let result = owner
-                .commit_prepared(&mut tx, scope, &op.input, prepared.or(preview_prepared))
-                .await?;
-            let final_identity = self
-                .workplace_proof(tx.sql(), async {
-                    authority.verify(tx.sql()).await.map_err(Error::from)
-                })
-                .await?;
-            if binding != self::binding(&final_identity)? {
-                return Err(bilibi_database::Error::Unauthorized.into());
-            }
-            Ok::<_, Error>(result)
-        }
-        .await
-        {
-            Ok(result) => result,
-            Err(error) => {
-                tx.rollback().await?;
-                return Err(error);
-            }
-        };
-        if let Err(error) = tx.commit().await {
-            if error.commit_outcome_unknown() {
-                return Err(bilibi_database::Error::UnrecoveredTransaction(
-                    "The commit was sent to the database, but the connection ended before its outcome could be confirmed. Read the records before retrying.".into(),
-                )
-                .into());
-            }
-            return Err(error.into());
-        }
-        Ok(result.envelope(&op.key))
-    }
 }
 impl Plans {
     /// The authority proves the caller's own account, as commit checks it.
@@ -1349,7 +1241,7 @@ fn scope_binding(scope: &Scope) -> Value {
         scope.actor().affiliation()
     ])
 }
-fn binding(identity: &PlanIdentity) -> Result<String> {
+pub(crate) fn binding(identity: &PlanIdentity) -> Result<String> {
     if identity.credential_binding.is_empty() || identity.credential_binding.len() > 1024 {
         return Err(bilibi_database::Error::Unauthorized.into());
     }

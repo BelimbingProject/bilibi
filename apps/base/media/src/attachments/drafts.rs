@@ -101,6 +101,25 @@ async fn unretained(client: &Client, tenant: i64, uploader: &Uploader) -> Result
         .get(0))
 }
 
+/// `uploader`'s live (non-abandoned) unretained drafts in `tenant`, for
+/// read-only inspection checks that cannot run opportunistic cleanup.
+pub(super) async fn live_unretained(
+    client: &Client,
+    tenant: i64,
+    uploader: &Uploader,
+) -> Result<i64> {
+    let age = DRAFT_AGE.as_secs_f64();
+    Ok(client
+        .query_one(
+            "SELECT count(*) FROM base_media_attachments WHERE tenant_id=$1 AND state='draft' AND retained_at IS NULL \
+             AND created_at >= now()-make_interval(secs => $2) \
+             AND (uploaded_by_id=$3 OR uploaded_by_principal=$4::text)",
+            &[&tenant, &age, &uploader.user(), &uploader.principal()],
+        )
+        .await?
+        .get(0))
+}
+
 impl Media {
     /// Remove one tenant's abandoned drafts: unretained, not submitted, older
     /// than `older_than`, and named by no legal hold (on the attachment or
@@ -143,12 +162,37 @@ impl Media {
         tenant: i64,
         uploader: &Uploader,
     ) -> Result<()> {
-        if unretained(&**db.get().await?, tenant, uploader).await? < MAX_DRAFTS {
+        self.room_for_drafts(db, tenant, uploader, 1).await
+    }
+
+    /// Before a batch of `count` uploads stores bytes: ensures
+    /// `unretained + count <= MAX_DRAFTS`, sweeping the uploader's abandoned
+    /// drafts once if needed.
+    pub(super) async fn room_for_drafts(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        uploader: &Uploader,
+        count: usize,
+    ) -> Result<()> {
+        let incoming = i64::try_from(count).map_err(|_| Error::InvalidRules)?;
+        if incoming > MAX_DRAFTS {
+            return Err(Error::InvalidRules);
+        }
+        if unretained(&**db.get().await?, tenant, uploader)
+            .await?
+            .saturating_add(incoming)
+            <= MAX_DRAFTS
+        {
             return Ok(());
         }
         self.remove_abandoned(db, tenant, DRAFT_AGE, Some(uploader))
             .await?;
-        if unretained(&**db.get().await?, tenant, uploader).await? < MAX_DRAFTS {
+        if unretained(&**db.get().await?, tenant, uploader)
+            .await?
+            .saturating_add(incoming)
+            <= MAX_DRAFTS
+        {
             Ok(())
         } else {
             Err(Error::TooManyDrafts)

@@ -1,7 +1,7 @@
 //! Out-of-transaction preparation for plan previews and commits (ADR 38).
 use crate::{
     plans::{CommitReview, PlanAuthority, PlannedOperation, Plans, PreviewTransaction},
-    Error, Handler, Result, WriteHandler,
+    ContractFileRef, Error, Handler, Result, WriteHandler, MAX_CONTRACT_FILES,
 };
 use bilibi_database::Db;
 use bilibi_system::Instance;
@@ -27,7 +27,8 @@ impl Plans {
                 let independent =
                     crate::plan_references::collect(&self.registry, operations, index)
                         .is_ok_and(|references| references.is_empty());
-                (owner.prepares_preview() && independent).then_some(owner)
+                (owner.prepares_preview_input(&operations[index].input) && independent)
+                    .then_some(owner)
             })
             .collect()
     }
@@ -49,7 +50,7 @@ impl Plans {
                 let independent =
                     crate::plan_references::collect(&self.registry, operations, index)
                         .is_ok_and(|references| references.is_empty());
-                (owner.prepares() && independent).then_some(owner)
+                (owner.prepares_input(&operations[index].input) && independent).then_some(owner)
             })
             .collect()
     }
@@ -317,20 +318,53 @@ impl Plans {
         Ok(prepared)
     }
 
-    /// `prepared` for `submit`'s one write: its checks (the authority, the
-    /// shape and the owner's preview, on the caller's scope), then the
-    /// owner's `prepare` with no connection held.
-    pub(crate) async fn prepared_one(
+    /// `prepared` for `submit_with_files`'s one write: enforces file admission,
+    /// runs the rolled-back pre-check transaction (authority, shape and owner
+    /// preview on the caller's scope), then calls `prepare_with_files` with no
+    /// connection held.
+    pub(crate) async fn prepared_one_with_files(
         &self,
         db: &mut Db,
         scope: &Scope,
         authority: &dyn PlanAuthority,
         op: &PlannedOperation,
         preview_prepared: Option<&Value>,
+        files: &[ContractFileRef<'_>],
     ) -> Result<Option<Value>> {
         let operations = std::slice::from_ref(op);
-        let Some(Some(owner)) = self.stagers(operations).pop() else {
-            return Ok(None);
+        let owner = if !files.is_empty() {
+            let registered = self
+                .registry
+                .operations
+                .get(op.key.as_str())
+                .ok_or(Error::UnknownOperation)?;
+            let Handler::SafeWrite(owner) = registered.definition.handler else {
+                return Err(Error::WritesNotEnabled);
+            };
+            if !owner.accepts_files() {
+                return Err(crate::invalid(
+                    "files",
+                    "this operation does not accept uploaded files",
+                ));
+            }
+            if files.len() > MAX_CONTRACT_FILES {
+                return Err(crate::invalid(
+                    "files",
+                    format!("must contain at most {MAX_CONTRACT_FILES} files"),
+                ));
+            }
+            if owner.inline_file_len(&op.input) > 0 {
+                return Err(crate::invalid(
+                    "files",
+                    "cannot supply both inline files and uploaded files",
+                ));
+            }
+            owner
+        } else {
+            let Some(Some(owner)) = self.stagers(operations).pop() else {
+                return Ok(None);
+            };
+            owner
         };
         {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
@@ -359,6 +393,8 @@ impl Plans {
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
         }
         db.release();
-        owner.prepare(db, scope, &op.input, authority).await
+        owner
+            .prepare_with_files(db, scope, &op.input, authority, files)
+            .await
     }
 }

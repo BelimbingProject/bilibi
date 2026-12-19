@@ -187,6 +187,21 @@ fn exceeds_byte_quota(uploader_bytes: i64, tenant_bytes: i64, incoming_bytes: i6
         || tenant_bytes.saturating_add(incoming_bytes) > MAX_IMAGE_BYTES_PER_TENANT
 }
 
+async fn with_stage_proof_bounds<T>(
+    tx: &tokio_postgres::Transaction<'_>,
+    proof: impl std::future::Future<Output = bilibi_database::Result<T>>,
+) -> bilibi_database::Result<T> {
+    tx.batch_execute("SET LOCAL lock_timeout = '150ms'").await?;
+    match proof.await {
+        Ok(value) => {
+            tx.batch_execute("SET LOCAL lock_timeout = DEFAULT").await?;
+            Ok(value)
+        }
+        Err(error) if error.is_retryable_lock_contention() => Err(bilibi_database::Error::Conflict),
+        Err(error) => Err(error),
+    }
+}
+
 impl Media {
     /// Read-only dry-run check for `base.media.image.upload`: inspects size and
     /// libmagic type off-connection, then checks request-key conflict/reuse,
@@ -518,23 +533,28 @@ impl Media {
         result
     }
 
-    async fn reprove_stage_scope(
+    pub(crate) async fn reprove_stage_scope(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         authority: &dyn PlanAuthority,
-    ) -> bilibi_agent_api::Result<Scope> {
-        let mut verified = authority.verify(tx).await?.scope;
-        if verified.agent().is_some() && verified.current_company() != scope.current_company() {
-            let company = scope
-                .current_company()
-                .ok_or(bilibi_database::Error::Unauthorized)?;
-            verified = self
-                .authentication
-                .reprove_work_company(tx, &verified, company)
-                .await?;
-        }
+    ) -> bilibi_database::Result<Scope> {
+        let verified = with_stage_proof_bounds(tx, async {
+            let mut verified = authority.verify(tx).await?.scope;
+            if verified.agent().is_some() && verified.current_company() != scope.current_company() {
+                let company = scope
+                    .current_company()
+                    .ok_or(bilibi_database::Error::Unauthorized)?;
+                verified = self
+                    .authentication
+                    .reprove_work_company(tx, &verified, company)
+                    .await?;
+            }
+            Ok(verified)
+        })
+        .await?;
         let connection = |s: &Scope| s.agent().map(|agent| agent.connection());
+        let setup_operator = |s: &Scope| s.setup_operator().map(|op| (op.tenant(), op.user()));
         if verified.tenant() != scope.tenant()
             || verified.user() != scope.user()
             || verified.impersonator().map(Impersonator::user)
@@ -546,8 +566,9 @@ impl Media {
             || verified.actor().affiliation() != scope.actor().affiliation()
             || verified.agent().map(|agent| agent.permission())
                 != scope.agent().map(|agent| agent.permission())
+            || setup_operator(&verified) != setup_operator(scope)
         {
-            return Err(bilibi_database::Error::Unauthorized.into());
+            return Err(bilibi_database::Error::Unauthorized);
         }
         Ok(verified)
     }
