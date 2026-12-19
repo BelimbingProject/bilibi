@@ -141,6 +141,12 @@ fn approval_event(
         }
         facts.push(("Recipients".into(), list));
     }
+    if detail["agent_connection"].is_i64() {
+        facts.push((
+            "Acting for".into(),
+            label(fact["actor"].as_i64().unwrap_or(0)),
+        ));
+    }
     if let Some(grantor) = detail["grantor"].as_i64() {
         facts.push(("Covering for".into(), label(grantor)));
     }
@@ -150,7 +156,7 @@ fn approval_event(
     if let Some(connection) = detail["agent_connection"].as_i64() {
         facts.push(("Assistant connection".into(), connection.to_string()));
     }
-    event.details = Some(Details::Inline {
+    event.details = Some(Details {
         id: id.to_string(),
         facts,
     });

@@ -85,14 +85,11 @@ pub struct Change {
     pub to: String,
 }
 
-pub enum Details {
-    /// A local URL to an authorized details page or a page fragment.
-    Link(String),
-    /// A display ID and optional, already-authorized label/value pairs.
-    Inline {
-        id: String,
-        facts: Vec<(String, String)>,
-    },
+/// A display ID and optional, already-authorized label/value pairs, disclosed
+/// under the entry.
+pub struct Details {
+    pub id: String,
+    pub facts: Vec<(String, String)>,
 }
 
 pub struct Event<'a> {

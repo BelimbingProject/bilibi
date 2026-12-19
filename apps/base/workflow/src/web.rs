@@ -415,13 +415,23 @@ impl State {
     }
 
     async fn history_view(&self, db: &Db, scope: &Scope, display: &DisplayContext) -> Result<Html> {
-        let principal = |fact: &Fact| {
-            (fact.actor_type == "user")
-                .then(|| fact.actor_id.parse::<i64>().ok())
+        let user = |kind: &str, id: &str| {
+            (kind == "user")
+                .then(|| id.parse::<i64>().ok())
                 .flatten()
                 .and_then(|id| PrincipalRef::new(PrincipalKind::User, id).ok())
         };
-        let ids: Vec<_> = self.history.iter().filter_map(principal).collect();
+        let principal = |fact: &Fact| user(&fact.actor_type, &fact.actor_id);
+        let operator = |fact: &Fact| {
+            let by = fact.impersonator.as_ref()?;
+            user(by["kind"].as_str()?, by["id"].as_str()?)
+        };
+        let ids: Vec<_> = self
+            .history
+            .iter()
+            .flat_map(|fact| [principal(fact), operator(fact)])
+            .flatten()
+            .collect();
         let client = db.get().await?;
         let names = self
             .pages
@@ -435,7 +445,7 @@ impl State {
             .map(|fact| {
                 let actor =
                     principal(fact).map_or_else(|| "System".into(), |user| names.label(user));
-                fact.reference_event(actor)
+                fact.reference_event(actor, operator(fact).map(|user| names.label(user)))
             })
             .collect::<Result<Vec<_>>>()?;
         render(

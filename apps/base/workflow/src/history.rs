@@ -168,6 +168,7 @@ impl Fact {
     pub(crate) fn reference_event(
         &self,
         actor: String,
+        operator: Option<String>,
     ) -> Result<bilibi_ui::history::Event<'static>> {
         use bilibi_ui::history::{Change, Circle, Details, Event, Person};
 
@@ -192,11 +193,18 @@ impl Fact {
             _ => Circle::Neutral,
         };
         let workflow = &self.metadata["_workflow"];
+        let mut facts = Vec::new();
         event.person = if self.actor_type == "agent" || workflow["agent_connection"].is_i64() {
+            if self.actor_type == "user" {
+                facts.push(("Acting for".into(), actor));
+            }
             Person::ai(workflow["agent_handle"].as_str())
         } else {
             Person::named(actor)
         };
+        if let Some(operator) = operator {
+            facts.push(("Operated by".into(), operator));
+        }
         event.tags.extend(self.comment_tag.clone());
         event.comment = self.comment.clone();
         if self.from_status != self.status {
@@ -206,9 +214,9 @@ impl Fact {
                 to: label(&self.status),
             });
         }
-        event.details = Some(Details::Inline {
+        event.details = Some(Details {
             id: self.id.to_string(),
-            facts: Vec::new(),
+            facts,
         });
         Ok(event)
     }

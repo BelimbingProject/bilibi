@@ -43,21 +43,16 @@
       </div>
       {% endif %}
       {% if let Some(details) = event.details %}
-      {% match details %}
-      {% when bilibi_ui::history::Details::Link(href) %}
-      {% call ui::icon_button(icon="information-circle", label="Details", href=href, class="ui-history-details") %}{% endcall %}
-      {% when bilibi_ui::history::Details::Inline with { id, facts } %}
       <details id="{{ event.id }}-details">
         <summary aria-label="Details" title="Details" class="{% call ui::icon_button_class(context=bilibi_ui::IconContext::Table, kind=bilibi_ui::IconKind::Neutral, chrome=bilibi_ui::Chrome::Utilities, busy=false, class="ui-history-details") %}{% endcall %}">
           {% call ui::icon(name="information-circle") %}{% endcall %}
         </summary>
         <dl class="ui-history-facts">
-          <dt>Entry ID</dt><dd>{{ id }}</dd>
+          <dt>Entry ID</dt><dd>{{ details.id }}</dd>
           <dt>Time</dt><dd><time datetime="{{ event.when }}" data-hook="DateTime" data-follow-shell="true" data-format="datetime" data-precision="second" data-mode="{{ mode }}" data-text-company="{{ entry.company.exact }}" data-text-utc="{{ entry.utc.exact }}">{{ moment.exact }}</time></dd>
-          {% for (title, value) in facts %}<dt>{{ title }}</dt><dd>{{ value }}</dd>{% endfor %}
+          {% for (title, value) in details.facts %}<dt>{{ title }}</dt><dd>{{ value }}</dd>{% endfor %}
         </dl>
       </details>
-      {% endmatch %}
       {% endif %}
     </div>
   </div>
