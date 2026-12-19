@@ -267,10 +267,7 @@ fn listed(text: &str) -> Vec<String> {
 }
 
 #[derive(Template)]
-#[template(
-    source = r#"<div class="space-y-2">{{ rows|safe }}</div>"#,
-    ext = "html"
-)]
+#[template(source = r#"<div class="space-y-2">{{ rows }}</div>"#, ext = "html")]
 struct KeyedRows {
     rows: Html,
 }
