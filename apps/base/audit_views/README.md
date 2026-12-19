@@ -94,7 +94,7 @@ A field the reader sees **masked** (ADR 05, `bilibi_authz::fields::masked_by_rec
 
 ## Record History (`record.history` embed)
 
-The quiet **History** action opens the [shared History panel](../ui/README.md#history) beside the record. On a phone the panel fills the screen. It lists up to 50 recent mutations, newest first, with one entry for each recorded save and times in the top-bar zone. A save that records one change per field still shows as one entry. Record ID, tenant ID and version are left out, as are empty fields of a creation or deletion. Field and Person narrow that trail. Mine picks changes attributed to the signed-in account, including its AI changes. All clears the filters.
+The quiet **History** action opens the [shared History panel](../ui/README.md#history) beside the record. On a phone the panel fills the screen. It lists up to 50 recent mutations, newest first, with one entry for each save and record it changed, and times in the top-bar zone. An edit recorded as one row per field still shows as one entry. Record ID, tenant ID and version are left out, as are empty fields of a creation or deletion. Field and Person narrow that trail. Mine picks changes attributed to the signed-in account, including its AI changes. All clears the filters.
 
 Each entry shows the status, actor and any record-set title. An edit shows only the changed fields. A creation shows a summary and **Show all**. A deletion shows the removed values. Details holds the entry ID, exact time and audit attribution. AI changes show `AI@handle` when the directory knows the handle and **AI** otherwise. Imports identified by a recorded job outcome carry the **Import** tag and show who started the import in Details.
 

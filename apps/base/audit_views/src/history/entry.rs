@@ -47,10 +47,12 @@ pub(super) fn by_save(rows: Vec<MutationEntry>) -> Vec<MutationEntry> {
 
 /// The earlier row's old values win; the later row's new values stay.
 fn add_earlier(save: &mut MutationEntry, earlier: MutationEntry) {
-    if let (Value::Object(old), Value::Object(before)) = (&mut save.old_values, earlier.old_values) {
+    if let (Value::Object(old), Value::Object(before)) = (&mut save.old_values, earlier.old_values)
+    {
         old.extend(before);
     }
-    if let (Value::Object(new), Value::Object(before)) = (&mut save.new_values, earlier.new_values) {
+    if let (Value::Object(new), Value::Object(before)) = (&mut save.new_values, earlier.new_values)
+    {
         for (field, value) in before {
             new.entry(field).or_insert(value);
         }
