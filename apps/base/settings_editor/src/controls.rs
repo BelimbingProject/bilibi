@@ -161,7 +161,7 @@ fn choice_control(
                     .id(id)
                     .kind(InputKind::Select)
                     .label(field.editor.label)
-                    .options(select_options(options, &current))
+                    .options(select_options("Use inherited value", options, &current))
                     .value(current)
                     .hint("Choose a value, or the inherited one.")
                     .wrapper_class("mb-0"),
@@ -175,26 +175,28 @@ fn choice_control(
                     .options(ui_options(options))
                     .values(values)
                     .placeholder("None selected")
-                    .hint("Tick every value to keep.")
+                    .hint("Tick every value to keep. Untick all to use the inherited value.")
                     .wrapper_class("mb-0"),
             )
         }
         FieldChoices::Keyed(rows) => {
-            let stored: std::collections::HashMap<String, String> = draft
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                .and_then(|value| value.as_object().cloned())
-                .map(|map| {
-                    map.into_iter()
-                        .filter_map(|(key, value)| Some((key, value.as_str()?.to_owned())))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let drafted = draft.map(|text| {
+                serde_json::from_str::<serde_json::Map<String, Value>>(text).unwrap_or_default()
+            });
             let mut body = Html::EMPTY;
             for (index, row) in rows.iter().enumerate() {
-                let value = stored
-                    .get(&row.key.value)
-                    .cloned()
-                    .unwrap_or_else(|| row.value.clone());
+                let value = match &drafted {
+                    Some(map) => map
+                        .get(&row.key.value)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    None => &row.value,
+                };
+                let hint = if index + 1 == rows.len() {
+                    "Set every row to None to use the inherited value."
+                } else {
+                    ""
+                };
                 body.push(&render(
                     Control::named(format!("settings[{}][k{index}]", field.key))
                         .kind(InputKind::Hidden)
@@ -205,8 +207,9 @@ fn choice_control(
                         .id(format!("{id}-{index}"))
                         .kind(InputKind::Select)
                         .label(&row.key.label)
-                        .options(select_options(&row.choices, &value))
+                        .options(select_options("None", &row.choices, value))
                         .value(value)
+                        .hint(hint)
                         .wrapper_class("mb-0"),
                 )?);
             }
@@ -237,10 +240,10 @@ fn ui_options(options: &[ChoiceOption]) -> Vec<Choice> {
         .collect()
 }
 
-/// A select keeps a way back to the inherited value first. The current value
-/// is always an option, even when the owner stopped offering it.
-fn select_options(options: &[ChoiceOption], current: &str) -> Vec<Choice> {
-    let mut choices = vec![Choice::new("Use inherited value", "")];
+/// A select offers its blank choice first. The current value is always an
+/// option, even when the owner stopped offering it.
+fn select_options(blank: &str, options: &[ChoiceOption], current: &str) -> Vec<Choice> {
+    let mut choices = vec![Choice::new(blank, "")];
     choices.extend(ui_options(options));
     if !current.is_empty() && !options.iter().any(|option| option.value == current) {
         choices.push(Choice::new(current, current));

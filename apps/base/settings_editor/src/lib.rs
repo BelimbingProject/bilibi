@@ -204,9 +204,7 @@ inventory::submit! {
             let image_entries = catalog.entries::<ImageSetting>(IMAGE_SETTINGS)?;
             validate_image_delegation(&catalog)?;
             choices::validate(&catalog)?;
-            let choice_entries = catalog.entries::<ChoiceSetting>(CHOICE_SETTINGS)?;
             let images: std::collections::HashMap<_, _> = image_entries.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?;
-            let choices: std::collections::HashMap<_, _> = choice_entries.iter().map(|entry| Ok((entry.id, entry.get::<ChoiceSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?;
             let panels = catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?;
             if !agent::bind(settings.clone(), parties.clone(), step_up.clone(), images.clone())
                 || !operator_agent::bind(
@@ -216,7 +214,6 @@ inventory::submit! {
                     services.get(bilibi_media::SERVICE)?,
                     images,
                     panels,
-                    choices,
                 )
             {
                 return Err(RegistryError::Service("base/settings_editor agent operations were bound twice".into()));

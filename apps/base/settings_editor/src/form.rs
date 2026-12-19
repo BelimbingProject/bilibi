@@ -214,26 +214,36 @@ fn present(value: &Value) -> bool {
 }
 
 /// The string one submitted field sends the owner: a single value as typed,
-/// or the JSON a choice control's several fields assemble into. `None` when
-/// the form carried nothing for it.
+/// or the JSON a choice control's several fields assemble into, blank when
+/// every choice was removed. `None` when the form carried nothing for it.
 pub fn submitted(payload: &Value, field: &Field) -> Option<String> {
     let name = format!("settings[{}]", field.key);
     match field.resolved.as_ref() {
-        Some(crate::FieldChoices::MultiSelect { .. }) => {
+        Some(crate::FieldChoices::MultiSelect { selected, .. }) => {
             if let Some(items) = payload.get(format!("{name}[]")).and_then(Value::as_array) {
-                let selected: Vec<&str> = items
+                let posted: Vec<&str> = items
                     .iter()
                     .filter_map(Value::as_str)
                     .filter(|value| !value.is_empty())
                     .collect();
-                return serde_json::to_string(&selected).ok();
+                let mut ordered: Vec<&str> = selected
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|value| posted.contains(value))
+                    .collect();
+                ordered.extend(
+                    posted
+                        .iter()
+                        .filter(|value| !selected.iter().any(|kept| kept == *value)),
+                );
+                return assembled(field, ordered.into());
             }
             payload
                 .get(&name)
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         }
-        Some(crate::FieldChoices::Keyed(_)) => keyed(payload, field.key).or_else(|| {
+        Some(crate::FieldChoices::Keyed(_)) => keyed(payload, field).or_else(|| {
             payload
                 .get(&name)
                 .and_then(Value::as_str)
@@ -248,8 +258,8 @@ pub fn submitted(payload: &Value, field: &Field) -> Option<String> {
 
 /// A keyed control posts one hidden key and one select per row, indexed
 /// together as `settings[<key>][k<index>]` and `settings[<key>][v<index>]`.
-fn keyed(payload: &Value, setting: &str) -> Option<String> {
-    let prefix = format!("settings[{setting}][");
+fn keyed(payload: &Value, field: &Field) -> Option<String> {
+    let prefix = format!("settings[{}][", field.key);
     let map = payload.as_object()?;
     let mut keys = BTreeMap::new();
     let mut values = BTreeMap::new();
@@ -280,7 +290,18 @@ fn keyed(payload: &Value, setting: &str) -> Option<String> {
             object.insert(key, Value::String(value));
         }
     }
-    serde_json::to_string(&Value::Object(object)).ok()
+    assembled(field, Value::Object(object))
+}
+
+/// No choice left is the text control's blank, so the field inherits again,
+/// unless the setting already holds that empty value.
+fn assembled(field: &Field, value: Value) -> Option<String> {
+    let empty = value.as_array().is_some_and(Vec::is_empty)
+        || value.as_object().is_some_and(serde_json::Map::is_empty);
+    if empty && value != field.value {
+        return Some(String::new());
+    }
+    serde_json::to_string(&value).ok()
 }
 
 /// The text a control shows for a non-secret value.
