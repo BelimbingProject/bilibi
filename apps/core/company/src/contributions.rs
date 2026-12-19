@@ -115,6 +115,11 @@ inventory::submit! {
     })
 }
 
+// The tax ID is masked wherever the company's recorded changes are shown.
+inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "core/company.company", provenance!(), &bilibi_audit::SensitiveFields {
+    kind: "company", fields: &["tax_id"],
+}) }
+
 // The Companies catalog includes the Organisation facts. `record_types`
 // names the audit kind a company is written under, so a restriction on a
 // company field reaches the Audit screens and a record's History

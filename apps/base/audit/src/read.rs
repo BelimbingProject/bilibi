@@ -525,6 +525,9 @@ pub struct MutationEntry {
     pub agent_connection_id: Option<i64>,
     pub occurred_at: SystemTime,
     pub withheld: Vec<String>,
+    /// Declared sensitive fields ([`crate::SensitiveFields`]) whose stored
+    /// values differ; both sides already read [`crate::MASKED`] or empty.
+    pub masked: Vec<String>,
 }
 pub struct MutationPage {
     pub entries: Vec<MutationEntry>,
@@ -537,7 +540,10 @@ pub struct MutationPage {
 }
 
 impl MutationEntry {
+    /// The one place a stored mutation leaves this crate: sensitive values stay here.
     fn from_row(row: &tokio_postgres::Row) -> Self {
+        let (mut old_values, mut new_values) = (row.get(13), row.get(14));
+        let masked = crate::sensitive::mask(row.get(6), &mut old_values, &mut new_values);
         Self {
             id: row.get(0),
             actor_type: row.get(1),
@@ -552,8 +558,8 @@ impl MutationEntry {
             subject_identifier: row.get(10),
             source: row.get(11),
             event: row.get(12),
-            old_values: row.get(13),
-            new_values: row.get(14),
+            old_values,
+            new_values,
             trace_id: row.get(15),
             occurred_at: row.get(16),
             agent_self_report: row.get(17),
@@ -562,6 +568,7 @@ impl MutationEntry {
             agent_permission: row.get(20),
             agent_connection_id: row.get(21),
             withheld: Vec::new(),
+            masked,
         }
     }
 
@@ -578,7 +585,10 @@ impl MutationEntry {
             .filter(|field| {
                 let old = self.old_values.get(field.as_str());
                 let new = self.new_values.get(field.as_str());
-                (old.is_some() || new.is_some()) && (self.event != "updated" || old != new)
+                (old.is_some() || new.is_some())
+                    && (self.event != "updated"
+                        || old != new
+                        || self.masked.iter().any(|masked| within(masked, field)))
             })
             .cloned()
             .collect();
@@ -590,8 +600,16 @@ impl MutationEntry {
                 }
             }
         }
+        self.masked
+            .retain(|masked| !fields.iter().any(|field| within(masked, field)));
         self.withheld = withheld;
     }
+}
+
+/// Whether a masked path is `field` itself or nested in it.
+fn within(path: &str, field: &str) -> bool {
+    path.strip_prefix(field)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 const MUTATION_COLUMNS: &str =

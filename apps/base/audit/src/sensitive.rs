@@ -1,0 +1,121 @@
+//! Fields an owner declares sensitive: a bank account number, a tax or identity
+//! number, a secret. Capture stores their values, since they are evidence; every
+//! read of a mutation in this crate replaces them with [`MASKED`] before the
+//! caller has the row, so no screen can show one. A value that must never be
+//! stored at all is a [`crate::Redaction`] instead.
+use bilibi_module_registry::{Consumer, Contribution, Entry, RegistryError};
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::OnceLock};
+
+/// What every reader sees in place of a sensitive value. It keeps no character
+/// of the value; an empty value stays empty, so setting and clearing a field
+/// still read as such.
+pub const MASKED: &str = "••••";
+
+/// Contributed by the module that records `kind`, or that adds fields to it.
+/// A field is a key of the recorded values, or a dotted path into nested ones
+/// (`payee.account_number`). Declaring an object or a list masks all of it.
+#[derive(Clone, Copy, Debug)]
+pub struct SensitiveFields {
+    pub kind: &'static str,
+    pub fields: &'static [&'static str],
+}
+pub const SENSITIVE_FIELDS: &str = "base/audit.sensitive_fields";
+
+/// Data Mutations searches these values and the audit screens name records by
+/// them, so a sensitive value needs another key.
+const NAMING: [&str; 7] = [
+    "name",
+    "title",
+    "label",
+    "role_name",
+    "principal",
+    "capability",
+    "key",
+];
+
+fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
+    for entry in entries {
+        let declared = entry.get::<SensitiveFields>()?;
+        let refuse = |why: &str| {
+            Err(RegistryError::Contribution(format!(
+                "sensitive fields {} at {}:{}: {why}",
+                entry.id, entry.provenance.source, entry.provenance.line
+            )))
+        };
+        if declared.kind.is_empty() || declared.kind.len() > 255 {
+            return refuse("the record kind must be 1 to 255 characters");
+        }
+        if declared.fields.is_empty()
+            || declared
+                .fields
+                .iter()
+                .any(|field| field.len() > 255 || field.split('.').any(str::is_empty))
+        {
+            return refuse("name at least one field, each a key or a dotted path of keys");
+        }
+        if let Some(field) = declared.fields.iter().find(|field| NAMING.contains(field)) {
+            return refuse(&format!(
+                "{field:?} names or finds records in the audit screens; record the sensitive value under another key"
+            ));
+        }
+    }
+    Ok(())
+}
+inventory::submit! { Consumer::new::<SensitiveFields>(SENSITIVE_FIELDS, "base/audit", validate) }
+
+/// The declared fields of `kind`. The registry validated every entry at boot.
+fn declared(kind: &str) -> &'static [&'static str] {
+    static DECLARED: OnceLock<BTreeMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    DECLARED
+        .get_or_init(|| {
+            let mut kinds: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
+            for contribution in inventory::iter::<Contribution> {
+                if contribution.consumer != SENSITIVE_FIELDS {
+                    continue;
+                }
+                if let Ok(declared) = contribution.get::<SensitiveFields>() {
+                    let fields = kinds.entry(declared.kind).or_default();
+                    fields.extend(declared.fields);
+                    fields.sort_unstable();
+                    fields.dedup();
+                }
+            }
+            kinds
+        })
+        .get(kind)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Masks the declared fields of one recorded change on both sides and returns
+/// the ones whose stored values differ, which the two equal masks no longer tell.
+pub(crate) fn mask(kind: &str, old: &mut Value, new: &mut Value) -> Vec<String> {
+    let mut changed = Vec::new();
+    for field in declared(kind) {
+        let (before, after) = (cover(old, field), cover(new, field));
+        if before != after {
+            changed.push((*field).to_owned());
+        }
+    }
+    changed
+}
+
+/// Replaces the value at `path` with [`MASKED`] and returns what it held.
+/// Nothing is there to hide in a missing or empty value, which stays.
+fn cover(values: &mut Value, path: &str) -> Option<Value> {
+    let Value::Object(fields) = values else {
+        return None;
+    };
+    if let Some(value) = fields.get_mut(path) {
+        let empty = match &*value {
+            Value::Null => true,
+            Value::String(text) => text.is_empty(),
+            Value::Array(items) => items.is_empty(),
+            Value::Object(inner) => inner.is_empty(),
+            _ => false,
+        };
+        return (!empty).then(|| std::mem::replace(value, Value::String(MASKED.into())));
+    }
+    let (head, rest) = path.split_once('.')?;
+    cover(fields.get_mut(head)?, rest)
+}

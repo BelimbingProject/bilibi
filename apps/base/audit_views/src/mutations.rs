@@ -471,6 +471,7 @@ pub(crate) struct DiffLine {
     pub field: String,
     pub label: String,
     pub sensitive: bool,
+    pub masked: bool,
     pub capture_redacted: bool,
     pub withheld: bool,
     pub restricted: Html,
@@ -523,6 +524,7 @@ pub(crate) fn diff_lines(
             label: diff::field_label(records, entry, &row.field),
             field: row.field,
             sensitive: row.sensitive,
+            masked: row.masked,
             withheld: row.withheld,
         });
     }

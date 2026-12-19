@@ -92,6 +92,10 @@ every restrictable table.
 
 A field the reader sees **masked** (ADR 05, `bilibi_authz::fields::masked_by_record_type`) shows partial old and new values instead. When the two partial values read the same although the stored values differ (two emails at one domain), the row shows the `Restricted` marker, so the change is never hidden.
 
+### Sensitive fields
+
+A field its owner declares in [`SENSITIVE_FIELDS`](../audit/README.md#sensitive-fields) (a bank account, tax or identity number) shows `••••` in place of each value, on Data Mutations and in record History, whoever reads it. The values never reach this module: `base/audit` masks them as it reads. `examples/sensitive-fields.rs` checks creation, edit, clearing and deletion on both screens.
+
 ## Record History (`record.history` embed)
 
 The quiet **History** action opens the [shared History panel](../ui/README.md#history) beside the record. On a phone the panel fills the screen. It lists up to 50 recent mutations, newest first, with one entry for each save and record it changed, and times in the top-bar zone. An edit recorded as one row per field still shows as one entry. Record ID, tenant ID and version are left out, as are empty fields of a creation or deletion. Field and Person narrow that trail. Mine picks changes attributed to the signed-in account, including its AI changes. All clears the filters.
