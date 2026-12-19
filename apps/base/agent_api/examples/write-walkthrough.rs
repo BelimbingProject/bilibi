@@ -874,6 +874,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         input: json!({"user_id": 3, "company_id": 1, "assigned": true}),
     }];
     plans.commit(db, &admin, &browser, &seat_ops).await?;
+    // Preview and commit agree on a desk write that would change nothing, by
+    // either target, and both say why.
+    let seated_person: i64 = db
+        .get()
+        .await?
+        .query_one("SELECT person_id FROM users WHERE id=3", &[])
+        .await?
+        .get(0);
+    let held = "This person already has a desk in that company.";
+    for (input, why) in [
+        (
+            json!({"user_id": 3, "company_id": 1, "assigned": true}),
+            held,
+        ),
+        (
+            json!({"person_id": seated_person, "company_id": 1, "assigned": true}),
+            held,
+        ),
+        (
+            json!({"person_id": seated_person, "company_id": 2, "assigned": false}),
+            "This person has no desk in that company.",
+        ),
+    ] {
+        let ops = [PlannedOperation {
+            key: "core.user.desk.set".into(),
+            input,
+        }];
+        let planned = preview(db, &plans, &browser, &ops).await?;
+        assert_eq!(planned["valid"], false, "{planned}");
+        assert_eq!(planned["results"][0]["error"]["reason"], why, "{planned}");
+        let committed = plans.commit(db, &admin, &browser, &ops).await;
+        assert!(
+            format!("{committed:?}").contains(why),
+            "commit must say why: {committed:?}"
+        );
+    }
     let desk_login = app
         .user
         .login(
@@ -918,11 +954,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }],
     )
     .await?;
-    assert_eq!(desk_preview["valid"], true);
-    assert_eq!(
-        desk_preview["results"][0]["preview"]["result"]["company_id"],
-        current_company
-    );
+    // The omitted company is the current one, where person 1 already sits.
+    assert_eq!(desk_preview["valid"], false, "{desk_preview}");
+    assert_eq!(desk_preview["work_company_id"], current_company);
+    assert_eq!(desk_preview["results"][0]["error"]["reason"], held);
     let linked_desk = [
         PlannedOperation {
             key: "core.company.create".into(),
