@@ -30,6 +30,8 @@ Render `history::History::new(id, label, events, &display.timezone, display.mode
 
 Set the event circle, person and tags from the facts the reader may see. Use `Person::ai` with the recorded handle for AI changes. Use `Details` with an entry ID and approved display facts; it opens under the entry. For an AI change, name the account it acted for as a fact. Supply display strings and mask sensitive values before passing anything to the component. A failure takes a plain reason and an optional shared `Button` wired to the owner action.
 
+For record mutations, use `History::records` with `RecordEvent` and the shared `history_panel.html` disclosure. Pass rendered, authorized diff values such as zone-aware times and restricted markers. Set a creation's summary and fold its fields behind **Show all**. The panel draws the same list and filters in a full-screen sheet on a phone. The owner bounds the trail and applies the filters and field permissions.
+
 ## Column picker
 
 The customization bar offers **Add a column…** only when the reader has more columns to choose from. Use `ListColumns::flex_suggestions()` for built-ins or [Grid’s `PageColumns::flex_table`](../grid/README.md) for a scoped catalog. Both supply all remaining choices, including columns removed from the page defaults.

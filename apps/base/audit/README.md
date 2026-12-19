@@ -126,7 +126,7 @@ bounded page), `toggle_retained` (the mutable bookmark; the recorded bit never
 changes), `recent_mutations`, `list_mutations` (period, search, event, one record, actor type, one actor, bounded
 page), `subject_history` (one record's latest mutations under any of its
 kinds) and `kinds_history` (the latest mutations of every record under a set
-of kinds, for a page that lists a whole set such as Company customisations; a kind given filters counts only the mutations whose values before or after contain one of them). `lock_action` locks one action as `toggle_retained` does, so a caller changing several in one transaction takes them in ID order. `MutationEntry::withhold` takes a reader's withheld fields out of an
+of kinds, for a page that lists a whole set such as Company customisations; a kind given filters counts only the mutations whose values before or after contain one of them). `action_traces` tells which of a bounded set of traces have an action with a given event and evidence, returning trace IDs only. `lock_action` locks one action as `toggle_retained` does, so a caller changing several in one transaction takes them in ID order. `MutationEntry::withhold` takes a reader's withheld fields out of an
 entry and names them instead. They never ask who may read: this crate sits
 below Authz, so the screens in `base/audit_views` own the capability vocabulary,
 the checks and which fields are withheld.

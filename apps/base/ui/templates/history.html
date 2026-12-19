@@ -1,5 +1,19 @@
 {% import "components.html" as ui %}
 {% import "lists.html" as lists %}
+{% macro record_changes(changes) %}
+<dl class="ui-history-facts">
+  {% for change in changes %}
+  <dt>{{ change.field }}</dt>
+  {% match change.diff %}
+  {% when bilibi_ui::history::Diff::Values { from, to } %}
+  <dd><span class="sr-only">From </span>{{ from }} <span aria-hidden="true">→</span><span class="sr-only"> to </span> {{ to }}</dd>
+  {% when bilibi_ui::history::Diff::Restricted(marker) %}
+  <dd>{{ marker }}</dd>
+  {% endmatch %}
+  {% endfor %}
+</dl>
+{% endmacro %}
+
 {% if entries.is_empty() %}
 {% if let Some(state) = empty %}{% call lists::empty_state(e=state) %}{% endcall %}{% endif %}
 {% else %}
@@ -25,16 +39,29 @@
       {% if !event.person.name.is_empty() %}
       <span class="wrap-anywhere">{{ event.person.name }}{% if let Some(position) = event.person.position %} <span class="text-xs text-ink-muted">{{ position }}{% if let Some(department) = event.person.department %}, {{ department }}{% endif %}</span>{% else %}{% if let Some(department) = event.person.department %} <span class="text-xs text-ink-muted">{{ department }}</span>{% endif %}{% endif %}</span>
       {% endif %}
+      {% if !entry.title.is_empty() %}<span class="wrap-anywhere">{{ entry.title }}</span>{% endif %}
       {% for tag in event.tags %}
       <span class="max-w-full rounded-full border border-line px-1.5 text-xs text-ink-muted wrap-anywhere">{{ tag }}</span>
       {% endfor %}
     </div>
     <div class="ui-history-notes">
+      {% if !entry.collapsed || entry.record_changes.is_empty() %}
       {% if let Some(comment) = event.comment %}<p class="whitespace-pre-wrap wrap-anywhere">{{ comment }}</p>{% endif %}
+      {% endif %}
       {% if !event.changes.is_empty() %}
       <dl class="ui-history-facts">
         {% for change in event.changes %}<dt>{{ change.field }}</dt><dd><span class="sr-only">From </span>{{ change.from }} <span aria-hidden="true">→</span><span class="sr-only"> to </span> {{ change.to }}</dd>{% endfor %}
       </dl>
+      {% endif %}
+      {% if !entry.record_changes.is_empty() %}
+      {% if entry.collapsed %}
+      <details id="{{ event.id }}-fields" class="group">
+        <summary class="ui-history-fields cursor-pointer">{% if let Some(comment) = event.comment %}{{ comment }} {% endif %}<span class="text-action group-open:hidden">Show all<span class="sr-only"> fields</span></span><span class="hidden text-action group-open:inline">Hide fields</span></summary>
+        {% call record_changes(changes=entry.record_changes) %}{% endcall %}
+      </details>
+      {% else %}
+      {% call record_changes(changes=entry.record_changes) %}{% endcall %}
+      {% endif %}
       {% endif %}
       {% if event.failure.is_some() || event.action.is_some() %}
       <div class="ui-history-line text-warning-ink">

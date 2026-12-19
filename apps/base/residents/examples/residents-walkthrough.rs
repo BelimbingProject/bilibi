@@ -576,27 +576,25 @@ async fn main() -> Result<()> {
     until(db, 20, "the unowned lease ran out and steady-3 was started again", &format!("SELECT count(*)=1 FROM base_resident_readings WHERE key='steady-3' AND state='running' AND starts>{starts_before} AND last_error='owner_lost' AND lease_expires_at>clock_timestamp()")).await?;
 
     println!("== Takeover: the owner is killed");
-    // A loaded runner expires a 6 s lease during the fenced write, and the
-    // other worker claims the key. A then holds two live leases, but not
-    // necessarily steady-1 and steady-2. Waiting for that pair never succeeds:
-    // both leases are already live under whoever claimed them. Kill A once it
-    // holds any two leases that still have time on them, and take those over.
+    // A loaded runner expires a 6 s lease during the fenced write, and B,
+    // with room for all four, claims the key. A may then hold one live lease
+    // for good, so waiting for two never succeeds. Kill A once it holds any
+    // lease with time on it, and take over what it holds.
     // A reading that lost its lease earlier keeps its old last_error, so the
     // proof below is a new start, not that text.
     let started = Instant::now();
     let starts = loop {
         let found = live_keys(db, "A").await?;
-        if found.len() == 2 {
+        if !found.is_empty() {
             println!(
-                "ok: worker A holds {} and {} with live leases ({} ms)",
-                found[0].0,
-                found[1].0,
+                "ok: worker A holds live leases on {:?} ({} ms)",
+                found,
                 started.elapsed().as_millis()
             );
             break found;
         }
         if started.elapsed() > Duration::from_secs(20) {
-            println!("FAILED: worker A holds two live leases (waited 20 s)");
+            println!("FAILED: worker A holds a live lease (waited 20 s)");
             show(db).await?;
             return Err(Error::Internal);
         }
@@ -607,6 +605,7 @@ async fn main() -> Result<()> {
         .map(|(key, n)| format!("('{key}',{n}::bigint)"))
         .collect::<Vec<_>>()
         .join(",");
+    let held = starts.len();
     let list = starts
         .iter()
         .map(|(key, _)| format!("'{key}'"))
@@ -617,17 +616,17 @@ async fn main() -> Result<()> {
     println!("killed worker A");
     // The next claim is what proves the takeover (a new start under B), not
     // the error text it leaves behind.
-    let took = until(db, 30, "worker B took over the keys worker A held", &format!("SELECT count(*)=2 FROM base_resident_readings r JOIN (VALUES {values}) v(key,starts) ON r.key=v.key WHERE r.state='running' AND r.owner='B' AND r.starts>v.starts AND r.lease_expires_at>clock_timestamp()")).await?;
+    let took = until(db, 30, "worker B took over the keys worker A held", &format!("SELECT count(*)={held} FROM base_resident_readings r JOIN (VALUES {values}) v(key,starts) ON r.key=v.key WHERE r.state='running' AND r.owner='B' AND r.starts>v.starts AND r.lease_expires_at>clock_timestamp()")).await?;
     check(
         took <= Duration::from_secs(LEASE + 3),
         "within the lease and a few polls",
     )?;
-    until(db, 20, "worker B writes for the keys it took over", &format!("SELECT count(*)=2 FROM base_resident_readings r WHERE r.owner='B' AND r.key IN ({list}) AND EXISTS (SELECT 1 FROM resident_walkthrough_beats b WHERE b.tenant_id=r.tenant_id AND b.key=r.key AND b.owner='B' AND b.at>=r.started_at)")).await?;
+    until(db, 20, "worker B writes for the keys it took over", &format!("SELECT count(*)={held} FROM base_resident_readings r WHERE r.owner='B' AND r.key IN ({list}) AND EXISTS (SELECT 1 FROM resident_walkthrough_beats b WHERE b.tenant_id=r.tenant_id AND b.key=r.key AND b.owner='B' AND b.at>=r.started_at)")).await?;
     // An earlier expiry can hand a key from B to A and back, so B's first beat
     // is older than A's last. The kill's proof is this handoff: A's last beat
     // is before B's new lease.
     check(
-        truth(db, &format!("SELECT COALESCE(count(*)=2 AND bool_and(a.last<r.started_at), false) FROM base_resident_readings r JOIN (SELECT key, max(at) AS last FROM resident_walkthrough_beats WHERE owner='A' AND key IN ({list}) GROUP BY key) a USING (key) WHERE r.owner='B' AND r.key IN ({list})")).await?,
+        truth(db, &format!("SELECT COALESCE(count(*)={held} AND bool_and(a.last<r.started_at), false) FROM base_resident_readings r JOIN (SELECT key, max(at) AS last FROM resident_walkthrough_beats WHERE owner='A' AND key IN ({list}) GROUP BY key) a USING (key) WHERE r.owner='B' AND r.key IN ({list})")).await?,
         "no key was written by both processes at once",
     )?;
 

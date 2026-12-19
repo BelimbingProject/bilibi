@@ -72,7 +72,7 @@ A non-numeric record ID or actor ID, a record ID without a kind, or an actor ID 
 | Value | Nested objects flatten into dotted fields so diffs never dump raw JSON blobs. A flag reads Yes or No; access rules read Granted, Denied or No saved rule; reach reads Mine, My team's or All. An id or id list pointing at a registered record or user (including setting `scope_id`) reads as that record's or person's name when the reader may see it. A value shaped like an instant renders through the page's clock with seconds. A key naming a password, secret, token, key or hash is capture-redacted and reads muted |
 
 `src/diff.rs` is the one diff model both this screen and the history panel render, so a change reads the same on both, field labels and named values included. Actor labels are the person's directory name, or the durable `User 7` / `Employee 3` / `Customer 3` when the directory has none (`System · Invitation accept` with `system · invitation-accept` underneath, `… · impersonated by User 5`).
-When a change came through AI Connect, Record History, Data Mutations and Audit Actions resolve the durable AI connection through `PrincipalKind::AgentConnection` (`core/agent`) and show the **AI Connect** badge (with the permission level for direct writes), the AI connection (`Name (@handle) #id`, or `AI connection #id` when unresolved), and `on behalf of <user> (#id)`. Human edits in Record History show `<user> (#id)` (or `User #id` when unresolved, plus any impersonator) with no AI badge. A subject whose record resolves is a
+When a change came through AI Connect, Data Mutations and Audit Actions resolve the durable AI connection through `PrincipalKind::AgentConnection` (`core/agent`) and show the **AI Connect** badge (with the permission level for direct writes), the AI connection (`Name (@handle) #id`, or `AI connection #id` when unresolved), and `on behalf of <user> (#id)`. A subject whose record resolves is a
 link to that record. Actor labels are `src/present.rs`, shared with Actions.
 
 ### Withheld fields
@@ -94,9 +94,13 @@ A field the reader sees **masked** (ADR 05, `bilibi_authz::fields::masked_by_rec
 
 ## Record History (`record.history` embed)
 
-The demoted labelled "History" disclosure a record page places in its header
-(`src/history.rs`): the record's latest five mutations with their diffs, in a
-popover. A host page returns the panel from `LiveState::panels`:
+The quiet **History** action opens the [shared History panel](../ui/README.md#history) beside the record. On a phone the panel fills the screen. It lists up to 50 recent mutations, newest first, with one entry for each save and record it changed, and times in the top-bar zone. An edit recorded as one row per field still shows as one entry. Record ID, tenant ID and version are left out, as are empty fields of a creation or deletion. Field and Person narrow that trail. Mine picks changes attributed to the signed-in account, including its AI changes. All clears the filters.
+
+Each entry shows the status, actor and any record-set title. An edit shows only the changed fields. A creation shows a summary and **Show all**. A deletion shows the removed values. Details holds the entry ID, exact time and audit attribution. AI changes show `AI@handle` when the directory knows the handle and **AI** otherwise. Imports identified by a recorded job outcome carry the **Import** tag and show who started the import in Details.
+
+The same withholding and masking rules apply to the panel, including an expanded creation. The panel offers no reveal action.
+
+A host page returns the panel from `LiveState::panels`:
 
 ```rust
 PanelSpec { id: "company-record-history".into(), embed: "audit.record-history".into(),
@@ -107,7 +111,7 @@ PanelSpec { id: "company-record-history".into(), embed: "audit.record-history".i
 
 The Company detail page hosts the disclosure. Place it with the [standalone live panel anchor](../../../docs/live-pages.md#server-declared-panels-and-background-updates) using the spec's ID. A reader without `admin.audit.log.list` keeps the empty anchor.
 
-The shared `DisclosureDismiss` hook writes the open state to the trigger's `aria-expanded`, which the wrapper's `data-live-expanded` preserves across patches. A click toggles the disclosure. Escape, a click outside or focus leaving closes it. The server reads the trail on every click and host update, so an open panel follows an in-page edit.
+The shared `DisclosureDismiss` hook preserves the open state across live patches. Close, Escape or a click outside dismisses the panel. The server reads the trail again on opening, filtering and host updates, so an open panel follows an in-page edit.
 
 ### Kinds other modules add (`HISTORY_KINDS`)
 
