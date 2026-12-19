@@ -86,7 +86,6 @@ impl Panel {
             "created" => (Circle::Created, "Created".into()),
             "updated" => (Circle::Edit, "Edited".into()),
             "deleted" => (Circle::Neutral, "Deleted".into()),
-            "restored" => (Circle::Done, "Restored".into()),
             other => (Circle::Neutral, mutations::capitalize(other)),
         };
         let when = jiff::Timestamp::try_from(entry.occurred_at).map_err(|_| Error::Internal)?;

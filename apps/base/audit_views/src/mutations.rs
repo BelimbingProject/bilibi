@@ -498,7 +498,7 @@ pub(crate) fn diff_lines(
         };
         lines.push(DiffLine {
             capture_redacted: [&row.old, &row.new].iter().any(|side| {
-                matches!(side, diff::DiffValue::Text(value) if value == bilibi_audit::REDACTED)
+                matches!(side, diff::DiffValue::Text(value) if value.eq_ignore_ascii_case(bilibi_audit::REDACTED))
             }),
             restricted: if row.withheld {
                 render(Restricted::new(format!(
