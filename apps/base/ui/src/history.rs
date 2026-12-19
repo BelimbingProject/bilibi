@@ -113,6 +113,21 @@ pub struct Details {
     pub facts: Vec<(String, String)>,
 }
 
+/// A file attached to an entry. Only supply files this reader may open; the
+/// name is escaped and the download route behind `href` authorizes again.
+pub struct FileLink {
+    pub name: String,
+    pub href: String,
+    /// Size in bytes, when the owner knows it.
+    pub size: Option<u64>,
+}
+
+impl FileLink {
+    fn size_label(&self) -> Option<String> {
+        self.size.map(crate::file_size)
+    }
+}
+
 pub struct Event<'a> {
     /// Unique DOM ID within the page, stable across live refreshes.
     pub id: String,
@@ -122,6 +137,8 @@ pub struct Event<'a> {
     pub person: Person,
     pub tags: Vec<String>,
     pub comment: Option<String>,
+    /// Listed with the entry, also when a record entry's fields are folded.
+    pub files: Vec<FileLink>,
     pub changes: Vec<Change>,
     /// A plain reason in quiet amber. Use `action` for an available recovery.
     pub failure: Option<String>,
@@ -140,6 +157,7 @@ impl Event<'_> {
             person: Person::default(),
             tags: Vec::new(),
             comment: None,
+            files: Vec::new(),
             changes: Vec::new(),
             failure: None,
             action: None,

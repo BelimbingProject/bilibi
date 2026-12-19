@@ -160,16 +160,6 @@ struct Index {
     flash: Option<(StatusKind, String)>,
 }
 
-fn size(bytes: Option<i64>) -> Option<String> {
-    let bytes = bytes? as f64;
-    Some(if bytes < 1024.0 {
-        format!("{bytes} B")
-    } else if bytes < 1024.0 * 1024.0 {
-        format!("{:.1} KB", bytes / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes / (1024.0 * 1024.0))
-    })
-}
 fn reason(code: Option<&str>) -> Option<&'static str> {
     match code? {
         "too_large" => Some("Larger than the scanner accepts"),
@@ -494,7 +484,8 @@ impl Index {
                 (ScanState::Clean, ..) => Badge::status(BadgeKind::Success, "Clean"),
             })?;
             let detail = (!compact).then(|| {
-                [file.mime_type.clone(), size(file.file_size)]
+                let size = file.file_size.and_then(|bytes| u64::try_from(bytes).ok());
+                [file.mime_type.clone(), size.map(bilibi_ui::file_size)]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()

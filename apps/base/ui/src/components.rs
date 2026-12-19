@@ -501,6 +501,20 @@ pub fn status_badge(kind: BadgeKind, text: &str) -> Html {
     Html::render(&Badge::status(kind, text)).unwrap_or(Html::EMPTY)
 }
 
+/// Show a byte count as B, KB or MB.
+///
+/// Shared helper: `let size = bilibi_ui::file_size(48_213);`
+pub fn file_size(bytes: u64) -> String {
+    let kb = bytes as f64 / 1024.0;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if kb < 1023.95 {
+        format!("{kb:.1} KB")
+    } else {
+        format!("{:.1} MB", kb / 1024.0)
+    }
+}
+
 /// Render the Active (success) or Inactive (neutral) status badge.
 ///
 /// Shared helper: `.slot("status", bilibi_ui::active_badge(account.active))`

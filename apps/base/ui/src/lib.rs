@@ -102,8 +102,8 @@ pub use auth::{
 };
 pub use chart::{Chart, ChartKind, Series, MAX_CATEGORIES, MAX_SERIES, MAX_SLICES};
 pub use components::{
-    active_badge, button_class, card_body_class, card_flat, card_outer_class, form_class,
-    page_class, progress_max, progress_percent, section_heading_class, status_badge,
+    active_badge, button_class, card_body_class, card_flat, card_outer_class, file_size,
+    form_class, page_class, progress_max, progress_percent, section_heading_class, status_badge,
 };
 pub use components::{
     ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome, Cluster,

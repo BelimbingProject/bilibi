@@ -30,6 +30,18 @@ Render `history::History::new(id, label, events, &display.timezone, display.mode
 
 Set the event circle, person and tags from the facts the reader may see. Use `Person::ai` with the recorded handle for AI changes. Use `Details` with an entry ID and approved display facts; it opens under the entry. For an AI change, name the account it acted for as a fact. Supply display strings and mask sensitive values before passing anything to the component. A failure takes a plain reason and an optional shared `Button` wired to the owner action.
 
+An entry that carries files (a conversation message with attachments) sets `Event::files`. Each is a `FileLink` with a name, the owner's download `href` and an optional size in bytes. They are listed on the entry, open in a new tab and escape the name. Supply only files this reader may open, and authorize again in the download route:
+
+```rust
+let mut event = Event::new("message-42", sent_at, "Message received");
+event.comment = Some("Here is the signed form.".into());
+event.files = vec![FileLink {
+    name: "signed-form.pdf".into(),
+    href: "/messages/42/files/7".into(),
+    size: Some(48_213),
+}];
+```
+
 For record mutations, use `History::records` with `RecordEvent` and the shared `history_panel.html` disclosure. Pass rendered, authorized diff values such as zone-aware times and restricted markers. Set a creation's summary and fold its fields behind **Show all**. The panel draws the same list and filters in a full-screen sheet on a phone. The owner bounds the trail and applies the filters and field permissions.
 
 ## Column picker
