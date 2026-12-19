@@ -1,6 +1,6 @@
 //! Declared sensitive fields (`bilibi_audit::SENSITIVE_FIELDS`), on a
 //! disposable, migrated database; no test harness. This example declares two
-//! fields of its own kind `walkthrough.payee`, one of them nested, and records a
+//! fields of its own kind `walkthrough.payee`, one of them a list, and records a
 //! creation, two edits and a deletion through the audited mutation boundary.
 //! It then checks that the stored evidence keeps the values while neither
 //! `bilibi_audit`'s reads nor the rendered Data Mutations and record History
@@ -30,7 +30,7 @@ const VALUES: [&str; 5] = [
 ];
 
 inventory::submit! { Contribution::new(SENSITIVE_FIELDS, KIND, Provenance { module: "base/audit_views", source: file!(), line: line!() }, &SensitiveFields {
-    kind: KIND, fields: &["identity_number", "payment.account_number"],
+    kind: KIND, fields: &["identity_number", "accounts"],
 }) }
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -148,8 +148,13 @@ async fn main() -> Outcome {
     let staff = (&scopes[1].0, scopes[1].1.as_str());
 
     let payee = |account: &str, identity: &str| {
-        json!({"reference": "PAYEE-1", "identity_number": identity,
-            "payment": {"bank": "Example Bank", "account_number": account}})
+        let accounts = if account.is_empty() {
+            json!([])
+        } else {
+            json!([{"account_number": account}])
+        };
+        json!({"reference": "PAYEE-1", "bank": "Example Bank",
+            "identity_number": identity, "accounts": accounts})
     };
     let boundary = app
         .services
@@ -220,17 +225,17 @@ async fn main() -> Outcome {
     check(
         "each change names only the sensitive fields it changed",
         fields(0) == "identity_number"
-            && fields(1) == "payment.account_number"
-            && fields(2) == "payment.account_number"
-            && fields(3) == "identity_number,payment.account_number",
+            && fields(1) == "accounts"
+            && fields(2) == "accounts"
+            && fields(3) == "accounts,identity_number",
     )?;
-    let account = |values: &Value| values["payment"]["account_number"].clone();
+    let accounts = |values: &Value| values["accounts"].clone();
     check(
         "a replaced value reads masked on both sides, a cleared one only before",
-        account(&trail[2].old_values) == MASKED
-            && account(&trail[2].new_values) == MASKED
-            && account(&trail[1].old_values) == MASKED
-            && account(&trail[1].new_values) == "",
+        accounts(&trail[2].old_values) == MASKED
+            && accounts(&trail[2].new_values) == MASKED
+            && accounts(&trail[1].old_values) == MASKED
+            && accounts(&trail[1].new_values) == json!([]),
     )?;
 
     let html = history(&app, db, admin, KIND, "1").await?;

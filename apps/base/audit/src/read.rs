@@ -586,9 +586,7 @@ impl MutationEntry {
                 let old = self.old_values.get(field.as_str());
                 let new = self.new_values.get(field.as_str());
                 (old.is_some() || new.is_some())
-                    && (self.event != "updated"
-                        || old != new
-                        || self.masked.iter().any(|masked| within(masked, field)))
+                    && (self.event != "updated" || old != new || self.masked.contains(field))
             })
             .cloned()
             .collect();
@@ -600,16 +598,9 @@ impl MutationEntry {
                 }
             }
         }
-        self.masked
-            .retain(|masked| !fields.iter().any(|field| within(masked, field)));
+        self.masked.retain(|masked| !fields.contains(masked));
         self.withheld = withheld;
     }
-}
-
-/// Whether a masked path is `field` itself or nested in it.
-fn within(path: &str, field: &str) -> bool {
-    path.strip_prefix(field)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 const MUTATION_COLUMNS: &str =

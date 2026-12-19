@@ -47,19 +47,19 @@ at a call site, and name non-secret fields differently.
 
 ```rust
 inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "sales.payee", provenance!(), &bilibi_audit::SensitiveFields {
-    kind: "sales.payee", fields: &["account_number", "contact.identity_number"],
+    kind: "sales.payee", fields: &["account_number", "identity_number"],
 }) }
 ```
 
 | Part | Rule |
 | --- | --- |
 | `kind` | The audit kind the change is recorded under. A module that adds fields to another module's record declares its own fields under that record's kind |
-| `fields` | A key of the recorded values, or a dotted path into nested objects. Declaring an object or a list masks all of it |
+| `fields` | Top-level keys of the recorded values. Declaring an object or a list masks all of it |
 | Where | In this crate's reads (`MutationEntry`, `record_history`), so changes recorded before the declaration are masked too and a screen never holds the value |
 | What shows | `••••` for a side that held a value; an empty side stays empty. `MutationEntry::masked` names the fields whose stored values differ |
 | What stays | The stored evidence. A person's own access request still exports it, and approved erasure still clears it |
 | Restrictions | A field restricted for the reader's role shows as restricted, as before. A role that sees it partly masked elsewhere sees `••••` here |
-| Refused at boot | An empty declaration, or one of `name`, `title`, `label`, `role_name`, `principal`, `capability` and `key`, which name and find records in the audit screens |
+| Refused at boot | An empty declaration, a field with a dot, or one of `name`, `title`, `label`, `role_name`, `principal`, `capability` and `key`, which name and find records in the audit screens |
 
 Choose between the two declarations by asking whether the evidence needs the value:
 

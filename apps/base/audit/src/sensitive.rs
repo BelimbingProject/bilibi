@@ -13,8 +13,8 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub const MASKED: &str = "••••";
 
 /// Contributed by the module that records `kind`, or that adds fields to it.
-/// A field is a key of the recorded values, or a dotted path into nested ones
-/// (`payee.account_number`). Declaring an object or a list masks all of it.
+/// A field is a top-level key of the recorded values. Declaring an object or a
+/// list masks all of it.
 #[derive(Clone, Copy, Debug)]
 pub struct SensitiveFields {
     pub kind: &'static str,
@@ -50,9 +50,14 @@ fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
             || declared
                 .fields
                 .iter()
-                .any(|field| field.len() > 255 || field.split('.').any(str::is_empty))
+                .any(|field| field.is_empty() || field.len() > 255)
         {
-            return refuse("name at least one field, each a key or a dotted path of keys");
+            return refuse("name at least one field, each a key of 1 to 255 characters");
+        }
+        if let Some(field) = declared.fields.iter().find(|field| field.contains('.')) {
+            return refuse(&format!(
+                "{field:?} has a dot; declare the top-level key, which masks everything under it"
+            ));
         }
         if let Some(field) = declared.fields.iter().find(|field| NAMING.contains(field)) {
             return refuse(&format!(
@@ -100,22 +105,16 @@ pub(crate) fn mask(kind: &str, old: &mut Value, new: &mut Value) -> Vec<String> 
     changed
 }
 
-/// Replaces the value at `path` with [`MASKED`] and returns what it held.
+/// Replaces the value of `field` with [`MASKED`] and returns what it held.
 /// Nothing is there to hide in a missing or empty value, which stays.
-fn cover(values: &mut Value, path: &str) -> Option<Value> {
-    let Value::Object(fields) = values else {
-        return None;
+fn cover(values: &mut Value, field: &str) -> Option<Value> {
+    let value = values.as_object_mut()?.get_mut(field)?;
+    let empty = match &*value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(inner) => inner.is_empty(),
+        _ => false,
     };
-    if let Some(value) = fields.get_mut(path) {
-        let empty = match &*value {
-            Value::Null => true,
-            Value::String(text) => text.is_empty(),
-            Value::Array(items) => items.is_empty(),
-            Value::Object(inner) => inner.is_empty(),
-            _ => false,
-        };
-        return (!empty).then(|| std::mem::replace(value, Value::String(MASKED.into())));
-    }
-    let (head, rest) = path.split_once('.')?;
-    cover(fields.get_mut(head)?, rest)
+    (!empty).then(|| std::mem::replace(value, Value::String(MASKED.into())))
 }
