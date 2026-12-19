@@ -1,0 +1,67 @@
+{% import "components.html" as ui %}
+{% import "lists.html" as lists %}
+{% if entries.is_empty() %}
+{% if let Some(state) = empty %}{% call lists::empty_state(e=state) %}{% endcall %}{% endif %}
+{% else %}
+<ol id="{{ id }}" role="list" aria-label="{{ label }}" class="ui-history" data-hook="History" data-mode="{{ mode }}">
+{% for entry in entries %}
+{% let event = entry.event %}
+{% let moment = entry.moment(mode) %}
+<li id="{{ event.id }}" class="ui-history-entry">
+  <div role="heading" aria-level="3" class="ui-history-date text-xs font-normal text-ink-muted" data-history-day data-company="{{ entry.company.date }}" data-utc="{{ entry.utc.date }}"{% if !self.starts_day(loop.index0) %} hidden{% endif %}>{{ moment.date }}</div>
+  <div class="ui-history-body">
+    <span class="ui-history-circle {{ event.circle.tone() }}" title="{{ event.circle.label() }}">
+      <span class="sr-only">{{ event.circle.label() }}</span>
+      {% match event.circle %}
+      {% when bilibi_ui::history::Circle::Step(number) %}<span aria-hidden="true">{{ number }}</span>
+      {% when bilibi_ui::history::Circle::Attention %}<span aria-hidden="true">!</span>
+      {% when bilibi_ui::history::Circle::Neutral %}
+      {% else %}{% call ui::icon(name=event.circle.icon(), class="size-3.5") %}{% endcall %}
+      {% endmatch %}
+    </span>
+    <div class="ui-history-line">
+      <time datetime="{{ event.when }}" class="font-bold tabular-nums" data-history-clock data-company="{{ entry.company.clock }}" data-utc="{{ entry.utc.clock }}">{{ moment.clock }}</time>
+      <span class="wrap-anywhere">{{ event.status }}</span>
+      {% if !event.person.name.is_empty() %}
+      <span class="wrap-anywhere">{{ event.person.name }}{% if let Some(position) = event.person.position %} <span class="text-xs text-ink-muted">{{ position }}{% if let Some(department) = event.person.department %}, {{ department }}{% endif %}</span>{% else %}{% if let Some(department) = event.person.department %} <span class="text-xs text-ink-muted">{{ department }}</span>{% endif %}{% endif %}</span>
+      {% endif %}
+      {% for tag in event.tags %}
+      <span class="max-w-full rounded-full border border-line px-1.5 text-xs text-ink-muted wrap-anywhere">{{ tag }}</span>
+      {% endfor %}
+    </div>
+    <div class="ui-history-notes">
+      {% if let Some(comment) = event.comment %}<p class="whitespace-pre-wrap wrap-anywhere">{{ comment }}</p>{% endif %}
+      {% if !event.changes.is_empty() %}
+      <dl class="ui-history-facts">
+        {% for change in event.changes %}<dt>{{ change.field }}</dt><dd><span class="sr-only">From </span>{{ change.from }} <span aria-hidden="true">→</span><span class="sr-only"> to </span> {{ change.to }}</dd>{% endfor %}
+      </dl>
+      {% endif %}
+      {% if event.failure.is_some() || event.action.is_some() %}
+      <div class="ui-history-line text-warning-ink">
+        {% if let Some(reason) = event.failure %}<span class="wrap-anywhere">{{ reason }}</span>{% endif %}
+        {% if let Some(action) = event.action %}{{ action }}{% endif %}
+      </div>
+      {% endif %}
+      {% if let Some(details) = event.details %}
+      {% match details %}
+      {% when bilibi_ui::history::Details::Link(href) %}
+      {% call ui::icon_button(icon="information-circle", label="Details", href=href, class="ui-history-details") %}{% endcall %}
+      {% when bilibi_ui::history::Details::Inline with { id, facts } %}
+      <details id="{{ event.id }}-details">
+        <summary aria-label="Details" title="Details" class="{% call ui::icon_button_class(context=bilibi_ui::IconContext::Table, kind=bilibi_ui::IconKind::Neutral, chrome=bilibi_ui::Chrome::Utilities, busy=false, class="ui-history-details") %}{% endcall %}">
+          {% call ui::icon(name="information-circle") %}{% endcall %}
+        </summary>
+        <dl class="ui-history-facts">
+          <dt>Entry ID</dt><dd>{{ id }}</dd>
+          <dt>Time</dt><dd><time datetime="{{ event.when }}" data-hook="DateTime" data-follow-shell="true" data-format="datetime" data-precision="second" data-mode="{{ mode }}" data-text-company="{{ entry.company.exact }}" data-text-utc="{{ entry.utc.exact }}">{{ moment.exact }}</time></dd>
+          {% for (title, value) in facts %}<dt>{{ title }}</dt><dd>{{ value }}</dd>{% endfor %}
+        </dl>
+      </details>
+      {% endmatch %}
+      {% endif %}
+    </div>
+  </div>
+</li>
+{% endfor %}
+</ol>
+{% endif %}

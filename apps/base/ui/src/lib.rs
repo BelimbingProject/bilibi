@@ -34,6 +34,7 @@ mod feedback_specimen;
 pub mod flex_sample;
 pub mod flex_table;
 pub mod forms;
+pub mod history;
 mod html;
 mod icons;
 mod phone_list;

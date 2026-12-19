@@ -508,8 +508,7 @@ generic action, pending-work and history adapter, and the pattern an owner scree
 - Render each action as a form with a signed offer. The offer binds the browser session, record, action, idempotency key, subject version and any run, work item and work version. The server verifies the offer when the form is submitted.
 - Submit through `base.workflow.reference.execute` and reload from the facade on success. The page and AI Connect call the same Workflow owner and check reference approval again after locking the record. An invalid offer shows “That action is no longer available. Refresh the page.” A stale version shows “This record changed. Refresh the page and try again.” A missing permission shows “Your role does not allow this action.” A missing record shows “This record is not available.” Only `Unauthorized` propagates to the host, which clears the page.
 - A signed offer carries the original versions across a reconnect. Resending a completed action with the same offer returns the saved result, including after completed work leaves the action list. The owner applies the action only once.
-- The two lists are `ListColumns` over built-in columns through the shared
-  `FlexTable`; the `When` column keeps its typed timestamp.
+- Pending work uses `ListColumns` and `FlexTable`. Status history and approval request history use the shared [History component](../ui/README.md#history).
 
 The disposable fixtures register the reference route and the AI Connect operations together with the `reference.record` subject. The route and both operations require `admin.reference.record.approve`. The fixture admin holds it through grant-all.
 

@@ -8,16 +8,18 @@ use crate::{
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
+use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    history::History,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    BuiltinColumn, Cell, ColumnType, ColumnsOutcome, EmptyState, FlashMap, FlexRow, FlexTable,
-    Html, Instant, ListColumns, StatusKind, TableEmpty,
+    BuiltinColumn, ColumnsOutcome, EmptyState, FlashMap, FlexRow, FlexTable, Html, ListColumns,
+    StatusKind, TableEmpty,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
@@ -29,7 +31,6 @@ pub const APPROVE: &str = "admin.reference.record.approve";
 /// The bounded, non-business subject the reference adapters own.
 pub const SUBJECT: &str = "reference.record";
 const WORK_LIST: &str = "workflow-reference-work-rows";
-const HISTORY_LIST: &str = "workflow-reference-history-rows";
 const HISTORY_LIMIT: i64 = 500;
 const WORK_LIMIT: i64 = 50;
 
@@ -40,6 +41,7 @@ pub struct Pages {
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+    pub directory: Arc<PrincipalDirectory>,
 }
 
 /// One sentence per refusal the person can act on.
@@ -173,7 +175,7 @@ struct View<'a> {
     no_actions: EmptyState,
     work_count: usize,
     work_table: Html,
-    history_table: Html,
+    history: Html,
 }
 
 pub struct State {
@@ -186,7 +188,6 @@ pub struct State {
     failure: Option<Failure>,
     flash: Option<(StatusKind, String)>,
     work_columns: ListColumns,
-    history_columns: ListColumns,
 }
 
 fn columns(id: &str, builtins: Vec<BuiltinColumn>) -> Result<ListColumns> {
@@ -209,8 +210,6 @@ fn positive(text: &str) -> Option<i64> {
 
 impl State {
     fn new(pages: &Pages, path: &HashMap<String, String>) -> Result<Self> {
-        let mut history_when = BuiltinColumn::new("transitioned_at", "When");
-        history_when.kind = ColumnType::Datetime;
         Ok(Self {
             pages: pages.clone(),
             id: path.get("id").and_then(|id| positive(id)),
@@ -225,10 +224,6 @@ impl State {
                     BuiltinColumn::new("label", "Work"),
                     BuiltinColumn::new("status", "Status"),
                 ],
-            )?,
-            history_columns: columns(
-                HISTORY_LIST,
-                vec![BuiltinColumn::new("status", "Status"), history_when],
             )?,
         })
     }
@@ -287,8 +282,6 @@ impl State {
     fn reload_columns(&mut self) {
         self.work_columns
             .load(&self.work, |e| e.item.id.to_string());
-        self.history_columns
-            .load(&self.history, |f| f.id.to_string());
     }
 
     async fn execute(
@@ -384,7 +377,7 @@ impl State {
             ),
             work_count: self.work.len(),
             work_table: self.work_table()?,
-            history_table: self.history_table(&display)?,
+            history: self.history_view(db, scope, &display).await?,
         };
         view.render().map_err(|_| Error::Internal)
     }
@@ -421,38 +414,40 @@ impl State {
         render(table)
     }
 
-    fn history_table(&self, display: &DisplayContext) -> Result<Html> {
-        let mut rows = Vec::new();
-        for fact in &self.history {
-            let mut row = FlexRow::new(fact.id.to_string());
-            row.dom_id = Some(format!("workflow-history-{}", fact.id));
-            row = row.slot("status", render(TextCell { text: &fact.status })?);
-            // The kernel returns RFC 3339 UTC; the shared `<time>` markup then
-            // follows the reader's clock.
-            let at = fact
-                .transitioned_at
-                .parse::<jiff::Timestamp>()
-                .map_err(|_| Error::Internal)?;
-            let rendered = display.render(at, Format::DateTime, Precision::Minute);
-            row = row.cell(
-                "transitioned_at",
-                Cell::instant(Instant::new(
-                    &rendered.iso,
-                    &rendered.text,
-                    &rendered.company,
-                    &rendered.utc,
-                    rendered.mode.as_str(),
-                )),
-            );
-            rows.push(row);
-        }
-        let mut table = FlexTable::new(HISTORY_LIST, self.history_columns.flex_columns(), rows);
-        table.event = "history_grid";
-        table.zoom = self.history_columns.zoom;
-        table.suggestions = self.history_columns.flex_suggestions();
-        table.caption = "Status history";
-        table.empty = Some(TableEmpty::State(EmptyState::missing("No history yet", "")));
-        render(table)
+    async fn history_view(&self, db: &Db, scope: &Scope, display: &DisplayContext) -> Result<Html> {
+        let principal = |fact: &Fact| {
+            (fact.actor_type == "user")
+                .then(|| fact.actor_id.parse::<i64>().ok())
+                .flatten()
+                .and_then(|id| PrincipalRef::new(PrincipalKind::User, id).ok())
+        };
+        let ids: Vec<_> = self.history.iter().filter_map(principal).collect();
+        let client = db.get().await?;
+        let names = self
+            .pages
+            .directory
+            .rank(&**client, scope, &ids, &Query::default())
+            .await
+            .map_err(|_| Error::Internal)?;
+        let events = self
+            .history
+            .iter()
+            .map(|fact| {
+                let actor =
+                    principal(fact).map_or_else(|| "System".into(), |user| names.label(user));
+                fact.reference_event(actor)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        render(
+            History::new(
+                "workflow-status-history",
+                "Status history",
+                events,
+                &display.timezone,
+                display.mode.as_str(),
+            )
+            .empty(EmptyState::missing("No history yet", "")),
+        )
     }
 }
 
@@ -506,7 +501,6 @@ impl LiveState<Scope, Error> for State {
                         }
                     }
                     Some("work_grid") => Self::grid(&mut self.work_columns, event),
-                    Some("history_grid") => Self::grid(&mut self.history_columns, event),
                     _ => return Err(Error::Invalid),
                 },
             }

@@ -68,6 +68,7 @@
     const clock = `${part.hour}:${part.minute}${precision === "second" ? `:${part.second}` : ""}`
     // The status bar's build label: "1214-20:02".
     if (format === "build") return `${part.month.padStart(2, "0")}${part.day.padStart(2, "0")}-${part.hour}:${part.minute}`
+    if (format === "history") return {date, clock}
     if (format === "date") return date
     if (format === "time") return clock
     return `${date}, ${clock}${part.timeZoneName ? ` ${part.timeZoneName}` : ""}`
@@ -126,6 +127,60 @@
     },
   }
 
+  // History draws the date and clock together so a mode change can move an
+  // entry to another day without replacing the entry or losing open details.
+  const History = {
+    mounted() {
+      this.closeDetails = (event) => {
+        if (event.key !== "Escape") return
+        const details = event.target.closest("details[open]")
+        if (!details || !this.el.contains(details)) return
+        event.preventDefault()
+        event.stopPropagation()
+        details.open = false
+        details.querySelector("summary")?.focus()
+      }
+      this.el.addEventListener("keydown", this.closeDetails)
+      watch(this)
+      this.render()
+    },
+    updated() {
+      this.render()
+    },
+    modeChanged() {
+      this.render()
+    },
+    destroyed() {
+      this.el.removeEventListener("keydown", this.closeDetails)
+      unwatch(this)
+    },
+    render() {
+      const mode = liveMode() || this.el.dataset.mode
+      const zone = mode === "local" ? browserZone() : null
+      let previousDate
+      for (const row of this.el.children) {
+        const day = row.querySelector("[data-history-day]")
+        const time = row.querySelector("[data-history-clock]")
+        if (!day || !time) continue
+        let shown = {date: day.dataset.company, clock: time.dataset.company}
+        if (mode === "utc") {
+          shown = {date: day.dataset.utc, clock: time.dataset.utc}
+        } else if (zone) {
+          try {
+            shown = formatLocal(new Date(time.dateTime), zone, "history", "minute")
+          } catch {
+            shown = {date: day.dataset.utc, clock: time.dataset.utc}
+          }
+        }
+        setText(day, shown.date)
+        setText(time, shown.clock)
+        const hidden = shown.date === previousDate
+        if (day.hidden !== hidden) day.hidden = hidden
+        previousDate = shown.date
+      }
+    },
+  }
+
   const BrowserTimeZone = {
     mounted() {
       watch(this)
@@ -152,5 +207,6 @@
   const registry = window.BilibiUI
   if (!registry) throw new Error("datetime.js needs ui.js loaded first")
   registry.registerHook("DateTime", DateTime)
+  registry.registerHook("History", History)
   registry.registerHook("BrowserTimeZone", BrowserTimeZone)
 })()

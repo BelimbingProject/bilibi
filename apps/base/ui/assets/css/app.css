@@ -2295,3 +2295,109 @@ dialog .ui-form > [data-form-actions] {
     max-width: none !important;
   }
 }
+
+/* History groups by the day shown on the same clock as the top bar. */
+.ui-history {
+  container-type: inline-size;
+  font-size: var(--text-sm);
+}
+.ui-history-entry {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  column-gap: 0.5rem;
+  padding-block: 0.375rem;
+}
+.ui-history-entry:last-child,
+.ui-history-entry:has(+ .ui-history-entry > [data-history-day]:not([hidden])) {
+  border-bottom: 1px solid var(--color-line);
+  padding-bottom: 0.625rem;
+}
+.ui-history-date {
+  padding-top: 0.25rem;
+}
+.ui-history-body {
+  position: relative;
+  grid-column: 2;
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr);
+  align-content: start;
+  column-gap: 0.5rem;
+  padding-inline-end: 0.25rem;
+}
+.ui-history-circle {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  line-height: 1;
+}
+.ui-history-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  align-content: center;
+  gap: 0.125rem 0.5rem;
+  min-width: 0;
+}
+.ui-history-body:has(.ui-history-details) > .ui-history-line {
+  padding-inline-end: 2rem;
+}
+.ui-history-notes {
+  grid-column: 2;
+  min-width: 0;
+}
+.ui-history-notes > p,
+.ui-history-notes > div {
+  margin-block-start: 0.25rem;
+}
+.ui-history-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
+  gap: 0.125rem 0.5rem;
+  margin-block-start: 0.375rem;
+  overflow-wrap: anywhere;
+}
+.ui-history-facts dt {
+  color: var(--color-ink-muted);
+}
+.ui-history-details {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  cursor: pointer;
+  list-style: none;
+}
+.ui-history-details::-webkit-details-marker {
+  display: none;
+}
+.ui-history-details:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.ui-history-notes details[open] .ui-history-details {
+  background: var(--color-surface-sunken);
+}
+@media (pointer: coarse) {
+  .ui-history-body:has(.ui-history-details) {
+    min-height: 40px;
+  }
+  .ui-history-body:has(.ui-history-details) > .ui-history-line {
+    padding-inline-end: 2.75rem;
+  }
+  .ui-history-body:has(.ui-history-details) > .ui-history-notes {
+    padding-inline-end: 2.75rem;
+  }
+}
+@container (width < 36rem) {
+  .ui-history-entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ui-history-date {
+    margin-bottom: 0.375rem;
+  }
+  .ui-history-body {
+    grid-column: 1;
+  }
+}
