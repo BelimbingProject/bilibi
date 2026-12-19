@@ -39,7 +39,7 @@
       {% if event.failure.is_some() || event.action.is_some() %}
       <div class="ui-history-line text-warning-ink">
         {% if let Some(reason) = event.failure %}<span class="wrap-anywhere">{{ reason }}</span>{% endif %}
-        {% if let Some(action) = event.action %}{{ action }}{% endif %}
+        {% if let Some(action) = event.action %}{{ action|safe }}{% endif %}
       </div>
       {% endif %}
       {% if let Some(details) = event.details %}
