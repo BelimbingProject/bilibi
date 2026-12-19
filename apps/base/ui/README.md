@@ -36,7 +36,7 @@ Explain a column whose heading is not enough with `.hint("…")` on a `FlexColum
 
 ## Stat strip tone
 
-Mark a value that needs attention with `StatItem::tone(StatTone::Warning)` or `StatTone::Danger`, for example a count over its limit. The value takes the warning or danger colour and its divider and icon, and a screen reader hears "Warning" or "Critical" before it, so colour is never the only cue. The owner decides the thresholds. `StatTone::Neutral` is the default. The running specimen is `/assets/ui-components.html#specimen-stat-strip`.
+Construct items with `StatItem::number`, `StatItem::text` or `StatItem::link` and refine them with `.tone(..)`, `.href(..)`, `.kind(..)`, `.detail(..)` and `.hint(..)` (`StatItem` is `#[non_exhaustive]`). Mark a value that needs attention with `StatTone::Warning` or `StatTone::Danger`, or mark a genuine win (a target met, zero breaches, a tie-out matched) sparingly with `StatTone::Success` while keeping routine figures `StatTone::Neutral`. Each non-neutral tone tints the value, adds a matching divider and icon (`Success` wears a subtle `bg-success-surface/65` wash and aligns an adjacent neutral divider to `border-success-line` so `Warning` and `Danger` still draw the eye first), and speaks "Good", "Warning" or "Critical" to a screen reader before the value, so colour is never the only cue. Use `.detail("…")` for a quiet secondary line beneath the value (targets, due dates, period comparisons) and `.hint("…")` for an info tooltip beside the label (`ui::hint_tip`). The owner decides the thresholds. The running specimen is `/assets/ui-components.html#specimen-stat-strip`.
 
 ## Phone lists and header actions
 

@@ -72,6 +72,7 @@ mod settings;
 mod shell;
 mod softphone;
 mod specimen;
+mod stat_strip;
 mod statusbar;
 mod step_list;
 mod step_up_code;
@@ -101,16 +102,14 @@ pub use auth::{
 pub use chart::{Chart, ChartKind, Series, MAX_CATEGORIES, MAX_SERIES, MAX_SLICES};
 pub use components::{
     active_badge, button_class, card_body_class, card_flat, card_outer_class, form_class,
-    page_class, progress_max, progress_percent, section_heading_class, stat_strip_columns,
-    status_badge,
+    page_class, progress_max, progress_percent, section_heading_class, status_badge,
 };
 pub use components::{
     ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome, Cluster,
     CopyButton, CreateButton, DayKind, DayMonth, DayTile, ExpandableCard, Fact, Facts, Fold,
     Header, Icon, IconButton, IconContext, IconKind, IdentityImage, IdentityImageKind,
     IdentityImageSize, LivePanelAnchor, LivePanelStack, Page, PageVariant, ProgressBar,
-    RecordFacts, SectionHeading, StatItem, StatKind, StatStrip, StatTone, Toggle,
-    DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
+    SectionHeading, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
     copy_for, debug_document, desk_required_copy, download_refused_copy, download_refused_copy_to,
@@ -149,6 +148,9 @@ pub use lists::{
 pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRecords};
 pub use settings::{SettingsTab, SETTINGS_LOCATION};
 pub use specimen::ComponentsSpecimen;
+pub use stat_strip::{
+    stat_strip_columns, stat_strip_rule_class, RecordFacts, StatItem, StatKind, StatStrip, StatTone,
+};
 pub use statusbar::{StatusbarPanel, StatusbarTag};
 pub use step_list::{StepCard, StepList};
 pub use step_up_code::{

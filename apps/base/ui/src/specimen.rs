@@ -788,9 +788,18 @@ impl ComponentsSpecimen {
                 StatItem::text("Current", "MY"),
             ],
             stats_toned: vec![
-                StatItem::number("Waiting", 4),
-                StatItem::number("At risk", 2).tone(crate::StatTone::Warning),
-                StatItem::number("Overdue", 1).tone(crate::StatTone::Danger),
+                StatItem::number("Met target", "98%")
+                    .tone(crate::StatTone::Success)
+                    .detail("Target 95%")
+                    .hint("Requests answered within target today."),
+                StatItem::number("Waiting", 4).href("#specimen-stat-toned"),
+                StatItem::number("At risk", 2)
+                    .tone(crate::StatTone::Warning)
+                    .detail("Due within 1 hour"),
+                StatItem::number("Overdue", 1)
+                    .tone(crate::StatTone::Danger)
+                    .href("#specimen-stat-toned")
+                    .detail("Past response target"),
             ],
             controls: FormControls::new(),
             colours: colour_inputs(),
