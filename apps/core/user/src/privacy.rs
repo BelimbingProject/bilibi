@@ -816,9 +816,6 @@ Provenance { module: "core/user", source: file!(), line: line!() },
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/user.external_identity",
 Provenance { module: "core/user", source: file!(), line: line!() },
 &RecordKind { kind: EXTERNAL_IDENTITY_KIND, fields: &["subject"], subject_identifier: false, person: false }) }
-inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "core/user.external_identity",
-Provenance { module: "core/user", source: file!(), line: line!() },
-&bilibi_audit::SensitiveFields { kind: EXTERNAL_IDENTITY_KIND, fields: &["subject"] }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/user.bootstrap",
 Provenance { module: "core/user", source: file!(), line: line!() },
 &RecordKind { kind: BOOTSTRAP_KIND, fields: &["admin_email"], subject_identifier: false, person: false }) }

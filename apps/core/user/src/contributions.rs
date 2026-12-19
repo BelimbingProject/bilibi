@@ -48,6 +48,11 @@ const fn role(
         capabilities,
     }
 }
+// An external identity's subject is masked wherever its recorded changes are shown.
+inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "core/user.external_identity", Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_audit::SensitiveFields {
+    kind: crate::privacy::EXTERNAL_IDENTITY_KIND, fields: &["subject"],
+}) }
+
 // The two user-management roles, and the tenant owner's share.
 inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { module: "core/user", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &["invite", "two-factor-reset"],
