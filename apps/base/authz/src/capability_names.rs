@@ -1,6 +1,7 @@
 //! One plain name for each capability, the same on every screen that shows
-//! it (Automation access, Data Mutations), so a name a reader sees on one page
-//! finds the same capability on another.
+//! it (Automation access, Data Mutations, a role's capability chips and
+//! permission picker), so a name a reader sees on one page finds the same
+//! capability on another.
 use crate::Vocabulary;
 
 impl Vocabulary {
