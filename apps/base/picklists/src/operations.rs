@@ -286,6 +286,22 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/picklists"
     }
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        match self {
+            Self::CreateList => Some(bilibi_agent_api::CreatedRecord {
+                kind: "picklist",
+                id_pointer: "/key",
+            }),
+            Self::Create => Some(bilibi_agent_api::CreatedRecord {
+                kind: "picklist_value",
+                id_pointer: "/id",
+            }),
+            _ => None,
+        }
+    }
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::new(
             crate::web::VALUES,

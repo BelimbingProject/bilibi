@@ -322,6 +322,17 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/reports"
     }
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        let (kind, id_pointer) = match self {
+            Self::Create | Self::Copy => ("report", "/id"),
+            Self::Subscribe => ("report_subscription", "/subscription"),
+            _ => return None,
+        };
+        Some(bilibi_agent_api::CreatedRecord { kind, id_pointer })
+    }
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(match self {
             Self::Create | Self::Update | Self::Copy | Self::Share => {

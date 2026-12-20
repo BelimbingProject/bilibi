@@ -362,6 +362,15 @@ impl WriteHandler for ImageUpload {
     fn owner(&self) -> &'static str {
         "base/media"
     }
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: "media_asset",
+            id_pointer: "/asset_id",
+        })
+    }
     fn inline_file_len(&self, input: &Value) -> usize {
         input["content"].as_str().map_or(0, str::len)
     }

@@ -310,6 +310,15 @@ impl WriteHandler for Record {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: "consent_decision",
+            id_pointer: "/id",
+        })
+    }
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::record(
             "/contacts/{id}",
