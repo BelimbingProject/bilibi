@@ -9,8 +9,13 @@
 //! choice, where it was captured and the evidence.
 //!
 //! Environment: BILIBI_DISPOSABLE_CONSENT_DEMO=yes and DATABASE_URL.
+use bilibi_agent_api::{Error as ApiError, Registry};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{Db, Error};
+use bilibi_consent::{
+    Capture, Channel, Consent, Contact, DecisionInput, Source, WriteError, SERVICE as CONSENT,
+};
+use bilibi_database::{Db, Error, MutationBoundary};
+use bilibi_party_ids::PersonId;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::json;
@@ -64,6 +69,14 @@ async fn save(
         })
         .await?;
     Ok(answer.html)
+}
+
+/// What one consent cell shows: the HTML after its id, up to the next cell.
+fn cell(html: &str, id: &str) -> String {
+    html.split(&format!("id=\"{id}\""))
+        .nth(1)
+        .map(|rest| rest.chars().take(2000).collect())
+        .unwrap_or_default()
 }
 
 /// The stored decision for a company, person 1, marketing email, if any.
@@ -168,6 +181,33 @@ async fn main() -> Result<(), Failure> {
         "a withdrawal from a live company does not say archived either",
     )?;
 
+    println!("== a company ID the schema cannot hold is refused, not read as the current company");
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let refused = registry
+        .read(
+            db,
+            &scope,
+            "core.consent.for_person",
+            &json!({"person_id":1,"company_id":(i64::MAX as u64)+1}),
+        )
+        .await;
+    check(
+        matches!(refused, Err(ApiError::InvalidInput(ref fields)) if fields.contains_key("company_id")),
+        "a company_id above i64::MAX is refused by name",
+    )?;
+
+    println!("== a save in another company moves the panel there");
+    let html = save(&mut panel, db, &scope, &login.token, 2, "granted").await?;
+    check(
+        stored(db, &scope, 2).await? == Some(true),
+        "recording Granted in company 2 stores a granted decision there",
+    )?;
+    let shown = cell(&html, "person-panel-core-consent-person-p1-email");
+    check(
+        shown.contains("Granted") && !shown.contains("Withdrawn"),
+        "the panel shows the company just saved in, not the previous one",
+    )?;
+
     println!("== an archived company still says so");
     db.get()
         .await?
@@ -177,15 +217,56 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     db.release();
-    let html = save(&mut panel, db, &scope, &login.token, 2, "granted").await?;
+    let html = save(&mut panel, db, &scope, &login.token, 2, "withdrawn").await?;
     check(
         html.contains("archived"),
         "recording in an archived company says the company is archived",
     )?;
     check(
-        stored(db, &scope, 2).await?.is_none(),
+        stored(db, &scope, 2).await? == Some(true),
         "nothing is stored in an archived company",
     )?;
+
+    println!("== a caller who may not record is refused before the company's archive is named");
+    let contractor = app
+        .user
+        .login(
+            db,
+            "contractor@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let contractor_scope = app.security.guard(db, &contractor.token).await?;
+    let boundary = app
+        .services
+        .get::<MutationBoundary>("base/database.mutations")?;
+    let consent = app.services.get::<Consent>(CONSENT)?;
+    let input = DecisionInput {
+        company_id: 2,
+        contact: Contact {
+            person: Some(PersonId::new(1).expect("person 1")),
+            address: None,
+        },
+        purpose: "marketing".into(),
+        channel: Channel::Email,
+        granted: true,
+        source: Source::Agent,
+        captured_on: Capture::Web,
+        evidence: None,
+    };
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(
+            client,
+            contractor_scope.mutation_context("walkthrough.consent-panel"),
+        )
+        .await?;
+    let refused = consent.record(&mut tx, &contractor_scope, &input).await;
+    check(
+        matches!(refused, Err(WriteError::Access(_))),
+        "a role without core.consent.record is refused for lack of access, not told the company is archived",
+    )?;
+    tx.rollback().await?;
 
     Ok(())
 }

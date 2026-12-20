@@ -199,6 +199,9 @@ impl Panel {
                 self.statuses.clear_saved();
                 match result {
                     Ok(_) => {
+                        // The view below renders the matrix of the company
+                        // that was saved in, so its cell shows the new state.
+                        self.company = Some(company_id);
                         self.draft = None;
                         self.statuses.put(&key, CommitStatus::Saved);
                     }

@@ -66,26 +66,6 @@ impl ConsentReader for Reader<'_> {
     }
 }
 
-fn current_company(scope: &Scope) -> bilibi_agent_api::Result<i64> {
-    scope
-        .current_company()
-        .map(|company| company.get())
-        .ok_or_else(|| {
-            bilibi_agent_api::invalid(
-                "company",
-                "You have no desk. Ask a tenant owner for one to use consent records.",
-            )
-        })
-}
-/// The company on the input, or the current one when the input omits it.
-fn company_of(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<i64> {
-    input
-        .get("company_id")
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0)
-        .map(Ok)
-        .unwrap_or_else(|| current_company(scope))
-}
 fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> {
     let mut reader = Reader::new(input, "");
     let contact = reader.contact();
@@ -95,7 +75,7 @@ fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> 
         return Err(reader.errors());
     };
     reader.done(Question {
-        company_id: company_of(scope, input)?,
+        company_id: bilibi_agent_api::work_company_id(scope, input)?,
         contact,
         channel,
         purpose,
@@ -117,7 +97,7 @@ fn decision_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Deci
         return Err(reader.errors());
     };
     let decision = DecisionInput {
-        company_id: company_of(scope, input)?,
+        company_id: bilibi_agent_api::work_company_id(scope, input)?,
         contact,
         purpose: reader.text("purpose").unwrap_or_default(),
         channel,
@@ -141,7 +121,7 @@ fn suppression_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<S
         return Err(reader.errors());
     };
     let suppression = SuppressionInput {
-        company_id: company_of(scope, input)?,
+        company_id: bilibi_agent_api::work_company_id(scope, input)?,
         contact,
         channel,
         reason,
@@ -252,7 +232,7 @@ impl ReadHandler for ForPerson {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let person = person_id(input)?;
-            let company = company_of(scope, input)?;
+            let company = bilibi_agent_api::work_company_id(scope, input)?;
             let standing = owner()?.for_person(db, scope, company, person).await?;
             Ok(json!({
                 "person_id": person.get(),
@@ -291,7 +271,7 @@ impl ReadHandler for History {
                 .history(
                     db,
                     scope,
-                    company_of(scope, input)?,
+                    bilibi_agent_api::work_company_id(scope, input)?,
                     person,
                     purpose.as_deref(),
                     channel,
@@ -466,12 +446,12 @@ fn channels(any: bool) -> Value {
     json!(codes)
 }
 /// The company an operation works in. Every handler that reads
-/// [`company_of`] declares it, so a caller may name one; the company's own
-/// checks (reach, and writable) stay in the owner.
+/// [`bilibi_agent_api::work_company_id`] declares it, so a caller may name
+/// one; the company's own checks (reach, and writable) stay in the owner.
 fn company_properties(properties: &mut serde_json::Map<String, Value>) {
     properties.insert(
         "company_id".into(),
-        json!({"type":"integer","minimum":1,"description":"The operating company. Defaults to your current company."}),
+        json!({"type":"integer","minimum":1,"maximum":i64::MAX,"description":"The operating company. Defaults to your current company."}),
     );
 }
 fn contact_properties(properties: &mut serde_json::Map<String, Value>) {
