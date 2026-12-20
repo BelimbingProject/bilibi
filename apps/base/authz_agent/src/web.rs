@@ -1,8 +1,14 @@
 //! Tenant-facing automation consent. Both browser controls call the same
 //! reviewed operation an agent calls; Authz owns the durable grant and audit.
+//!
+//! The page has one tab per section (`tab` in the address, so a refresh keeps
+//! it), each grid keeps its own search, filters and sort in the address under
+//! its own prefix, and the header's History control opens the audit trail of
+//! the system-principal changes this page writes.
 use crate::consent::{Kind, LIST, SET};
 use bilibi_database::Db;
 mod principal;
+mod rows;
 mod words;
 use askama::Template;
 use bilibi_agent_api::{
@@ -15,12 +21,14 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-        PageFuture, PageRequest,
+        PageFuture, PageRequest, PanelSpec,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
-    ConfirmDialog, FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, ListColumns,
-    ListSpec, ListState, SectionHeading, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
+    ConfirmDialog, Filter, FilterToolbar, FlashMap, FlexRow, FlexTable, Header, Html, ListColumns,
+    ListSpec, ListState, LivePanelAnchor, SectionHeading, SortDir, StatusKind, Tab, TableEmpty,
+    Tabs, ToolbarControl, NO_FLASH,
 };
+use rows::{EventRow, ScheduleRow};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -30,29 +38,97 @@ use std::{
 pub const PAGES: &str = "base/authz_agent.automation-pages";
 pub const PATH: &str = "/authz/automation";
 const DENIED: &str = "You do not have permission to change automation access.";
+/// The standard History control the page mounts in its header.
+const HISTORY_PANEL: &str = "automation-history";
+const HISTORY_EMBED: &str = "audit.record-history";
+/// Both consent and system-principal changes are written under this kind.
+const HISTORY_KIND: &str = "authz.system_principal";
+/// The page's views; the first is the default and leaves `tab` out of the address.
+const TABS: [(&str, &str); 3] = [
+    ("schedules", "Cron jobs"),
+    ("events", "Event subscriptions"),
+    ("principals", "System principals"),
+];
 
-static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+fn spec(sortable: &[(&str, SortDir)], default: &str, prefix: &str) -> Arc<ListSpec> {
     ListSpec {
+        sortable: sortable
+            .iter()
+            .map(|(key, dir)| ((*key).to_owned(), *dir))
+            .collect(),
+        default_sort: Some(default.to_owned()),
+        param_prefix: prefix.to_owned(),
         omit_defaults: true,
         ..ListSpec::default()
     }
     .shared()
-    .expect("automation consent list spec")
+    .expect("automation list spec")
+}
+
+static SCHEDULE_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    spec(
+        &[
+            ("name", SortDir::Asc),
+            ("task", SortDir::Asc),
+            ("owner", SortDir::Asc),
+        ],
+        "name",
+        "schedules_",
+    )
 });
+static EVENT_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    spec(
+        &[
+            ("subscriber", SortDir::Asc),
+            ("events", SortDir::Asc),
+            ("owner", SortDir::Asc),
+        ],
+        "subscriber",
+        "events_",
+    )
+});
+
+fn tab(values: &HashMap<String, String>) -> &'static str {
+    TABS.iter()
+        .find(|(id, _)| values.get("tab").map(String::as_str) == Some(*id))
+        .map_or(TABS[0].0, |(id, _)| *id)
+}
+
+/// The sort key in force and its direction, as a list keeps them.
+fn sort_of(list: &ListState, default: &str) -> (String, SortDir) {
+    (
+        list.sort_by.clone().unwrap_or_else(|| default.to_owned()),
+        list.sort_dir.unwrap_or(SortDir::Asc),
+    )
+}
+
+/// Case-insensitive order of two displayed values, in the chosen direction.
+fn order(dir: SortDir, a: &str, b: &str) -> std::cmp::Ordering {
+    let order = a.to_lowercase().cmp(&b.to_lowercase());
+    if dir == SortDir::Desc {
+        order.reverse()
+    } else {
+        order
+    }
+}
+
+fn posted_filters(value: &Value) -> Result<HashMap<String, String>> {
+    params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT).map_err(Error::refused)
+}
 
 fn schedule_columns() -> Vec<BuiltinColumn> {
     vec![
-        BuiltinColumn::new("name", "Schedule"),
-        BuiltinColumn::new("task", "Work"),
-        BuiltinColumn::new("owner", "Owner"),
+        BuiltinColumn::new("name", "Cron job").sortable("name"),
+        BuiltinColumn::new("task", "Work").sortable("task"),
+        BuiltinColumn::new("owner", "Owner").sortable("owner"),
     ]
 }
 
 fn event_columns() -> Vec<BuiltinColumn> {
     vec![
-        BuiltinColumn::new("subscriber", "Subscription"),
-        BuiltinColumn::new("events", "Events read"),
-        BuiltinColumn::new("owner", "Owner"),
+        BuiltinColumn::new("subscriber", "Subscription").sortable("subscriber"),
+        BuiltinColumn::new("events", "Events read").sortable("events"),
+        BuiltinColumn::new("owner", "Owner").sortable("owner"),
     ]
 }
 
@@ -96,7 +172,9 @@ struct Pending {
 
 struct State {
     pages: Pages,
-    list: ListState,
+    tab: &'static str,
+    schedules: ListState,
+    events: ListState,
     schedule_columns: ListColumns,
     event_columns: ListColumns,
     pending: Option<Pending>,
@@ -108,13 +186,16 @@ impl State {
     fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
             pages,
-            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            tab: tab(query),
+            schedules: ListState::parse(query, SCHEDULE_SPEC.clone())
+                .map_err(|_| Error::Internal)?,
+            events: ListState::parse(query, EVENT_SPEC.clone()).map_err(|_| Error::Internal)?,
             schedule_columns: ListColumns::mount("automation-schedules", schedule_columns())
                 .map_err(|_| Error::Internal)?,
             event_columns: ListColumns::mount("automation-events", event_columns())
                 .map_err(|_| Error::Internal)?,
             pending: None,
-            principals: principal::PrincipalState::new()?,
+            principals: principal::PrincipalState::new(query)?,
             flash: None,
         })
     }
@@ -123,32 +204,39 @@ impl State {
         self.flash = Some((kind, message.into()));
     }
 
+    /// Every grid's address state plus the chosen tab, as one query.
+    fn query(&self) -> HashMap<String, String> {
+        let mut query = self.schedules.to_params();
+        query.extend(self.events.to_params());
+        query.extend(self.principals.list.to_params());
+        if self.tab != TABS[0].0 {
+            query.insert("tab".into(), self.tab.into());
+        }
+        query
+    }
+
     async fn event(&mut self, request: &mut LiveRequest<'_, Scope>, value: &Value) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         if self.principal_event(request, value).await? {
             return Ok(());
         }
         match get("type").ok_or(Error::Invalid)? {
-            "filters" => self.list.apply_filters(
-                &params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?,
-            ),
+            "schedule-filters" => self.schedules.apply_filters(&posted_filters(value)?),
+            "events-filters" => self.events.apply_filters(&posted_filters(value)?),
             "schedule-grid" => {
-                let outcome = self.schedule_columns.handle(
+                if let ColumnsOutcome::Sort(key) = self.schedule_columns.handle(
                     &params::string_values_checked(value, params::FIELD_LIMIT)
                         .map_err(Error::refused)?,
-                );
-                if matches!(outcome, ColumnsOutcome::Sort(_)) {
-                    return Err(Error::Invalid);
+                ) {
+                    self.schedules.next_sort(&key);
                 }
             }
             "events-grid" => {
-                let outcome = self.event_columns.handle(
+                if let ColumnsOutcome::Sort(key) = self.event_columns.handle(
                     &params::string_values_checked(value, params::FIELD_LIMIT)
                         .map_err(Error::refused)?,
-                );
-                if matches!(outcome, ColumnsOutcome::Sort(_)) {
-                    return Err(Error::Invalid);
+                ) {
+                    self.events.next_sort(&key);
                 }
             }
             "clear-flash" => self.flash = None,
@@ -196,19 +284,37 @@ impl State {
                     event: "confirm-consent",
                     contract: SET,
                 };
-                match self.pages.contracts.submit(request.db, &call, json!({"kind":kind,"granted":pending.granted})).await {
+                match self
+                    .pages
+                    .contracts
+                    .submit(
+                        request.db,
+                        &call,
+                        json!({"kind":kind,"granted":pending.granted}),
+                    )
+                    .await
+                {
                     Ok(_) => self.flash(
                         StatusKind::Success,
                         match (pending.kind, pending.granted) {
-                            (Kind::Schedule, true) => "Scheduled work may now run for your organisation.",
-                            (Kind::Schedule, false) => "Scheduled work will be refused from its next authorization check.",
-                            (Kind::Events, true) => "Event subscriptions may now act for your organisation.",
-                            (Kind::Events, false) => "Event subscriptions will be refused from their next authorization check.",
+                            (Kind::Schedule, true) => "Cron jobs can now run for this tenant.",
+                            (Kind::Schedule, false) => "Cron jobs will stop running.",
+                            (Kind::Events, true) => {
+                                "Event subscriptions can now act for this tenant."
+                            }
+                            (Kind::Events, false) => "Event subscriptions will stop delivering.",
                         },
                     ),
-                    Err(ContractError::Backend(error @ (Error::StepUpRequired { .. } | Error::Unauthorized))) => return Err(error),
-                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => self.flash(StatusKind::Error, DENIED),
-                    Err(_) => self.flash(StatusKind::Error, "Automation access could not be changed. Try again."),
+                    Err(ContractError::Backend(
+                        error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
+                    )) => return Err(error),
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                        self.flash(StatusKind::Error, DENIED)
+                    }
+                    Err(_) => self.flash(
+                        StatusKind::Error,
+                        "Automation access could not be changed. Try again.",
+                    ),
                 }
             }
             _ => return Err(Error::Invalid),
@@ -261,178 +367,264 @@ impl State {
         }
     }
 
-    fn schedule_card(&mut self, group: &Value, search: &str) -> Result<Html> {
-        let entries: Vec<_> = group["items"]
+    fn schedule_card(&mut self, group: &Value) -> Result<Html> {
+        let search = self.schedules.search.trim().to_lowercase();
+        let (sort, dir) = sort_of(&self.schedules, "name");
+        let mut rows: Vec<ScheduleRow> = group["items"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|item| {
-                search.is_empty()
-                    || ["name", "task", "owner"]
-                        .iter()
-                        .any(|key| text(&item[*key]).to_lowercase().contains(search))
-                    || words::work(text(&item["task"]), text(&item["owner"]))
-                        .to_lowercase()
-                        .contains(search)
-                    || words::module(text(&item["owner"]))
-                        .to_lowercase()
-                        .contains(search)
-            })
-            .collect();
-        let rows: Vec<_> = entries
-            .iter()
             .map(|item| {
-                let owner = text(&item["owner"]);
-                let work = words::work(text(&item["task"]), owner);
-                FlexRow::new(text(&item["key"]))
-                    .slot("name", Html::text(text(&item["name"])))
-                    .slot("task", Html::text(&work))
-                    .slot("owner", Html::text(&words::module(owner)))
+                ScheduleRow::new(
+                    text(&item["key"]),
+                    text(&item["name"]),
+                    text(&item["task"]),
+                    text(&item["owner"]),
+                )
+            })
+            .filter(|row| row.matches(&search))
+            .collect();
+        rows.sort_by(|a, b| {
+            order(dir, a.sort_key(&sort), b.sort_key(&sort)).then_with(|| a.key.cmp(&b.key))
+        });
+        let flex: Vec<FlexRow> = rows
+            .iter()
+            .map(|row| {
+                FlexRow::new(row.key.as_str())
+                    .slot("name", Html::text(&row.name))
+                    .slot("task", Html::text(&row.task))
+                    .slot("owner", Html::text(&row.owner))
             })
             .collect();
         self.schedule_columns.load(&rows, |row| row.key.clone());
         let mut table = FlexTable::new(
             "automation-schedules",
             self.schedule_columns.flex_columns(),
-            rows,
-        );
+            flex,
+        )
+        .sorted(self.schedules.sort_by.as_deref(), self.schedules.sort_dir);
         table.event = "schedule-grid";
         table.zoom = self.schedule_columns.zoom;
         table.suggestions = self.schedule_columns.flex_suggestions();
-        table.caption = "Shared schedules";
+        table.caption = "Cron jobs";
         table.framed = false;
-        if entries.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No shared schedules are installed."
-            } else {
-                "No schedules match this search."
-            })));
+        if rows.is_empty() {
+            table.empty = Some(TableEmpty::Content(Html::text(
+                if self.schedules.has_filters() {
+                    "No cron jobs match this search."
+                } else {
+                    "No cron jobs are installed."
+                },
+            )));
         }
-        let heading = render(SectionHeading {
+        let mut body = render(SectionHeading {
             id: "automation-schedules-heading",
-            title: "Scheduled work",
-            count: Some(entries.len()),
+            title: "Consent",
             title_actions: Self::status(group)?,
-            description: "This consent covers every schedule below. Withdraw the consent and those schedules do not start.",
             actions: Self::action(group, Kind::Schedule)?,
             ..SectionHeading::default()
         })?;
-        let mut body = heading;
-        body.push(&render(table)?);
-        render(Card {
+        let form = self.schedules.filters_form();
+        let mut toolbar = FilterToolbar::new(
+            "automation-schedule-filters",
+            vec![ToolbarControl::search(
+                "automation-schedule-search",
+                "search",
+                "Search cron jobs",
+                &form["search"],
+                "Search by job, work or owner",
+            )],
+        );
+        toolbar.event = "schedule-filters";
+        body.push(&render(toolbar)?);
+        body.push(&render(Card {
             id: "automation-schedules-card",
-            body,
+            inner_class: "p-0",
+            body: render(table)?,
             ..Card::default()
-        })
+        })?);
+        Ok(body)
     }
 
-    fn events_card(&mut self, group: &Value, search: &str) -> Result<Html> {
-        let entries: Vec<_> = group["items"]
+    fn events_card(&mut self, group: &Value) -> Result<Html> {
+        let search = self.events.search.trim().to_lowercase();
+        let (sort, dir) = sort_of(&self.events, "subscriber");
+        let mut rows: Vec<EventRow> = group["items"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|item| {
-                search.is_empty()
-                    || text(&item["key"]).to_lowercase().contains(search)
-                    || text(&item["owner"]).to_lowercase().contains(search)
-                    || words::subscription(text(&item["key"]))
-                        .to_lowercase()
-                        .contains(search)
-                    || words::module(text(&item["owner"]))
-                        .to_lowercase()
-                        .contains(search)
-                    || item["events"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|event| text(event).to_lowercase().contains(search))
-            })
-            .collect();
-        let rows: Vec<_> = entries
-            .iter()
             .map(|item| {
-                let events = item["events"]
+                let events: Vec<String> = item["events"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(text)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                FlexRow::new(text(&item["key"]))
-                    .slot(
-                        "subscriber",
-                        Html::text(&words::subscription(text(&item["key"]))),
-                    )
-                    .slot("events", Html::text(&events))
-                    .slot("owner", Html::text(&words::module(text(&item["owner"]))))
+                    .map(|event| text(event).to_owned())
+                    .collect();
+                EventRow::new(text(&item["key"]), events, text(&item["owner"]))
+            })
+            .filter(|row| row.matches(&search))
+            .collect();
+        rows.sort_by(|a, b| {
+            order(dir, a.sort_key(&sort), b.sort_key(&sort)).then_with(|| a.key.cmp(&b.key))
+        });
+        let flex: Vec<FlexRow> = rows
+            .iter()
+            .map(|row| {
+                FlexRow::new(row.key.as_str())
+                    .slot("subscriber", Html::text(&row.subscriber))
+                    .slot("events", Html::text(&row.events))
+                    .slot("owner", Html::text(&row.owner))
             })
             .collect();
         self.event_columns.load(&rows, |row| row.key.clone());
         let mut table =
-            FlexTable::new("automation-events", self.event_columns.flex_columns(), rows);
+            FlexTable::new("automation-events", self.event_columns.flex_columns(), flex)
+                .sorted(self.events.sort_by.as_deref(), self.events.sort_dir);
         table.event = "events-grid";
         table.zoom = self.event_columns.zoom;
         table.suggestions = self.event_columns.flex_suggestions();
         table.caption = "Event subscriptions";
         table.framed = false;
-        if entries.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No event subscriptions are installed."
-            } else {
-                "No event subscriptions match this search."
-            })));
+        if rows.is_empty() {
+            table.empty = Some(TableEmpty::Content(Html::text(
+                if self.events.has_filters() {
+                    "No event subscriptions match this search."
+                } else {
+                    "No event subscriptions are installed."
+                },
+            )));
         }
-        let description = if group["standing"] == true {
-            "Cross-domain event delivery is on by default for your organisation. Withdrawing it pauses delivery and leaves new events waiting."
-        } else {
-            "This consent covers every subscription below. Withdraw the consent and new events wait."
-        };
-        let heading = render(SectionHeading {
+        let mut body = render(SectionHeading {
             id: "automation-events-heading",
-            title: "Event subscriptions",
-            count: Some(entries.len()),
+            title: "Consent",
             title_actions: Self::status(group)?,
-            description,
             actions: Self::action(group, Kind::Events)?,
             ..SectionHeading::default()
         })?;
-        let mut body = heading;
-        body.push(&render(table)?);
-        render(Card {
+        let form = self.events.filters_form();
+        let mut toolbar = FilterToolbar::new(
+            "automation-events-filters",
+            vec![ToolbarControl::search(
+                "automation-events-search",
+                "search",
+                "Search event subscriptions",
+                &form["search"],
+                "Search by subscription, event or owner",
+            )],
+        );
+        toolbar.event = "events-filters";
+        body.push(&render(toolbar)?);
+        body.push(&render(Card {
             id: "automation-events-card",
-            body,
+            inner_class: "p-0",
+            body: render(table)?,
             ..Card::default()
+        })?);
+        Ok(body)
+    }
+
+    fn tabs(&self) -> Result<Html> {
+        let query = self.query();
+        let paths: Vec<(String, String, &str, &str)> = TABS
+            .iter()
+            .map(|(id, label)| {
+                let mut query = query.clone();
+                query.remove("tab");
+                if *id != TABS[0].0 {
+                    query.insert("tab".into(), (*id).into());
+                }
+                (
+                    format!("automation-tab-{id}"),
+                    params::address(PATH, &query),
+                    *id,
+                    *label,
+                )
+            })
+            .collect();
+        render(Tabs {
+            id: "automation-tabs",
+            label: "Automation access views",
+            class: "ui-after",
+            tabs: paths
+                .iter()
+                .map(|(dom, href, id, label)| Tab {
+                    id: dom.as_str(),
+                    ..Tab::patch(href, label, self.tab == *id)
+                })
+                .collect(),
         })
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let facts = self.pages.facts(db, scope).await?;
-        let search = self.list.search.to_lowercase();
         let header = render(Header {
             title: Html::text("Automation access"),
             subtitle: DESCRIPTION,
+            actions: render(LivePanelAnchor { id: HISTORY_PANEL })?,
             ..Header::default()
         })?;
-        let form = self.list.filters_form();
-        let toolbar = render(FilterToolbar::new(
-            "automation-filters",
-            vec![ToolbarControl::search(
-                "automation-search",
-                "search",
-                "Search automation",
-                &form["search"],
-                "Search schedules, subscriptions and system principals",
-            )],
-        ))?;
-        let schedules = self.schedule_card(&facts["schedule"], &search)?;
-        let events = self.events_card(&facts["events"], &search)?;
-        let principals = self.principal_card(db, scope, &search).await?;
+        let tabs = self.tabs()?;
+        let card = match self.tab {
+            "events" => self.events_card(&facts["events"])?,
+            "principals" => self.principal_card(db, scope).await?,
+            _ => self.schedule_card(&facts["schedule"])?,
+        };
         let principal_dialog = self.principal_dialog().await?;
         let dialog = match self.pending {
-            Some(Pending { kind:Kind::Schedule, granted:true }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Allow scheduled work for your organisation?", detail:"Every schedule listed here may run for your organisation. You can withdraw access later.", confirm:"Grant", working:"Granting…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
-            Some(Pending { kind:Kind::Schedule, granted:false }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Withdraw scheduled work access?", detail:"Waiting and future scheduled work will be refused at its next authorization check.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" }.destructive())?,
-            Some(Pending { kind:Kind::Events, granted:true }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Allow event subscriptions for your organisation?", detail:"Every subscription listed here may act on your organisation's events. You can withdraw access later.", confirm:"Grant", working:"Granting…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
-            Some(Pending { kind:Kind::Events, granted:false }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Withdraw event subscription access?", detail:"Pending and future deliveries will be refused and stay waiting until access is granted again.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" }.destructive())?,
+            Some(Pending {
+                kind: Kind::Schedule,
+                granted: true,
+            }) => render(ConfirmDialog {
+                id: "automation-consent-confirm",
+                consequence: "Allow cron jobs for this tenant?",
+                detail: "Every cron job listed here can run for this tenant.",
+                confirm: "Grant",
+                working: "Granting…",
+                confirm_event: "confirm-consent",
+                cancel_event: "cancel-consent",
+            })?,
+            Some(Pending {
+                kind: Kind::Schedule,
+                granted: false,
+            }) => render(
+                ConfirmDialog {
+                    id: "automation-consent-confirm",
+                    consequence: "Withdraw cron job access?",
+                    detail: "Cron jobs will stop running.",
+                    confirm: "Withdraw",
+                    working: "Withdrawing…",
+                    confirm_event: "confirm-consent",
+                    cancel_event: "cancel-consent",
+                }
+                .destructive(),
+            )?,
+            Some(Pending {
+                kind: Kind::Events,
+                granted: true,
+            }) => render(ConfirmDialog {
+                id: "automation-consent-confirm",
+                consequence: "Allow event subscriptions for this tenant?",
+                detail: "Every subscription listed here can act on events for this tenant.",
+                confirm: "Grant",
+                working: "Granting…",
+                confirm_event: "confirm-consent",
+                cancel_event: "cancel-consent",
+            })?,
+            Some(Pending {
+                kind: Kind::Events,
+                granted: false,
+            }) => render(
+                ConfirmDialog {
+                    id: "automation-consent-confirm",
+                    consequence: "Withdraw event subscription access?",
+                    detail: "Event deliveries will stop until access is granted again.",
+                    confirm: "Withdraw",
+                    working: "Withdrawing…",
+                    confirm_event: "confirm-consent",
+                    cancel_event: "cancel-consent",
+                }
+                .destructive(),
+            )?,
             None => Html::EMPTY,
         };
         let mut flash = NO_FLASH;
@@ -447,8 +639,8 @@ impl State {
         AutomationView {
             flash,
             header,
-            toolbar,
-            cards: vec![schedules, events, principals],
+            tabs,
+            cards: vec![card],
             principal_dialog,
             dialog,
         }
@@ -462,7 +654,7 @@ impl State {
 struct AutomationView<'a> {
     flash: FlashMap<'a>,
     header: Html,
-    toolbar: Html,
+    tabs: Html,
     cards: Vec<Html>,
     principal_dialog: Html,
     dialog: Html,
@@ -474,22 +666,51 @@ impl LiveState<Scope, Error> for State {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
-                    self.list =
-                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?
+                    self.tab = tab(values);
+                    self.schedules = ListState::parse(values, SCHEDULE_SPEC.clone())
+                        .map_err(|_| Error::Internal)?;
+                    self.events = ListState::parse(values, EVENT_SPEC.clone())
+                        .map_err(|_| Error::Internal)?;
+                    self.principals.list = self.principals.parse(values)?;
                 }
                 LiveInput::Event(value) => self.event(&mut request, value).await?,
             }
             Ok(LiveBody {
                 html: self.render(request.db, request.scope).await?,
-                query: self.list.to_params(),
+                query: self.query(),
                 ..LiveBody::default()
             })
         })
     }
+
+    /// The History control in the header reads this page's own audit trail:
+    /// every allow, deny, clear or withdraw written under the one kind.
+    fn panels(&self) -> Vec<PanelSpec> {
+        vec![PanelSpec {
+            id: HISTORY_PANEL.into(),
+            embed: HISTORY_EMBED.into(),
+            path: HashMap::from([
+                ("panel".into(), HISTORY_PANEL.into()),
+                ("kinds".into(), HISTORY_KIND.into()),
+            ]),
+            query: HashMap::from([
+                ("title".into(), "Automation access changes".into()),
+                (
+                    "records".into(),
+                    json!([{
+                        "kind": HISTORY_KIND,
+                        "title": "Automation access",
+                        "name": ["principal", "capability"],
+                    }])
+                    .to_string(),
+                ),
+            ]),
+        }]
+    }
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Choose which automatic work may run for your organisation.";
+const DESCRIPTION: &str = "Choose which automatic work may run for this tenant.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)

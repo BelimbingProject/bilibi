@@ -170,6 +170,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
   - After a step is finished, land on the next step.
   - Set a prerequisite in place rather than sending people elsewhere first: a combobox of every currency, the ones already used first, not "Enable it on the Currencies page first".
 - Layouts are responsive. There is no separate mobile product.
+- **Tabs for long sections.** A page with several long sections (several grids, several groups of settings) puts them in `Tabs`, one tab per section, and keeps the chosen tab in the address (`tab`) so a refresh or Back returns to it. The active tab is the section heading.
 
 ## Forms
 
@@ -207,6 +208,9 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 ## Lists
 
 *Every list is a `FlexTable`.* Never the plain `Table`.
+
+- **One search per grid.** Every grid has its own search box in its own toolbar, never one page-wide search that narrows several grids; each grid keeps its search, filters and sort in the address under its own prefix.
+- **Sortable columns.** Every column a person would order by is sortable from its column header, and the order stays in the address.
 
 - **State:** `ListState` keeps page, search, filters, sort and page size in the URL. Reload and shared links reopen the same view.
 - **Filter boxes:** empty filters read “All <things>” consistently, including multi-selects; selected multi-selects show a short summary.
