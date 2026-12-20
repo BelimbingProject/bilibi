@@ -688,6 +688,27 @@ async fn main() -> Result<(), Failure> {
                 .any(|h| h.kind.id == "activities" && h.id == "5000004"),
     )?;
 
+    // 10c. The same cancellation during planning: an IMMUTABLE predicate is folded while
+    // EXPLAIN plans the related-target statement, so SQLSTATE 57014 is raised before it runs.
+    {
+        let conn = db.get_mut().await?;
+        conn.batch_execute("ALTER FUNCTION pg_temp.cancel_related() IMMUTABLE")
+            .await?;
+    }
+    let planning_cancel = search.find(db, &admin, "Surviving", None, 1, 20).await?;
+    prove(
+        "a statement timeout while planning related-target matching also preserves direct hits",
+        !planning_cancel.broad
+            && planning_cancel
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "activities" && h.id == "5000010")
+            && !planning_cancel
+                .hits
+                .iter()
+                .any(|h| h.kind.id == "activities" && h.id == "5000004"),
+    )?;
+
     // Clean up session-local view and confirm normal related-target matching resumes immediately.
     {
         let conn = db.get_mut().await?;

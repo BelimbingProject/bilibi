@@ -665,34 +665,37 @@ pub fn page(
 }
 
 /// Runs `sql` when its planner estimate stays within Grid's cost bound,
-/// returning `Ok(None)` if the estimate or statement timeout trips. When
-/// `savepoint` is true, runs inside a savepoint so a timeout leaves the
-/// transaction usable for a direct-only fallback.
+/// returning `Ok(None)` if the estimate or statement timeout trips, in planning
+/// or in execution. When `savepoint` is true, runs inside a savepoint so a
+/// timeout leaves the transaction usable for a direct-only fallback.
 pub(crate) async fn execute(
     tx: &tokio_postgres::Transaction<'_>,
     sql: &str,
     params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     savepoint: bool,
 ) -> bilibi_database::Result<Option<Vec<tokio_postgres::Row>>> {
-    let explain: serde_json::Value = tx
-        .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), params)
-        .await?
-        .try_get(0)?;
-    let cost = explain[0]["Plan"]["Total Cost"]
-        .as_f64()
-        .ok_or(bilibi_database::Error::Internal)?;
-    if !cost.is_finite() || cost > bilibi_grid::MAX_ESTIMATED_COST {
-        return Ok(None);
-    }
     if savepoint {
         tx.batch_execute("SAVEPOINT search_related").await?;
     }
-    match tx.query(sql, params).await {
-        Ok(rows) => {
+    let bounded = async {
+        let explain: serde_json::Value = tx
+            .query_one(&format!("EXPLAIN (FORMAT JSON) {sql}"), params)
+            .await?
+            .try_get(0)?;
+        let Some(cost) = explain[0]["Plan"]["Total Cost"].as_f64() else {
+            return Ok(Err(bilibi_database::Error::Internal));
+        };
+        if !cost.is_finite() || cost > bilibi_grid::MAX_ESTIMATED_COST {
+            return Ok(Ok(None));
+        }
+        Ok::<_, tokio_postgres::Error>(Ok(Some(tx.query(sql, params).await?)))
+    };
+    match bounded.await {
+        Ok(outcome) => {
             if savepoint {
                 tx.batch_execute("RELEASE SAVEPOINT search_related").await?;
             }
-            Ok(Some(rows))
+            outcome
         }
         Err(error) if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {
             if savepoint {
