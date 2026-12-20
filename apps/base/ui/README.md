@@ -169,6 +169,8 @@ The Design Library’s Multi-select card exercises both local lists (above and b
 
 Use `Chart::new_with_display_values` when values have a stored decimal scale: pass owner-formatted strings indexed by series and category alongside the numeric values used for geometry. The Data table, mark titles and KPI use those strings; absent strings fall back to the numeric value. Missing numeric values remain gaps. `Chart::new` is suitable when the float itself is the intended display value. Pie and donut totals are calculated from numeric values and displayed to 15 significant digits.
 
+Pass a category as `YYYY-MM-DD`, `Week of YYYY-MM-DD` or an RFC3339 instant. The chart writes `6 Nov 2026`, and an instant as `6 Nov 2026, 16:00 UTC` in the zone given to `Chart::with_zone` (UTC when the caller uses `Chart::new`). A calendar day stays on that day. Crowded dates stay flat and are thinned until they fit; other labels still turn. A bar or line chart grows wider, up to 3,200 px, so one series can show a year of days. Past that it says to filter or use fewer groups, and the Data table keeps every value. `MAX_CATEGORIES` is the one-series bar cap; a line fits more and grouped bars fit fewer, because each series needs its own bar.
+
 ## Icons
 
 **Use one bare icon name in menus, templates and Rust callers**, such as `building-office-2`, `edit` or `bookmark-solid`.

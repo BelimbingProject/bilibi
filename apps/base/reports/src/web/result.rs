@@ -246,6 +246,7 @@ pub(crate) fn summary(
     result: &RunResult,
     drill: bool,
     leaf_only: bool,
+    zone: &str,
 ) -> Result<(Html, Vec<Drillable>)> {
     let RunResult::Summary {
         groupings,
@@ -268,6 +269,7 @@ pub(crate) fn summary(
             lines,
             total,
             drill,
+            zone,
         ))?);
     }
     let mut flex = Vec::new();
@@ -497,6 +499,7 @@ pub(crate) fn matrix(
     title: &str,
     host: &ListColumns,
     result: &RunResult,
+    zone: &str,
 ) -> Result<(Html, Vec<Drillable>)> {
     let RunResult::Summary {
         groupings,
@@ -519,6 +522,7 @@ pub(crate) fn matrix(
             lines,
             total,
             true,
+            zone,
         ))?);
     }
     let pivot = pivot(measures, lines, total);
@@ -630,6 +634,8 @@ pub(crate) fn agg_label(agg: &str) -> &'static str {
 /// measure (or the record count). Two: a category per first group and a
 /// series per second group, of the first measure. None: the total as a
 /// number. With `drill`, each bar or slice names the line it draws.
+/// `zone` is the company zone the buckets were read in; the chart writes an
+/// instant in that zone and leaves a calendar day on its own day.
 pub(crate) fn figure(
     id: &str,
     title: &str,
@@ -639,6 +645,7 @@ pub(crate) fn figure(
     lines: &[SummaryLine],
     total: &(i64, Vec<Value>),
     drill: bool,
+    zone: &str,
 ) -> Chart {
     let measure_name = |i: usize| {
         measures.get(i).map_or_else(
@@ -663,7 +670,7 @@ pub(crate) fn figure(
             name: measure_name(0),
             values: vec![pick(total.0, &total.1)],
         }];
-        return Chart::new(id, title, ChartKind::Kpi, Vec::new(), series);
+        return Chart::with_zone(id, title, ChartKind::Kpi, Vec::new(), series, zone);
     }
     if depth == 1 {
         let categories: Vec<String> = detail
@@ -686,7 +693,7 @@ pub(crate) fn figure(
                 })
                 .collect()
         };
-        let chart = Chart::new(id, title, kind, categories, series);
+        let chart = Chart::with_zone(id, title, kind, categories, series, zone);
         return if drill {
             chart.drill("drill", |_, category| {
                 detail.get(category).map(|(n, _)| n.to_string())
@@ -741,12 +748,13 @@ pub(crate) fn figure(
                 .collect(),
         })
         .collect();
-    let chart = Chart::new(
+    let chart = Chart::with_zone(
         id,
         title,
         kind,
         categories.iter().map(|v| key(0, v)).collect(),
         series,
+        zone,
     );
     if drill {
         chart.drill("drill", |s, c| {

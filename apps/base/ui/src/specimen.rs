@@ -1324,6 +1324,50 @@ fn specimen_charts() -> askama::Result<Vec<Html>> {
                 ],
             )],
         ),
+        {
+            let lens = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+            let (mut y, mut m, mut d) = (2026, 1, 1);
+            let days: Vec<String> = (0..90)
+                .map(|_| {
+                    let text = format!("{y:04}-{m:02}-{d:02}");
+                    d += 1;
+                    if d > lens[m - 1] {
+                        d = 1;
+                        m += 1;
+                        if m > 12 {
+                            m = 1;
+                            y += 1;
+                        }
+                    }
+                    text
+                })
+                .collect();
+            let values: Vec<Option<f64>> =
+                (0..days.len()).map(|i| Some((i % 17 + 1) as f64)).collect();
+            Chart::new(
+                "sample-chart-days",
+                "Orders by day",
+                ChartKind::Line,
+                days,
+                vec![series("Orders", &values)],
+            )
+        },
+        Chart::with_zone(
+            "sample-chart-hours",
+            "Calls by hour",
+            ChartKind::Bar,
+            vec![
+                "2026-11-06T16:00:00Z".into(),
+                "2026-11-06T18:00:00Z".into(),
+                "2026-11-06T22:00:00Z".into(),
+                "2026-11-07T01:00:00Z".into(),
+            ],
+            vec![series(
+                "Calls",
+                &[Some(4.0), Some(9.0), Some(6.0), Some(2.0)],
+            )],
+            "Asia/Kuala_Lumpur",
+        ),
     ];
     charts.iter().map(Html::render).collect()
 }

@@ -13,16 +13,32 @@
 //!   small to see and for a chart refused below.
 //! - A chart that would need more series, categories or slices than it can
 //!   draw honestly shows a note and the table instead. It never drops values.
+//!   A bar or line chart grows wider, up to 3,200 px, and thins date
+//!   labels that would collide. Past that it says to filter or use fewer
+//!   groups. [`MAX_CATEGORIES`] is the one-series bar cap; the real cap
+//!   depends on the kind and how many series share each category.
+//! - A category that is `YYYY-MM-DD` or `Week of YYYY-MM-DD` is written
+//!   `6 Nov 2026`. An RFC3339 instant is written in the zone given to
+//!   [`Chart::with_zone`] (`6 Nov 2026, 09:13 UTC`). A calendar day is not
+//!   moved into another zone.
 use askama::Template;
+use jiff::{civil::Date, tz::TimeZone, Timestamp};
 
 /// Series one chart draws; one data colour each.
 pub const MAX_SERIES: usize = 8;
-/// Categories along a bar or line chart's axis.
-pub const MAX_CATEGORIES: usize = 60;
+/// Categories one series of bars can draw. A line fits more and grouped bars
+/// fit fewer; see `category_cap`.
+pub const MAX_CATEGORIES: usize = ((MAX_WIDTH - LEFT - RIGHT) / MIN_BAND) as usize;
 /// Slices of a pie or donut; past this a bar chart reads better.
 pub const MAX_SLICES: usize = 8;
 
 const WIDTH: f64 = 640.0;
+/// The widest a bar or line chart grows. Past this the reader filters.
+const MAX_WIDTH: f64 = 3200.0;
+/// The narrowest category on a bar chart, in user units (one unit is one px).
+const MIN_BAND: f64 = 6.0;
+/// The narrowest category on a line chart. Lines share the band.
+const MIN_LINE: f64 = 4.0;
 const HEIGHT: f64 = 240.0;
 /// The narrowest value-axis margin; it widens to fit the longest tick label.
 const LEFT: f64 = 56.0;
@@ -33,9 +49,9 @@ const BOTTOM: f64 = 36.0;
 /// title and the table.
 const AXIS_LABELS: usize = 12;
 const LABEL_CHARS: usize = 14;
-/// The width of one character of label text (12 units), near enough to lay
-/// out by.
-const CHAR_W: f64 = 7.2;
+/// The width of one character of `text-base` (14px) label text, near enough
+/// to lay out by. The figure is not stretched, so one user unit is one px.
+const CHAR_W: f64 = 8.4;
 /// Category labels that do not fit their spacing turn by this many degrees.
 const TURN: f64 = 40.0;
 /// Ticks on a value axis at most; a round step gives four to ten.
@@ -129,6 +145,10 @@ pub struct Chart {
     kpi_label: String,
     /// The SVG's height: taller when category labels turn.
     height: String,
+    /// The SVG's width. A crowded bar or line chart grows, up to [`MAX_WIDTH`].
+    width: String,
+    /// Where the value-axis gridlines end.
+    axis_x: String,
     /// Where the plot starts, and where tick labels end, on the x axis.
     left: String,
     tick_x: String,
@@ -207,6 +227,7 @@ impl Chart {
         self
     }
     /// Builds the figure. `id` prefixes every element id; `title` names it.
+    /// Instants are written in UTC. Pass the company zone to [`Chart::with_zone`].
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -214,12 +235,26 @@ impl Chart {
         categories: Vec<String>,
         series: Vec<Series>,
     ) -> Self {
-        Self::new_with_display_values(id, title, kind, categories, series, Vec::new())
+        Self::with_zone(id, title, kind, categories, series, "UTC")
+    }
+
+    /// [`Chart::new`] with instants written in `zone` (an IANA name; an unknown
+    /// name is UTC). A `YYYY-MM-DD` category keeps that calendar day.
+    pub fn with_zone(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        kind: ChartKind,
+        categories: Vec<String>,
+        series: Vec<Series>,
+        zone: &str,
+    ) -> Self {
+        Self::build(id, title, kind, categories, series, Vec::new(), zone)
     }
 
     /// Builds a chart with owner-formatted values, indexed by series then category.
     /// Missing display values fall back to the geometry value; missing numeric
     /// values remain gaps. Supply the stored decimal scale in each display value.
+    /// Instants are written in UTC.
     pub fn new_with_display_values(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -228,6 +263,23 @@ impl Chart {
         series: Vec<Series>,
         display_values: Vec<Vec<Option<String>>>,
     ) -> Self {
+        Self::build(id, title, kind, categories, series, display_values, "UTC")
+    }
+
+    fn build(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        kind: ChartKind,
+        categories: Vec<String>,
+        series: Vec<Series>,
+        display_values: Vec<Vec<Option<String>>>,
+        zone: &str,
+    ) -> Self {
+        let zone = TimeZone::get(zone).unwrap_or(TimeZone::UTC);
+        let categories: Vec<String> = categories
+            .into_iter()
+            .map(|text| reading(&text, &zone))
+            .collect();
         let display = |si: usize, i: usize, v: f64| {
             display_values
                 .get(si)
@@ -245,6 +297,8 @@ impl Chart {
             kpi: String::new(),
             kpi_label: String::new(),
             height: num(HEIGHT),
+            width: num(WIDTH),
+            axis_x: num(WIDTH - RIGHT),
             left: num(LEFT),
             tick_x: num(LEFT - 6.0),
             label_y: num(HEIGHT - 18.0),
@@ -316,8 +370,12 @@ impl Chart {
                 );
             }
             _ => {
-                if categories.len() > MAX_CATEGORIES {
-                    chart.note = format!("Too many values to chart ({}, at most {MAX_CATEGORIES}). The data is below.", categories.len());
+                let cap = category_cap(kind, series.len());
+                if categories.len() > cap {
+                    chart.note = format!(
+                        "Filter this or use fewer groups: a chart fits {cap} values and this has {}.",
+                        categories.len()
+                    );
                     return chart;
                 }
                 chart.legend = series
@@ -399,34 +457,82 @@ impl Chart {
             .map(|(_, l)| l.chars().count())
             .max()
             .unwrap_or(0);
-        let every = n.div_ceil(AXIS_LABELS);
-        let shown: Vec<(usize, String)> = categories
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| i % every == 0)
-            .map(|(i, text)| (i, short(text)))
-            .collect();
-        // Labels lie flat while the longest fits the room between two of
-        // them; otherwise they all turn, the figure grows to hold them and
-        // the margin widens so the first does not run off the left edge.
-        let longest = shown
-            .iter()
-            .map(|(_, t)| t.chars().count())
-            .max()
-            .unwrap_or(0);
         let mut left = LEFT.max(widest as f64 * CHAR_W + 12.0);
-        let band = (WIDTH - left - RIGHT) / n as f64;
-        self.turned = longest as f64 * CHAR_W > band * every as f64 - 4.0;
-        if self.turned {
-            let first = shown.first().map_or(0, |(_, t)| t.chars().count());
-            let reach = first as f64 * CHAR_W * TURN.to_radians().cos();
-            left = left.max(reach - band / 2.0 + 4.0);
-        }
-        let plot_w = WIDTH - left - RIGHT;
+        let mut right = RIGHT;
+        let each = pitch(kind, series.len());
+        // Dates stay whole. A long run is thinned until flat labels fit, and
+        // the figure grows so the first and last stay inside it, on their
+        // categories. A short run turns instead, so every date is labelled.
+        // Other labels still turn when they do not fit.
+        let dates = categories.iter().all(|text| month_word(text));
+        let (shown, longest, width) = if dates {
+            let longest = categories
+                .iter()
+                .map(|text| text.chars().count())
+                .max()
+                .unwrap_or(0);
+            let half = longest as f64 * CHAR_W / 2.0;
+            let mut width;
+            for _ in 0..2 {
+                width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
+                let band = ((width - left - right) / n as f64).max(1.0);
+                left = left.max(half - band / 2.0 + 4.0);
+                right = right.max(half - band / 2.0 + 4.0);
+            }
+            width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
+            let band = ((width - left - right) / n as f64).max(1.0);
+            let step = ((longest as f64 * CHAR_W + 8.0) / band).ceil().max(1.0) as usize;
+            // Turning every label beats thinning when the wider figure still
+            // fits: a short run of long dates (hours, weeks) keeps each one.
+            let reach = longest as f64 * CHAR_W * TURN.to_radians().cos();
+            let turned_band = reach + 12.0;
+            let turned_left = left.max(reach - turned_band / 2.0 + 4.0);
+            let turned_width = turned_left + RIGHT + n as f64 * turned_band;
+            if step > 1 && turned_width <= MAX_WIDTH {
+                self.turned = true;
+                right = RIGHT;
+                left = turned_left;
+                let shown = categories.iter().cloned().enumerate().collect();
+                (shown, longest, turned_width)
+            } else {
+                self.turned = false;
+                let shown = indexes(n, step)
+                    .into_iter()
+                    .filter_map(|i| categories.get(i).map(|text| (i, text.clone())))
+                    .collect();
+                (shown, longest, width)
+            }
+        } else {
+            let every = n.div_ceil(AXIS_LABELS);
+            let shown: Vec<(usize, String)> = categories
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i % every == 0)
+                .map(|(i, text)| (i, short(text)))
+                .collect();
+            let longest = shown
+                .iter()
+                .map(|(_, text)| text.chars().count())
+                .max()
+                .unwrap_or(0);
+            let mut width = WIDTH.max(left + RIGHT + n as f64 * each).min(MAX_WIDTH);
+            let band = (width - left - RIGHT) / n as f64;
+            self.turned = longest as f64 * CHAR_W > band * every as f64 - 4.0;
+            if self.turned {
+                let first = shown.first().map_or(0, |(_, text)| text.chars().count());
+                let reach = first as f64 * CHAR_W * TURN.to_radians().cos();
+                left = left.max(reach - band / 2.0 + 4.0);
+                width = WIDTH.max(left + RIGHT + n as f64 * each).min(MAX_WIDTH);
+            }
+            (shown, longest, width)
+        };
+        let plot_w = width - left - right;
         let plot_h = HEIGHT - TOP - BOTTOM;
         let y = |v: f64| TOP + (hi - v) / (hi - lo) * plot_h;
         self.left = num(left);
         self.tick_x = num(left - 6.0);
+        self.width = num(width);
+        self.axis_x = num(width - right);
         self.ticks = ticks
             .into_iter()
             .map(|(v, label)| Tick {
@@ -709,6 +815,84 @@ fn names(series: &[Series]) -> String {
         .map(|s| s.name.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// How wide one category must be so its mark stays pointable.
+fn pitch(kind: ChartKind, series: usize) -> f64 {
+    match kind {
+        ChartKind::Line => MIN_LINE,
+        ChartKind::Bar => MIN_BAND * series.max(1) as f64,
+        _ => MIN_BAND,
+    }
+}
+
+/// Categories this kind can draw before the figure would pass [`MAX_WIDTH`].
+fn category_cap(kind: ChartKind, series: usize) -> usize {
+    ((MAX_WIDTH - LEFT - RIGHT) / pitch(kind, series)).floor() as usize
+}
+
+/// `YYYY-MM-DD` as `6 Nov 2026`. The day is the calendar day, not a zone shift.
+fn date_text(day: Date) -> String {
+    day.strftime("%-d %b %Y").to_string()
+}
+
+fn calendar_date(text: &str) -> Option<Date> {
+    if text.len() != 10 {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A category the axis can thin instead of turning: it names a month.
+fn month_word(text: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    text.split(|c: char| !c.is_ascii_alphabetic())
+        .any(|word| MONTHS.contains(&word))
+}
+
+/// How the axis and the Data table name a category.
+fn reading(text: &str, zone: &TimeZone) -> String {
+    if let Some(rest) = text.strip_prefix("Week of ") {
+        if let Some(day) = calendar_date(rest) {
+            return format!("Week of {}", date_text(day));
+        }
+    }
+    if let Some(day) = calendar_date(text) {
+        return date_text(day);
+    }
+    if let Ok(instant) = text.parse::<Timestamp>() {
+        let zoned = instant.to_zoned(zone.clone());
+        return zoned.strftime("%-d %b %Y, %H:%M %Z").to_string();
+    }
+    text.to_owned()
+}
+
+/// Indexes to label, `step` apart, keeping the first and the last when the
+/// gap between them is at least one step. A step that cannot separate the
+/// ends keeps the last point only.
+fn indexes(n: usize, step: usize) -> Vec<usize> {
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![0];
+    }
+    let step = step.max(1);
+    if n - 1 < step {
+        return vec![n - 1];
+    }
+    let mut out = vec![0];
+    let mut i = step;
+    while i < n - 1 {
+        if n - 1 - i >= step {
+            out.push(i);
+        }
+        i += step;
+    }
+    out.push(n - 1);
+    out
 }
 
 /// An axis label, shortened; the full text is in the table and each title.
