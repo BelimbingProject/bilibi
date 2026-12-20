@@ -34,7 +34,7 @@ pub use timing::{TimeChangePreview, TimeResetPreview};
 pub use web::SchedulePage;
 
 pub type ScheduleWrite<'a> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + 'a>>;
 
 pub trait ScheduleWriter: Send + Sync {
     fn submit<'a>(
@@ -352,6 +352,7 @@ impl Schedule {
             .map(|item| item.key)
             .collect();
         let tenant_filter = (audience == Audience::Tenant).then(|| scope.tenant());
+        let decision_tenant = Some(scope.tenant());
         let facts = self.tenant_facts(client, scope, audience, &keys).await?;
         let choices: BTreeMap<String, bool> = client
             .query(
@@ -398,7 +399,7 @@ impl Schedule {
         let mut waiting = BTreeMap::new();
         for item in self.definitions.values() {
             if let Some(decision) = item.decision.filter(|_| keys.contains(&item.key)) {
-                if !self.decided(client, item.key, tenant_filter).await? {
+                if !self.decided(client, item.key, decision_tenant).await? {
                     waiting.insert(item.key, decision.deletes);
                 }
             }

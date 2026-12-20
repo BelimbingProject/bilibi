@@ -570,7 +570,7 @@ impl Board {
                     .submit(request, "save_time", TASK_SET_TIME, input)
                     .await;
                 let status = match result {
-                    Ok(()) => CommitStatus::Saved,
+                    Ok(_) => CommitStatus::Saved,
                     Err(Error::Invalid) => {
                         CommitStatus::Error("Time must be a valid hour and minute.".into())
                     }
@@ -602,7 +602,7 @@ impl Board {
                     .writer
                     .submit(request, "run_now", contract, json!({"key": key}))
                     .await;
-                self.outcome(result, "Run queued.")?;
+                self.outcome(result.map(|_| ()), "Run queued.")?;
             }
             "resume" => {
                 if !self.allowed(request.db, request.scope, MANAGE).await? {
@@ -614,7 +614,7 @@ impl Board {
                     .writer
                     .submit(request, "resume", TASK_RESUME, json!({"key": key}))
                     .await;
-                self.outcome(result, "Task resumed.")?;
+                self.outcome(result.map(|_| ()), "Task resumed.")?;
             }
             "cancel_command" => self.pending = None,
             event @ ("request_enable" | "request_pause" | "request_disable"
@@ -679,7 +679,12 @@ impl Board {
                     }
                     self.time_outcomes.put(task.key, CommitStatus::None);
                 }
-                self.outcome(result, success)?;
+                let success = match (&result, command) {
+                    (Ok(false), Command::Enable) => "Task was already enabled.",
+                    (Ok(false), Command::Disable) => "Task was already disabled.",
+                    _ => success,
+                };
+                self.outcome(result.map(|_| ()), success)?;
             }
             "save_retention" => {
                 if !self.allowed(request.db, request.scope, MANAGE).await? {
@@ -705,7 +710,7 @@ impl Board {
                         json!({"days": days}),
                     )
                     .await;
-                self.outcome(result, "Retention saved.")?;
+                self.outcome(result.map(|_| ()), "Retention saved.")?;
             }
             kind => {
                 let clock = self.clock(request.db, request.scope).await?;

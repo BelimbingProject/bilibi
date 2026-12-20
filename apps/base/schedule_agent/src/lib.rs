@@ -110,7 +110,14 @@ impl ScheduleWriter for PageWriter {
                     }
                 }
             }
-            result.map(|_| ()).map_err(reads::map_page_error)
+            result
+                .map(|outcome| {
+                    outcome
+                        .get("changed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true)
+                })
+                .map_err(reads::map_page_error)
         })
     }
 }

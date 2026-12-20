@@ -330,8 +330,23 @@ async fn commit(
                 .schedule
                 .set_enabled_in(tx, scope, &key, enabled)
                 .await?;
+            let summary = if changed {
+                format!(
+                    "{} scheduled task “{}” ({})",
+                    if enabled { "Enabled" } else { "Disabled" },
+                    item.definition().name,
+                    item.key()
+                )
+            } else {
+                format!(
+                    "Scheduled task “{}” ({}) was already {}",
+                    item.definition().name,
+                    item.key(),
+                    if enabled { "enabled" } else { "disabled" }
+                )
+            };
             Ok(json!({
-                "summary": format!("{} scheduled task “{}” ({})", if enabled { "Enabled" } else { "Disabled" }, item.definition().name, item.key()),
+                "summary": summary,
                 "key": item.key(),
                 "name": item.definition().name,
                 "enabled": enabled,
