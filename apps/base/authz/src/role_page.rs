@@ -606,6 +606,8 @@ impl RoleShow {
         value: &Value,
     ) -> Result<Option<(StatusKind, String)>> {
         let mut draft = Draft::posted(value);
+        // Kept as posted, so a refused save loses none of the person's ticks.
+        self.draft = Some(draft.clone());
         draft.forget_unoffered(&permission_options(db, scope).await?);
         let keys = {
             let client = db.get().await?;
@@ -619,7 +621,6 @@ impl RoleShow {
                 .ok_or(Error::NotFound)?;
             draft.applied_to(keys(&details))
         };
-        self.draft = Some(draft);
         let post = StepUpCode::posted(value);
         let presented = bilibi_step_up::present_inline(scope, post.code, post.method);
         let input = json!({"role_id": self.id, "capabilities": keys});

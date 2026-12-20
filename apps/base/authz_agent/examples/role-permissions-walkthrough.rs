@@ -238,6 +238,18 @@ async fn hold(db: &Db, key: &str, reach: &str) -> Outcome {
     Ok(())
 }
 
+/// Whether the editor may change roles.
+async fn may_update(db: &Db, allowed: bool) -> Outcome {
+    db.get()
+        .await?
+        .execute(
+            "UPDATE principal_capabilities SET is_allowed=$2 WHERE user_id=$1 AND capability='admin.authz.role.update'",
+            &[&EDITOR, &allowed],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Every account's own allows and denies, which a role save never touches.
 async fn direct(db: &Db) -> Outcome<Vec<(i64, String, bool, String)>> {
     Ok(db
@@ -469,31 +481,64 @@ async fn main() -> Outcome {
     );
     hold(&db, OFFERED_TEAM, "all").await?;
 
+    println!("== The editor may not change roles for a moment");
+    arrange(&db, role, &start).await?;
+    let (mut page, mut form) = browser.open(&mut db, role).await?;
+    form.ticked.insert(OFFERED_UNUSED.into());
+    form.ticked.remove(OFFERED);
+    may_update(&db, false).await?;
+    browser
+        .send(&mut db, &mut *page, form.post("save-role-permissions"))
+        .await?;
+    checks.same(
+        "the save is refused and changes nothing",
+        &stored(&db, role).await?,
+        &start,
+    );
+    may_update(&db, true).await?;
+    let body = browser
+        .send(&mut db, &mut *page, json!({"type": "grid"}))
+        .await?;
+    let redrawn = Form::read(&body.html)?;
+    checks.check(
+        "the same page keeps their ticks and unticks",
+        redrawn.ticked == form.ticked,
+    );
+    browser
+        .send(&mut db, &mut *page, redrawn.post("save-role-permissions"))
+        .await?;
+    let mut expected = start.clone();
+    expected.remove(OFFERED);
+    expected.insert(OFFERED_UNUSED.into(), "all".into());
+    checks.same(
+        "saving again applies them",
+        &stored(&db, role).await?,
+        &expected,
+    );
+
     println!("== A permission the editor may not give");
     arrange(&db, role, &start).await?;
+    let refused = [NOT_HELD, HELD_NARROWLY, "another.unknown.view"];
     db.get()
         .await?
         .execute(
-            "DELETE FROM role_capabilities WHERE role_id=$1 AND capability=$2",
-            &[&role, &NOT_HELD],
+            "DELETE FROM role_capabilities WHERE role_id=$1 AND capability=ANY($2)",
+            &[&role, &refused.as_slice()],
         )
         .await?;
     let before = stored(&db, role).await?;
-    for key in [NOT_HELD, HELD_NARROWLY, "another.unknown.view"] {
-        if before.contains_key(key) {
-            continue;
-        }
+    for key in refused {
         let (mut page, mut form) = browser.open(&mut db, role).await?;
         form.ticked.insert(key.into());
         browser
             .send(&mut db, &mut *page, form.post("save-role-permissions"))
             .await?;
+        checks.same(
+            &format!("posting {key}, which the picker does not offer, is refused"),
+            &stored(&db, role).await?,
+            &before,
+        );
     }
-    checks.same(
-        "posting a permission the picker does not offer is refused",
-        &stored(&db, role).await?,
-        &before,
-    );
 
     println!("== The same contract from AI Connect");
     arrange(&db, role, &start).await?;
