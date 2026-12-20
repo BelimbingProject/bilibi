@@ -1,26 +1,34 @@
 #!/usr/bin/env python3
-"""Warn about likely AI-speak in the interface text a change adds.
+"""Warn about likely AI-speak in interface text.
 
-Reads the lines this change adds under `apps/` on the Platform — or across
-the checkout's module crates when vendored into a Domain or Extension — and
-flags likely AI-speak in the interface copy: template text,
+The default mode reads the lines this change adds under `apps/` on the
+Platform — or across the checkout's module crates when vendored into a Domain
+or Extension — and flags likely AI-speak in the interface copy: template text,
 UI attribute values (`subtitle`, `hint`, `description`, `placeholder`,
 `title`, `aria-label`, ...) and Rust string literals. It never fails: each
 warning names the file, line, text and tell, and the pull request answers it
 under "## Interface copy" with `<path>:<line>: keep: <reason>` or
 `<path>:<line>: fix: <what changed>`.
 
+`--whole-tree` checks every user-visible string in the checkout, not only
+lines this change adds. On the Platform that is `apps/`, including a Domain
+or Extension mounted under `apps/domains` or `apps/extensions` (those
+checkouts are gitignored, so the walk reads the filesystem). In a Domain or
+Extension repository it is that repository. Findings are grouped by file.
+The command prints them and exits 0. It is not a CI gate.
+
 Tells: more than one sentence; over 25 words; a semicolon chain or dash
 clause; an internal word (principal, capability, scope, effective, bounded)
 in prose; unasked reassurance; a phrase about the system itself.
 
 Usage: interface-copy.py [--base REF]
-Compares HEAD with the merge base of REF (default: origin/main, main,
-origin/master, or master).
+       interface-copy.py --whole-tree
+The default compares HEAD with the merge base of REF (default: origin/main,
+main, origin/master, or master). `--whole-tree` ignores `--base`.
 The pull request body comes from the PR_BODY environment variable; without
-it (a local run) the script only warns. The same script is vendored unchanged
-into every Bilibi repository, so a Domain or Extension runs the Platform's
-copy over its own checkout.
+it (a local run) the default mode only warns. The same script is vendored
+unchanged into every Bilibi repository, so a Domain or Extension runs the
+Platform's copy over its own checkout.
 """
 import argparse
 import os
@@ -267,10 +275,95 @@ def candidates(path, source):
                 yield line, text
 
 
+def tree_paths():
+    """Source files the copy check reads, including mounted Domains and Extensions.
+
+    A mounted container is a gitignored nested checkout, so the Platform index
+    does not list it. Walking the filesystem is what lets one run cover the
+    Platform and every Domain and Extension that is actually mounted.
+    """
+    require_apps_root = os.path.isdir(ROOT)
+    roots = ["apps"] if require_apps_root else ["."]
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if name not in SKIPPED_DIRS and name != "node_modules" and not name.startswith(".")
+            ]
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                if path.startswith("./"):
+                    path = path[2:]
+                if not skipped(path, require_apps_root):
+                    yield path
+
+
+def mounted_names(root):
+    """Mounted container directory names. A mount has `bilibi.container.toml`."""
+    if not os.path.isdir(root):
+        return []
+    names = []
+    for name in os.listdir(root):
+        if name.startswith("."):
+            continue
+        path = os.path.join(root, name)
+        if os.path.isdir(path) and os.path.isfile(os.path.join(path, "bilibi.container.toml")):
+            names.append(name)
+    return sorted(names)
+
+
+def report_whole_tree():
+    """Print every tell in the checkout, grouped by file, then exit 0."""
+    warnings, checked = [], 0
+    for path in sorted(tree_paths()):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                source = handle.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line, text in candidates(path, source):
+            checked += 1
+            _, found = tells(text)
+            if found:
+                warnings.append((path, line, re.sub(r"\s+", " ", text), found))
+    warnings.sort(key=lambda item: (item[0], item[1], item[2]))
+    current = None
+    for path, line, text, found in warnings:
+        if path != current:
+            if current is not None:
+                print()
+            print(path)
+            current = path
+        print(f'  {line}: {"; ".join(found)}: "{text}"')
+    if warnings:
+        print()
+    files = len({item[0] for item in warnings})
+    coverage = ""
+    if os.path.isdir(ROOT):
+        domains = ", ".join(mounted_names("apps/domains")) or "none"
+        extensions = ", ".join(mounted_names("apps/extensions")) or "none"
+        coverage = f" Mounted domains: {domains}. Mounted extensions: {extensions}."
+    print(
+        f"interface-copy: whole tree, {checked} string(s) checked, {len(warnings)} warned "
+        f"in {files} file(s).{coverage} Warning only; this check never fails."
+    )
+    sys.exit(0)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base")
-    base = resolve_base(parser.parse_args().base)
+    parser.add_argument(
+        "--whole-tree",
+        action="store_true",
+        help="Check every user-visible string in the checkout, including mounted Domains "
+        "and Extensions. Prints findings grouped by file and exits 0. Ignores --base.",
+    )
+    args = parser.parse_args()
+    if args.whole_tree:
+        report_whole_tree()
+    base = resolve_base(args.base)
     require_apps_root = os.path.isdir(ROOT)
     warnings, checked = [], 0
     for path, changed in sorted(added_lines(base).items()):
