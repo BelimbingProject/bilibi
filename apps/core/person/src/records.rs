@@ -82,10 +82,11 @@ impl RecordOwner for PersonRecords {
     }
 }
 
-// A picker finds a contact by name or email (DESIGN.md Forms).
+// A picker finds a contact by name, own email or the work email of an
+// affiliation (DESIGN.md Forms), the email paths the Contacts list searches.
 bilibi_records::declare!(
     "core/person",
     RecordKind::new("person", "persons", &RECORDS)
         .page("/contacts/{id}")
-        .searches(&["email"])
+        .searches(&["email", "work.work_email:list"])
 );
