@@ -3,8 +3,13 @@
 //! instructions), omit pages the user cannot open, and open in the browser.
 //!
 //! Environment: BILIBI_DISPOSABLE_AI_CONNECT_WHERE_TO_SEE=yes and DATABASE_URL.
+use bilibi_agent_api::{
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
+    DEFINITIONS,
+};
 use bilibi_core::agent::{AgentAccess, Decision, CLIENT_ID};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpStream};
@@ -27,6 +32,90 @@ impl Run {
             self.failures += 1;
         }
     }
+}
+
+/// Walkthrough-only write that answers with the path it was given and no
+/// result page of its own, so the returned path is the only link candidate.
+struct ReturnedPath;
+
+impl WriteHandler for ReturnedPath {
+    fn owner(&self) -> &'static str {
+        "base/agent_api"
+    }
+    fn preview<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let path = input["path"].as_str().ok_or(Error::Invalid)?;
+            Ok(json!({"path": path}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let path = input["path"].as_str().ok_or(Error::Invalid)?.to_owned();
+            let tenant = scope.tenant();
+            let result = tx
+                .mutate(move |sql| {
+                    Box::pin(async move {
+                        // A harmless real write, so the step has the audit row
+                        // every write must have; the path stays in the answer.
+                        let value = path.len() as i64 % 101;
+                        let after = json!({"path": path});
+                        sql.execute(
+                            "INSERT INTO base_agent_api_reference(tenant_id,value,version) VALUES($1,$2,1) ON CONFLICT(tenant_id) DO UPDATE SET value=excluded.value,version=base_agent_api_reference.version+1",
+                            &[&tenant, &value],
+                        )
+                        .await?;
+                        Ok((
+                            after.clone(),
+                            vec![Change {
+                                kind: "base/agent_api.reference".into(),
+                                id: tenant,
+                                old: Value::Null,
+                                new: after,
+                            }],
+                        ))
+                    })
+                })
+                .await?;
+            Ok(result.into())
+        })
+    }
+}
+
+fn returned_path_schema() -> Value {
+    json!({"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"Required. A path this write answers with."}}})
+}
+
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        "agent-api.walkthrough-returned-path",
+        Provenance { module: "base/agent_api", source: file!(), line: line!() },
+        &Definitions {
+            operations: &[Operation {
+                key: "base.agent_api.walkthrough.returned_path",
+                title: "Walkthrough: answer with a path",
+                summary: "Walkthrough-only write that returns a path and declares no result page",
+                keywords: &["walkthrough", "path", "link"],
+                capability: "admin.person.create",
+                input: returned_path_schema,
+                output: || json!({"type":"object"}),
+                handler: Handler::SafeWrite(&ReturnedPath),
+                channels: Channels::Every,
+                step_up: &[],
+            }],
+            guides: &[],
+        },
+    )
 }
 
 struct HttpReply {
@@ -464,6 +553,46 @@ async fn main() -> Result<()> {
         format!("status={} body={api_json}", api_commit.status),
     );
 
+    // 4b. A returned page is one printable line, and a {param} value names a
+    // record: a relative hop, an encoded separator, a space or a backslash is
+    // not linked even while the viewer may open the route.
+    for (label, path) in [
+        (
+            "a returned path with a parent segment is not linked",
+            "/companies/..",
+        ),
+        (
+            "a returned path with an encoded separator is not linked",
+            "/companies/%2e%2e",
+        ),
+        (
+            "a returned path with a space is not linked",
+            "/companies/1?tab=a b",
+        ),
+        (
+            "a returned path with a backslash is not linked",
+            "/companies/1#x\\y",
+        ),
+    ] {
+        let returned = mcp_call(
+            &addr,
+            &auth,
+            "tools/call",
+            json!({"name": "commit", "arguments": {"operations": [{"key": "base.agent_api.walkthrough.returned_path", "input": {"path": path}}], "without_review": true}}),
+        )
+        .await?;
+        let returned_json = returned.json();
+        let returned_sc = &returned_json["result"]["structuredContent"];
+        run.check(
+            label,
+            !returned_json["result"]["isError"].as_bool().unwrap_or(true)
+                && returned_sc.get("links").is_none()
+                && returned_sc["results"][0].get("path").is_none()
+                && returned_sc["results"][0].get("url").is_none(),
+            format!("path={path} structured={returned_sc}"),
+        );
+    }
+
     // 5. Fail-closed permission filtering: deny admin.company.view, commit core.company.create -> link is omitted.
     db.get()
         .await?
@@ -500,6 +629,34 @@ async fn main() -> Result<()> {
             && !has_hidden_link_text,
         format!("structured={hidden_sc}"),
     );
+
+    // 6. A path an operation returned is a link only when a mounted route
+    // serves it and the caller may open that route.
+    for (label, path) in [
+        (
+            "a returned page the viewer cannot open is not linked",
+            "/companies/1",
+        ),
+        ("a returned portal route is not linked", "/portal"),
+    ] {
+        let returned = mcp_call(
+            &addr,
+            &auth,
+            "tools/call",
+            json!({"name": "commit", "arguments": {"operations": [{"key": "base.agent_api.walkthrough.returned_path", "input": {"path": path}}], "without_review": true}}),
+        )
+        .await?;
+        let returned_json = returned.json();
+        let returned_sc = &returned_json["result"]["structuredContent"];
+        run.check(
+            label,
+            !returned_json["result"]["isError"].as_bool().unwrap_or(true)
+                && returned_sc.get("links").is_none()
+                && returned_sc["results"][0].get("path").is_none()
+                && returned_sc["results"][0].get("url").is_none(),
+            format!("path={path} structured={returned_sc}"),
+        );
+    }
 
     db.get()
         .await?

@@ -208,16 +208,17 @@ pub(crate) async fn resolve_committed(
     }
     let mut candidates: Vec<(usize, &'static Route, String)> = Vec::new();
     for (index, step) in steps.iter().enumerate() {
-        let Some(page) = step.owner.resolve_page(step.input, step.output) else {
+        if let Some((route, path)) = declared_page(routes, step) {
+            candidates.push((index, route, path));
             continue;
-        };
-        let Some(&route) = routes.get(page.route) else {
-            continue;
-        };
-        let Some(path) = render_path(&page, step.input, step.output) else {
-            continue;
-        };
-        candidates.push((index, route, path));
+        }
+        // The declared page could not be read from this write, but the
+        // operation may itself have returned where the record can be seen.
+        // It is only a link when it names a mounted route, and that route
+        // still has to admit the caller.
+        if let Some((route, path)) = returned_page(routes, origin, step.output) {
+            candidates.push((index, route, path));
+        }
     }
     if candidates.is_empty() {
         return Ok(resolved);
@@ -236,6 +237,82 @@ pub(crate) async fn resolve_committed(
         }
     }
     Ok(resolved)
+}
+
+/// The page the write handler declared, when the route is mounted and every
+/// parameter can be read from the committed step.
+fn declared_page(
+    routes: &BTreeMap<&'static str, &'static Route>,
+    step: &CommittedStep<'_>,
+) -> Option<(&'static Route, String)> {
+    let page = step.owner.resolve_page(step.input, step.output)?;
+    let route = routes.get(page.route).copied()?;
+    let path = render_path(&page, step.input, step.output)?;
+    Some((route, path))
+}
+
+/// Where an operation's own committed output says the work can be seen:
+/// `path`, `links.path` or `record.path`, else `url` or `links.url`, matched
+/// to a mounted route. A portal route matches too, so the caller's access
+/// check refuses it like any other page it may not open.
+fn returned_page(
+    routes: &BTreeMap<&'static str, &'static Route>,
+    origin: &str,
+    output: &Value,
+) -> Option<(&'static Route, String)> {
+    let origin = origin.trim_end_matches('/');
+    let raw = ["/path", "/links/path", "/record/path", "/url", "/links/url"]
+        .iter()
+        .find_map(|pointer| output.pointer(pointer).and_then(Value::as_str))?;
+    // The whole returned page, query and fragment included, is one line of
+    // printable text: no control byte, space, delete or backslash.
+    if raw
+        .bytes()
+        .any(|byte| byte <= 0x20 || byte == 0x7f || byte == b'\\')
+    {
+        return None;
+    }
+    let path = match raw.strip_prefix(origin) {
+        Some(path) => path,
+        None if raw.starts_with("http://") || raw.starts_with("https://") => return None,
+        None => raw,
+    };
+    if !path.starts_with('/') || path.starts_with("//") {
+        return None;
+    }
+    let bare = path.split(['?', '#']).next().unwrap_or(path);
+    let route = routes
+        .values()
+        .copied()
+        .filter(|route| route_matches(route.path, bare))
+        .min_by_key(|route| route.path.matches('{').count())?;
+    Some((route, path.to_owned()))
+}
+
+/// Whether a mounted route pattern (`/contacts/{id}`) serves `path`. The
+/// first segment of a path that starts with `/` is empty on both sides, so a
+/// literal segment matches exactly and only a parameter needs a value.
+fn route_matches(pattern: &str, path: &str) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').collect();
+    let path: Vec<&str> = path.split('/').collect();
+    pattern.len() == path.len()
+        && pattern.iter().zip(&path).all(|(pattern, segment)| {
+            pattern == segment
+                || (pattern.starts_with('{') && pattern.ends_with('}') && parameter(segment))
+        })
+}
+
+/// A value a `{param}` segment may hold: something that names one record,
+/// never a relative hop or an encoded separator (`.`/`..`, `%2e`, `%2f`,
+/// `%5c`, in any case).
+fn parameter(segment: &str) -> bool {
+    if segment.is_empty() || matches!(segment, "." | "..") {
+        return false;
+    }
+    let lower = segment.to_ascii_lowercase();
+    !["%2e", "%2f", "%5c"]
+        .iter()
+        .any(|encoded| lower.contains(encoded))
 }
 
 struct ViewerAccess {

@@ -312,7 +312,15 @@ pub(crate) async fn record_batch(
                 }
             }
         }
-        results.push(entry["result"]["result"].clone());
+        // Keep where each saved record can be seen beside its result, so a
+        // review reopened from this receipt still has the page link.
+        let mut stored = json!({"result": entry["result"]["result"]});
+        for field in ["path", "url"] {
+            if let Some(value) = entry.get(field).filter(|value| value.is_string()) {
+                stored[field] = value.clone();
+            }
+        }
+        results.push(stored);
     }
     let batch = json!([{
         "operations": scrubbed,
