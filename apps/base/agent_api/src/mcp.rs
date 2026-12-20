@@ -209,7 +209,7 @@ pub async fn dispatch(
                             .flatten();
                         result(id, tool_result_with_note(value, false, text, note))
                     }
-                    Err(Invoke::Protocol(code, message)) => error(id, code, message),
+                    Err(Invoke::Protocol(code, message)) => error(id, code, &message),
                     Err(Invoke::Refusal(mut body)) => {
                         attach_commit_outcome(name, &mut body, false);
                         result(id, tool_result(body, true))
@@ -278,7 +278,7 @@ fn initialize(id: Value, params: &Map<String, Value>, instance: &Instance) -> Ou
 }
 
 enum Invoke {
-    Protocol(i64, &'static str),
+    Protocol(i64, String),
     Failed(Error),
     /// A ready tool failure body with no Agent API error behind it.
     Refusal(Value),
@@ -343,11 +343,17 @@ async fn invoke(
     trusted_card: bool,
 ) -> Result<Value, Invoke> {
     // A call with no session proved nothing; the edge counts those.
-    let caller = session
-        .as_ref()
-        .map(|session| (session.scope, named(name, &arguments)));
-    let result = run_tool(db, registry, plans, session, name, arguments, trusted_card).await;
-    if let Some((scope, named)) = caller {
+    let caller = session.as_ref().map(|session| session.scope);
+    let named = named(name, &arguments);
+    let mut result = run_tool(db, registry, plans, session, name, arguments, trusted_card).await;
+    // An unknown key is the caller's typo or a guess: answer with the nearest
+    // operations this caller may see instead of the bare code.
+    if matches!(result, Err(Invoke::Failed(Error::UnknownOperation))) {
+        if let Some(scope) = caller {
+            result = Err(unknown_operation(db, registry, scope, &named).await);
+        }
+    }
+    if let Some(scope) = caller {
         let keys: Vec<&str> = named.iter().map(String::as_str).collect();
         match &result {
             Ok(answer) => crate::refusal::record(db, scope, &keys, Ok(answer)).await,
@@ -362,6 +368,122 @@ async fn invoke(
         }
     }
     result
+}
+
+/// The refusal for a key no operation has: the nearest reachable names.
+async fn unknown_operation(
+    db: &mut Db,
+    registry: &Registry,
+    scope: &Scope,
+    keys: &[String],
+) -> Invoke {
+    let key = keys
+        .iter()
+        .find(|key| !registry.operations.contains_key(key.as_str()))
+        .map(String::as_str)
+        .unwrap_or("the requested key");
+    let suggestions = nearest_operations(db, registry, scope, key).await;
+    let message = match suggestions.as_slice() {
+        [] => format!(
+            "No operation is named `{key}`. Call `search` with a few words from the task to find the right key."
+        ),
+        [one] => format!(
+            "No operation is named `{key}`. Did you mean `{one}`? Call `describe` on it to check."
+        ),
+        many => format!(
+            "No operation is named `{key}`. Did you mean {}? Call `describe` on one to check.",
+            many.iter()
+                .map(|key| format!("`{key}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let mut body = json!({"error": "unknown_operation", "key": key, "message": message});
+    if !suggestions.is_empty() {
+        body["did_you_mean"] = json!(suggestions);
+    }
+    Invoke::Refusal(body)
+}
+
+/// Operation names this caller may see, nearest to `key` first.
+async fn nearest_operations(
+    db: &mut Db,
+    registry: &Registry,
+    scope: &Scope,
+    key: &str,
+) -> Vec<&'static str> {
+    let Ok(client) = db.get().await else {
+        return Vec::new();
+    };
+    let reach = crate::reach::capabilities(&**client, scope).await;
+    let Ok(reach) = reach else {
+        return Vec::new();
+    };
+    let visible: Vec<&'static str> = registry
+        .operations
+        .iter()
+        .filter(|(_, operation)| {
+            crate::reach::allows(operation.definition.capability, scope, &reach)
+        })
+        .map(|(key, _)| *key)
+        .collect();
+    let mut ranked: Vec<(usize, &'static str)> = visible
+        .into_iter()
+        .filter_map(|candidate| {
+            let score = similarity(key, candidate);
+            (score > 0).then_some((score, candidate))
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(a.1.matches('.').count().cmp(&b.1.matches('.').count()))
+            .then(a.1.cmp(b.1))
+    });
+    ranked.into_iter().take(3).map(|(_, key)| key).collect()
+}
+
+/// How close two dotted operation keys are: shared leading segments count
+/// most, then shared words, then a word that contains the wanted last one.
+fn similarity(key: &str, candidate: &str) -> usize {
+    let wanted: Vec<&str> = key.split('.').collect();
+    let offered: Vec<&str> = candidate.split('.').collect();
+    let leading = wanted
+        .iter()
+        .zip(&offered)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let shared = wanted.iter().filter(|word| offered.contains(word)).count();
+    let last = wanted.last().copied().unwrap_or_default();
+    let near = offered
+        .iter()
+        .any(|word| word.contains(last) || last.contains(word)) as usize;
+    leading * 10 + shared * 3 + near * 5
+}
+
+/// The input schema this installation lists for a tool, if it has one.
+fn tool_input_schema(registry: &Registry, name: &str) -> Option<Value> {
+    listed(registry)
+        .into_iter()
+        .find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))
+        .and_then(|tool| tool.get("inputSchema").cloned())
+}
+
+/// Field errors as one sentence that names each field and its reason.
+fn schema_mismatch(fields: &crate::schema::FieldErrors) -> String {
+    let named: Vec<String> = fields
+        .iter()
+        .map(|(field, reasons)| {
+            format!(
+                "`{}` {}",
+                if field.is_empty() { "arguments" } else { field },
+                reasons.join("; ")
+            )
+        })
+        .collect();
+    format!(
+        "Arguments do not match the tool schema: {}. Fix those fields and call the tool again; tools/list shows its inputSchema.",
+        named.join("; ")
+    )
 }
 
 /// The operation keys a tool call names; the tool's own name when it names none.
@@ -391,13 +513,39 @@ async fn run_tool(
         return Err(Invoke::Refusal(json!({"error": "authentication_required"})));
     };
     let Value::Object(mut args) = arguments else {
-        return Err(Invoke::Protocol(-32_602, "Arguments must be an object"));
+        return Err(Invoke::Protocol(
+            -32_602,
+            "Arguments must be an object".into(),
+        ));
     };
     // Transport evidence is consumed by the host, never operation input.
     if takes_self_report(registry, name) {
         args.remove(SelfReport::MCP_ARGUMENT);
     }
-    let mismatch = || Invoke::Protocol(-32_602, "Arguments do not match the tool schema");
+    // The tool schema is the first contract: name the field and the reason
+    // before the per-tool arms decide anything else.
+    if let Some(schema) = tool_input_schema(registry, name) {
+        if let Err(fields) = crate::schema::validate(&schema, &Value::Object(args.clone())) {
+            return Err(Invoke::Protocol(-32_602, schema_mismatch(&fields)));
+        }
+    }
+    let mismatch = || {
+        let accepted = tool_input_schema(registry, name)
+            .and_then(|schema| {
+                schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .map(|properties| properties.keys().cloned().collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+        Invoke::Protocol(
+            -32_602,
+            format!(
+                "Arguments do not match the `{name}` tool schema. Accepted fields: {}. Check each field's type and required fields in tools/list.",
+                accepted.join(", ")
+            ),
+        )
+    };
     let string = |args: &Map<String, Value>, key: &str| {
         args.get(key).and_then(Value::as_str).map(str::to_owned)
     };
@@ -544,11 +692,33 @@ async fn run_tool(
                 }
                 Some(_) => return Err(mismatch()),
             };
-            if !args.is_empty()
-                || (review_id.is_some() && (without_review || tenant.is_some()))
-                || (review_rows.is_some() && review_id.is_none())
-            {
-                return Err(mismatch());
+            if review_id.is_some() && without_review {
+                return Err(Invoke::Protocol(
+                    -32_602,
+                    "`review_id` and `without_review` cannot be sent together: commit a review as reviewed, or skip review without one.".into(),
+                ));
+            }
+            if review_id.is_some() && tenant.is_some() {
+                return Err(Invoke::Protocol(
+                    -32_602,
+                    "`review_id` cannot be sent with `tenant_id`: the review already belongs to a tenant.".into(),
+                ));
+            }
+            if review_rows.is_some() && review_id.is_none() {
+                return Err(Invoke::Protocol(
+                    -32_602,
+                    "`review_rows` needs `review_id`: it names rows of that review.".into(),
+                ));
+            }
+            if !args.is_empty() {
+                let names: Vec<&str> = args.keys().map(String::as_str).collect();
+                return Err(Invoke::Protocol(
+                    -32_602,
+                    format!(
+                        "Unknown field(s) for `commit`: {}. Accepted fields are operations, step_up_code, without_review, review_id, review_rows and tenant_id.",
+                        names.join(", ")
+                    ),
+                ));
             }
             if let Some(id) = review_id {
                 let claim = crate::review_batches::ReviewCommit {
@@ -694,7 +864,7 @@ async fn run_tool(
                 Ok(crate::review::open(db, registry, plans, &session, Value::Object(args)).await?)
             }
         },
-        _ => Err(Invoke::Protocol(-32_602, "Unknown tool")),
+        _ => Err(Invoke::Protocol(-32_602, "Unknown tool".into())),
     }
 }
 
@@ -938,11 +1108,11 @@ fn security_schemes() -> Value {
 pub fn tools() -> Vec<Value> {
     let operation = json!({
         "type": "object",
-        "properties": {"key": {"type": "string"}, "input": {"type": "object"}},
+        "properties": {"key": {"type": "string"}, "input": {"type": "object", "additionalProperties": true}},
         "required": ["key", "input"],
         "additionalProperties": false
     });
-    let operations = json!({"type": "array", "items": operation, "minItems": 1});
+    let operations = |description: &str| json!({"type": "array", "items": operation.clone(), "minItems": 1, "description": description});
     vec![
         tool(
             "hello",
@@ -953,38 +1123,38 @@ pub fn tools() -> Vec<Value> {
         tool(
             "search",
             "Find available Bilibi operations, guides, pages and page sections for a task.",
-            json!({"query": {"type": "string"}}),
+            json!({"query": {"type": "string", "description": "Required. Words from the task, an operation key, a page title or a record kind."}}),
             true,
         ),
         tool(
             "describe",
             "Inspect a discovered operation's exact schemas and permissions.",
-            json!({"key": {"type": "string"}}),
+            json!({"key": {"type": "string", "description": "Required. The operation key from search."}}),
             true,
         ),
         tool(
             "guide",
             "Read a discovered guide explaining business meaning and prerequisites.",
-            json!({"key": {"type": "string"}}),
+            json!({"key": {"type": "string", "description": "Required. The guide key from search."}}),
             true,
         ),
         tool(
             "read",
             "Call a discovered read operation with its schema-declared inputs. Writes are refused.",
-            json!({"key": {"type": "string"}, "input": {"type": "object"}, "tenant_id": tenant_argument()}),
+            json!({"key": {"type": "string", "description": "Required. The read operation key from search."}, "input": {"type": "object", "additionalProperties": true, "description": "Required. Inputs matching the operation's input schema; describe shows it."}, "tenant_id": tenant_argument()}),
             true,
         ),
         tool(
             "plan",
             &format!("Validate writes without changing business records. {}", crate::REVIEW_INSTRUCTIONS),
-            json!({"operations": operations, "tenant_id": tenant_argument()}),
+            json!({"operations": operations("Required. One or more ordered steps to check; nothing is written."), "tenant_id": tenant_argument()}),
             false,
         ),
         tool(
             "commit",
             &format!("Recheck and write the exact unchanged operations after explicit approval, or with without_review: true only when the effective AI Connect permission skips review. {} Always include the returned Bilibi links (`url` / `links`) in your reply without waiting to be asked; never invent a URL. When commit returns step_up_required with confirm_url, direct the person to open confirm_url in Bilibi and wait with core.agent.confirm.status before retrying commit; never ask for 2FA codes in chat.", crate::REVIEW_INSTRUCTIONS),
             json!({
-                "operations": operations,
+                "operations": operations("Required. The exact unchanged steps from plan or review_entries."),
                 "step_up_code": {"type": "string", "description": "Optional current authenticator code passed by the inline review card or direct API clients when a commit answered step_up_required. Never ask the person to type a 2FA code into chat; use confirm_url instead."},
                 "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Save without asking or Full access. Refused with review_required for Ask before saving."},
                 "review_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Passed by the review_entries card when the person approves in the card."},
@@ -996,7 +1166,7 @@ pub fn tools() -> Vec<Value> {
         tool(
             "review_status",
             "Learn the outcome of a review_entries card or browser review without asking the person to retype it. Wait at most 25 seconds, then call again while status is open. When status is saved or edited_and_saved, immediately tell the person what was saved and include the returned Bilibi links (`links`) in your reply without waiting to be asked.",
-            json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$"}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25}}),
+            json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review_id returned by review_entries."}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25,"description":"Wait up to 25 seconds for the review to change before answering."}}),
             true,
         ),
         tool(
@@ -1013,8 +1183,8 @@ pub fn tools() -> Vec<Value> {
             "chat_reply",
             "Reply to one delivered staff chat message addressed to this AI connection (at most 5 replies per staff message; further replies return 409 reply_limit). Refused for undelivered messages, other conversations, or after switching tenants.",
             json!({
-                "message_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "The 32-character hex message_id returned by chat_next or a signed chat.message push webhook."},
-                "text": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "Plain-text reply (1 to 4,000 characters)."},
+                "message_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Required. The 32-character hex message_id returned by chat_next or a signed chat.message push webhook."},
+                "text": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "Required. Plain-text reply (1 to 4,000 characters)."},
                 "conversation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Optional conversation_id; when provided it must match the message."}
             }),
             false,
@@ -1022,7 +1192,7 @@ pub fn tools() -> Vec<Value> {
         app_tool(
             "review_outcome",
             "Record what the shared review card showed its person.",
-            json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"]},"outcome":{"type":"object"}}),
+            json!({"review_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Required. The review this outcome ends."},"status":{"type":"string","enum":["saved","edited_and_saved","cancelled","refused","uncertain"],"description":"Required. What happened to the review."},"outcome":{"type":"object","additionalProperties":true,"description":"Required. What the card showed its person: summary, final operations, results and links."}}),
         ),
     ]
 }

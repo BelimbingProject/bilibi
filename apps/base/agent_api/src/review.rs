@@ -439,7 +439,11 @@ impl Reviews {
             let outcome: Option<Value> = row.get(1);
             let mut answer = json!({"review_id": id, "status": status, "outcome": outcome});
             if matches!(status.as_str(), "saved" | "edited_and_saved") {
-                let links = outcome_links(answer.get("outcome"));
+                let origin = std::env::var("APP_ORIGIN")
+                    .unwrap_or_default()
+                    .trim_end_matches('/')
+                    .to_owned();
+                let links = outcome_links(answer.get("outcome"), &origin);
                 answer["next"] = json!(crate::result_page::next_instruction(&links));
                 if !links.is_empty() {
                     answer["links"] = json!(links);
@@ -508,7 +512,49 @@ impl bilibi_notifications::TodoSource for Reviews {
     }
 }
 
-fn outcome_links(outcome: Option<&Value>) -> Vec<Value> {
+fn outcome_links(outcome: Option<&Value>, origin: &str) -> Vec<Value> {
+    fn one(
+        item: &Value,
+        operation: Option<&str>,
+        origin: &str,
+        seen: &mut std::collections::BTreeSet<String>,
+        links: &mut Vec<Value>,
+    ) {
+        let path = item
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|path| !path.trim().is_empty());
+        let url = item
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|url| !url.trim().is_empty())
+            .map(str::to_owned)
+            // The operation returned where the record is; make the link.
+            .or_else(|| {
+                path.filter(|path| {
+                    !origin.is_empty() && path.starts_with('/') && !path.starts_with("//")
+                })
+                .map(|path| format!("{origin}{path}"))
+            });
+        let Some(url) = url else {
+            return;
+        };
+        if !seen.insert(url.clone()) {
+            return;
+        }
+        let mut entry = json!({"url": url});
+        if let Some(path) = path {
+            entry["path"] = json!(path);
+        }
+        if let Some(key) = operation.or_else(|| {
+            item.get("operation")
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty())
+        }) {
+            entry["operation"] = json!(key);
+        }
+        links.push(entry);
+    }
     let Some(outcome) = outcome else {
         return Vec::new();
     };
@@ -516,16 +562,7 @@ fn outcome_links(outcome: Option<&Value>) -> Vec<Value> {
     let mut links = Vec::new();
     if let Some(items) = outcome.get("links").and_then(Value::as_array) {
         for item in items {
-            let Some(url) = item
-                .get("url")
-                .and_then(Value::as_str)
-                .filter(|url| !url.trim().is_empty())
-            else {
-                continue;
-            };
-            if seen.insert(url.to_owned()) {
-                links.push(item.clone());
-            }
+            one(item, None, origin, &mut seen, &mut links);
         }
         if !links.is_empty() {
             return links;
@@ -536,32 +573,11 @@ fn outcome_links(outcome: Option<&Value>) -> Vec<Value> {
         return links;
     };
     for (index, item) in results.iter().enumerate() {
-        let Some(url) = item
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|url| !url.trim().is_empty())
-        else {
-            continue;
-        };
-        if !seen.insert(url.to_owned()) {
-            continue;
-        }
-        let mut entry = json!({"url": url});
-        if let Some(path) = item
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|path| !path.trim().is_empty())
-        {
-            entry["path"] = json!(path);
-        }
-        if let Some(key) = ops
+        let operation = ops
             .and_then(|list| list.get(index))
             .and_then(|op| op.get("key"))
-            .and_then(Value::as_str)
-        {
-            entry["operation"] = json!(key);
-        }
-        links.push(entry);
+            .and_then(Value::as_str);
+        one(item, operation, origin, &mut seen, &mut links);
     }
     links
 }
@@ -632,9 +648,9 @@ fn redact_review(registry: &Registry, card: &mut Value, operations: &mut Value) 
 pub(crate) fn input_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
         "key":{"type":"string","maxLength":255,"description":"Discovered reviewed write key for entries. Omit when supplying operations."},
-        "entries":{"type":"array","minItems":1,"maxItems":MAX_REVIEW_ENTRIES,"items":{"type":"object"},"description":"Draft inputs for one key. Supply either key and entries, or ordered operations."},
+        "entries":{"type":"array","minItems":1,"maxItems":MAX_REVIEW_ENTRIES,"items":{"type":"object","additionalProperties":true},"description":"Draft inputs for one key. Supply either key and entries, or ordered operations."},
         "replaces":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The review_id of an earlier review this one corrects or supersedes. That review ends as replaced, so only this one can be approved."},
-        "operations":{"type":"array","minItems":1,"items":{"type":"object","required":["key","input"],"additionalProperties":false,"properties":{"key":{"type":"string","description":"Exact write key from search, such as core.company.create."},"input":{"type":"object","description":"The fields of that write, as one object. A field that takes the ID of a record an earlier step creates holds {\"$ref\":\"N.id\"}, N being that step's one-based number."}}},"description":"Ordered writes with different keys, one step per record, for example [{\"key\":\"core.company.create\",\"input\":{\"name\":\"Acme\",\"code\":\"Acme\"}},{\"key\":\"core.affiliation.contact.create\",\"input\":{\"name\":\"Ann Lee\",\"organisation_id\":{\"$ref\":\"1.id\"}}}]. Reviewed and approved as one atomic plan; never split across plans."}
+        "operations":{"type":"array","minItems":1,"items":{"type":"object","required":["key","input"],"additionalProperties":false,"properties":{"key":{"type":"string","description":"Exact write key from search, such as core.company.create."},"input":{"type":"object","additionalProperties":true,"description":"The fields of that write, as one object. A field that takes the ID of a record an earlier step creates holds {\"$ref\":\"N.id\"}, N being that step's one-based number."}}},"description":"Ordered writes with different keys, one step per record, for example [{\"key\":\"core.company.create\",\"input\":{\"name\":\"Acme\",\"code\":\"Acme\"}},{\"key\":\"core.affiliation.contact.create\",\"input\":{\"name\":\"Ann Lee\",\"organisation_id\":{\"$ref\":\"1.id\"}}}]. Reviewed and approved as one atomic plan; never split across plans."}
     },"oneOf":[{"required":["key","entries"]},{"required":["operations"]}]})
 }
 

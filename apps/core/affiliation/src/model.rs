@@ -141,6 +141,8 @@ pub struct Update {
 #[serde(default, deny_unknown_fields)]
 pub struct Search {
     pub person_id: Option<PersonId>,
+    /// `company_id` is the one name; `organisation_id` is its old name.
+    #[serde(alias = "company_id")]
     pub organisation_id: Option<OrganisationId>,
     pub include_unlinked: bool,
     /// Optional inclusive calendar-day filter; no filter returns dated history.

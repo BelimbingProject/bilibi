@@ -207,35 +207,113 @@ pub(crate) async fn resolve_committed(
         return Ok(resolved);
     }
     let mut candidates: Vec<(usize, &'static Route, String)> = Vec::new();
+    let mut direct: Vec<(usize, String)> = Vec::new();
     for (index, step) in steps.iter().enumerate() {
-        let Some(page) = step.owner.resolve_page(step.input, step.output) else {
+        if let Some((route, path)) = declared_page(routes, step) {
+            candidates.push((index, route, path));
             continue;
-        };
-        let Some(&route) = routes.get(page.route) else {
-            continue;
-        };
-        let Some(path) = render_path(&page, step.input, step.output) else {
-            continue;
-        };
-        candidates.push((index, route, path));
-    }
-    if candidates.is_empty() {
-        return Ok(resolved);
-    }
-    let access = ViewerAccess::load(tx, settings, parties, scope, &candidates).await?;
-    let base = origin.trim_end_matches('/');
-    for (index, route, path) in candidates {
-        if access.admits(route.access) {
-            let url = format!("{base}{path}");
-            resolved[index] = Some(ResolvedLink {
-                operation: steps[index].key.to_owned(),
-                title: steps[index].title.to_owned(),
-                path,
-                url,
-            });
+        }
+        // The declared page could not be read from this write, but the
+        // operation may itself have returned where the record or the next
+        // action can be seen.
+        match returned_link(routes, origin, step.output) {
+            Some(Returned::Page(route, path)) => candidates.push((index, route, path)),
+            Some(Returned::Direct(path)) => direct.push((index, path)),
+            None => {}
         }
     }
+    let base = origin.trim_end_matches('/');
+    if !candidates.is_empty() {
+        let access = ViewerAccess::load(tx, settings, parties, scope, &candidates).await?;
+        for (index, route, path) in candidates {
+            if access.admits(route.access) {
+                let url = format!("{base}{path}");
+                resolved[index] = Some(ResolvedLink {
+                    operation: steps[index].key.to_owned(),
+                    title: steps[index].title.to_owned(),
+                    path,
+                    url,
+                });
+            }
+        }
+    }
+    // An operation's own returned link is already in its answer, so sharing
+    // it adds no reach; it needs no route of its own.
+    for (index, path) in direct {
+        resolved[index] = Some(ResolvedLink {
+            operation: steps[index].key.to_owned(),
+            title: steps[index].title.to_owned(),
+            url: format!("{base}{path}"),
+            path,
+        });
+    }
     Ok(resolved)
+}
+
+/// The page the write handler declared, when the route is mounted and every
+/// parameter can be read from the committed step.
+fn declared_page(
+    routes: &BTreeMap<&'static str, &'static Route>,
+    step: &CommittedStep<'_>,
+) -> Option<(&'static Route, String)> {
+    let page = step.owner.resolve_page(step.input, step.output)?;
+    let route = routes.get(page.route).copied()?;
+    let path = render_path(&page, step.input, step.output)?;
+    Some((route, path))
+}
+
+enum Returned {
+    /// A returned path that a mounted staff GET route serves.
+    Page(&'static Route, String),
+    /// A returned link with no page route of its own (an upload or download).
+    Direct(String),
+}
+
+/// Where an operation's own committed output says the work can be seen:
+/// `path`, `links.path` or `record.path`, else `url` or `links.url`. A path
+/// served by a mounted staff GET route carries that route so the caller's
+/// access is checked exactly as for a declared page; any other link the
+/// operation itself returned is passed through, on this installation only.
+fn returned_link(
+    routes: &BTreeMap<&'static str, &'static Route>,
+    origin: &str,
+    output: &Value,
+) -> Option<Returned> {
+    let origin = origin.trim_end_matches('/');
+    let raw = ["/path", "/links/path", "/record/path", "/url", "/links/url"]
+        .iter()
+        .find_map(|pointer| output.pointer(pointer).and_then(Value::as_str))?
+        .trim();
+    let path = match raw.strip_prefix(origin) {
+        Some(path) => path,
+        None if raw.starts_with("http://") || raw.starts_with("https://") => return None,
+        None => raw,
+    };
+    if !path.starts_with('/') || path.starts_with("//") {
+        return None;
+    }
+    let bare = path.split(['?', '#']).next().unwrap_or(path);
+    let route = routes
+        .values()
+        .copied()
+        .filter(|route| route.method == Method::Get && !route.access.portal())
+        .filter(|route| route_matches(route.path, bare))
+        .min_by_key(|route| route.path.matches('{').count());
+    match route {
+        Some(route) => Some(Returned::Page(route, path.to_owned())),
+        None => Some(Returned::Direct(path.to_owned())),
+    }
+}
+
+/// Whether a mounted route pattern (`/contacts/{id}`) serves `path`.
+fn route_matches(pattern: &str, path: &str) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').collect();
+    let path: Vec<&str> = path.split('/').collect();
+    pattern.len() == path.len()
+        && pattern.iter().zip(&path).all(|(pattern, segment)| {
+            !segment.is_empty()
+                && (pattern.starts_with('{') && pattern.ends_with('}') || pattern == segment)
+        })
 }
 
 struct ViewerAccess {
