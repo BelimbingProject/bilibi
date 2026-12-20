@@ -143,7 +143,11 @@ pub fn validate_installed(catalog: &Catalog) -> bilibi_module_registry::Result<(
                 .is_some_and(|f| f.ty == bilibi_grid::FieldType::String);
             let path = || {
                 bilibi_grid::column::resolve(field, table, &|id| installed.table(id)).is_ok_and(
-                    |column| column.ty == bilibi_grid::FieldType::String && column.field.is_some(),
+                    |column| {
+                        column
+                            .field
+                            .is_some_and(|f| f.ty == bilibi_grid::FieldType::String)
+                    },
                 )
             };
             !direct && !path()
