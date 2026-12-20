@@ -2411,13 +2411,13 @@ dialog .ui-form > [data-form-actions] {
   padding-bottom: 0.625rem;
 }
 .ui-history-date {
-  padding-top: 0.25rem;
+  padding-top: 0.125rem;
 }
 .ui-history-body {
   position: relative;
   grid-column: 2;
   display: grid;
-  grid-template-columns: 1.5rem minmax(0, 1fr);
+  grid-template-columns: 1.125rem minmax(0, 1fr);
   align-content: start;
   column-gap: 0.5rem;
   padding-inline-end: 0.25rem;
@@ -2425,11 +2425,20 @@ dialog .ui-form > [data-form-actions] {
 .ui-history-circle {
   display: grid;
   place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border: 2px solid currentColor;
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 1.5px solid currentColor;
   border-radius: 50%;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: -0.04em;
   line-height: 1;
+}
+/* Heroicons' 24px pencil extends to the corners of its viewBox; at 14px its
+ * tips touch an 18px circle's inner edge, so scale it slightly to keep a gap. */
+.ui-history-circle > .ui-icon:has(use[href$="#pencil"]) {
+  width: 0.6875rem;
+  height: 0.6875rem;
 }
 .ui-history-line {
   display: flex;
@@ -2478,7 +2487,7 @@ dialog .ui-form > [data-form-actions] {
 }
 .ui-history-details {
   position: absolute;
-  inset-block-start: 0;
+  inset-block-start: -0.3125rem;
   inset-inline-end: 0;
   cursor: pointer;
   list-style: none;
@@ -2494,6 +2503,9 @@ dialog .ui-form > [data-form-actions] {
   background: var(--color-surface-sunken);
 }
 @media (pointer: coarse) {
+  .ui-history-details {
+    inset-block-start: 0;
+  }
   .ui-history-files a {
     display: inline-block;
     min-height: 40px;

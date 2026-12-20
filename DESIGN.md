@@ -271,7 +271,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 
 Use the shared `bilibi_ui::history::History` component for a chronological record of events. Each day has one normal-weight date at its first entry and one closing line. Leave the space between entries open. On narrow screens, put the date above its entries as a small heading.
 
-- Start each entry with a large unfilled circle, then show the bold time, normal-weight status, person, optional position and department, and tags. Keep Details (the information icon) at the right. Dates and times follow the top-bar zone. Write AI attribution as `AI@handle`.
+- Start each entry with an 18 px unfilled circle, then show the bold time, normal-weight status, person, optional position and department, and tags. Keep Details (the information icon) at the right. Dates and times follow the top-bar zone. Write AI attribution as `AI@handle`.
 - Use a check for done, a red cross for rejection or failure, a number for a step, an exclamation mark for attention, an empty grey circle for a neutral event, a pencil for an edit and a plus for creation. Every circle has a text alternative and tooltip.
 - Give the comment its own line. Let status, tags, comments and change values wrap. Show changes as field name and from → to, using the field labels from the record. Mask sensitive values before display, including in Details.
 - Show a failure reason and its available action in one quiet amber line.
