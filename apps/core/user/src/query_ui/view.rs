@@ -423,22 +423,55 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         })?,
         details,
         run: {
-            let mut body = fragment(&Icon { name: "play", class: "size-3.5 mr-1" })?;
+            let mut body = fragment(&Icon {
+                name: "play",
+                class: "size-3.5 mr-1",
+            })?;
             body.push(&Html::text("Run Query"));
-            fragment(&Button { id: "btn-run-query", event: "run_query", variant: ButtonVariant::Primary, body, ..Default::default() })?
+            fragment(&Button {
+                id: "btn-run-query",
+                event: "run_query",
+                variant: ButtonVariant::Primary,
+                body,
+                ..Default::default()
+            })?
         },
-        sql: fragment(&sql)?, parameters,
-        caution: fragment(&Alert { id: "database-query-reach-caution", kind: StatusKind::Warning, class: "mt-2", body: Html::text("Not limited to your company: SQL here can read every company's data in the database.") })?,
-        review: if state.review_notice.is_empty() { Html::EMPTY } else { fragment(&Alert {
-            id: "query-sql-review",
-            kind: StatusKind::Info,
+        sql: fragment(&sql)?,
+        parameters,
+        caution: fragment(&Alert {
+            id: "database-query-reach-caution",
+            kind: StatusKind::Warning,
             class: "mt-2",
-            body: Html::text(&state.review_notice),
-        })? },
-        error: if state.error.is_empty() { Html::EMPTY } else { fragment(&Alert { id: "query-execution-error", kind: StatusKind::Error, class: "", body: Html::text(&state.error) })? },
-        results: match &state.result { Some(result) => results(state, result)?, None => Html::EMPTY },
+            body: Html::text("SQL here can read data from every company, not only yours."),
+        })?,
+        review: if state.review_notice.is_empty() {
+            Html::EMPTY
+        } else {
+            fragment(&Alert {
+                id: "query-sql-review",
+                kind: StatusKind::Info,
+                class: "mt-2",
+                body: Html::text(&state.review_notice),
+            })?
+        },
+        error: if state.error.is_empty() {
+            Html::EMPTY
+        } else {
+            fragment(&Alert {
+                id: "query-execution-error",
+                kind: StatusKind::Error,
+                class: "",
+                body: Html::text(&state.error),
+            })?
+        },
+        results: match &state.result {
+            Some(result) => results(state, result)?,
+            None => Html::EMPTY,
+        },
         confirm: confirm(state.pending.as_ref())?,
-    }.render().map_err(|_| Error::Internal)
+    }
+    .render()
+    .map_err(|_| Error::Internal)
 }
 #[derive(Template)]
 #[template(

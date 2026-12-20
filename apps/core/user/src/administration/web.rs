@@ -915,7 +915,7 @@ impl Index {
         ) {
             (Some(entry), _, _, _) => render(&(ConfirmDialog{ id: "delete-user-confirm",
                 consequence: &format!("{}'s membership in this workspace will be removed.", entry.name),
-                detail: "Their portable identity and access to other workspaces remain available.",
+                detail: "They can still sign in to other workspaces.",
                 confirm: "Remove",
                 working: "Removing…",
                 confirm_event: "delete",

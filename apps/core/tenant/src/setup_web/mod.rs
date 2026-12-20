@@ -43,7 +43,7 @@ use std::{
 
 /// The line under the title, shared with `Page::description` for page search.
 pub(crate) const DESCRIPTION: &str =
-    "Run this tenant's setup without switching to it. Its business records stay closed.";
+    "You can set up this tenant here, but not open business records in it.";
 const MEMBERS_DENIED: &str = "You do not have permission to change this tenant's members.";
 const COMPANIES_DENIED: &str = "You do not have permission to change this tenant's companies.";
 const SETTINGS_DENIED: &str = "You do not have permission to change this tenant's settings.";

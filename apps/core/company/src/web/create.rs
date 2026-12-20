@@ -242,7 +242,6 @@ pub(super) async fn create(
     if !custom_defs.is_empty() {
         additional_fields.push(&render(&SectionHeading {
             title: "Custom fields",
-            description: "Fields your organisation added to its companies.",
             ..SectionHeading::default()
         })?);
         for definition in &custom_defs {

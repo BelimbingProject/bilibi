@@ -27,7 +27,7 @@ const THEME_CHOICES: [(&str, &str, &str); 3] = [
     (
         "system",
         "System",
-        "Follow this device’s light or dark setting.",
+        "Match the light or dark setting on this device.",
     ),
 ];
 const MODE_CHOICES: [(&str, &str); 3] = [
@@ -172,7 +172,7 @@ pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
         }))?,
         current: bilibi_ui::SettingsTab::Appearance,
         heading: "Theme",
-        subheading: "Choose your theme, language, region and time display.",
+        subheading: "",
         parts: &[],
         themes: THEME_CHOICES
             .map(|(value, label, detail)| ThemeChoice {
@@ -210,7 +210,6 @@ pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
                         .map(|(value, label)| Choice::new(label, value))
                         .into(),
                 )
-                .hint("Choose which time zone to use for dates and times.")
                 .wrapper_class("mb-0"),
         ))?,
         panel_ids: stored

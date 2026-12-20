@@ -3,7 +3,7 @@
 {% import "components.html" as ui %}
 {{ flash }}
 {% call ui::page(variant=bilibi_ui::PageVariant::List) %}
-{% call settings::layout(header=header, current=current, heading="Your sessions", subheading="Review where you are signed in and end sessions you do not recognize.") %}
+{% call settings::layout(header=header, current=current, heading="Your sessions") %}
 {{ toolbar }}
 {{ card }}
 {% endcall %}

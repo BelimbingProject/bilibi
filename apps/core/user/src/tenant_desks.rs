@@ -539,18 +539,21 @@ impl TenantDesks {
                     .await?
             }
             _ => match self.pending.as_ref().filter(|_| can_manage) {
-                Some(pending) => render(&(ConfirmDialog {
-                    id: &format!("{ANCHOR}-remove"),
-                    consequence: &format!(
-                        "Remove {}'s desk in {}?",
-                        pending.person_name, pending.company_name
-                    ),
-                    detail: "They will no longer be able to choose that company, and any active session there signs out immediately. A staff member's last desk cannot be removed.",
-                    confirm: "Remove desk",
-                    working: "Removing…",
-                    confirm_event: "tenant_confirm_remove",
-                    cancel_event: "tenant_cancel_remove",
-                }).destructive())?,
+                Some(pending) => render(
+                    &(ConfirmDialog {
+                        id: &format!("{ANCHOR}-remove"),
+                        consequence: &format!(
+                            "Remove {}'s desk in {}?",
+                            pending.person_name, pending.company_name
+                        ),
+                        detail: "They are signed out of that company and cannot choose it again.",
+                        confirm: "Remove desk",
+                        working: "Removing…",
+                        confirm_event: "tenant_confirm_remove",
+                        cancel_event: "tenant_cancel_remove",
+                    })
+                    .destructive(),
+                )?,
                 None => Html::EMPTY,
             },
         };

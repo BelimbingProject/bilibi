@@ -160,17 +160,10 @@ impl Panel {
             })?);
         }
         let heading_id = format!("{}-addresses-heading", self.profile.prefix);
-        let description = match self.owner {
-            PartyId::Organisation(_) => {
-                "Postal, billing and operational addresses linked to this company."
-            }
-            PartyId::Person(_) => "Addresses linked to this person.",
-        };
         let mut body = render(SectionHeading {
             id: &heading_id,
             title: "Addresses",
             count: Some(self.attached.len()),
-            description,
             actions,
             ..SectionHeading::default()
         })?;

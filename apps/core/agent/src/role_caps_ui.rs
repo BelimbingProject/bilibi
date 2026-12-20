@@ -54,7 +54,7 @@ pub(crate) fn render_section(columns: &ListColumns, entries: &[RoleCapEntry]) ->
     let mut section = Html::render(&SectionHeading {
         id: "ai-role-caps-heading",
         title: "AI permission limits by role",
-        description: "Set the maximum permission an AI connection can use for each role in this tenant. If a user has multiple roles, the highest limit applies.",
+        description: "Someone with several roles gets the highest limit.",
         ..SectionHeading::default()
     })
     .map_err(|_| Error::Internal)?;

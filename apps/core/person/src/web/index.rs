@@ -465,17 +465,15 @@ impl Index {
         table.framed = false;
         if page.entries.is_empty() {
             table.empty = Some(TableEmpty::State(if self.list.has_filters() {
-                EmptyState::missing(
-                    "No contacts match",
-                    "Change the search or the filters, or clear them to see every current contact.",
+                EmptyState::missing("No contacts match", "Clear the search or the filters.").action(
+                    render(Button {
+                        id: "persons-clear",
+                        button_type: "button",
+                        event: "clear",
+                        body: Html::text("Clear search and filters"),
+                        ..Button::default()
+                    })?,
                 )
-                .action(render(Button {
-                    id: "persons-clear",
-                    button_type: "button",
-                    event: "clear",
-                    body: Html::text("Clear search and filters"),
-                    ..Button::default()
-                })?)
             } else {
                 let empty = EmptyState::missing(
                     "No contacts yet",

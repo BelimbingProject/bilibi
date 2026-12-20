@@ -421,7 +421,6 @@ impl Index {
 
         let header = render(Header {
             title: Html::text("Sessions"),
-            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let form = self.state.filters_form();
@@ -1082,12 +1081,7 @@ impl LiveState<Scope, Error> for Panel {
     }
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "See who is signed in and sign them out.";
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some(DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "index" => Some("Sessions"),

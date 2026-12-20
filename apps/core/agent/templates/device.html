@@ -18,7 +18,7 @@
 {% call feedback::panel_notice(id="device-error", kind=bilibi_ui::NoticeKind::Error, dismiss_event="dismiss") %}{{ error }}{% endcall %}
 {% endif %}
 {% if !tenant_ai_enabled && completed.is_none() %}
-{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="device-tenant-off-notice") %}An administrator turned AI Connect off in this tenant. You can approve this connection now, but it will not be able to act until AI Connect is turned back on.{% endcall %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="device-tenant-off-notice") %}AI Connect is off in this tenant, so this app cannot act until an administrator turns it on.{% endcall %}
 {% endif %}
 {% if let Some(device) = device %}
 <div id="device-consent" class="wrap-anywhere">
@@ -34,8 +34,8 @@
 {% endfor %}
 {% call forms::radio_group(group=replacement) %}{% endcall %}
 {% endif %}
-{% call ui::section_heading(title="What this app can do", description="This app works as you in the companies you may act in: it can read what you can read and make the changes you can make. New apps start with Full access (up to your role's limit). You can lower Permissions or revoke access at any time in AI Connect.") %}{% endcall %}
-<p id="device-approval-caution" class="text-sm text-ink">Approve only a code you asked your app for. If someone else sent you this code or link, their app would get this access.</p>
+{% call ui::section_heading(title="What this app can do", description="This app acts as you with the most access your role allows, until you lower or revoke it in AI Connect.") %}{% endcall %}
+<p id="device-approval-caution" class="text-sm text-ink">Approve only a code you asked for, or someone else gets this access.</p>
 {% endcall %}
 <p id="device-approval-ai" class="mt-2 text-xs text-ink-muted">Approving also turns AI on in this browser.</p>
 </div>

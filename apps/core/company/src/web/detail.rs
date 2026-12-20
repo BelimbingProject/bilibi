@@ -745,7 +745,6 @@ async fn overview_tab(
     let mut details_body = render(&SectionHeading {
         id: "company-details-heading",
         title: "Details",
-        description: "Identity, registration and contact details.",
         title_actions,
         ..SectionHeading::default()
     })?;
@@ -785,7 +784,6 @@ async fn overview_tab(
         let mut custom_body = render(&SectionHeading {
             id: "company-custom-fields-heading",
             title: "Custom fields",
-            description: "Fields your organisation added to its companies.",
             ..SectionHeading::default()
         })?;
         custom_body.push(&render(&Facts {

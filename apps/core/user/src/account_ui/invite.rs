@@ -70,7 +70,7 @@ fn describe_roles(roles: &[bilibi_authz::roles::RoleSummary], selected: &[i64]) 
         described.push(sentence);
     }
     if described.is_empty() {
-        return "No roles chosen: the person can sign in, but cannot open anything until someone gives them a role.".to_owned();
+        return "Without a role, they can sign in but cannot open anything.".to_owned();
     }
     described.join(" ")
 }
@@ -334,7 +334,7 @@ impl Invite {
         });
         let mut body = render(&Header {
             title: Html::text("Invite User"),
-            subtitle: replacing.as_deref().unwrap_or(super::INVITE_DESCRIPTION),
+            subtitle: replacing.as_deref().unwrap_or_default(),
             actions: render(&BackLink {
                 href: "/users",
                 id: "invitation-back",

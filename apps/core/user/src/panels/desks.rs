@@ -597,14 +597,18 @@ impl Desks {
             } else {
                 format!("Remove desk at {}?", pending.label)
             };
-            render(&(ConfirmDialog{ id: &format!("{}-remove", self.anchor),
-                consequence: &consequence,
-                detail: "They will no longer be able to choose that company, and any active session in it signs out immediately.",
-                confirm: "Remove desk",
-                working: "Removing…",
-                confirm_event: "desk_confirm_remove",
-                cancel_event: "desk_cancel_remove",
-            }.destructive()))?
+            render(
+                &(ConfirmDialog {
+                    id: &format!("{}-remove", self.anchor),
+                    consequence: &consequence,
+                    detail: "They are signed out of that company and cannot choose it again.",
+                    confirm: "Remove desk",
+                    working: "Removing…",
+                    confirm_event: "desk_confirm_remove",
+                    cancel_event: "desk_cancel_remove",
+                }
+                .destructive()),
+            )?
         } else {
             Html::EMPTY
         };

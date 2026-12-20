@@ -46,7 +46,6 @@ pub(super) struct Spec {
     kind: Kind,
     form_as: &'static str,
     page_title: &'static str,
-    pub(super) subtitle: &'static str,
     add_label: &'static str,
     caption: &'static str,
     empty_title: &'static str,
@@ -85,7 +84,6 @@ pub(super) static DEPARTMENT_TYPES: Spec = Spec {
     kind: Kind::DepartmentType,
     form_as: "department_type",
     page_title: "Department Types",
-    subtitle: "Set the department types a company can choose from.",
     add_label: "Department Type",
     caption: "Department Types",
     empty_title: "No department types yet",
@@ -119,7 +117,6 @@ pub(super) static LEGAL_ENTITY_TYPES: Spec = Spec {
     kind: Kind::LegalEntityType,
     form_as: "legal_entity_type",
     page_title: "Legal Entity Types",
-    subtitle: "Set the legal entity types a company can choose from.",
     add_label: "Legal Entity Type",
     caption: "Legal Entity Types",
     empty_title: "No legal entity types yet",
@@ -820,7 +817,6 @@ impl ReferenceTypes {
         }
         let header = render(&Header {
             title: Html::text(spec.page_title),
-            subtitle: spec.subtitle,
             actions: render(&super::views::Actions {
                 class: "flex items-center gap-3",
                 body: actions,
