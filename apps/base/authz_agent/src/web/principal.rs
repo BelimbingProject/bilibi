@@ -417,16 +417,22 @@ impl State {
             )));
         }
         let form = self.principals.list.filters_form();
+        // The search box carries the one line that explains the tab: there is
+        // no heading to hang it under, and the tab's guidance lives in the tab.
+        let mut search = ToolbarControl::search(
+            "automation-principal-search",
+            "search",
+            "Search system principals",
+            &form["search"],
+            "Search by name, capability or access",
+        );
+        search.hint =
+            "A system principal is a named identity, not a person, that automatic jobs run as."
+                .into();
         let mut toolbar = FilterToolbar::new(
             "automation-principal-filters",
             vec![
-                ToolbarControl::search(
-                    "automation-principal-search",
-                    "search",
-                    "Search system principals",
-                    &form["search"],
-                    "Search by name, capability or access",
-                ),
+                search,
                 ToolbarControl::select(
                     "automation-principal-filter",
                     "principal",
@@ -452,14 +458,7 @@ impl State {
             ],
         );
         toolbar.event = "principal-filters";
-        let mut body = render(SectionHeading {
-            id: "automation-principals-heading",
-            title: "Access",
-            description:
-                "A system principal is a built-in account, not a person, that automatic jobs run as. A job can do only what its principal is allowed here.",
-            ..SectionHeading::default()
-        })?;
-        body.push(&render(toolbar)?);
+        let mut body = render(toolbar)?;
         body.push(&render(Card {
             id: "automation-principals-card",
             inner_class: "p-0",
