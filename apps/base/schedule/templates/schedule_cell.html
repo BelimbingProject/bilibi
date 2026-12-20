@@ -11,7 +11,7 @@
 {%- endmacro -%}
 {%- match cell -%}
 {%- when Cell::TaskName { name, key, note, link } -%}
-<div class="min-w-[13rem]"><p class="font-medium text-ink">{{ name }}</p>{% if !compact %}<p class="font-mono text-xs text-ink-muted">{{ key }}</p>{% if let Some(note) = note %}<p class="text-xs text-ink-muted">{{ note }}{% if let Some((href, label)) = link %} <a href="{{ href }}" class="text-action hover:underline">{{ label }}</a>{% endif %}</p>{% endif %}{% endif %}</div>
+<div class="min-w-[13rem]"><p class="font-medium text-ink">{{ name }}</p>{% if !compact %}<p class="font-mono text-xs text-ink-muted">{{ key }}</p>{% if let Some(note) = note %}<p class="text-xs text-ink-muted">{{ note }}</p>{% if let Some((href, label)) = link %}<p class="text-xs"><a href="{{ href }}" class="text-action hover:underline">{{ label }}</a></p>{% endif %}{% endif %}{% endif %}</div>
 {%- when Cell::Source { owner, route } -%}
 {% call ui::badge() %}{{ source }}{% endcall %}{% if !compact %}<div class="mt-1 text-xs text-ink-muted">{% if let Some(route) = route %}<a href="{{ route }}" class="font-mono text-action hover:underline">{{ owner }}</a>{% else %}<span class="font-mono">{{ owner }}</span>{% endif %}</div>{% endif %}
 {%- when Cell::Schedule { words, tooltip } -%}

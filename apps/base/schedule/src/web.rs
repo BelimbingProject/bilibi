@@ -963,7 +963,22 @@ impl Board {
             );
             let last = instant(display, format!("{dom}-last-started"), task.last_started_at);
             let label = task_status_label(task);
-            let blocker = blocker(task, self.keep_settings(task.key))?;
+            let time_editable = can_manage
+                && self.viewer_zone.is_some()
+                && timing::fixed(task.expression)
+                && phrase::editable(
+                    &task.clock_expression,
+                    &task.clock_timezone,
+                    viewer_zone,
+                    now,
+                )
+                .is_some();
+            let blocker = blocker(
+                task,
+                self.keep_settings(task.key),
+                can_manage,
+                time_editable,
+            )?;
             let note = blocker.as_ref().map(|blocker| blocker.text.as_str());
             let result = status_label(task.last_status.as_deref().unwrap_or("never"));
             let overlap = format!(
@@ -1033,17 +1048,7 @@ impl Board {
                 .slot("overlap", Html::text(task.overlap.as_str()))
                 .slot("misfire", Html::text(task.misfire.as_str()))
                 .slot("last_runtime", Html::text(&duration));
-            if can_manage
-                && self.viewer_zone.is_some()
-                && timing::fixed(task.expression)
-                && phrase::editable(
-                    &task.clock_expression,
-                    &task.clock_timezone,
-                    viewer_zone,
-                    now,
-                )
-                .is_some()
-            {
+            if time_editable {
                 row = row.slot(
                     "cron",
                     self.time_cell(task, &dom, &schedule.words, compact)?,
@@ -1490,24 +1495,40 @@ struct Blocker {
 
 /// Why the job does not run, or what an update changed, with the way to fix it.
 /// `keep_settings` is where the keep periods of its decision are saved.
-fn blocker(task: &Task, keep_settings: String) -> Result<Option<Blocker>> {
+/// `can_manage` and `time_editable` say which of those ways this viewer has.
+fn blocker(
+    task: &Task,
+    keep_settings: String,
+    can_manage: bool,
+    time_editable: bool,
+) -> Result<Option<Blocker>> {
     let plain = |text: &str| Blocker {
         text: text.into(),
         link: None,
     };
     Ok(if task.suppressed {
-        Some(plain(if task.disabled || task.waits_to_delete.is_some() {
-            "Press Enable, then Resume, to run it."
-        } else {
-            "Press Resume to run it."
-        }))
+        Some(plain(
+            match (can_manage, task.disabled || task.waits_to_delete.is_some()) {
+                (true, true) => "Press Enable, then Resume, to run it.",
+                (true, false) => "Press Resume to run it.",
+                (false, true) => "The system operator can enable and resume it.",
+                (false, false) => "The system operator can resume it.",
+            },
+        ))
     } else if task.disabled {
-        Some(plain("Press Enable to run it."))
+        Some(plain(if can_manage {
+            "Press Enable to run it."
+        } else {
+            "The system operator can enable it."
+        }))
     } else if let Some(deletes) = task.waits_to_delete {
+        let text = if can_manage {
+            format!("Press Enable or set a keep time, because it deletes {deletes} for good.")
+        } else {
+            format!("Set a keep time, because it deletes {deletes} for good.")
+        };
         Some(Blocker {
-            text: format!(
-                "Press Enable or set a keep time, because it deletes {deletes} for good."
-            ),
+            text,
             link: Some((keep_settings, "Set keep time")),
         })
     } else if !task.denied.is_empty() {
@@ -1525,7 +1546,11 @@ fn blocker(task: &Task, keep_settings: String) -> Result<Option<Blocker>> {
             )),
         })
     } else if task.time_dropped {
-        Some(plain("An update removed the custom time, so set it again."))
+        Some(plain(if time_editable {
+            "An update removed the custom time, so set it again."
+        } else {
+            "An update removed the custom time."
+        }))
     } else {
         None
     })
