@@ -792,6 +792,9 @@ impl TenantsPage {
         for error in &owner.errors {
             summary.push("tenant-owner-email", error.clone());
         }
+        for error in &owner.join_errors {
+            summary.push("tenant-join-as-staff", error.clone());
+        }
         Ok(Some(CreateForm {
             owner: owner.render(
                 scope,
@@ -1379,12 +1382,7 @@ impl TenantsPage {
                 if let Some(email) = owner_email {
                     input["owner_email"] = serde_json::json!(email);
                 }
-                // An owner already gets a desk, so their tick adds nothing.
-                if draft
-                    .owner
-                    .as_ref()
-                    .is_some_and(|owner| owner.join && owner.choice != OWNER_SELF)
-                {
+                if draft.owner.as_ref().is_some_and(|owner| owner.join) {
                     input["join_as_staff"] = serde_json::json!(true);
                 }
                 let call = Call {
@@ -1408,13 +1406,6 @@ impl TenantsPage {
                             ),
                         };
                         let mut message = format!("Tenant and companies created. {done}");
-                        // Join as staff ticked with yourself as owner: say why it
-                        // did nothing instead of dropping it unseen.
-                        if own && draft.owner.as_ref().is_some_and(|owner| owner.join) {
-                            message.push_str(
-                                " An owner has a desk already, so Join as staff was not needed.",
-                            );
-                        }
                         if joined {
                             message.push_str(&format!(
                                 " To work in {}, choose it from the tenant name in the top bar.",
