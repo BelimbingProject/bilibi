@@ -26,10 +26,11 @@
  * group visibility classes must win when two state glyphs share a control. */
 @layer components {
   .ui-icon { display: inline-block; vertical-align: middle; }
+  /* Shared labels wrap cleanly at their container width while keeping any
+   * required mark on the last word; inset labels add Tailwind's `truncate`
+   * utility, which wins in `@layer utilities`. */
+  .ui-form-label { display: block; white-space: normal; overflow-wrap: break-word; }
 }
-
-/* Shared labels keep their required mark beside the text even inside legacy pages. */
-.ui-form-label { display: block; white-space: nowrap; }
 
 /* Forms select and multi_select share the outline chevron. A single
  * select keeps its native keyboard and popup behaviour; only its arrow changes.
@@ -76,7 +77,8 @@
 }
 .ui-multi-heading {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: baseline;
   gap: 0.25rem;
   padding-right: 1.5rem;
   font-size: 0.6875rem;
@@ -1288,8 +1290,16 @@ dialog .ui-form > [data-form-actions] {
     grid-column: 1;
     grid-row: 1;
     overflow: hidden;
+    overflow-wrap: break-word;
     font-weight: 500;
     color: var(--color-ink-strong);
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="name"] .truncate {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: break-word;
   }
 
   .flex-table [data-viewport] tr:has([data-phone-role="select"]) td[data-phone-role="name"] {
@@ -1348,6 +1358,15 @@ dialog .ui-form > [data-form-actions] {
 
   .flex-table [data-viewport] td[data-phone-role="field"]:empty {
     display: none;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="field"] .truncate {
+    min-width: 0;
+    flex: 1 1 0%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: break-word;
   }
 
   /* An in-place editor takes the field's width: left to shrink, its text
