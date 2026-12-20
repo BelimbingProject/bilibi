@@ -57,9 +57,14 @@ fn add_earlier(save: &mut MutationEntry, earlier: MutationEntry) {
             new.entry(field).or_insert(value);
         }
     }
-    for field in earlier.withheld {
-        if !save.withheld.contains(&field) {
-            save.withheld.push(field);
+    for (fields, earlier) in [
+        (&mut save.withheld, earlier.withheld),
+        (&mut save.masked, earlier.masked),
+    ] {
+        for field in earlier {
+            if !fields.contains(&field) {
+                fields.push(field);
+            }
         }
     }
 }
@@ -172,6 +177,7 @@ impl Panel {
         let masked = trail.masks.get(&entry.auditable_type);
         let sensitive = lines.iter().any(|line| {
             line.sensitive
+                || line.masked
                 || line.withheld
                 || line.capture_redacted
                 || masked.is_some_and(|fields| fields.contains_key(&line.field))

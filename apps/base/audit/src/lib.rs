@@ -13,6 +13,7 @@ pub use latest_changes::{latest_changes, LatestChange};
 pub use partitions::{partition_preview, remove_partition, AuditLedger, PartitionRemoval};
 mod read;
 mod search;
+mod sensitive;
 mod verification;
 pub use erasure::{
     due_evidence, erase_actions, erase_deferred, erase_record, holds_values, ActionsErased,
@@ -27,6 +28,7 @@ pub use read::{
 pub use search::{
     mutation_principal_candidates, MutationPrincipalCandidates, MutationSearchMatches,
 };
+pub use sensitive::{SensitiveFields, MASKED, SENSITIVE_FIELDS};
 pub use verification::{
     advance_verification, hold_verification_start, latest_verification, request_verification,
     verification_running, ChainBreak, ChainReport, Verification, STEP_LINKS, VERIFICATION_KIND,
@@ -224,7 +226,8 @@ impl Attribution {
 }
 
 /// Contributed per-kind redaction: an owner names the fields of its records
-/// that hold hashes or secrets. Validated at boot through the registry.
+/// that hold hashes or secrets. Validated at boot through the registry. A value
+/// to keep as evidence but never show is a [`SensitiveFields`] declaration.
 #[derive(Clone, Copy, Debug)]
 pub struct Redaction {
     pub kind: &'static str,
@@ -596,20 +599,24 @@ pub async fn record_history(
     let rows = client.query("SELECT id,actor_type,actor_id,impersonator_id,system_principal,auditable_type,auditable_id,source,event,coalesce(old_values,'{}'::jsonb),coalesce(new_values,'{}'::jsonb),trace_id,occurred_at::text FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type=$2 AND auditable_id=$3 ORDER BY occurred_at DESC,id DESC LIMIT $4", &[&scope.tenant(),&kind,&id.to_string(),&limit]).await?;
     Ok(rows
         .iter()
-        .map(|row| Mutation {
-            id: row.get(0),
-            actor_type: row.get(1),
-            actor_id: row.get(2),
-            impersonator_id: row.get(3),
-            system_principal: row.get(4),
-            auditable_type: row.get(5),
-            auditable_id: row.get(6),
-            source: row.get(7),
-            event: row.get(8),
-            old_values: row.get(9),
-            new_values: row.get(10),
-            trace_id: row.get(11),
-            occurred_at: row.get(12),
+        .map(|row| {
+            let (mut old_values, mut new_values) = (row.get(9), row.get(10));
+            sensitive::mask(kind, &mut old_values, &mut new_values);
+            Mutation {
+                id: row.get(0),
+                actor_type: row.get(1),
+                actor_id: row.get(2),
+                impersonator_id: row.get(3),
+                system_principal: row.get(4),
+                auditable_type: row.get(5),
+                auditable_id: row.get(6),
+                source: row.get(7),
+                event: row.get(8),
+                old_values,
+                new_values,
+                trace_id: row.get(11),
+                occurred_at: row.get(12),
+            }
         })
         .collect())
 }

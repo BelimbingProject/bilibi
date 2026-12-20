@@ -16,6 +16,10 @@
 //! shared restricted marker. That is different from a sensitive key, whose
 //! value capture itself redacted: it renders in the muted treatment.
 //!
+//! A field its owner declares sensitive (`bilibi_audit::SensitiveFields`)
+//! arrives already masked: each side that held a value reads `••••`, for every
+//! reader.
+//!
 //! Nested objects are flattened into dotted keys (`assignment.company_id` ->
 //! "Assignment › Company") so a diff never dumps raw JSON blobs. A row reads
 //! in words, as the record's own page does: the field's Grid label when a Grid
@@ -58,6 +62,8 @@ pub struct DiffRow {
     pub old: DiffValue,
     pub new: DiffValue,
     pub sensitive: bool,
+    /// Its owner declares it sensitive; `old` and `new` are already masked.
+    pub masked: bool,
     pub withheld: bool,
 }
 
@@ -122,7 +128,8 @@ fn data_keys(entry: &MutationEntry) -> Vec<String> {
                     let old_val = old.get(key);
                     let new_val = new.get(key);
                     if old_val == new_val {
-                        return false;
+                        // Two masks read the same over values that differ.
+                        return entry.masked.contains(key);
                     }
                     // When one side had `field: null` and the other expanded
                     // `field.*`, drop the bare null placeholder.
@@ -157,12 +164,14 @@ pub fn rows(entry: &MutationEntry) -> Vec<DiffRow> {
                 "deleted" => (value(old_map.get(&key)), DiffValue::Absent),
                 _ => (value(old_map.get(&key)), value(new_map.get(&key))),
             };
-            let sensitive = sensitive_key(&key) && !is_non_secret_key(entry, &key);
+            let masked = entry.masked.contains(&key);
+            let sensitive = !masked && sensitive_key(&key) && !is_non_secret_key(entry, &key);
             DiffRow {
                 field: key,
                 old,
                 new,
                 sensitive,
+                masked,
                 withheld: false,
             }
         })
@@ -172,6 +181,7 @@ pub fn rows(entry: &MutationEntry) -> Vec<DiffRow> {
         old: DiffValue::Absent,
         new: DiffValue::Absent,
         sensitive: false,
+        masked: false,
         withheld: true,
     }));
     rows.sort_by(|a, b| a.field.cmp(&b.field));
@@ -643,7 +653,7 @@ impl References {
     /// `row` with stored ids, rules, reach and setting scopes replaced by
     /// plain human words.
     pub fn apply(&self, records: &Records, entry: &MutationEntry, row: &mut DiffRow) {
-        if row.withheld || row.sensitive {
+        if row.withheld || row.sensitive || row.masked {
             return;
         }
         let old_map = flattened(&entry.old_values);

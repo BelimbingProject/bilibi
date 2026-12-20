@@ -41,6 +41,33 @@ plus per-record-kind fields an owner contributes with
 recorded; the value appears as `[redacted]`. Widen the policy rather than masking
 at a call site, and name non-secret fields differently.
 
+### Sensitive fields
+
+**The module that records a bank account number, a tax or identity number or a secret declares the field once, and every audit view shows it as `••••`, to every reader.**
+
+```rust
+inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "sales.payee", provenance!(), &bilibi_audit::SensitiveFields {
+    kind: "sales.payee", fields: &["account_number", "identity_number"],
+}) }
+```
+
+| Part | Rule |
+| --- | --- |
+| `kind` | The audit kind the change is recorded under. A module that adds fields to another module's record declares its own fields under that record's kind |
+| `fields` | Top-level keys of the recorded values. Declaring an object or a list masks all of it |
+| Where | In this crate's reads (`MutationEntry`, `record_history`), so changes recorded before the declaration are masked too and a screen never holds the value |
+| What shows | `••••` for a side that held a value; an empty side stays empty, and an erased one stays `[erased]`. `MutationEntry::masked` names the fields whose hidden values differ |
+| What stays | The stored evidence. A person's own access request still exports it, and approved erasure still clears it |
+| Restrictions | A field restricted for the reader's role shows as restricted, as before. A role that sees it partly masked elsewhere sees `••••` here |
+| Refused at boot | An empty declaration, a field with a dot, or one of `name`, `title`, `label`, `role_name`, `principal`, `capability` and `key`, which name and find records in the audit screens |
+
+Choose between the two declarations by asking whether the evidence needs the value:
+
+- **`SensitiveFields`**: keep it stored, never show it. Use this for account, tax and identity numbers.
+- **`Redaction`**: never store it. Use this for passwords, tokens, hashes and keys.
+
+Core declares the company `tax_id` and the sign-in provider's `subject` for a person. `sensitive-fields` (`base/audit_views`) checks the rules.
+
 ## Attribution
 
 `record_oversight_read` accepts only Tenancy's sealed parent proof and child grant. It rechecks live consent before inserting the child action and sets `actor_tenant_id` to the parent's tenant, while retaining the real user or person-backed agent actor. The nullable column, on both ledgers (mutations since `017-mutation-actor-tenant`), names the actor's own tenant when it acted in another: an oversight read, or the platform operator running this tenant's setup from the operator console ([ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)), which `Context::actor_tenant` and `Attribution::actor_tenant` carry. Ordinary rows leave it null. The Audit lists label such an actor "User #7 of tenant #1". Child evidence includes reader/parent display names, grant version, table, level, column/filter names and row count, never filter operands or result values. Grid returns no child data when this insert fails. `oversight_activity` reads at most 20 recent actions in the caller's tenant; the shared Actions list renders the oversight attribution and parent fan-out exclusions.
