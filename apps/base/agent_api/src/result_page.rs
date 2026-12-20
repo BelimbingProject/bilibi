@@ -263,8 +263,15 @@ fn returned_page(
     let origin = origin.trim_end_matches('/');
     let raw = ["/path", "/links/path", "/record/path", "/url", "/links/url"]
         .iter()
-        .find_map(|pointer| output.pointer(pointer).and_then(Value::as_str))?
-        .trim();
+        .find_map(|pointer| output.pointer(pointer).and_then(Value::as_str))?;
+    // The whole returned page, query and fragment included, is one line of
+    // printable text: no control byte, space, delete or backslash.
+    if raw
+        .bytes()
+        .any(|byte| byte <= 0x20 || byte == 0x7f || byte == b'\\')
+    {
+        return None;
+    }
     let path = match raw.strip_prefix(origin) {
         Some(path) => path,
         None if raw.starts_with("http://") || raw.starts_with("https://") => return None,
@@ -291,8 +298,21 @@ fn route_matches(pattern: &str, path: &str) -> bool {
     pattern.len() == path.len()
         && pattern.iter().zip(&path).all(|(pattern, segment)| {
             pattern == segment
-                || (pattern.starts_with('{') && pattern.ends_with('}') && !segment.is_empty())
+                || (pattern.starts_with('{') && pattern.ends_with('}') && parameter(segment))
         })
+}
+
+/// A value a `{param}` segment may hold: something that names one record,
+/// never a relative hop or an encoded separator (`.`/`..`, `%2e`, `%2f`,
+/// `%5c`, in any case).
+fn parameter(segment: &str) -> bool {
+    if segment.is_empty() || matches!(segment, "." | "..") {
+        return false;
+    }
+    let lower = segment.to_ascii_lowercase();
+    !["%2e", "%2f", "%5c"]
+        .iter()
+        .any(|encoded| lower.contains(encoded))
 }
 
 struct ViewerAccess {

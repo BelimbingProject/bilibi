@@ -553,6 +553,46 @@ async fn main() -> Result<()> {
         format!("status={} body={api_json}", api_commit.status),
     );
 
+    // 4b. A returned page is one printable line, and a {param} value names a
+    // record: a relative hop, an encoded separator, a space or a backslash is
+    // not linked even while the viewer may open the route.
+    for (label, path) in [
+        (
+            "a returned path with a parent segment is not linked",
+            "/companies/..",
+        ),
+        (
+            "a returned path with an encoded separator is not linked",
+            "/companies/%2e%2e",
+        ),
+        (
+            "a returned path with a space is not linked",
+            "/companies/1?tab=a b",
+        ),
+        (
+            "a returned path with a backslash is not linked",
+            "/companies/1#x\\y",
+        ),
+    ] {
+        let returned = mcp_call(
+            &addr,
+            &auth,
+            "tools/call",
+            json!({"name": "commit", "arguments": {"operations": [{"key": "base.agent_api.walkthrough.returned_path", "input": {"path": path}}], "without_review": true}}),
+        )
+        .await?;
+        let returned_json = returned.json();
+        let returned_sc = &returned_json["result"]["structuredContent"];
+        run.check(
+            label,
+            !returned_json["result"]["isError"].as_bool().unwrap_or(true)
+                && returned_sc.get("links").is_none()
+                && returned_sc["results"][0].get("path").is_none()
+                && returned_sc["results"][0].get("url").is_none(),
+            format!("path={path} structured={returned_sc}"),
+        );
+    }
+
     // 5. Fail-closed permission filtering: deny admin.company.view, commit core.company.create -> link is omitted.
     db.get()
         .await?
