@@ -13,8 +13,11 @@ A page reads the columns it draws after it loads them: `load` decides what this
 reader may see now, so `flex_columns()` on the same list before it would draw
 what the reader could see a moment ago. The check refuses that order too.
 
-Which columns a declared table shows, offers and leaves out is the example
-`list-columns` (apps/web/examples), run against a migrated database.
+This is a source lint: it reads the comments and the order of calls as text and
+runs no list. Behaviour is checked by two examples in apps/web/examples, each
+run against a migrated database: `list-columns` (which columns a declared table
+shows, offers and leaves out) and `list-columns-access-walkthrough` (what a
+reader is offered and reads).
 
     python3 scripts/list-columns.py --check [folder ...]   default: apps/base apps/core
 """

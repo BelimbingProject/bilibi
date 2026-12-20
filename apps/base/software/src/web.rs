@@ -53,8 +53,7 @@ bilibi_table_columns::table_columns! { "base/software",
             ("switch", "Version switch"),
             ("undo_of", "Undoes job"),
         ])
-        .references(&[("cancel_requested_by", "users"), ("requested_by", "users")])
-        .exclude(&[("worker", "The server process that ran the job")]);
+        .references(&[("cancel_requested_by", "users"), ("requested_by", "users")]);
 }
 
 mod modules;
