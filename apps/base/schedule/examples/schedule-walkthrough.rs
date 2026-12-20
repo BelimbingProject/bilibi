@@ -1080,7 +1080,7 @@ async fn reconcile(
     )?;
 
     println!("\n== A keep period saved by one tenant does not decide for another");
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     client
         .execute(
             "DELETE FROM base_schedule_choices WHERE key=$1",
@@ -1116,7 +1116,7 @@ async fn reconcile(
             == Eligibility::Waiting,
     )?;
     let refused = schedule
-        .run_now_for_tenant(&mut client, &tenant_admin, DECIDED_KEY, Timestamp::now())
+        .run_now_for_tenant(client, &tenant_admin, DECIDED_KEY, Timestamp::now())
         .await?;
     check(
         "the other tenant's Run now waits instead of running",
@@ -1129,7 +1129,7 @@ async fn reconcile(
         )
         .await?;
     let accepted = schedule
-        .run_now_for_tenant(&mut client, &tenant_admin, DECIDED_KEY, Timestamp::now())
+        .run_now_for_tenant(client, &tenant_admin, DECIDED_KEY, Timestamp::now())
         .await?;
     check(
         "after that tenant saves its own keep period, Run now runs",

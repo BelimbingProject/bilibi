@@ -122,7 +122,7 @@ A `do` step can carry a named JavaScript function body under `script`. The conne
 | `action_limit` | The watcher is over the configured action count or actions-per-run limit |
 | `watcher_limit` | The watcher is over a configured size or fact limit |
 | `attempt_limit` | The job exhausted its configured attempt budget; waiting runs are refused |
-| `actor_refused` | Queue refused the principal (a suspended tenant, a withdrawn grant); told through Queue's `EndingBinding` |
+| `actor_refused` | Queue refused the principal (a suspended tenant, a denied capability); told through Queue's `EndingBinding` |
 | `catalog_changed` | Installed fields, trigger bindings or action schemas changed, a condition's custom field was archived or withdrawn from watchers, or an owner was unmounted; draft and approve a new version |
 | `record_changed` | Skipped: the record changed after the watcher matched |
 | `action_refused` | An action's owner refused it; the effect's receipt keeps the owner's own words |

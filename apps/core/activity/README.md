@@ -147,7 +147,7 @@ The New dialog shows the time fields its kind saves: Starts and Ends for a call 
 
 ## Reminders
 
-**A scheduled sweep runs every minute in each tenant where it can** (`core/activity.reminders`, `Reach::EachTenant`, ADR 17). It is off on a fresh site; the conditions are under **What must be true for a reminder to fire** below.
+**A scheduled sweep runs every minute in each tenant where it can** (`core/activity.reminders`, `Reach::EachTenant`, ADR 17). It runs as installed ([ADR 47](../../../docs/architecture/decisions/47-an-installed-module-works.md)); the conditions are under **What must be true for a reminder to fire** below.
 
 **Which offsets an activity reminds at**, first that is set:
 
@@ -168,11 +168,11 @@ The New dialog shows the time fields its kind saves: Starts and Ends for a call 
 
 **The bell's To do** lists the reader's open tasks, calls and meetings as soon as they exist, soonest first, up to five rows and a count. It does not wait for the sweep or for `reminded_at`. The reader sees work assigned to them, and calls and meetings they are an account guest of and have not declined. A repeating series shows only its next open occurrence for that reader, not every future one. A row whose start or due time has passed is marked Overdue. A row opens the related record when the reader may view it, otherwise the activity. Closing, deleting or reassigning it removes it from those people's To do and refreshes their bells at once; declining or being removed takes it off that guest's. Moving its due time or reassigning it asks the sweep to remind again. See all opens `/activities?display=list&mine=todo`.
 
-**What must be true for a reminder to fire.** A reminder is a new bell notification to the assignee, plus email when it is on. The To do row needs none of this. On a fresh tenant the schedule tables are empty and nobody is reminded until an owner turns the sweep on. All of the following have to hold:
+**What must be true for a reminder to fire.** A reminder is a new bell notification to the assignee, plus email when it is on. The To do row needs none of this. The sweep runs as installed, so a fresh tenant needs no switch. All of the following have to hold:
 
 1. The activity is an open task with a due time, or an open call or meeting with a start time. A note is never reminded. An activity whose own `reminder_minutes` is `[]` asks for no reminder.
 2. An offset has come due and is not yet in `reminders_sent`: the activity's own offsets, or, when those are unset, the tenant lead time (`core.activity.reminder_minutes`, default 15). The creator's default is copied onto the activity when they create it.
-3. The definition `core/activity.reminders` is neither disabled nor paused on System › Schedule. It runs as installed (ADR 47).
+3. The definition `core/activity.reminders` is neither disabled nor paused on System › Schedule.
 4. No one has withdrawn or denied the execution principal's access on Administration › Security › Access › Automation access (`TENANT_WORK`, or `EXECUTE` in the operator tenant), nor the `scheduler`'s `EXECUTE` and tenant directory list in the operator tenant, which the fan-out needs.
 5. The app process is running, so the scheduler can claim the next minute. A missed minute is caught by the next run.
 
@@ -267,18 +267,18 @@ Any record page shows the generic panel by placing `core/activity.record` with i
 ## How to try it
 
 1. `./bilibi start`, sign in as `ai@agent.my`.
-2. Open **Core › Calendar** and choose **New task**: pick a related record, set a due time a few minutes ahead. The bell's **To do** tab lists it at once, before any schedule has run. On a fresh site the task says reminders are off.
-3. Allow the scheduler on Administration › Security › Access › Automation access, and enable **Activity reminders** on System › Schedule.
+2. Open **Core › Calendar** and choose **New task**: pick a related record, set a due time a few minutes ahead. The bell's **To do** tab lists it at once, before any schedule has run.
+3. Activity reminders run as installed. If someone disabled or paused them, enable and resume **Activity reminders** on System › Schedule; a tenant administrator can withdraw scheduled work on Administration › Security › Access › Automation access.
 4. When the reminder comes due, the assignee gets a new bell notification linking the activity, and an email too if email reminders are on. The row was already in To do; it opens the related record.
 5. Choose **New meeting**, set **Repeats** to Weekly on two days, **Ends** after 6 times, and save: the record page says how it repeats, **See all** lists the six, and **Change series** moves the later ones to another hour. The **Calendar** view shows them on the week, and dragging one moves only it.
 6. For a meeting, choose **New meeting**, set a time a few minutes ahead and save. On its page add a person or an email address as a guest, then **Send invites**: the email lands in the development mailbox (`.local/mailbox`) and a colleague guest gets the invitation in the bell, answers it on the page, and sees the meeting in To do.
-7. In **My settings › Calendar**, under **Reminders for new activities**, pick "1 hour and 10 minutes before" and email on, and save. A meeting you create now starts with them; on its page, **Reminders** and **Email reminders** change them in place. Add an email-address guest, **Send invites**, then **Create person** on that guest to turn the address into a person. Enable the schedule (the scheduler needs the two grants on Automation access, including the tenant directory one in the operator tenant): the next sweep reminds the assignee and emails the guest.
+7. In **My settings › Calendar**, under **Reminders for new activities**, pick "1 hour and 10 minutes before" and email on, and save. A meeting you create now starts with them; on its page, **Reminders** and **Email reminders** change them in place. Add an email-address guest, **Send invites**, then **Create person** on that guest to turn the address into a person. The sweep runs as installed: the next sweep reminds the assignee and emails the guest.
 
 ## Follow-up operations offered by record owners
 
 `FollowUp` is the shared reviewed handler for a Domain's source-bound follow-up task operation. The Domain fixes its record kind and supplies `FollowUpCheck`, which authorizes the source read and follow-up capability, locks its writable company before its record, checks the expected revision and permits only the intended source status. Register the handler as an operation owned by that Domain, with `FollowUp::input` as its closed schema; its Watchers `Action` declares `approval_capabilities: &[bilibi_activity::MANAGE]` so a human cannot approve or re-enable task creation they could not perform themselves; Watchers binds `record_id` and `expected_revision`, and an approved watcher fixes `assignee_user_id` and `title`. Never pass the event publisher's account as authority. The handler is eligible for watcher scripts because it creates only a private task and disables email reminders. The mounted Commerce walkthrough exercises both a direct watcher and a scripted watcher against this handler.
 
-Core proves the recipient is a live staff account with a desk in the source company, on the caller's connection. For a person, the source must be their selected workplace and `core.activity.manage` applies. For a named principal, `core.activity.system.create` applies and `create_system_task` (or `create_system_event`/`create_system_call` for another shape) creates a private activity for the configured recipient. The audit actor remains the principal; the recipient is the activity's creator and assignee. Core offers the system-create key to `watchers` as a bound, never as a grant. The tenant must grant it explicitly on Automation access.
+Core proves the recipient is a live staff account with a desk in the source company, on the caller's connection. For a person, the source must be their selected workplace and `core.activity.manage` applies. For a named principal, `core.activity.system.create` applies and `create_system_task` (or `create_system_event`/`create_system_call` for another shape) creates a private activity for the configured recipient. The audit actor remains the principal; the recipient is the activity's creator and assignee. Core offers the system-create key to `watchers` as a bound, never as a role. The principal holds it as installed, and a tenant can deny it on Automation access.
 
 The task contains only the approved title and a fixed-kind source reference; it copies no source facts, adds no guests, shares with nobody else and sends no email. A recipient who cannot read the source cannot use its link to gain access. The existing Activities list, record page, history and deletion handle the task.
 

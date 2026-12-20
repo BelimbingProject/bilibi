@@ -56,7 +56,8 @@ use std::sync::Arc;
 pub const SERVICE: &str = "base/watchers.watchers";
 /// The named automation principal watchers run as. Its bounds are its own
 /// capabilities plus what trigger and action owners offer it
-/// (`bilibi_authz::OFFERED_CAPABILITIES`); a tenant grants each by name.
+/// (`bilibi_authz::OFFERED_CAPABILITIES`); it holds them as installed until a
+/// tenant denies one.
 pub const PRINCIPAL: &str = "watchers";
 /// Read watchers, their versions and receipts.
 pub const VIEW: &str = "admin.watchers.view";

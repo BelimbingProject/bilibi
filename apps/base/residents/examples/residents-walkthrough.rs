@@ -425,8 +425,8 @@ async fn main() -> Result<()> {
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     // The fixture's manager (tenant 1) keeps and releases keys; its grant-all
-    // administrator grants the principal and is the platform operator;
-    // tenant 2's manager stands for another tenant.
+    // administrator is the platform operator; tenant 2's manager stands for
+    // another tenant.
     let (manager, admin, other) = {
         let client = db.get().await?;
         (

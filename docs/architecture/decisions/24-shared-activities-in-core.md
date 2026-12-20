@@ -85,7 +85,7 @@ The migration keeps production data: each row's kind becomes a tag row before th
 
 `cx/activities` hands over the records, pages, panels, operations and capabilities; it keeps the timeline projection as a `core/activity.happened` subscriber. Capability, operation, route, table and record-kind names change from `cx.activities.*` to `core.activity.*` in the same change, with no aliases. A new migration converts the rows an installed site holds in the CX table before dropping it.
 
-The bell lists open work without waiting for the sweep. Reminders, in the bell and by email, still depend on the operator enabling Activity reminders and each tenant allowing the scheduler (Automation access). Without that, the activity page says reminders are off, and nobody is reminded.
+The bell lists open work without waiting for the sweep. Reminders, in the bell and by email, depend on Activity reminders not being switched off and on each tenant not withdrawing the scheduler's consent (Automation access) ([ADR 47](./47-an-installed-module-works.md)). When either is off, the activity page says reminders are off, and nobody is reminded.
 
 ## Prior art
 
