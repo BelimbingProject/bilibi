@@ -373,7 +373,7 @@ Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Tech
 
 **No AI-speak. It blocks a merge.** This covers subtitles, section descriptions, field hints, empty states, dialogs and messages.
 
-- **Default to no subtitle or help text.** Add one only when a person would otherwise make a mistake.
+- **Default to no subtitle or help text.** Add one only when a person would otherwise make a mistake. One exception: a term only Bilibi uses may take one short sentence saying what it is.
 - **Then one short sentence** a colleague would say aloud, about what the person gets or does next.
 - **No internal words:** principal, capability, scope, effective, bounded. The glossary keeps some of them as labels on administration pages; help text never uses them.
 - **No unasked reassurance** ("Your data stays safe", "You can change this later").
@@ -430,7 +430,7 @@ The rest of the standard:
 
 Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a mouse and once in touch mode (DevTools device emulation, coarse pointer). Every answer must be yes.
 
-1. Is every subtitle and hint needed to prevent a mistake, and is it one short sentence a colleague would say aloud? Remove the rest.
+1. Is every subtitle and hint needed to prevent a mistake or to say what a term only Bilibi uses is, and is it one short sentence a colleague would say aloud? Remove the rest.
 2. Is every word true for this page and this reader (no "manage" on read-only, no "first" once done)?
 3. Is every text free of internal words, unasked reassurance, stacked clauses, product notes and how the system works behind the page?
 4. Does the copy use the glossary word, one instruction or one fact per sentence, in the active voice, with no roundabout description, no doubtful pronoun, no "your developer" and no advice paragraph where one fact does?
