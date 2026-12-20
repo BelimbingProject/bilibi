@@ -119,7 +119,7 @@ impl NamedKind<'_> {
 <div class="flex flex-wrap items-center gap-2"><span class="{% if in_fact %}sr-only{% else %}text-xs text-ink-muted{% endif %}">{{ label }}{% if search.attrs.required %}<span aria-hidden="true" class="ml-0.5">*</span>{% endif %}</span>{{ pill }}{{ self.clear() }}</div>{% if !form_choice %}{{ hidden }}{% endif %}{% call forms::errors(id=id, errors=errors) %}{% endcall %}
 {%- else -%}
 {%- let combo = self.search_combobox() -%}
-{% call forms::combobox(combo=combo, server_search=true, query=query, pick_event=pick_event, key=key) %}{% endcall %}
+{% call forms::combobox(combo=combo, server_search=true, query=query, pick_event=pick_event, key=key, open_on_focus=open_on_focus) %}{% endcall %}
 {%- endif -%}
 {% if form_choice %}{{ hidden }}{% endif %}{% if selected.is_some() %}{% call forms::hint(id=id, text=search.hint) %}{% endcall %}{% endif %}
 </div>"#,
@@ -137,6 +137,7 @@ pub struct RecordPicker {
     clear_event: String,
     clear_label: &'static str,
     in_fact: bool,
+    open_on_focus: bool,
     pick_event: String,
     /// Each hit's `kind:id` and text.
     hits: Vec<PickerHit>,
@@ -160,6 +161,17 @@ impl RecordPicker {
     }
     pub fn search_name(mut self, name: impl Into<String>) -> Self {
         self.search.name = name.into();
+        self
+    }
+    /// Draw each hit's secondary detail on a second muted line instead of
+    /// inline after the label (`Combobox::detail_below`).
+    pub fn detail_below(mut self) -> Self {
+        self.search = self.search.detail_below();
+        self
+    }
+    /// Open the dropdown on focus so initial hits show before the reader types.
+    pub fn open_on_focus(mut self) -> Self {
+        self.open_on_focus = true;
         self
     }
     fn search_combobox(&self) -> Combobox {
@@ -221,6 +233,7 @@ impl RecordPicker {
             clear_event: clear_event.into(),
             clear_label: "Change",
             in_fact: false,
+            open_on_focus: false,
             pick_event: pick_event.into(),
             hits,
             key: String::new(),
