@@ -1,10 +1,10 @@
 //! Which columns a `FlexTable` shows on a narrow screen.
 //!
 //! Below 640 px the table is a stack of cards: the primary name, the status
-//! when the list has one, and up to two key fields. A list names those columns
-//! with [`FlexTable::phone_columns`](crate::flex_table::FlexTable::phone_columns).
-//! An empty declaration picks them: the column that links to the record (or
-//! the first column), a status column, then the next one or two columns.
+//! when the list has one, and up to four key fields when declared with
+//! [`FlexTable::phone_columns`](crate::flex_table::FlexTable::phone_columns).
+//! An empty declaration picks the column that links to the record (or
+//! the first column), a status column, then up to two further columns.
 
 use crate::flex_table::{FlexColumn, FlexRow, FlexTable};
 
@@ -30,10 +30,13 @@ impl PhoneRole {
     }
 }
 
+const DEFAULT_MAX_FIELDS: usize = 2;
+const EXPLICIT_MAX_FIELDS: usize = 4;
+
 struct Layout {
     name: usize,
     status: Option<usize>,
-    fields: [Option<usize>; 2],
+    fields: [Option<usize>; EXPLICIT_MAX_FIELDS],
 }
 
 impl Layout {
@@ -44,7 +47,7 @@ impl Layout {
         if self.status == Some(index) {
             return Some(PhoneRole::Status);
         }
-        if self.fields[0] == Some(index) || self.fields[1] == Some(index) {
+        if self.fields.contains(&Some(index)) {
             return Some(PhoneRole::Field);
         }
         None
@@ -57,11 +60,8 @@ impl Layout {
         if self.status == Some(index) {
             return 1;
         }
-        if self.fields[0] == Some(index) {
-            return 2;
-        }
-        if self.fields[1] == Some(index) {
-            return 3;
+        if let Some(pos) = self.fields.iter().position(|field| *field == Some(index)) {
+            return 2 + pos;
         }
         9
     }
@@ -115,16 +115,19 @@ fn layout(table: &FlexTable<'_>) -> Option<Layout> {
     }
     let name = declared[0];
     let mut status = None;
-    let mut fields = [None, None];
+    let mut fields = [None; EXPLICIT_MAX_FIELDS];
     let mut count = 0;
     for index in declared.into_iter().skip(1) {
+        if index == name || status == Some(index) || fields.contains(&Some(index)) {
+            continue;
+        }
         if status.is_none()
             && (is_status(&table.columns[index]) || has_badge(&table.rows, &table.columns[index]))
         {
             status = Some(index);
             continue;
         }
-        if count < 2 {
+        if count < EXPLICIT_MAX_FIELDS {
             fields[count] = Some(index);
             count += 1;
         }
@@ -155,13 +158,13 @@ fn default_layout(table: &FlexTable<'_>) -> Layout {
                 .find(|(index, column)| *index != name && has_badge(&table.rows, column))
         })
         .map(|(index, _)| index);
-    let mut fields = [None, None];
+    let mut fields = [None; EXPLICIT_MAX_FIELDS];
     let mut count = 0;
     for (index, _) in table.columns.iter().enumerate() {
         if index == name || status == Some(index) {
             continue;
         }
-        if count < 2 {
+        if count < DEFAULT_MAX_FIELDS {
             fields[count] = Some(index);
             count += 1;
         }

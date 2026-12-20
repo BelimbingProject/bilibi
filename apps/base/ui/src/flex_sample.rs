@@ -550,16 +550,16 @@ fn preview(id: u32, name: &str) -> Html {
 }
 
 /// The specimen page's flexible tables, rendered: the framed and plain
-/// Design Library samples, and the framed sample in compact rows with two
-/// rollups open, and the
-/// plain sample with every row of its page ticked for a bulk action, and
-/// with every matching row selected but one unticked.
+/// Design Library samples, the framed sample in compact rows with two
+/// rollups open, the plain sample with bulk selection and an exception,
+/// and a phone-card sample with four explicit fields and text row actions.
 pub struct FlexSpecimens {
     pub framed: Html,
     pub plain: Html,
     pub compact: Html,
     pub selected: Html,
     pub excepted: Html,
+    pub phone_cards: Html,
 }
 
 impl FlexSpecimens {
@@ -601,6 +601,7 @@ impl FlexSpecimens {
             noun: "companies".into(),
             ..crate::Selection::default()
         });
+        let phone_cards = phone_cards_sample(&sample)?;
         Ok(Self {
             selected: Html::render(&selected)?,
             excepted: Html::render(&excepted)?,
@@ -615,6 +616,78 @@ impl FlexSpecimens {
                 "sample-flex-compact",
                 &utc_instant,
             ))?,
+            phone_cards,
         })
     }
+}
+
+fn phone_cards_sample(sample: &FlexSample) -> askama::Result<Html> {
+    let mut table = sample
+        .table(
+            "sample-flex-phone-cards",
+            "sample-flex-phone-cards",
+            3,
+            &utc_instant,
+        )
+        .phone_columns(&[
+            "name",
+            "status",
+            "code",
+            "region",
+            "employees:count",
+            "updated_at",
+        ]);
+    table.framed = false;
+    table.actions = true;
+    if let Some(row) = table.rows.get_mut(0) {
+        let mut actions = Html::render(&crate::IconButton {
+            id: "sample-flex-phone-preview-1",
+            event: "preview-company",
+            name: "id",
+            value: "1",
+            ..crate::IconButton::new("view", "Preview company")
+        })?;
+        actions.push(&Html::render(&crate::IconButton {
+            id: "sample-flex-phone-edit-1",
+            event: "edit-company",
+            name: "id",
+            value: "1",
+            ..crate::IconButton::edit("Edit company")
+        })?);
+        row.actions = actions;
+    }
+    if let Some(row) = table.rows.get_mut(1) {
+        row.actions = Html::render(&crate::Button {
+            id: "sample-flex-phone-approve-2",
+            variant: crate::ButtonVariant::Primary,
+            event: "approve-company",
+            body: Html::text("Approve"),
+            ..crate::Button::default()
+        })?;
+    }
+    if let Some(row) = table.rows.get_mut(2) {
+        let mut actions = Html::render(&crate::Button {
+            id: "sample-flex-phone-confirm-3",
+            variant: crate::ButtonVariant::Primary,
+            event: "confirm-order",
+            body: Html::text("Approve & confirm"),
+            ..crate::Button::default()
+        })?;
+        actions.push(&Html::render(&crate::Button {
+            id: "sample-flex-phone-invoice-3",
+            variant: crate::ButtonVariant::Secondary,
+            event: "send-invoice",
+            body: Html::text("Send sales invoice"),
+            ..crate::Button::default()
+        })?);
+        actions.push(&Html::render(&crate::Button {
+            id: "sample-flex-phone-archive-3",
+            variant: crate::ButtonVariant::Danger,
+            event: "archive-record",
+            body: Html::text("Archive record"),
+            ..crate::Button::default()
+        })?);
+        row.actions = actions;
+    }
+    Html::render(&table)
 }
