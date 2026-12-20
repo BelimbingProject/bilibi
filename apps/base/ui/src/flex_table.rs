@@ -22,7 +22,7 @@
 //! the transport queues them, so three presses on "Taller rows" are three steps.
 //!
 //! Below 640 px the same rows are cards: a primary name, a status when the
-//! list has one, and up to two key fields ([`FlexTable::phone_columns`]).
+//! list has one, and up to four declared key fields ([`FlexTable::phone_columns`]).
 //! The desktop table is unchanged. Tapping a card follows the row's record link.
 use crate::list_state::SortDir;
 use crate::lists::{Column, Pagination, SortView, TableEmpty};
@@ -780,8 +780,8 @@ pub struct FlexTable<'a> {
     pub id: &'a str,
     pub columns: Vec<FlexColumn>,
     /// Column specs on the phone card, in order: the primary name, then the
-    /// status when one of them is a status column, then up to two key fields.
-    /// Empty picks those columns. Specs match [`FlexColumn::spec`] or `id`.
+    /// status when one of them is a status column, then up to four key fields.
+    /// Empty picks a name, a status and up to two fields. Matches `spec` or `id`.
     pub phone_columns: Vec<&'a str>,
     pub rows: Vec<FlexRow>,
     /// The height of a row, one of [`ZOOM_STEPS`]; it decides the mode.
@@ -1000,7 +1000,7 @@ impl<'a> FlexTable<'a> {
     }
 
     /// Columns on the phone card, in order. The first is the primary name.
-    /// A later status, result or badge column is the status chip. Up to two
+    /// A later status, result or badge column is the status chip. Up to four
     /// of the rest are the key fields. Missing specs are ignored. Desktop
     /// columns and saved views stay as they are. An empty list picks a name,
     /// a status and two key fields from the visible columns.
