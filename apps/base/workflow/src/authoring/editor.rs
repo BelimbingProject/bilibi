@@ -60,6 +60,8 @@ enum Dialog {
     Changes(Vec<String>),
     Publish(InlinePrompt),
     Discard,
+    /// Leaving with unsaved changes.
+    Leave,
     Restore(i32),
     Version(i32),
 }
@@ -76,6 +78,8 @@ pub(crate) struct Editor {
     dirty: bool,
     /// The saved draft moved on while this page held unsaved changes.
     stale: bool,
+    /// The person chose to leave for the workflow list.
+    leaving: bool,
     held: BTreeSet<&'static str>,
     dialog: Dialog,
     problems: Vec<Problem>,
@@ -127,6 +131,7 @@ impl Editor {
             fence: 0,
             dirty: false,
             stale: false,
+            leaving: false,
             held: BTreeSet::new(),
             dialog: Dialog::Closed,
             problems: Vec::new(),
@@ -561,6 +566,19 @@ impl Editor {
                 }
             }
             "discard_open" => self.dialog = Dialog::Discard,
+            // Back with unsaved changes asks first; the changes live only on
+            // this page, so leaving drops them.
+            "leave_open" => {
+                if self.dirty {
+                    self.dialog = Dialog::Leave;
+                } else {
+                    self.leaving = true;
+                }
+            }
+            "leave" => {
+                self.dialog = Dialog::Closed;
+                self.leaving = true;
+            }
             "discard" => {
                 self.dialog = Dialog::Closed;
                 let input = json!({"definition_id": self.id, "draft_version": self.fence});
@@ -632,6 +650,12 @@ impl LiveState<Scope, Error> for Editor {
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
                         .await?;
+                    if std::mem::take(&mut self.leaving) {
+                        return Ok(LiveBody {
+                            redirect: Some(INDEX.into()),
+                            ..LiveBody::default()
+                        });
+                    }
                     // A write moved the draft or the versions on.
                     self.load(request.db, request.scope).await?;
                 }

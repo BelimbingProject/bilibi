@@ -18,7 +18,7 @@ List toolbars put search first and filter boxes to its right, and on a phone fol
 
 Page headers include a pin for the current address in signed-in pages, including workspace tiles. The shell keeps its state with the account. Dialogs do not show it.
 
-Opening a record from a `FlexTable` carries the grid path and query into the record page when a record opens in the same tab or tile as the grid. `BackLink` restores that address when it matches the link’s same-origin destination. Page pins and workspace layouts omit the grid return address.
+Opening a record from a `FlexTable` carries the grid path and query into the record page when a record opens in the same tab or tile as the grid. `BackLink` restores that address when it matches the link’s same-origin destination. While a page holds unsaved changes that only it keeps, it renders its Back with `BackLink::asking(event)`: a plain click raises that event instead of leaving, so the page asks with Discard changes and Cancel (`DESIGN.md`) and leaves with `LiveBody.redirect` only when told to; a click that opens a new tab still follows the link. Page pins and workspace layouts omit the grid return address.
 
 Attach a paginated list's `Pagination` directly to its `FlexTable` with `.pagination(pager)` instead of rendering a separate pager and passing `.counts(...)` by hand: `FlexTable` renders the pagination bar beneath the table (without double borders on framed tables) and populates the top-of-grid `N records` label beside the customize notch from `pager.counts`. Reserve `FlexTable::counts(...)` for unpaginated tables with a custom total, and standalone `Pagination` for non-table lists or custom layouts.
 
