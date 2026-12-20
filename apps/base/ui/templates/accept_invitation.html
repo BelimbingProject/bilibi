@@ -4,7 +4,7 @@
 {% import "components.html" as ui %}
 {% import "credential.html" as credential %}
 <div class="flex flex-col gap-4">
-{% if new_sign_in %}{% call credential::heading(title="Join {}"|format(tenant_name), intro="Choose a password to join.") %}{% endcall %}{% else %}{% call credential::heading(title="Join {}"|format(tenant_name), intro="Use your current password to join.") %}{% endcall %}{% endif %}
+{% if new_sign_in %}{% call credential::heading(title="Join {}"|format(tenant_name), intro="Choose a password to join.") %}{% endcall %}{% else %}{% call credential::heading(title="Join {}"|format(tenant_name)) %}{% endcall %}{% endif %}
 <form id="invitation-form" method="post" class="flex flex-col">
 {% if new_sign_in %}{{ password }}{{ password_confirmation }}{% endif %}
 {% if new_sign_in %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="invitation-submit", class="mt-1 w-full", button_type="submit", working="Joining…") %}Join workspace{% endcall %}{% else %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="invitation-submit", class="w-full", button_type="submit", working="Joining…") %}Join workspace{% endcall %}{% endif %}
