@@ -170,6 +170,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
   - After a step is finished, land on the next step.
   - Set a prerequisite in place rather than sending people elsewhere first: a combobox of every currency, the ones already used first, not "Enable it on the Currencies page first".
 - Layouts are responsive. There is no separate mobile product.
+- **Tabs for long sections.** A page with several long sections (several grids, several groups of settings) puts them in `Tabs`, one tab per section, and keeps the chosen tab in the address (`tab`) so a refresh or Back returns to it. The active tab is the section heading.
 
 ## Forms
 
@@ -207,6 +208,9 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 ## Lists
 
 *Every list is a `FlexTable`.* Never the plain `Table`.
+
+- **One search per grid.** Every grid has its own search box in its own toolbar, never one page-wide search that narrows several grids; each grid keeps its search, filters and sort in the address under its own prefix.
+- **Sortable columns.** Every column a person would order by is sortable from its column header, and the order stays in the address.
 
 - **State:** `ListState` keeps page, search, filters, sort and page size in the URL. Reload and shared links reopen the same view.
 - **Filter boxes:** empty filters read “All <things>” consistently, including multi-selects; selected multi-selects show a short summary.
@@ -377,7 +381,7 @@ Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Tech
 - **One word, one meaning.** Use the glossary word for that thing on every screen. A word does not take a second meaning. Technical names and technical verbs are allowed: tenant, posting, journal, principal, SST, e-invoice. Do not replace an existing term with a longer description of it. A roundabout description makes the reader guess which term is meant. Name the thing.
 - **No doubtful pronoun.** Do not write it, they or this when the reader could point at two nouns. Repeat the noun.
 - **No stacks.** Do not use a verb's -ing form as a noun. Do not put more than three nouns in a row.
-- **Literal sentences.** This is part of the same standard. Write short, plain, literal sentences. Avoid a long abstract rule, clauses chained with semicolons, a riddle for a closing line, and a clever cadence. "One choice covers every schedule below; withdrawing it stops work before it starts." names nothing. "This consent covers every schedule below. Withdraw the consent and those schedules do not start."
+- **Literal sentences.** This is part of the same standard. Write short, plain, literal sentences. Avoid a long abstract rule, clauses chained with semicolons, a riddle for a closing line, and a clever cadence. "Which operations ask for the account holder's 2FA code before they go ahead" names nothing. "Set the actions that require 2FA." says what it is.
 - **Scan before reading.** Headings, labels, badges, counts and table structure carry the workflow. Do not explain what a visible label already says.
 - **Put information where it acts.** A page title stays true across tabs. Tab guidance lives in the tab.
 - **Consistency.** Same thing, same look, same place.
@@ -393,14 +397,13 @@ Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Tech
 - **True words.** Fact-check every word against what this page does for this reader: "Manage" on a read-only page is false; "Add the first rate" is false once a rate exists.
 - **No product notes.** Notes for builders ("Draft, awaiting accountant review" on a template) never show to users.
 - **No internals in hints.** Do not explain how the system works behind the page (how filters relate to the top bar, how reports roll up, which rows are hidden). Say what the person can do.
-- **Help text** (subtitles, section descriptions, field hints, empty states) uses short, plain sentences. A page hint explains the concept the page manages as well as what the person can do. Leave help text out when the title already says it or no short plain sentence helps. No text beats text that leaves the reader wondering. Keep a rule the reader needs, such as "This cannot be undone." Say "2FA", not "two-factor" or "MFA".
+- **Help text** (subtitles, section descriptions, field hints, empty states) uses short, plain sentences. A hint warns of a trap the reader would not expect; otherwise leave it out. A page hint explains the concept the page manages as well as what the person can do, and explains a term special to Bilibi in plain words. Leave help text out when the title already says it or no short plain sentence helps. No text beats text that leaves the reader wondering. Keep a rule the reader needs, such as "This cannot be undone." Say "2FA", not "two-factor" or "MFA".
 
 | Before | After |
 | --- | --- |
 | Which operations ask for the account holder's 2FA code before they go ahead | Set the actions that require 2FA. |
 | Every live company in this tenant | *(removed: the title says it)* |
 | Lowercase letters, digits and underscores. Unique within this tenant. | Lowercase letters, digits and underscores. Must be unique. |
-| One choice covers every schedule below; withdrawing it stops work before it starts. | This consent covers every schedule below. Withdraw the consent and those schedules do not start. |
 | This filter does not change the current company in the top bar. Each account opens in its named company. | *(removed: explains internals)* |
 | Reports roll amounts up in the base currency. A company can use its own. | *(removed: explains internals)* |
 | Companies you cannot work in are not listed. A row shows one company in its own currency; figures are never added across companies… | *(removed: explains internals)* |

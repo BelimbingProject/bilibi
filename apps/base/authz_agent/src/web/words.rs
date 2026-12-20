@@ -95,22 +95,24 @@ pub(super) fn principal(name: &str) -> String {
     phrase(split(name))
 }
 
-/// A stored rule as words.
-pub(super) fn rule(rule: &str) -> &'static str {
+/// The Access column and filter value for a stored rule and whether the
+/// capability is granted by default: a saved allow or deny names itself,
+/// otherwise the default says whether it grants.
+pub(super) fn access(rule: &str, standing: bool) -> &'static str {
     match rule {
-        "allow" => "Granted",
-        "deny" => "Denied",
-        _ => "No saved rule",
+        "allow" => "granted",
+        "deny" => "denied",
+        _ if standing => "granted-default",
+        _ => "not-granted-default",
     }
 }
 
-/// Effective access said once: where it comes from only when no saved rule
-/// decides it.
-pub(super) fn effective(granted: bool, standing: bool, rule: &str) -> &'static str {
-    match (granted, rule) {
-        (true, "clear") if standing => "Granted by default",
-        (true, _) => "Granted",
-        (false, "deny") => "Denied",
-        (false, _) => "Not granted",
+/// The Access column and filter words, exactly the four a reader chooses from.
+pub(super) fn access_word(rule: &str, standing: bool) -> &'static str {
+    match access(rule, standing) {
+        "granted" => "Granted",
+        "denied" => "Denied",
+        "granted-default" => "Granted (default)",
+        _ => "Denied (default)",
     }
 }

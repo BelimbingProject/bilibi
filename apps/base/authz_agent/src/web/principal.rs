@@ -39,26 +39,128 @@ struct Review {
     error: String,
 }
 
+/// One installed principal/capability pair as the grid shows, filters and orders it.
+struct PrincipalRow {
+    key: String,
+    principal_raw: String,
+    principal: String,
+    capability_raw: String,
+    capability: String,
+    access: &'static str,
+    companies: String,
+    capability_cell: Html,
+    actions: Html,
+}
+
+impl PrincipalRow {
+    fn matches(&self, search: &str) -> bool {
+        search.is_empty()
+            || [
+                &self.principal_raw,
+                &self.principal,
+                &self.capability_raw,
+                &self.capability,
+                &self.companies,
+                self.access,
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(search))
+    }
+
+    fn sort_key(&self, key: &str) -> &str {
+        match key {
+            "capability" => &self.capability,
+            "access" => self.access,
+            "companies" => &self.companies,
+            _ => &self.principal,
+        }
+    }
+}
+
 pub(super) struct PrincipalState {
+    /// The grid's search, filters and sort, under the `principals_` prefix.
+    pub(super) list: ListState,
     columns: ListColumns,
     pending: Option<Review>,
 }
+
 impl PrincipalState {
-    pub(super) fn new() -> Result<Self> {
+    pub(super) fn new(query: &HashMap<String, String>) -> Result<Self> {
+        let vocabulary = bilibi_authz::vocabulary()?;
+        let mut principals = vec![String::new()];
+        principals.extend(
+            vocabulary
+                .system_principals
+                .keys()
+                .map(|name| (*name).to_owned()),
+        );
+        let allowed: Vec<&str> = principals.iter().map(String::as_str).collect();
+        let spec = ListSpec {
+            sortable: [
+                ("principal", SortDir::Asc),
+                ("capability", SortDir::Asc),
+                ("access", SortDir::Asc),
+                ("companies", SortDir::Asc),
+            ]
+            .into_iter()
+            .map(|(key, dir)| (key.to_owned(), dir))
+            .collect(),
+            default_sort: Some("principal".into()),
+            param_prefix: "principals_".into(),
+            filters: [
+                ("principal".to_owned(), Filter::one_of(&allowed, "")),
+                (
+                    "access".to_owned(),
+                    Filter::one_of(
+                        &[
+                            "",
+                            "granted-default",
+                            "not-granted-default",
+                            "granted",
+                            "denied",
+                        ],
+                        "",
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            omit_defaults: true,
+            ..ListSpec::default()
+        }
+        .shared()
+        .map_err(|_| Error::Internal)?;
         Ok(Self {
+            list: ListState::parse(query, spec).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount(
                 "automation-principals",
                 vec![
-                    BuiltinColumn::new("principal", "System principal"),
-                    BuiltinColumn::new("capability", "Declared capability"),
-                    BuiltinColumn::new("rule", "Stored rule"),
-                    BuiltinColumn::new("companies", "Named companies"),
-                    BuiltinColumn::new("effective", "Effective access"),
+                    BuiltinColumn::new("principal", "System principal").sortable("principal"),
+                    BuiltinColumn::new("capability", "Declared capability").sortable("capability"),
+                    BuiltinColumn::new("access", "Access").sortable("access"),
+                    BuiltinColumn::new("companies", "Named companies").sortable("companies"),
                 ],
             )
             .map_err(|_| Error::Internal)?,
             pending: None,
         })
+    }
+
+    /// The same list spec, parsed from a new address.
+    pub(super) fn parse(&self, values: &HashMap<String, String>) -> Result<ListState> {
+        ListState::parse(values, self.list.spec().clone().into()).map_err(|_| Error::Internal)
+    }
+
+    /// The principal filter's choices: every installed principal, by its plain name.
+    fn principal_choices(&self) -> Result<Vec<Choice>> {
+        Ok(std::iter::once(Choice::new("All system principals", ""))
+            .chain(
+                bilibi_authz::vocabulary()?
+                    .system_principals
+                    .keys()
+                    .map(|name| Choice::new(words::principal(name), *name)),
+            )
+            .collect())
     }
 }
 
@@ -101,15 +203,13 @@ impl State {
                 }
                 return Ok(false);
             }
+            "principal-filters" => self.principals.list.apply_filters(&posted_filters(value)?),
             "principals-grid" => {
-                if matches!(
-                    self.principals.columns.handle(
-                        &params::string_values_checked(value, params::FIELD_LIMIT)
-                            .map_err(Error::refused)?
-                    ),
-                    ColumnsOutcome::Sort(_)
+                if let ColumnsOutcome::Sort(key) = self.principals.columns.handle(
+                    &params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?,
                 ) {
-                    return Err(Error::Invalid);
+                    self.principals.list.next_sort(&key);
                 }
             }
             "request-principal" => {
@@ -169,12 +269,7 @@ impl State {
         Ok(true)
     }
 
-    pub(super) async fn principal_card(
-        &mut self,
-        db: &mut Db,
-        scope: &Scope,
-        search: &str,
-    ) -> Result<Html> {
+    pub(super) async fn principal_card(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
         let reply = self
             .pages
             .contracts
@@ -183,6 +278,22 @@ impl State {
             .map_err(backend)?;
         let compact = self.principals.columns.mode() == RowMode::Compact;
         let vocabulary = bilibi_authz::vocabulary()?;
+        let search = self.principals.list.search.to_lowercase();
+        let principal_filter = self
+            .principals
+            .list
+            .filters
+            .get("principal")
+            .cloned()
+            .unwrap_or_default();
+        let access_filter = self
+            .principals
+            .list
+            .filters
+            .get("access")
+            .cloned()
+            .unwrap_or_default();
+        let (sort, dir) = sort_of(&self.principals.list, "principal");
         let mut rows = Vec::new();
         for item in reply["result"]["entries"].as_array().into_iter().flatten() {
             let principal = text(&item["principal"]);
@@ -201,44 +312,35 @@ impl State {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let companies_text = if company_names.is_empty() {
+            let companies = if company_names.is_empty() {
                 "—".to_owned()
             } else {
                 company_names.join(", ")
             };
-            if !search.is_empty()
-                && ![
-                    principal,
-                    capability,
-                    &principal_name,
-                    &capability_name,
-                    &companies_text,
-                ]
-                .iter()
-                .any(|value| value.to_lowercase().contains(search))
-            {
+            let current = text(&item["rule"]);
+            let standing = item["standing"] == true;
+            let access = words::access(current, standing);
+            if !principal_filter.is_empty() && principal != principal_filter {
                 continue;
             }
-            let current = text(&item["rule"]);
+            if !access_filter.is_empty() && access != access_filter {
+                continue;
+            }
             let mut actions = Html::EMPTY;
             for (rule, label, permission) in [
                 ("allow", "Grant", "can_allow"),
                 ("deny", "Deny", "can_deny"),
-                ("clear", "Clear rule", "can_clear"),
+                ("clear", "Use default", "can_clear"),
             ] {
                 if rule == current || item[permission] != true {
                     continue;
                 }
-                let label = if rule == "clear" && current == "allow" && item["standing"] != true {
-                    "Withdraw"
-                } else {
-                    label
-                };
                 let value = token(principal, capability, rule, current, &company_ids);
                 actions.push(&render(Button {
                     event: "request-principal",
                     name: "change",
                     value: &value,
+                    class: "whitespace-nowrap",
                     variant: if rule == "allow" {
                         ButtonVariant::Secondary
                     } else {
@@ -251,45 +353,111 @@ impl State {
             if actions.is_empty() {
                 actions = Html::text("No permitted changes.");
             }
-            let effective =
-                words::effective(item["granted"] == true, item["standing"] == true, current);
             let capability_cell = render(CapabilityCell {
                 label: &capability_name,
                 key: capability,
                 compact,
             })?;
-            let mut row = FlexRow::new(format!("{principal}:{capability}"))
-                .slot("principal", Html::text(&principal_name))
-                .slot("capability", capability_cell)
-                .slot("rule", Html::text(words::rule(current)))
-                .slot("companies", Html::text(&companies_text))
-                .slot("effective", Html::text(effective));
-            row.actions = actions;
-            rows.push(row);
+            let row = PrincipalRow {
+                key: format!("{principal}:{capability}"),
+                principal_raw: principal.to_owned(),
+                principal: principal_name,
+                capability_raw: capability.to_owned(),
+                capability: capability_name,
+                access: words::access_word(current, standing),
+                companies,
+                capability_cell,
+                actions,
+            };
+            if row.matches(&search) {
+                rows.push(row);
+            }
         }
+        rows.sort_by(|a, b| {
+            order(dir, a.sort_key(&sort), b.sort_key(&sort)).then_with(|| a.key.cmp(&b.key))
+        });
+        let flex: Vec<FlexRow> = rows
+            .iter()
+            .map(|row| {
+                let mut line = FlexRow::new(row.key.as_str())
+                    .slot("principal", Html::text(&row.principal))
+                    .slot("capability", row.capability_cell.clone())
+                    .slot("access", Html::text(row.access))
+                    .slot("companies", Html::text(&row.companies));
+                line.actions = row.actions.clone();
+                line
+            })
+            .collect();
         self.principals.columns.load(&rows, |row| row.key.clone());
         let mut table = FlexTable::new(
             "automation-principals",
             self.principals.columns.flex_columns(),
-            rows,
+            flex,
         )
-        .phone_columns(&["principal", "capability", "effective"]);
+        .phone_columns(&["principal", "capability", "access"])
+        .sorted(
+            self.principals.list.sort_by.as_deref(),
+            self.principals.list.sort_dir,
+        );
         table.event = "principals-grid";
         table.actions = true;
         table.zoom = self.principals.columns.zoom;
         table.suggestions = self.principals.columns.flex_suggestions();
         table.caption = "Installed system principal access";
         table.framed = false;
-        table.empty = Some(TableEmpty::Content(Html::text(
-            "No installed system principals match this search.",
-        )));
+        if rows.is_empty() {
+            table.empty = Some(TableEmpty::Content(Html::text(
+                if self.principals.list.has_filters() {
+                    "No system principals match this search or these filters."
+                } else {
+                    "No system principals are installed."
+                },
+            )));
+        }
+        let form = self.principals.list.filters_form();
+        let mut toolbar = FilterToolbar::new(
+            "automation-principal-filters",
+            vec![
+                ToolbarControl::search(
+                    "automation-principal-search",
+                    "search",
+                    "Search system principals",
+                    &form["search"],
+                    "Search by principal, capability or access",
+                ),
+                ToolbarControl::select(
+                    "automation-principal-filter",
+                    "principal",
+                    "System principal",
+                    form.get("principal")
+                        .map(String::as_str)
+                        .unwrap_or_default(),
+                    self.principals.principal_choices()?,
+                ),
+                ToolbarControl::select(
+                    "automation-access-filter",
+                    "access",
+                    "Access",
+                    form.get("access").map(String::as_str).unwrap_or_default(),
+                    vec![
+                        Choice::new("All access", ""),
+                        Choice::new("Granted (default)", "granted-default"),
+                        Choice::new("Denied (default)", "not-granted-default"),
+                        Choice::new("Granted", "granted"),
+                        Choice::new("Denied", "denied"),
+                    ],
+                ),
+            ],
+        );
+        toolbar.event = "principal-filters";
         let mut body = render(SectionHeading {
             id: "automation-principals-heading",
-            title: "System principals",
+            title: "Installed principal access",
             description:
-                "Deny blocks access. Clear a saved rule to use the installation's default.",
+                "A system principal is a built-in account, not a person, that automatic jobs run as. A job can do only what its principal is allowed here.",
             ..SectionHeading::default()
         })?;
+        body.push(&render(toolbar)?);
         body.push(&render(table)?);
         render(Card {
             id: "automation-principals-card",
@@ -305,7 +473,6 @@ impl State {
         let next_rule = text(&review.facts["rule"]);
         let current_rule = text(&review.facts["current_rule"]);
         let standing = review.facts["standing"] == true;
-        let currently_granted = review.facts["currently_granted"] == true;
         let capability = text(&review.facts["capability"]);
         let capability_name = bilibi_authz::vocabulary()?.capability_name(capability);
         let current_companies: Vec<&str> = review.facts["current_company_names"]
@@ -334,32 +501,19 @@ impl State {
                     "This blocks access for this tenant, even if it is granted by default."
                 },
             ),
-            "clear" if current_rule == "allow" && !standing => (
-                "Withdraw system principal access?",
-                "Withdraw",
-                "Withdrawing…",
-                ButtonVariant::Danger,
-                if cleared {
-                    "This withdraws access for this tenant and clears the named companies listed below."
-                } else {
-                    "This withdraws access for this tenant."
-                },
-            ),
             "clear" => (
-                "Clear saved rule?",
-                "Clear rule",
-                "Clearing…",
+                "Use default access?",
+                "Use default",
+                "Using default…",
                 if cleared {
                     ButtonVariant::Danger
                 } else {
                     ButtonVariant::Primary
                 },
                 if cleared {
-                    "This clears the saved rule and removes the named companies listed below."
-                } else if standing {
-                    "This clears the saved rule and restores default access for this tenant."
+                    "This removes the named companies listed below and uses the default for this tenant."
                 } else {
-                    "This clears the saved rule and uses the installation's default."
+                    "This removes the saved access and uses the default for this tenant."
                 },
             ),
             _ => (
@@ -386,21 +540,12 @@ impl State {
                         compact: false,
                     })?,
                 },
-                fact("Stored rule", words::rule(current_rule)),
-                fact("New rule", words::rule(next_rule)),
+                fact("Access now", words::access_word(current_rule, standing)),
+                fact(
+                    "Access after this change",
+                    words::access_word(next_rule, standing),
+                ),
                 fact("Named companies", &companies_fact),
-                fact(
-                    "Effective access now",
-                    words::effective(currently_granted, standing, current_rule),
-                ),
-                fact(
-                    "Granted by default",
-                    if standing {
-                        "Yes. Clearing a saved rule restores default access."
-                    } else {
-                        "No"
-                    },
-                ),
             ],
         })?;
         let actions = render(DialogActions {
