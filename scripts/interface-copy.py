@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Warn about likely AI-speak in the interface text a change adds.
 
-Reads the lines this change adds under `apps/` (Platform modules and mounted
-Domains) and flags likely AI-speak in the interface copy: template text,
+Reads the lines this change adds under `apps/` on the Platform — or across
+the checkout's module crates when vendored into a Domain or Extension — and
+flags likely AI-speak in the interface copy: template text,
 UI attribute values (`subtitle`, `hint`, `description`, `placeholder`,
 `title`, `aria-label`, ...) and Rust string literals. It never fails: each
 warning names the file, line, text and tell, and the pull request answers it
@@ -14,7 +15,8 @@ clause; an internal word (principal, capability, scope, effective, bounded)
 in prose; unasked reassurance; a phrase about the system itself.
 
 Usage: interface-copy.py [--base REF]
-Compares HEAD with the merge base of REF (default: origin/main, else main).
+Compares HEAD with the merge base of REF (default: origin/main, main,
+origin/master, or master).
 The pull request body comes from the PR_BODY environment variable; without
 it (a local run) the script only warns. The same script is vendored unchanged
 into every Bilibi repository, so a Domain or Extension runs the Platform's
@@ -38,8 +40,8 @@ UI_ATTRIBUTES = (
 ATTRIBUTE = re.compile(r'\b(' + "|".join(re.escape(name) for name in UI_ATTRIBUTES) + r')\s*=\s*"([^"]*)"')
 # A Rust literal counts as copy when the line before it names one of these.
 UI_FIELDS = re.compile(
-    r"\b(subtitle|hint|help|description|placeholder|empty|message|title|label|confirm|"
-    r"dialog|notice|summary|working|copy)\b",
+    r"(?:^|[^A-Za-z0-9])(subtitle|hint|help|description|placeholder|empty|message|title|label|confirm|"
+    r"dialog|notice|summary|working|copy)(?:[^A-Za-z0-9]|$)",
     re.I,
 )
 UI_CONSTANTS = re.compile(
@@ -81,7 +83,7 @@ def git(*args):
 
 
 def resolve_base(requested):
-    for ref in [requested] if requested else ["origin/main", "main"]:
+    for ref in [requested] if requested else ["origin/main", "main", "origin/master", "master"]:
         try:
             return git("merge-base", ref, "HEAD").strip()
         except subprocess.CalledProcessError:
@@ -104,8 +106,10 @@ def added_lines(base):
     return additions
 
 
-def skipped(path):
-    return not path.startswith(ROOT) or not path.endswith(SUFFIXES) or bool(SKIPPED_DIRS & set(path.split("/")[:-1]))
+def skipped(path, require_apps_root=True):
+    if require_apps_root and not path.startswith(ROOT):
+        return True
+    return not path.endswith(SUFFIXES) or bool(SKIPPED_DIRS & set(path.split("/")[:-1]))
 
 
 def line_of(source, position):
@@ -136,11 +140,38 @@ def template_texts(source):
             yield line_of(body, match.start(1) + offset), value
 
 
+WRAPPER_LINE = re.compile(r"^(?:[\s(=,]|Some\(|Ok\(|Err\(|format!\(|String::from\(|Cow::Borrowed\()*$")
+
+
+def code_prefix(source, pos):
+    """Code before a string literal, including up to 2 preceding lines when rustfmt wrapped it."""
+    start = source.rfind("\n", 0, pos) + 1
+    parts = [source[start:pos]]
+    if not WRAPPER_LINE.match(parts[0]):
+        return parts[0]
+    prev_end = start - 1
+    found_lines = 0
+    while prev_end > 0 and found_lines < 2:
+        prev_start = source.rfind("\n", 0, prev_end) + 1
+        prev_line = source[prev_start:prev_end].split("//", 1)[0].strip()
+        prev_end = prev_start - 1
+        if not prev_line:
+            continue
+        if prev_line.endswith((";", "{", "}")):
+            break
+        parts.insert(0, prev_line)
+        found_lines += 1
+        if not WRAPPER_LINE.match(prev_line):
+            break
+    return " ".join(parts)
+
+
 def rust_strings(source):
     """(line, prefix, text) for every Rust string literal, skipping comments.
 
-    `prefix` is the code before the literal on its first line, so a caller can
-    tell a UI field (`subtitle:`) from a word that only appears inside the text.
+    `prefix` is the code before the literal (including the preceding code line
+    when rustfmt wraps the literal onto its own line), so a caller can tell a
+    UI field (`subtitle:`) from a word that only appears inside the text.
     """
     i, line, n = 0, 1, len(source)
     while i < n:
@@ -160,8 +191,7 @@ def rust_strings(source):
             end = source.find(close, i + opener.end())
             end = n if end < 0 else end
             text = source[i + opener.end(): end]
-            start = source.rfind("\n", 0, i) + 1
-            yield line, source[start:i], text
+            yield line, code_prefix(source, i), text
             line += source.count("\n", i, end)
             i = end + len(close)
         elif char == "'":
@@ -172,8 +202,7 @@ def rust_strings(source):
             while j < n and source[j] != '"':
                 j += 2 if source[j] == "\\" else 1
             text = source[i + 1: j]
-            start = source.rfind("\n", 0, i) + 1
-            yield line, source[start:i], text
+            yield line, code_prefix(source, i), text
             line += text.count("\n")
             i = j + 1
         else:
@@ -242,9 +271,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base")
     base = resolve_base(parser.parse_args().base)
+    require_apps_root = os.path.isdir(ROOT)
     warnings, checked = [], 0
     for path, changed in sorted(added_lines(base).items()):
-        if skipped(path):
+        if skipped(path, require_apps_root):
             continue
         try:
             source = git("show", f"HEAD:{path}")
