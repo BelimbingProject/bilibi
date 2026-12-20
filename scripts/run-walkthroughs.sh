@@ -220,6 +220,7 @@ WALKTHROUGHS=(
   'core|consent-suppression-check|apps/core/consent|suppression-check-proof|none|BILIBI_DISPOSABLE_CONSENT_DEMO=yes|seed;-'
   'core|consent-search-retention|apps/core/consent|search-retention-proof|none|BILIBI_DISPOSABLE_CONSENT_DEMO=yes|seed;-'
   'core|consent-portal|apps/core/consent|portal-consent-walkthrough|migrate|BILIBI_CONSENT_PORTAL_DEMO=disposable|-'
+  'core|consent-panel|apps/core/consent|consent-panel-walkthrough|none|BILIBI_DISPOSABLE_CONSENT_DEMO=yes|seed;-'
   'core|currency|apps/core/currency|currency-walkthrough|seed|BILIBI_CURRENCY_DEMO=disposable|-'
   'core|team-reads|apps/core/team|team-reads-walkthrough|fixture-seed|BILIBI_TEAM_READS=disposable|-'
   'core|team-page|apps/core/team|team-page-walkthrough|fixture-seed|BILIBI_TEAM_PAGE=disposable|-'

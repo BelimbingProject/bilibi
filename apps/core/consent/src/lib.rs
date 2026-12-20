@@ -522,8 +522,8 @@ impl Consent {
         input: &DecisionInput,
     ) -> WriteResult<Decision> {
         let scope = self.fresh(tx.sql(), scope).await?;
-        lock_writable(tx, &scope, input.company_id, true).await?;
         let input = self.preview_record(tx.sql(), &scope, input).await?;
+        lock_writable(tx, &scope, input.company_id, true).await?;
         self.lock_purpose(tx, &scope, &input.purpose).await?;
         Ok(store::record(tx, &scope, &input).await?)
     }
@@ -566,8 +566,8 @@ impl Consent {
         input: &SuppressionInput,
     ) -> WriteResult<Suppression> {
         let scope = self.fresh(tx.sql(), scope).await?;
-        lock_writable(tx, &scope, input.company_id, true).await?;
         let input = self.preview_suppress(tx.sql(), &scope, input).await?;
+        lock_writable(tx, &scope, input.company_id, true).await?;
         Ok(store::suppress(tx, &scope, &input).await?.0)
     }
 

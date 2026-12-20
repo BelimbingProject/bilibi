@@ -199,6 +199,9 @@ impl Panel {
                 self.statuses.clear_saved();
                 match result {
                     Ok(_) => {
+                        // The view below renders the matrix of the company
+                        // that was saved in, so its cell shows the new state.
+                        self.company = Some(company_id);
                         self.draft = None;
                         self.statuses.put(&key, CommitStatus::Saved);
                     }
@@ -207,6 +210,13 @@ impl Panel {
                             Refusal::Fields(fields) => {
                                 let mut other = Vec::new();
                                 for (field, messages) in fields {
+                                    // The contract names the company `company_id`;
+                                    // the form's select is `company`.
+                                    let field = if field == "company_id" {
+                                        "company".to_owned()
+                                    } else {
+                                        field
+                                    };
                                     if ["granted", "captured_on", "evidence", "company"]
                                         .contains(&field.as_str())
                                     {

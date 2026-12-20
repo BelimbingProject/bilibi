@@ -158,7 +158,7 @@ An address-only question does not infer a person. Pass `person_id` when the send
 
 The person detail page receives one Consent panel with current decisions, withdrawals, evidence and suppressions for the selected company. The Suppressions list uses `FlexTable` and `ListState`.
 
-Agent operations reach the same facade methods. The operation contract lives in `src/agent_operations.rs`; no module-specific endpoint exists.
+Agent operations reach the same facade methods. The operation contract lives in `src/agent_operations.rs`; no module-specific endpoint exists. Each operation takes an optional `company_id`, which the panel sends for the company chosen on the page; without it the caller's current company applies. The owner still proves the caller can work in that company, and an archived company refuses a write with `WriteError::CompanyArchived`.
 
 ## Composition
 

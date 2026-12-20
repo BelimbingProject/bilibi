@@ -66,31 +66,6 @@ impl ConsentReader for Reader<'_> {
     }
 }
 
-fn current_company(scope: &Scope) -> bilibi_agent_api::Result<i64> {
-    scope
-        .current_company()
-        .map(|company| company.get())
-        .ok_or_else(|| {
-            bilibi_agent_api::invalid(
-                "company",
-                "You have no desk. Ask a tenant owner for one to use consent records.",
-            )
-        })
-}
-/// The company on the input, or the current desk when the input omits it.
-fn company_of(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<i64> {
-    let posted = input
-        .get("company_id")
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0)
-        .or_else(|| {
-            input
-                .get("company")
-                .and_then(Value::as_i64)
-                .filter(|id| *id > 0)
-        });
-    posted.map(Ok).unwrap_or_else(|| current_company(scope))
-}
 fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> {
     let mut reader = Reader::new(input, "");
     let contact = reader.contact();
@@ -100,7 +75,7 @@ fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> 
         return Err(reader.errors());
     };
     reader.done(Question {
-        company_id: company_of(scope, input)?,
+        company_id: bilibi_agent_api::work_company_id(scope, input)?,
         contact,
         channel,
         purpose,
@@ -122,7 +97,7 @@ fn decision_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Deci
         return Err(reader.errors());
     };
     let decision = DecisionInput {
-        company_id: company_of(scope, input)?,
+        company_id: bilibi_agent_api::work_company_id(scope, input)?,
         contact,
         purpose: reader.text("purpose").unwrap_or_default(),
         channel,
@@ -146,7 +121,7 @@ fn suppression_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<S
         return Err(reader.errors());
     };
     let suppression = SuppressionInput {
-        company_id: company_of(scope, input)?,
+        company_id: bilibi_agent_api::work_company_id(scope, input)?,
         contact,
         channel,
         reason,
@@ -257,7 +232,7 @@ impl ReadHandler for ForPerson {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let person = person_id(input)?;
-            let company = company_of(scope, input)?;
+            let company = bilibi_agent_api::work_company_id(scope, input)?;
             let standing = owner()?.for_person(db, scope, company, person).await?;
             Ok(json!({
                 "person_id": person.get(),
@@ -296,7 +271,7 @@ impl ReadHandler for History {
                 .history(
                     db,
                     scope,
-                    company_of(scope, input)?,
+                    bilibi_agent_api::work_company_id(scope, input)?,
                     person,
                     purpose.as_deref(),
                     channel,
@@ -470,6 +445,15 @@ fn channels(any: bool) -> Value {
         .collect();
     json!(codes)
 }
+/// The company an operation works in. Every handler that reads
+/// [`bilibi_agent_api::work_company_id`] declares it, so a caller may name
+/// one; the company's own checks (reach, and writable) stay in the owner.
+fn company_properties(properties: &mut serde_json::Map<String, Value>) {
+    properties.insert(
+        "company_id".into(),
+        json!({"type":"integer","minimum":1,"maximum":i64::MAX,"description":"The operating company. Defaults to your current company."}),
+    );
+}
 fn contact_properties(properties: &mut serde_json::Map<String, Value>) {
     properties.insert(
         "person_id".into(),
@@ -478,18 +462,26 @@ fn contact_properties(properties: &mut serde_json::Map<String, Value>) {
     properties.insert("address".into(), json!({"type":"string","maxLength":254,"description":"An email address, a phone number with its country code (starting with + or 00) or another handle, normalised before use. Give this or person_id."}));
 }
 fn person_schema() -> Value {
-    json!({"type":"object","required":["person_id"],"properties":{"person_id":{"type":"integer","minimum":1}}})
+    let mut properties = serde_json::Map::new();
+    properties.insert("person_id".into(), json!({"type":"integer","minimum":1}));
+    company_properties(&mut properties);
+    json!({"type":"object","required":["person_id"],"properties":properties})
 }
 fn history_schema() -> Value {
-    json!({"type":"object","required":["person_id"],"properties":{
-        "person_id":{"type":"integer","minimum":1},
-        "purpose":{"type":"string","maxLength":64,"description":"Only this purpose's versions."},
-        "channel":{"type":"string","enum":channels(true),"description":"Only this channel's versions."}
-    }})
+    let mut properties = serde_json::Map::new();
+    properties.insert("person_id".into(), json!({"type":"integer","minimum":1}));
+    properties.insert(
+        "purpose".into(),
+        json!({"type":"string","maxLength":64,"description":"Only this purpose's versions."}),
+    );
+    properties.insert("channel".into(), json!({"type":"string","enum":channels(true),"description":"Only this channel's versions."}));
+    company_properties(&mut properties);
+    json!({"type":"object","required":["person_id"],"properties":properties})
 }
 fn preview_schema() -> Value {
     let mut properties = serde_json::Map::new();
     contact_properties(&mut properties);
+    company_properties(&mut properties);
     properties.insert("channel".into(), json!({"type":"string","enum":channels(false),"description":"The channel the message would be sent on."}));
     properties.insert("purpose".into(), json!({"type":"string","maxLength":64,"description":"An elective core.consent.purposes code. Required business messages are outside Consent."}));
     json!({"type":"object","required":["channel","purpose"],"properties":properties})
@@ -497,6 +489,7 @@ fn preview_schema() -> Value {
 fn record_schema() -> Value {
     let mut properties = serde_json::Map::new();
     contact_properties(&mut properties);
+    company_properties(&mut properties);
     properties.insert("purpose".into(), json!({"type":"string","maxLength":64,"description":"An elective core.consent.purposes code."}));
     properties.insert("channel".into(), json!({"type":"string","enum":channels(true),"description":"any applies to every channel without a decision of its own."}));
     properties.insert(
@@ -510,6 +503,7 @@ fn record_schema() -> Value {
 fn suppress_schema() -> Value {
     let mut properties = serde_json::Map::new();
     contact_properties(&mut properties);
+    company_properties(&mut properties);
     properties.insert(
         "channel".into(),
         json!({"type":"string","enum":channels(false)}),
