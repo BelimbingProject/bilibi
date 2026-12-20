@@ -221,6 +221,7 @@ impl Editor {
             picked,
             company_query: String::new(),
             list: list(values)?,
+            // no table: each row is a setting declared in code; its stored value depends on the chosen level
             columns: ListColumns::mount(
                 "settings-table",
                 COLUMNS
@@ -1366,8 +1367,7 @@ impl Editor {
                 counts,
                 &SPEC.page_sizes,
             ));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         let empty = if plan.fields.is_empty() && !plan.withheld.is_empty() {
             EmptyState::forbidden(withheld_wording(&plan.withheld))
         } else if !wanted.is_empty()

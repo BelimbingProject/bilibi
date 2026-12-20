@@ -25,6 +25,14 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
+bilibi_table_columns::table_columns! { "core/company",
+    static DEPARTMENTS = bilibi_table_columns::TableColumns::new("company_departments")
+        .labels(&[("head_affiliation_id", "Head")])
+        .references(&[("head_affiliation_id", "person_affiliations")])
+        .shown(&[("department_type_id", "name"), ("head_affiliation_id", "head")])
+        .exclude(&[("company_id", "Every row is of the company this page shows")]);
+}
+
 const DENIED: &str = "You do not have permission to change company administration data.";
 const ARCHIVED: &str = "This company is archived and read-only, so nothing was changed.";
 const NOT_FOUND: &str = "Department not found.";
@@ -154,6 +162,7 @@ impl Departments {
         Ok(Self {
             contracts,
             company_id,
+            // columns: DEPARTMENTS
             columns: ListColumns::mount("company-departments", builtins())
                 .map_err(|_| Error::Internal)?,
             flash: Flash::default(),
@@ -731,7 +740,7 @@ impl Departments {
         render(&HeadFormView { head })
     }
 
-    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery || self.shown.is_none() {
             self.load(db, scope).await?;
         }
@@ -896,9 +905,16 @@ impl Departments {
             ));
             rows.push(row);
         }
+        DEPARTMENTS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                shown.departments.iter().map(|department| department.id),
+            )
+            .await?;
         let mut table = FlexTable::new("company-departments", self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Company Departments";
         table.framed = false;
         table.actions = true;

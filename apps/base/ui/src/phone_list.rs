@@ -2,7 +2,8 @@
 //!
 //! Below 640 px the table is a stack of cards: the primary name, the status
 //! when the list has one, and up to four key fields when declared with
-//! [`FlexTable::phone_columns`](crate::flex_table::FlexTable::phone_columns).
+//! [`FlexTable::phone_columns`](crate::flex_table::FlexTable::phone_columns),
+//! then each column the person added to the page's own.
 //! An empty declaration picks the column that links to the record (or
 //! the first column), a status column, then up to two further columns.
 
@@ -63,7 +64,7 @@ impl Layout {
         if let Some(pos) = self.fields.iter().position(|field| *field == Some(index)) {
             return 2 + pos;
         }
-        9
+        2 + EXPLICIT_MAX_FIELDS + index
     }
 }
 
@@ -139,29 +140,30 @@ fn layout(table: &FlexTable<'_>) -> Option<Layout> {
     })
 }
 
+/// Picked from the page's own columns: one the person added comes after them,
+/// so it never pushes a key field off the card.
 fn default_layout(table: &FlexTable<'_>) -> Layout {
     let name = table
         .columns
         .iter()
         .position(|column| opens_record(&table.rows, column))
+        .or_else(|| table.columns.iter().position(|column| !column.added))
         .unwrap_or(0);
     let status = table
         .columns
         .iter()
         .enumerate()
-        .find(|(index, column)| *index != name && is_status(column))
+        .find(|(index, column)| *index != name && !column.added && is_status(column))
         .or_else(|| {
-            table
-                .columns
-                .iter()
-                .enumerate()
-                .find(|(index, column)| *index != name && has_badge(&table.rows, column))
+            table.columns.iter().enumerate().find(|(index, column)| {
+                *index != name && !column.added && has_badge(&table.rows, column)
+            })
         })
         .map(|(index, _)| index);
     let mut fields = [None; EXPLICIT_MAX_FIELDS];
     let mut count = 0;
-    for (index, _) in table.columns.iter().enumerate() {
-        if index == name || status == Some(index) {
+    for (index, column) in table.columns.iter().enumerate() {
+        if index == name || status == Some(index) || column.added {
             continue;
         }
         if count < DEFAULT_MAX_FIELDS {
@@ -182,7 +184,9 @@ pub fn role(table: &FlexTable<'_>, column: &FlexColumn) -> Option<PhoneRole> {
         .columns
         .iter()
         .position(|candidate| candidate.id == column.id)?;
-    layout.role(index)
+    layout
+        .role(index)
+        .or(column.added.then_some(PhoneRole::Field))
 }
 
 pub fn rank(table: &FlexTable<'_>, column: &FlexColumn) -> usize {
@@ -194,5 +198,5 @@ pub fn rank(table: &FlexTable<'_>, column: &FlexColumn) -> usize {
         .iter()
         .position(|candidate| candidate.id == column.id)
         .map(|index| layout.rank(index))
-        .unwrap_or(9)
+        .unwrap_or(999)
 }

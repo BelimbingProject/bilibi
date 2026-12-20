@@ -17,6 +17,16 @@ use bilibi_ui::{
 };
 use serde_json::json;
 
+bilibi_table_columns::table_columns! { "core/work_calendar",
+    static HOLIDAYS = bilibi_table_columns::TableColumns::new("core_work_calendar_holidays")
+        .key(&["holiday_set_id", "date"])
+        .exclude(&[
+            ("holiday_set_id", "Every row is of the set this page shows"),
+            ("tenant_id", "The tenant of the set this page shows"),
+        ])
+        .unscoped("The set was read for this tenant: its own or an installation-wide one");
+}
+
 const NOUN: &str = "holiday set";
 const SHARED_READONLY: &str = "The platform operator keeps this installation-wide holiday set. Copy it to make changes of your own.";
 
@@ -86,6 +96,7 @@ impl Record {
             confirm: None,
             copy: None,
             redirect: None,
+            // columns: HOLIDAYS
             columns: ListColumns::mount("holiday-set-holidays", holiday_columns())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -627,8 +638,7 @@ impl Record {
         }
         let mut table = FlexTable::new("holiday-set-holidays", self.columns.flex_columns(), rows);
         table.event = "holidays_grid";
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Holidays";
         table.framed = false;
         table.actions = manage;
@@ -683,7 +693,21 @@ impl Record {
         )
     }
 
-    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let set = self.set()?;
+        let id = crate::store::set_id(&**db.get().await?, scope, &set.code).await?;
+        let holidays: Vec<(String, String)> = set
+            .holidays
+            .rows
+            .iter()
+            .map(|holiday| {
+                let stored = bilibi_table_columns::composite(&[&id, &holiday.date]);
+                (holiday.date.to_string(), stored)
+            })
+            .collect();
+        HOLIDAYS
+            .load_keyed(db, scope, &mut self.columns, holidays)
+            .await?;
         let set = self.set()?;
         let year = self.year.ok_or(Error::Internal)?;
         let manage = self.writable(db, scope).await?;

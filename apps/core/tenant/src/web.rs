@@ -36,6 +36,13 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/tenant",
+    static TENANTS = bilibi_table_columns::TableColumns::new("tenants")
+        .labels(&[("name_version", "Name version")])
+        .shown(&[("parent_id", "parent")])
+        .unscoped("The platform operator's list of every tenant");
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "A tenant is a separate customer with separate data.";
 const DENIED: &str = "You do not have permission to create a tenant.";
@@ -419,6 +426,7 @@ impl TenantsPage {
         Ok(Self {
             pages: pages.clone(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: TENANTS
             columns: ListColumns::mount("tenants", builtins()).map_err(|_| Error::Internal)?,
             create: None,
             moving: None,
@@ -583,6 +591,7 @@ impl TenantsPage {
         let name = tenant["name"].as_str().ok_or(Error::Internal)?;
         let mut id_column = builtin(fields::ID).right();
         id_column.kind = ColumnType::Integer;
+        // no table: one row, the reader's own tenant; the operator's list offers its columns
         let columns = ListColumns::mount("own-tenant", vec![id_column, builtin(fields::NAME)])
             .map_err(|_| Error::Internal)?;
         let row = FlexRow::new(id.to_string())
@@ -710,8 +719,7 @@ impl TenantsPage {
         }
         let mut table = FlexTable::new("tenants", self.columns.flex_columns(), flex_rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = true;
         table.caption = "Tenants";
@@ -926,7 +934,11 @@ impl TenantsPage {
             title_actions: Html::EMPTY,
             flash,
             actions,
-            table: self.table(&rows, may)?,
+            table: {
+                let ids = rows.iter().map(|row| row.id);
+                TENANTS.load(db, scope, &mut self.columns, ids).await?;
+                self.table(&rows, may)?
+            },
             create: self.form(scope, &identities)?,
             moving: self.moving.as_ref().map(MoveDraft::render).transpose()?,
             owning: self

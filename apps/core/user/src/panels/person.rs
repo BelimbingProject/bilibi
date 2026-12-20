@@ -23,6 +23,12 @@ use bilibi_ui::{
     NoticeKind, PanelNotice, RecordLink, SectionHeading, SortDir, TableEmpty,
 };
 
+bilibi_table_columns::table_columns! { "core/user",
+    static ACCOUNTS = bilibi_table_columns::TableColumns::new("users")
+        .shown(&[("organisation_id", "company")])
+        .exclude(&[("person_id", "Every row is of the contact this panel is on")]);
+}
+
 #[derive(Template)]
 #[template(path = "person_accounts.html")]
 struct View<'a> {
@@ -62,6 +68,7 @@ impl PersonAccounts {
         let person = params::positive_id(request.path.get("id").map(String::as_str))
             .and_then(|id| PersonId::new(id).ok())
             .ok_or(Error::Invalid)?;
+        // columns: ACCOUNTS
         let columns = ListColumns::mount(
             "person-accounts-table",
             vec![
@@ -137,7 +144,7 @@ impl PersonAccounts {
     fn notice(&mut self, kind: NoticeKind, message: impl Into<String>) {
         self.notice = Some((kind, message.into()));
     }
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.pages.require(db, scope, VIEW).await?;
         let person = self
             .pages
@@ -210,11 +217,18 @@ impl PersonAccounts {
             }
             rows.push(row);
         }
+        ACCOUNTS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                arranged.iter().map(PersonAccount::key),
+            )
+            .await?;
         let mut table = FlexTable::new("person-accounts-table", self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
+        self.columns.apply_to(&mut table);
         table.sort_by = Some(self.sort.0.as_str());
         table.sort_dir = Some(self.sort.1);
-        table.suggestions = self.columns.flex_suggestions();
         table.event = "accounts_grid";
         table.target = &self.anchor;
         table.sort_event = "accounts_sort";

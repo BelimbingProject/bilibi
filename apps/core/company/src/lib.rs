@@ -920,7 +920,7 @@ async fn finish(tx: bilibi_database::MutationTransaction<'_>, saved: bool) -> Re
 inventory::submit! {
     bilibi_module_registry::Module {
         id:"core/company",layer:bilibi_module_registry::Layer::Core,
-        dependencies:&["base/database","base/security","base/ui","base/party_ids","base/session","base/menu","base/grid","base/search","base/dashboard","base/reports","base/authz","base/tenancy","base/audit","base/agent_api","base/datetime","base/locale","base/principal_directory","base/media","base/artifacts","base/picklists","base/custom_fields","base/settings","base/settings_editor","base/records","base/ports","base/personal_data","base/bulk_data","base/watchers","core/party","core/geonames","core/person"],
+        dependencies:&["base/table_columns", "base/database","base/security","base/ui","base/party_ids","base/session","base/menu","base/grid","base/search","base/dashboard","base/reports","base/authz","base/tenancy","base/audit","base/agent_api","base/datetime","base/locale","base/principal_directory","base/media","base/artifacts","base/picklists","base/custom_fields","base/settings","base/settings_editor","base/records","base/ports","base/personal_data","base/bulk_data","base/watchers","core/party","core/geonames","core/person"],
         migrations:&[MIGRATION, MIGRATION_ORGANISATION, MIGRATION_RELATIONSHIPS, MIGRATION_ROLE_OWNER, MIGRATION_SEARCH, ("core-company-008-match-keys", include_str!("../migrations/008-match-keys.sql")), MIGRATION_SESSION_COMPANY, ("core-company-010-assignment-scope",include_str!("../migrations/010-assignment-scope.sql")), ("core-company-011-custom-fields",include_str!("../migrations/011-custom-fields.sql")), ("core-company-012-personal-data",include_str!("../migrations/012-personal-data.sql")), ("core-company-013-search-trigram",include_str!("../migrations/013-search-trigram.sql")), ("core-company-014-custom-search",include_str!("../migrations/014-custom-search.sql")), ("core-company-015-search-normalize",include_str!("../migrations/015-search-normalize.sql")), ("core-company-016-name-match-key",include_str!("../migrations/016-name-match-key.sql"))],
         services: &[
             bilibi_module_registry::Service { id: SERVICE, factory: |services| {
@@ -1188,3 +1188,35 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create_company", "core.company.create"), ("confirm_create_anyway", "core.company.create"), ("save_field", "core.company.update"), ("save_legal_entity_type", "core.company.update"), ("save_structured_field", "core.company.update"), ("add_activity", "core.company.update"), ("remove_activity", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update"), ("apply_lifecycle", "core.company.company.change_status"), ("pick_parent", "core.company.company.change_parent"), ("remove_parent", "core.company.company.change_parent"), ("create_department", "core.company.department.create"), ("activate", "core.company.department.change_status"), ("suspend", "core.company.department.change_status"), ("deactivate", "core.company.department.change_status"), ("save_head", "core.company.department.set_head"), ("delete", "core.company.department.delete"), ("create_reference_type", "core.company.reference_type.create"), ("update_reference_type", "core.company.reference_type.update"), ("toggle_active", "core.company.reference_type.toggle"), ("request_delete", "core.company.reference_type.delete"), ("delete", "core.company.reference_type.delete"), ("designate", "core.company.primary.designate"), ("create", "core.company.primary.create")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
+
+bilibi_table_columns::owned_table! { "core/company",
+    bilibi_table_columns::OwnedTable::new("companies")
+        .labels(&[
+            ("parent_id", "Parent company"),
+            ("scope_activities", "Business activities"),
+        ])
+        .exclude(&[
+            ("deleted_at", "Every row listed is kept"),
+            ("email_domain", "Copied from the email to find duplicates"),
+            ("name_key", "Copied from the name to find duplicates"),
+            ("name_tokens", "Copied from the name to find duplicates"),
+            ("phone_digits", "Copied from the phone to find duplicates"),
+            ("registration_key", "Copied from the registration number to find duplicates"),
+            ("website_host", "Copied from the website to find duplicates"),
+        ])
+}
+
+bilibi_table_columns::owned_table! { "core/company",
+    bilibi_table_columns::OwnedTable::new("company_department_types")
+        .named(bilibi_table_columns::NameSource::Column("name"))
+}
+
+bilibi_table_columns::owned_table! { "core/company",
+    bilibi_table_columns::OwnedTable::new("company_legal_entity_types")
+        .named(bilibi_table_columns::NameSource::Column("name"))
+}
+
+bilibi_table_columns::owned_table! { "core/company",
+    bilibi_table_columns::OwnedTable::new("company_relationship_roles")
+        .named(bilibi_table_columns::NameSource::Column("name"))
+}

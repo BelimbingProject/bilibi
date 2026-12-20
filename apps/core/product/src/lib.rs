@@ -36,7 +36,7 @@ macro_rules! provenance {
 }
 inventory::submit! {Module{
     id:"core/product",layer:Layer::Core,
-    dependencies:&["base/agent_api","base/authz","base/bulk_data","base/database","base/datetime","base/locale","base/grid","base/menu","base/module_registry","base/records","base/search","base/tenancy","base/ui","core/company","core/currency"],
+    dependencies:&["base/table_columns", "base/agent_api","base/authz","base/bulk_data","base/database","base/datetime","base/locale","base/grid","base/menu","base/module_registry","base/records","base/search","base/tenancy","base/ui","core/company","core/currency"],
     migrations:&[
         ("core-product-001-product",include_str!("../migrations/001-product.sql")),
         ("core-product-002-search",include_str!("../migrations/002-search.sql")),

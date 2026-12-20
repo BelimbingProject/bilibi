@@ -340,7 +340,7 @@ BILIBI_GRID_DEMO=disposable DATABASE_URL=... APP_ORIGIN=... BIND_ADDR=... \
 
 It replaces the reference fixture with twelve tenant-1 items and fourteen
 months of movements relative to today, then serves `/g3-lenses`: switch a
-column's lens from its chip, set the change-since date, step the row height and
+column's lens in the table tab, set the change-since date, step the row height and
 flip the timestamp clock; each reply re-projects for the signed-in scope.
 `G3_DUMP=<file>` first writes every cell through every lens it allows, with
 its inputs, as JSON lines.
@@ -387,8 +387,7 @@ or a spec no catalog knows is pruned from the table, the address and the
 suggestions, and leaves the memory on the next arrangement. A lens named
 for a column that is not shown is dropped rather than carried. A page whose
 table is not in the account's catalog still works: the built-ins render and
-the add box offers only the page's removed built-ins, which it offers first
-by their label beside the catalog's columns. Rollup expansion in place
+the table tab lists only the page's own columns. Rollup expansion in place
 (`expand`/`collapse`) is accepted and ignored until Grid has an expansion
 read; a rollup cell still shows its aggregate through every lens.
 
@@ -410,12 +409,14 @@ later visit without an address shows the same arrangement. Paste the address
 into another account's browser to see the sender's view leave that account's
 memory alone. Reset forgets the page. The restriction switch restricts
 `unit_cost` for the signed-in account's roles and lifts it again, so a walked
-`unit_cost` column disappears from the table, the address and the add box
+`unit_cost` column disappears from the table, the address and the table tab
 while restricted.
 
 ## Saved and shared list views (#686, #1651)
 
-A person saves the list they see as a named view (columns, lenses, row height, change-since date, and the page's own sort, search and filters) for themselves (**Only me**, the default) or — with sharing permission — for everyone or a staff role. The primary table that restores `PageColumns::from_params` gets the strip of views above its table and a compact **Save view** button in the customization bar that opens the Save view modal; do not build a second saved-filters feature.
+A person saves the list they see as a named view (columns, lenses, row height, change-since date, and the page's own sort, search and filters) for themselves (**Only me**, the default) or — with sharing permission — for everyone or a staff role. The primary table that restores `PageColumns::from_params` gets the strip of views above its table and the save form in the table tab's View section: **Visible to**, then **Save view**. Do not build a second saved-filters feature.
+
+- **The system names the view** from the list's filters and then its sort ("Bug · By Submitted ↓"), cut to 80 characters, with 2, 3 … after a name another shared view or the person's own already has. The page passes its filters in words with `table.filtered(toolbar.words())`; without them the words come from the address. The `base.grid.view.save` contract still takes a `name` from other callers.
 
 - **A view is a link, not access.** It is stored as JSON in `base_grid_shared_views` (+ `base_grid_shared_view_roles`) and opened as `?<query>` on the page's own address (`SharedView::query`), so the page applies the reader's own grants, field restrictions and reach, prunes what they may not see, and leaves their remembered arrangement alone (an address that names the arrangement wins, as for any shared link). The row height is always named so a view with the page's own columns still wins over a reader's memory.
 - **The page's own query** comes from the host's current canonical server state when the queued save is processed (`ViewCaller::query`), so preceding filter and sort events are included even while their response is in flight. `clean_params` omits Grid and pagination keys and rejects unsupported sizes without truncation; the page restores the saved query through its existing params handling.

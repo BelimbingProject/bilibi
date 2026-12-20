@@ -58,6 +58,12 @@ impl PageColumns {
             }
             choices.extend(catalog.candidates(root, &taken).map(offer));
         }
+        let shown: Vec<_> = self.columns.iter().map(|column| &column.spec).collect();
+        choices.extend(
+            self.offered()
+                .into_iter()
+                .filter(|column| !shown.contains(&&column.spec)),
+        );
         self.suggestions = choices;
     }
 }

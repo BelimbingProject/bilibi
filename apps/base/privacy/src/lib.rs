@@ -543,7 +543,7 @@ fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Privacy>
 inventory::submit! {
     Module {
         id: "base/privacy", layer: Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/party_ids", "base/personal_data",
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/party_ids", "base/personal_data",
             "base/audit", "base/workflow", "base/queue", "base/step_up", "base/settings", "base/artifacts", "base/agent_api", "base/ui", "base/menu", "base/datetime", "base/locale", "base/notifications", "base/schedule", "base/session", "base/principal_directory", "base/records"],
         migrations: &[
             ("base-privacy-001-holds", include_str!("../migrations/001-holds.sql")),

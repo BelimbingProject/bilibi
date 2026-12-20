@@ -1651,7 +1651,7 @@ impl Documents {
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/bulk_data", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/agent", "core/company", "core/portal", "core/user"],
+    dependencies: &["base/table_columns", "base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/bulk_data", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/agent", "core/company", "core/portal", "core/user"],
     migrations: &[
         ("core-document-001-documents", include_str!("../migrations/001-documents.sql")),
         ("core-document-002-marks", include_str!("../migrations/002-marks.sql")),
@@ -1751,3 +1751,21 @@ inventory::submit! { Module {
         Ok(Arc::new(bilibi_ui::download::DownloadService::<PortalScope, Error>(Arc::new(web::PortalFiles(s.get(SERVICE)?)))))
     }}],
 } }
+
+bilibi_table_columns::owned_table! { "core/document",
+    bilibi_table_columns::OwnedTable::new("core_documents")
+        .labels(&[
+            ("created_by_principal", "Created by program"),
+            ("deleting_at", "Being deleted since"),
+            ("erased_at", "Details erased"),
+            ("expiry_activity_id", "Expiry reminder"),
+            ("expiry_user_id", "Reminds about expiry"),
+            ("external_url", "Web address"),
+            ("related_document_id", "Related document"),
+            ("relation", "How it relates"),
+            ("sub_category", "Sub-category"),
+        ])
+        .exclude(&[
+            ("sync_id", "An internal key of the program"),
+        ])
+}

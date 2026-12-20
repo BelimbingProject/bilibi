@@ -880,7 +880,7 @@ pub async fn restrictions_for(
 }
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/authz",layer:bilibi_module_registry::Layer::Base,
-    dependencies:&["base/module_registry","base/database","base/tenancy","base/audit","base/menu","base/settings","base/ui","base/locale","base/datetime","base/step_up","base/principal_directory"],
+    dependencies:&["base/table_columns", "base/module_registry","base/database","base/tenancy","base/audit","base/menu","base/settings","base/ui","base/locale","base/datetime","base/step_up","base/principal_directory"],
     migrations:&[("base-authz-012-external-roles",include_str!("../migrations/012-external-roles.sql")),("007-authz-policy",include_str!("../migrations/007-policy.sql")),("base-authz-008-decision-log-restrictions",include_str!("../migrations/008-decision-log-restrictions.sql")),("base-authz-009-roles-admin",include_str!("../migrations/009-roles-admin.sql")),("base-authz-010-decision-log-retention",include_str!("../migrations/010-decision-log-retention.sql")),("base-authz-011-role-company",include_str!("../migrations/011-role-company.sql")),("base-authz-013-field-masks",include_str!("../migrations/013-field-masks.sql")),("base-authz-014-assignment-bounds",include_str!("../migrations/014-assignment-bounds.sql")),("base-authz-015-optional-engagement-dates",include_str!("../migrations/015-optional-engagement-dates.sql")),("base-authz-016-group-roles",include_str!("../migrations/016-group-roles.sql")),("base-authz-017-grant-reach",include_str!("../migrations/017-grant-reach.sql")),("base-authz-018-system-grant-companies",include_str!("../migrations/018-system-grant-companies.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/authz.grants",factory:|services| Ok(Arc::new(grants::Grants::new(
         services.get("base/database.mutations")?, vocabulary::Vocabulary::from_inventory()?, services.get("base/tenancy.authentication")?,
@@ -1032,3 +1032,8 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     contracts: &[("create-role", "base.authz_agent.role.create"), ("save-role-field", "base.authz_agent.role.update"), ("save-role-permissions", "base.authz_agent.role.update"), ("delete-role", "base.authz_agent.role.delete"), ("restrict", "base.authz_agent.field_restriction.set"), ("save_roles", "base.authz_agent.field_restriction.set"), ("remove", "base.authz_agent.field_restriction.remove"), ("confirm", "base.authz_agent.step_up_policy.set"), ("save_field", "base.authz_agent.step_up_policy.set")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
+
+bilibi_table_columns::owned_table! { "base/authz",
+    bilibi_table_columns::OwnedTable::new("roles")
+        .named(bilibi_table_columns::NameSource::Column("name"))
+}

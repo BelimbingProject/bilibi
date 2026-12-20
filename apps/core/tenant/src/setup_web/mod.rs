@@ -41,6 +41,12 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/tenant",
+    static ACCOUNTS = bilibi_table_columns::TableColumns::new("users");
+    static ROLE_ROWS = bilibi_table_columns::TableColumns::new("roles");
+    static COMPANY_ROWS = bilibi_table_columns::TableColumns::new("companies");
+}
+
 /// The line under the title, shared with `Page::description` for page search.
 pub(crate) const DESCRIPTION: &str =
     "You can set up this tenant here, but not open business records in it.";
@@ -153,6 +159,7 @@ fn column(key: &str, label: &str) -> BuiltinColumn {
 impl SetupPage {
     fn new(pages: &Pages, tenant: i64, query: &HashMap<String, String>) -> Result<Self> {
         let mount = |id: &str, columns: Vec<BuiltinColumn>| {
+            // columns: ACCOUNTS, ROLE_ROWS, COMPANY_ROWS
             ListColumns::mount(id, columns).map_err(|_| Error::Internal)
         };
         let mut company_columns = vec![column("code", "Code")];

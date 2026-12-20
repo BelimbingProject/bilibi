@@ -5,7 +5,7 @@
 //!
 //! * The Design Library sample (`bilibi_ui::flex_sample`): sixty example
 //!   companies with walked columns, rollups that expand in place, bar and band
-//!   lenses, and the add box offering three held-back columns. Every op of the
+//!   lenses, and a table tab with three columns switched off. Every op of the
 //!   one `sample-flex` event changes what it shows; Reset restores it.
 //! * The same sample's plainest shape, unframed in a `p-0` card that is its
 //!   one frame (`sample-flex-plain`).
@@ -268,8 +268,7 @@ impl ReferenceState {
         }
         let mut table = FlexTable::new("vendors", self.columns.flex_columns(), flex_rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = "Vendors";
         render(table)

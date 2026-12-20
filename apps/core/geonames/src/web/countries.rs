@@ -13,6 +13,11 @@ use bilibi_ui::{
 };
 use std::sync::LazyLock;
 
+bilibi_table_columns::table_columns! { "core/geonames",
+    static COUNTRIES = bilibi_table_columns::TableColumns::new("geonames_countries")
+        .unscoped("Place names are one list for the whole installation; every tenant reads them");
+}
+
 const DENIED: &str = "You do not have permission to update countries.";
 const NOT_SAVED: &str = "Failed to save country name.";
 
@@ -75,6 +80,7 @@ impl Countries {
         Ok(Self {
             pages,
             list: parse(query, &SPEC)?,
+            // columns: COUNTRIES
             columns: ListColumns::mount("countries-table", builtins())
                 .map_err(|_| Error::Internal)?,
             flash: Flash::default(),
@@ -171,7 +177,7 @@ impl Countries {
         Ok(())
     }
 
-    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "countries").await?;
         if requery || self.shown.is_none() {
@@ -259,11 +265,18 @@ impl Countries {
             self.list.page_size,
             shown.page.total_entries,
         );
+        COUNTRIES
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                shown.page.entries.iter().map(|country| country.id),
+            )
+            .await?;
         let mut table = FlexTable::new("countries-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new("countries-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = "Countries";
         if shown.page.entries.is_empty() {

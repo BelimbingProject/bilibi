@@ -136,6 +136,7 @@ impl State {
             pages: pages.clone(),
             received: operation == "received",
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // no table: each row is one record type inside a grant, not a record
             columns: ListColumns::mount(
                 "oversight",
                 COLUMNS
@@ -252,8 +253,7 @@ impl State {
             page.entries.to_vec(),
         )
         .pagination(Pagination::new("oversight-pagination", page.counts, &[25]));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.empty = Some(TableEmpty::Content(Html::text(if self.received {
             "No child tenant has granted oversight."
         } else {

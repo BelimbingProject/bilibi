@@ -35,6 +35,12 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/public",
+    static HOSTNAMES = bilibi_table_columns::TableColumns::new("public_site_hostnames")
+        .key(&["hostname"])
+        .labels(&[("is_primary", "Main address")]);
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str =
     "What visitors, customers and the people your emails reach see, and where.";
@@ -157,6 +163,7 @@ impl SitePage {
         Ok(Self {
             pages: pages.clone(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: HOSTNAMES
             columns: ListColumns::mount("public-site-hostnames", builtins())
                 .map_err(|_| Error::Internal)?,
             site: None,
@@ -379,8 +386,7 @@ impl SitePage {
             self.columns.flex_columns(),
             flex_rows,
         );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = can_manage;
         table.caption = "Hostnames";
@@ -423,9 +429,14 @@ impl SitePage {
         })
     }
 
-    async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let can_manage = bilibi_authz::holds(&**db.get().await?, scope, MANAGE).await?;
         let (site, origin) = self.site(db, scope).await?;
+        let names: Vec<String> = site
+            .iter()
+            .flat_map(|site| site.hostnames.iter().map(|host| host.name.clone()))
+            .collect();
+        HOSTNAMES.load(db, scope, &mut self.columns, names).await?;
         let hostnames = self.hostnames(site.as_ref(), can_manage)?;
         let hostname_actions = if can_manage && site.is_some() {
             render(CreateButton {

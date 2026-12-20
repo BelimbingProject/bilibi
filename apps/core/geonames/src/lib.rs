@@ -70,7 +70,7 @@ pub const MIGRATION_OVERRIDES: (&str, &str) = (
 inventory::submit! {
     Module {
         id: "core/geonames", layer: Layer::Core,
-        dependencies: &["base/module_registry", "base/agent_api", "base/database", "base/authz", "base/grid", "base/integration", "base/tenancy", "base/ui", "base/menu", "base/datetime", "base/locale"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/agent_api", "base/database", "base/authz", "base/grid", "base/integration", "base/tenancy", "base/ui", "base/menu", "base/datetime", "base/locale"],
         migrations: &[MIGRATION, MIGRATION_OVERRIDES, (
             "core-geonames-003-countries-admin1",
             include_str!("../migrations/003-countries-admin1.sql"),
@@ -120,3 +120,22 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
+
+bilibi_table_columns::owned_table! { "core/geonames",
+    bilibi_table_columns::OwnedTable::new("geonames_countries")
+        .named(bilibi_table_columns::NameSource::Column("country"))
+        .labels(&[
+            ("geoname_id", "GeoNames ID"),
+            ("iso", "Two-letter code"),
+            ("iso3", "Three-letter code"),
+            ("iso_numeric", "Number code"),
+            ("postal_code_format", "Postcode format"),
+            ("postal_code_regex", "Postcode pattern"),
+            ("tld", "Internet domain"),
+        ])
+}
+
+bilibi_table_columns::owned_table! { "core/geonames",
+    bilibi_table_columns::OwnedTable::new("geonames_admin1")
+        .named(bilibi_table_columns::NameSource::Column("name"))
+}

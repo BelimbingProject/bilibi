@@ -360,6 +360,7 @@ struct Workspace {
 const SHARED_COLUMNS: &[(&str, &str)] = &[("label", "Label"), ("audience", "Audience")];
 
 pub(crate) fn columns(id: &str, builtins: &[(&str, &str)]) -> Result<ListColumns> {
+    // no table: shared workspaces are kept together inside one setting
     ListColumns::mount(
         id,
         builtins

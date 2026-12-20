@@ -4,6 +4,13 @@ use crate::principals::{LIST, SET};
 use bilibi_database::Db;
 use bilibi_ui::{Fact, Facts, Modal, RowMode};
 
+bilibi_table_columns::table_columns! { "base/authz_agent",
+    static GRANTS = bilibi_table_columns::TableColumns::new("authz_system_grants")
+        .key(&["principal", "capability"])
+        .labels(&[("is_allowed", "Allowed")])
+        .shown(&[("is_allowed", "access"), ("company_ids", "companies")]);
+}
+
 #[derive(Template)]
 #[template(
     source = "{% import \"components.html\" as ui %}{% call ui::stack(parts=parts) %}{% endcall %}",
@@ -132,6 +139,7 @@ impl PrincipalState {
         .map_err(|_| Error::Internal)?;
         Ok(Self {
             list: ListState::parse(query, spec).map_err(|_| Error::Internal)?,
+            // columns: GRANTS
             columns: ListColumns::mount(
                 "automation-principals",
                 vec![
@@ -391,6 +399,15 @@ impl State {
             })
             .collect();
         self.principals.columns.load(&rows, |row| row.key.clone());
+        // The row's own key already names both, apart by its first colon.
+        let keys = rows.iter().filter_map(|row| {
+            let (principal, capability) = row.key.split_once(':')?;
+            let stored = bilibi_table_columns::composite(&[&principal, &capability]);
+            Some((row.key.clone(), stored))
+        });
+        GRANTS
+            .load_keyed(db, scope, &mut self.principals.columns, keys)
+            .await?;
         let mut table = FlexTable::new(
             "automation-principals",
             self.principals.columns.flex_columns(),
@@ -403,8 +420,7 @@ impl State {
         );
         table.event = "principals-grid";
         table.actions = true;
-        table.zoom = self.principals.columns.zoom;
-        table.suggestions = self.principals.columns.flex_suggestions();
+        self.principals.columns.apply_to(&mut table);
         table.caption = "Access by principal";
         table.framed = false;
         if rows.is_empty() {

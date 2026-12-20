@@ -4,6 +4,29 @@
 use super::words::{effect_reason, observed, reason};
 use super::*;
 
+bilibi_table_columns::table_columns! { "base/watchers",
+    static RUNS = bilibi_table_columns::TableColumns::new("base_watcher_runs")
+        .labels(&[
+            ("activation_at", "Set for"),
+            ("cause_run_id", "Caused by run"),
+            ("depth", "Runs before it"),
+            ("event_id", "Event"),
+            ("event_name", "Event name"),
+            ("subject_version", "Record version"),
+        ])
+        .shown(&[
+            ("created_at", "at"),
+            ("subject", "record"),
+            ("version_id", "version"),
+            ("state", "outcome"),
+            ("reason", "why"),
+        ])
+        .exclude(&[
+            ("logical_event", "An internal key that stops a second run"),
+            ("watcher_id", "Every row is of the watcher this page shows"),
+        ]);
+}
+
 #[derive(Template)]
 #[template(path = "watcher.html")]
 struct ShowView<'a> {
@@ -147,6 +170,7 @@ impl Show {
         Ok(Self {
             pages,
             id,
+            // columns: RUNS
             columns: ListColumns::mount("watcher-runs", run_columns())
                 .map_err(|_| Error::Internal)?,
             request: None,
@@ -742,8 +766,10 @@ impl Show {
             rows.push(row);
         }
         self.columns.load(&view.runs, |run| run.id.to_string());
+        let ids = view.runs.iter().map(|run| run.id);
+        RUNS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("watcher-runs", self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
+        self.columns.apply_to(&mut table);
         table.caption = "Recent runs";
         table.framed = false;
         if view.runs.is_empty() {

@@ -104,8 +104,7 @@ impl SetupPage {
             "tenant-setup-companies" => "companies_grid",
             _ => "companies_grid",
         };
-        table.zoom = columns.zoom;
-        table.suggestions = columns.flex_suggestions();
+        columns.apply_to(&mut table);
         table.caption = caption;
         table.framed = false;
         table.actions = actions;
@@ -113,7 +112,7 @@ impl SetupPage {
         render(table)
     }
 
-    pub(super) async fn owner_section(&mut self, db: &Db, setup: &Scope) -> Result<Html> {
+    pub(super) async fn owner_section(&mut self, db: &mut Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-owner";
         let role = {
             let client = db.get().await?;
@@ -131,6 +130,10 @@ impl SetupPage {
             .map(|entry| Ok(Self::member_row(entry, ID, Html::EMPTY)?.slot("roles", Html::EMPTY)))
             .collect::<Result<Vec<_>>>()?;
         self.owner_columns.load(&rows, |row| row.key.clone());
+        let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+        ACCOUNTS
+            .load(db, setup, &mut self.owner_columns, ids)
+            .await?;
         let action = if role.is_some() {
             render(Button {
                 id: "tenant-setup-invite-owner",
@@ -159,7 +162,7 @@ impl SetupPage {
         Self::section(ID, "Tenant Owner", count, "", Html::EMPTY, table)
     }
 
-    pub(super) async fn members_section(&mut self, db: &Db, setup: &Scope) -> Result<Html> {
+    pub(super) async fn members_section(&mut self, db: &mut Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-members";
         const ABOUT: &str = "People who have joined this tenant or been invited to join.";
         let page = self
@@ -195,6 +198,10 @@ impl SetupPage {
             rows.push(Self::member_row(entry, ID, actions)?);
         }
         self.member_columns.load(&rows, |row| row.key.clone());
+        let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+        ACCOUNTS
+            .load(db, setup, &mut self.member_columns, ids)
+            .await?;
         let counts = PageCounts::new(self.members.page, PAGE_SIZE, page.total_entries);
         let body = Self::table(
             ID,
@@ -226,7 +233,7 @@ impl SetupPage {
 
     pub(super) async fn roles_section(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         operator: &Scope,
         setup: &Scope,
         can_switch: bool,
@@ -266,6 +273,10 @@ impl SetupPage {
             rows.push(row);
         }
         self.role_columns.load(&rows, |row| row.key.clone());
+        let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+        ROLE_ROWS
+            .load(db, setup, &mut self.role_columns, ids)
+            .await?;
         let count = Some(rows.len());
         let table = Self::table(
             ID,
@@ -379,6 +390,10 @@ impl SetupPage {
             rows.push(row);
         }
         self.company_columns.load(&rows, |row| row.key.clone());
+        let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+        COMPANY_ROWS
+            .load(db, setup, &mut self.company_columns, ids)
+            .await?;
         let counts = PageCounts::new(self.companies.page, PAGE_SIZE, total);
         let body = Self::table(
             ID,

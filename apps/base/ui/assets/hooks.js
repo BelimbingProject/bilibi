@@ -1084,9 +1084,9 @@
         // A modal dialog in the top layer owns Escape before any disclosure behind it.
         if (document.querySelector("dialog:modal") && !this.el.closest("dialog:modal")) return
 
-        // Escape belongs to the open column picker before its enclosing bar.
-        if (this.el.hasAttribute("data-table-customize") &&
-            this.el.querySelector('[data-hook="ColumnPicker"] [aria-expanded="true"]')) return
+        // A list or menu open inside this one closes first.
+        if (this.el.querySelector('[role="combobox"][aria-expanded="true"], :scope [data-hook="DisclosureDismiss"] > [aria-expanded="true"]')) return
+
         if (this.el.contains(document.activeElement)) {
           e.preventDefault()
           e.stopPropagation()

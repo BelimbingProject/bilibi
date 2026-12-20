@@ -55,6 +55,40 @@ use std::{
     time::SystemTime,
 };
 
+bilibi_table_columns::table_columns! { "base/audit_views",
+    static MUTATIONS = bilibi_table_columns::TableColumns::new("base_audit_mutations")
+        .labels(&[
+            ("actor_tenant_id", "Actor's tenant"),
+            ("agent_connection_id", "AI connection"),
+            ("agent_permission", "AI permission level"),
+            ("impersonator_id", "Signed in as them"),
+            ("ip_address", "IP address"),
+            ("is_retained", "Kept from removal"),
+            ("recorded_at", "Recorded"),
+            ("url", "Page address"),
+            ("user_agent", "Browser"),
+        ])
+        .references(&[
+            ("actor_tenant_id", "tenants"),
+            ("agent_connection_id", "core_agent_connections"),
+            ("impersonator_id", "users"),
+        ])
+        .shown(&[
+            ("actor_id", "actor_type"),
+            ("auditable_id", "auditable_type"),
+            // The subject cell withholds these where the reader may not see them.
+            ("subject_identifier", "auditable_type"),
+            ("subject_id", "auditable_type"),
+            ("subject_name", "auditable_type"),
+            ("old_values", "details"),
+            ("new_values", "details"),
+        ])
+        .exclude(&[
+            ("chain_seq", "The tamper-evidence chain's own order"),
+            ("partition_month", "Storage detail: the month partition"),
+        ]);
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "Review recorded data changes in a period, newest first.";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
@@ -169,6 +203,7 @@ impl Mutations {
             pages,
             list: parse(query)?,
             period: ListPeriod::new("mutations-period", query),
+            // columns: MUTATIONS
             columns: ListColumns::mount("mutations-table", builtins())
                 .map_err(|_| Error::Internal)?,
             open: HashSet::new(),
@@ -420,14 +455,15 @@ impl Mutations {
             self.list.page_size,
             shown.page.total_entries,
         );
+        let ids = entries.iter().map(|mutation| mutation.id);
+        MUTATIONS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("mutations-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             // A phone card names what changed, how, when and what the change
             // was: the details toggle is what this page is for.
             .phone_columns(&["auditable_type", "event", "occurred_at", "details"])
             .pagination(Pagination::new("mutations-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = "Data mutations";
         if shown.page.total_entries == 0 {

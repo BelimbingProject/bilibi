@@ -28,7 +28,8 @@ impl SortDir {
             Self::Desc => "desc",
         }
     }
-    fn parse(value: Option<&str>) -> Option<Self> {
+    /// `asc` or `desc`; anything else is no direction.
+    pub fn parse(value: Option<&str>) -> Option<Self> {
         match value {
             Some("asc") => Some(Self::Asc),
             Some("desc") => Some(Self::Desc),

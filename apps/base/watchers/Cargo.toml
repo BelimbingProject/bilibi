@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+bilibi-table-columns.workspace = true
 rquickjs.workspace = true
 libc.workspace = true
 rlimit.workspace = true

@@ -21,6 +21,24 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/system", static FEEDBACK =
+    bilibi_table_columns::TableColumns::new("base_feedback")
+        .unscoped("The operator's inbox holds every tenant's feedback; the page checks the platform capability")
+        .references(&[
+            ("tenant_id", "tenants"),
+            ("user_id", "users"),
+            ("actor_connection_id", "core_agent_connections"),
+        ])
+        .labels(&[
+            ("tenant_id", "Tenant"),
+            ("user_id", "Sent by"),
+            ("actor_name", "Sender name"),
+            ("actor_connection_id", "AI connection"),
+            ("app_version", "Bilibi version"),
+        ])
+        .shown(&[("details", "summary")]);
+}
+
 pub(super) const DESCRIPTION: &str =
     "Review bug reports, friction notes and ideas from users and AI bots.";
 const SIZES: [u64; 3] = [25, 50, 100];
@@ -108,6 +126,7 @@ impl Inbox {
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: FEEDBACK
             columns: ListColumns::mount(
                 "system-feedback",
                 [
@@ -161,6 +180,8 @@ impl Inbox {
                 break (entries, total);
             }
         };
+        let ids = entries.iter().map(|entry| entry.id);
+        FEEDBACK.load(db, scope, &mut self.columns, ids).await?;
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
 
         let mut rows = Vec::with_capacity(entries.len());
@@ -280,8 +301,7 @@ impl Inbox {
         table.caption = "Feedback";
         table.framed = false;
         table.actions = true;
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         if table.rows.is_empty() {
             table.empty = Some(TableEmpty::State(if self.list.has_filters() {
                 EmptyState::missing(

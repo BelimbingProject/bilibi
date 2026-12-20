@@ -1,6 +1,6 @@
 //! The specimen host for [`FlexTable`]: a fixed synthetic set of example
 //! companies and the component's operations applied to plain state. There is
-//! no catalog behind it, so the add box offers the three columns the set holds
+//! no catalog behind it, so the table tab offers the three columns the set holds
 //! back, and a rollup expands to the lines the set carries for that row.
 //! Nothing is simulated: every gesture changes what the specimen shows.
 //!
@@ -76,7 +76,7 @@ pub fn columns() -> Vec<FlexColumn> {
     ]
 }
 
-/// The columns the add box can still offer.
+/// The columns the table tab can still offer.
 pub fn extra() -> Vec<FlexColumn> {
     use ColumnKind::{Field, Rollup};
     use ColumnType::{Integer, String};
@@ -302,7 +302,7 @@ impl FlexSample {
     }
 
     /// The table for this state: its columns, `limit` rows, sort, zoom and
-    /// add box. The caller sets the frame, caption, actions and cost.
+    /// table tab. The caller sets the frame, caption, actions and cost.
     pub fn table<'a>(
         &'a self,
         id: &'a str,

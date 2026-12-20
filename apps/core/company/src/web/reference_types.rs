@@ -33,6 +33,15 @@ use std::{
     sync::Arc,
 };
 
+bilibi_table_columns::table_columns! { "core/company",
+    static DEPARTMENT_KINDS = bilibi_table_columns::TableColumns::new("company_department_types")
+        .labels(&[("is_active", "Status")])
+        .unscoped("The types are one list for the whole installation; every tenant reads them");
+    static LEGAL_KINDS = bilibi_table_columns::TableColumns::new("company_legal_entity_types")
+        .labels(&[("is_active", "Status")])
+        .unscoped("The types are one list for the whole installation; every tenant reads them");
+}
+
 const DENIED: &str = "You do not have permission to change company administration data.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +290,7 @@ impl ReferenceTypes {
         Ok(Self {
             contracts,
             spec,
+            // columns: DEPARTMENT_KINDS, LEGAL_KINDS
             columns: ListColumns::mount(spec.dom_table, builtins(spec))
                 .map_err(|_| Error::Internal)?,
             category: "all".into(),
@@ -785,7 +795,7 @@ impl ReferenceTypes {
         })
     }
 
-    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery {
             self.load(db, scope).await?;
         }
@@ -935,9 +945,15 @@ impl ReferenceTypes {
             ));
             rows.push(flex);
         }
+        let table = if spec.category() {
+            &DEPARTMENT_KINDS
+        } else {
+            &LEGAL_KINDS
+        };
+        let ids = self.rows.iter().map(|row| row.id);
+        table.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new(spec.dom_table, self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = spec.caption;
         table.framed = false;
         table.actions = true;

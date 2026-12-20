@@ -11,11 +11,12 @@
 //! another (G-series).
 //!
 //! Nothing stands above the table but the notch on its frame's top-left edge.
-//! It opens table customization: the chips (drag to reorder, remove, choose a
-//! lens), the add-a-column box, the zoom, the reset and, while a change-since
-//! lens is worn, its date. The notch's `aria-expanded` is the one record of
-//! open and is browser-owned (`data-live-ignore`), so a reply that redraws the
-//! chips leaves the bar as the person had it.
+//! It opens the table tab (`crate::table_tab`): every column of the record with
+//! a switch, its lens and a drag to reorder; the linked records' columns to
+//! add; and the view, which is the row height, the date of a change-since lens
+//! while one is worn, the reset and the save form. The notch's `aria-expanded`
+//! is the one record of open and is browser-owned (`data-live-ignore`), so a
+//! reply that redraws the tab leaves it as the person had it.
 //!
 //! The zoom is the height of a row in pixels and takes only [`ZOOM_STEPS`]:
 //! every one draws a visibly different table. Each press is its own intent and
@@ -49,8 +50,8 @@ pub enum RowMode {
 }
 
 impl RowMode {
-    /// The two named heights, in the order the bar offers them.
-    pub const PRESETS: [RowMode; 2] = [RowMode::Compact, RowMode::Normal];
+    /// The two named heights, in the order the tab offers them.
+    pub const PRESETS: [RowMode; 2] = [RowMode::Normal, RowMode::Compact];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -322,6 +323,9 @@ pub struct FlexColumn {
     /// What the column means, shown as a tooltip on an info button beside
     /// the heading; empty shows no button.
     pub hint: String,
+    /// The person added it to the page's own columns, so a phone card shows
+    /// it as one more field.
+    pub added: bool,
 }
 
 impl FlexColumn {
@@ -350,6 +354,7 @@ impl FlexColumn {
             align_right: false,
             sort_id: None,
             hint: String::new(),
+            added: false,
         }
     }
 
@@ -797,8 +802,12 @@ pub struct FlexTable<'a> {
     pub sort_event: &'a str,
     /// `data-target` for `sort_event`; ignored when sorting through `event`.
     pub sort_target: &'a str,
-    /// All remaining permitted columns. The picker filters these locally.
+    /// Every other column the reader may show. The table tab lists those of
+    /// the record itself as switches and the linked ones to add.
     pub suggestions: Vec<FlexColumn>,
+    /// The table tab's column order by spec, hidden ones included
+    /// ([`crate::ColumnOrder`]); empty lists the shown columns first.
+    pub order: Vec<String>,
     pub cost: Option<Cost>,
     /// The `YYYY-MM-DD` a change-since lens compares against.
     pub since: Option<&'a str>,
@@ -816,6 +825,9 @@ pub struct FlexTable<'a> {
     pub selection: Option<Selection>,
     /// The saved views strip and the save form; `None` draws neither.
     pub views: Option<ViewsBar>,
+    /// What the list is filtered by, in words, for a saved view's name
+    /// ([`Self::filtered`]).
+    pub filters: Option<Vec<String>>,
     /// Total record count shown beside the customization notch; overrides
     /// [`Self::pagination`]'s counts when both are set. For paginated tables,
     /// prefer [`Self::pagination`] so the top count and bottom pager stay in sync.
@@ -839,10 +851,9 @@ pub struct ViewLink {
     pub deletable: bool,
 }
 
-/// Draft values kept in the Save view dialog when a submission is refused.
+/// Whom a view is to be saved for, kept in the tab after a refused save.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SaveViewDraft {
-    pub name: String,
     /// `"only_me"`, `"everyone"`, or `"role"`.
     pub audience: String,
     /// Selected staff role ID as decimal text, or empty.
@@ -859,13 +870,13 @@ impl SaveViewDraft {
     }
 }
 
-/// The saved views of a list: the strip of views to open, the Save view modal
-/// opened from the customization bar, and the state of a delete awaiting its
-/// confirmation.
+/// The saved views of a list: the strip of views to open, the save form in the
+/// table tab, and the state of a delete awaiting its confirmation. A person
+/// types no name: the server names the view from its filters and sort.
 #[derive(Clone, Debug, Default)]
 pub struct ViewsBar {
     pub links: Vec<ViewLink>,
-    /// Whether the reader may share a view; the modal then asks with whom.
+    /// Whether the reader may share a view; the tab then asks with whom.
     pub can_share: bool,
     /// The staff roles a view may be shared with, by name.
     pub roles: Vec<(i64, String)>,
@@ -873,11 +884,11 @@ pub struct ViewsBar {
     pub confirming: Option<i64>,
     /// What the last delete said, when it was refused.
     pub notice: Option<String>,
-    /// Incremented after every successful save so the browser closes the modal.
+    /// Incremented after every successful save so the browser clears the form.
     pub save_seq: u64,
-    /// Inline refusal shown inside the Save view modal.
+    /// Why the last save was refused, shown in the tab.
     pub save_error: Option<String>,
-    /// Draft values kept in the Save view modal after a refused save.
+    /// What the form keeps after a refused save.
     pub save_draft: SaveViewDraft,
 }
 
@@ -885,19 +896,6 @@ impl ViewsBar {
     /// Whether this view's delete awaits the reader's confirmation.
     pub fn confirming_link(&self, link: &ViewLink) -> bool {
         self.confirming == Some(link.id)
-    }
-
-    pub fn save_name_field(&self, table_id: &str) -> crate::forms::Field {
-        let mut field = crate::forms::Field::named("name")
-            .id(format!("{table_id}-save-view-name"))
-            .label("View name")
-            .value(self.save_draft.name.clone())
-            .placeholder("e.g. Monday")
-            .autocomplete("off")
-            .required()
-            .wrapper_class("mb-3");
-        field.attrs.maxlength = Some("80".into());
-        field
     }
 
     pub fn save_audience_group(&self, table_id: &str) -> crate::forms::RadioGroup {
@@ -934,16 +932,6 @@ impl ViewsBar {
 }
 
 impl<'a> FlexTable<'a> {
-    /// Send only the names and keys, not a DOM subtree per reachable field.
-    pub fn picker_choices(&self) -> String {
-        let choices: Vec<_> = self
-            .suggestions
-            .iter()
-            .map(|column| (&column.spec, &column.label))
-            .collect();
-        serde_json::to_string(&choices).expect("column names are strings")
-    }
-
     pub fn new(id: &'a str, columns: Vec<FlexColumn>, rows: Vec<FlexRow>) -> Self {
         Self {
             id,
@@ -958,6 +946,7 @@ impl<'a> FlexTable<'a> {
             sort_event: "",
             sort_target: "",
             suggestions: Vec::new(),
+            order: Vec::new(),
             cost: None,
             since: None,
             caption: "",
@@ -967,6 +956,7 @@ impl<'a> FlexTable<'a> {
             empty: None,
             selection: None,
             views: None,
+            filters: None,
             counts: None,
             pagination: None,
         }
@@ -1001,8 +991,9 @@ impl<'a> FlexTable<'a> {
 
     /// Columns on the phone card, in order. The first is the primary name.
     /// A later status, result or badge column is the status chip. Up to four
-    /// of the rest are the key fields. Missing specs are ignored. Desktop
-    /// columns and saved views stay as they are. An empty list picks a name,
+    /// of the rest are the key fields, and a column the person added is one
+    /// more. Missing specs are ignored. Desktop columns and saved views stay
+    /// as they are. An empty list picks a name,
     /// a status and two key fields from the visible columns.
     pub fn phone_columns(mut self, specs: &[&'a str]) -> Self {
         self.phone_columns = specs.to_vec();
@@ -1022,6 +1013,15 @@ impl<'a> FlexTable<'a> {
     pub fn sorted(mut self, sort_by: Option<&'a str>, sort_dir: Option<SortDir>) -> Self {
         self.sort_by = sort_by;
         self.sort_dir = sort_dir;
+        self
+    }
+
+    /// Says what the list is filtered by ([`FilterToolbar::words`]), so a view
+    /// saved from it is named in the words on the screen.
+    ///
+    /// [`FilterToolbar::words`]: crate::FilterToolbar::words
+    pub fn filtered(mut self, words: Vec<String>) -> Self {
+        self.filters = Some(words);
         self
     }
 

@@ -17,6 +17,11 @@ use bilibi_ui::{
 };
 use std::time::Instant;
 
+bilibi_table_columns::table_columns! { "core/user",
+    static USERS = bilibi_table_columns::TableColumns::new("users")
+        .shown(&[("organisation_id", "company")]);
+}
+
 /// What a panel shows.
 enum Read {
     /// The actor may not list accounts.
@@ -151,6 +156,7 @@ impl People {
             pages,
             args: PanelArgs::from_request(request)?,
             cache: Cache { read: None },
+            // columns: USERS
             columns: ListColumns::mount(
                 "dashboard-users",
                 vec![
@@ -207,9 +213,16 @@ impl LiveState<Scope, Error> for People {
                 );
             }
             let id = self.args.id();
+            USERS
+                .load(
+                    request.db,
+                    request.scope,
+                    &mut self.columns,
+                    users.iter().map(Listed::key),
+                )
+                .await?;
             let mut table = FlexTable::new("dashboard-users", self.columns.flex_columns(), rows);
-            table.zoom = self.columns.zoom;
-            table.suggestions = self.columns.flex_suggestions();
+            self.columns.apply_to(&mut table);
             table.event = "people_grid";
             table.target = &id;
             table.caption = "People in this workspace";

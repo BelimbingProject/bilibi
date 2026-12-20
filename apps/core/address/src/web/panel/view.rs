@@ -174,8 +174,7 @@ impl Panel {
         let empty = rows.is_empty();
         let mut table = FlexTable::new("addresses-table", self.columns.flex_columns(), rows)
             .sorted(Some(&self.sort_by), Some(self.sort_dir));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = self.profile.caption;
         table.actions = self.can_manage;

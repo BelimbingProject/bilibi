@@ -44,6 +44,17 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/picklists",
+    static STORED = bilibi_table_columns::TableColumns::new("base_picklist_values")
+        .labels(&[
+            ("is_default", "Default"),
+            ("position", "Order"),
+            ("retired_on", "Retired"),
+        ])
+        .shown(&[("parent_codes", "parents"), ("labels", "translation")])
+        .exclude(&[("list", "Every row is of the list this page shows")]);
+}
+
 pub(crate) const INDEX: &str = "/admin/picklists";
 pub(crate) const VALUES: &str = "/admin/picklists/{key}";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
@@ -282,6 +293,7 @@ impl Values {
             pages,
             list: list.clone(),
             state: ListState::parse(query, VALUES_SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: STORED
             columns: ListColumns::mount("picklist-values", values_columns(&list))
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -683,7 +695,7 @@ impl Values {
         inline
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let list = &self.list.clone();
         let client = db.get().await?;
         let standing = Standing::load(&**client, scope).await?;
@@ -893,10 +905,15 @@ impl Values {
             row.dom_id = Some(format!("picklist-value-{}", value.id));
             rows.push(row);
         }
+        let keys = entries
+            .iter()
+            .map(|value| (value.code.clone(), value.id.to_string()));
+        STORED
+            .load_keyed(db, scope, &mut self.columns, keys)
+            .await?;
         let mut table = FlexTable::new("picklist-values", self.columns.flex_columns(), rows)
             .pagination(Pagination::new("picklist-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = &list.label;
         table.framed = false;
         table.actions = edits;

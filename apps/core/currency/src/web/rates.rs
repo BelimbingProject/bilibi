@@ -31,6 +31,12 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/currency",
+    static RATES = bilibi_table_columns::TableColumns::new("currency_rates")
+        .labels(&[("from_code", "From currency"), ("to_code", "To currency")])
+        .shown(&[("effective_on", "effective"), ("source_note", "note")]);
+}
+
 const RATES_DENIED: &str = "You do not have permission to change exchange rates.";
 static RATES_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -174,6 +180,7 @@ impl Rates {
         Ok(Self {
             pages,
             state: ListState::parse(query, RATES_SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: RATES
             columns: ListColumns::mount("currency-rates", rate_columns())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -570,7 +577,7 @@ impl Rates {
         inline
     }
 
-    pub(super) async fn render(&mut self, db: &Db, scope: &Scope) -> Result<TabBody> {
+    pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<TabBody> {
         let pages = self.pages.clone();
         let client = db.get().await?;
         let capabilities = effective_capabilities(&**client, scope).await?;
@@ -666,12 +673,19 @@ impl Rates {
             row.dom_id = Some(format!("currency-rate-{}", rate.id));
             rows.push(row);
         }
+        RATES
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                self.rates.iter().map(|rate| rate.id),
+            )
+            .await?;
         let mut table =
             FlexTable::new("currency-rates", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("currency-rate-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Exchange rates";
         table.framed = false;
         table.actions = edits;

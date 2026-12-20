@@ -11,8 +11,8 @@
 //! zone-free `Typed::Date`, a timestamp a `Typed::Instant` carrying both server
 //! clock texts from the request's [`DisplayContext`], never preformatted text.
 use crate::{Agg, Column, ColumnKind, FieldType};
-use bilibi_datetime::{DisplayContext, Format, Precision};
-use bilibi_ui::flex_table::{self, Cell, ColumnType, FlexColumn, Instant, Scale};
+use bilibi_datetime::DisplayContext;
+use bilibi_ui::flex_table::{self, Cell, ColumnType, FlexColumn, Scale};
 use jiff::{civil, Timestamp};
 use serde_json::Value;
 
@@ -173,23 +173,8 @@ fn typed(value: &Value, column: &Column, display: &DisplayContext) -> Cell {
         return Cell::text(text(value, column));
     };
     match column.ty {
-        FieldType::Date => match raw.parse::<civil::Date>() {
-            Ok(date) => Cell::date(raw, &display.render_date(date)),
-            Err(_) => Cell::text(raw.clone()),
-        },
-        FieldType::DateTime => match timestamp(raw) {
-            Some(at) => {
-                let rendered = display.render(at, Format::DateTime, Precision::Minute);
-                Cell::instant(Instant::new(
-                    &rendered.iso,
-                    &rendered.text,
-                    &rendered.company,
-                    &rendered.utc,
-                    rendered.mode.as_str(),
-                ))
-            }
-            None => Cell::text(raw.clone()),
-        },
+        FieldType::Date => bilibi_table_columns::date_cell(raw, display),
+        FieldType::DateTime => bilibi_table_columns::instant_cell(raw, display),
         _ => Cell::text(raw.clone()),
     }
 }

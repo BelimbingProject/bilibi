@@ -16,6 +16,11 @@ use bilibi_ui::{
 };
 use std::{collections::HashSet, sync::LazyLock};
 
+bilibi_table_columns::table_columns! { "core/address",
+    static ADDRESSES = bilibi_table_columns::TableColumns::new("addresses")
+        .shown(&[("label", "address"), ("line1", "address")]);
+}
+
 /// The page API refuses a page above 100 rows, so sizes stop at 100.
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -102,8 +107,10 @@ fn columns(views: Arc<PageViews>, masked: &HashSet<String>) -> Result<PageColumn
         .copied()
         .filter(|field| !masked.contains(field.id))
         .collect();
+    // columns: ADDRESSES
     PageColumns::mount(views, "addresses", builtins())
         .and_then(|columns| columns.with_record_slots(&record_fields))
+        .map(|columns| columns.with_database(&ADDRESSES))
         .map_err(|_| Error::Internal)
 }
 
@@ -452,7 +459,7 @@ impl Index {
             ..Header::default()
         })?;
         let form = self.list.filters_form();
-        let toolbar = render(FilterToolbar::new(
+        let toolbar = FilterToolbar::new(
             "addresses-filters",
             vec![ToolbarControl::search(
                 "addresses-search",
@@ -461,7 +468,9 @@ impl Index {
                 &form["search"],
                 "Search by label, address, locality, postcode, or country...",
             )],
-        ))?;
+        );
+        let words = toolbar.words();
+        let toolbar = render(toolbar)?;
         let normal = self.columns.mode() == bilibi_ui::RowMode::Normal;
         let mut rows = self.columns.rows.clone();
         for row in &mut rows {
@@ -575,6 +584,7 @@ impl Index {
             .columns
             .flex_table("addresses-table", rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .filtered(words)
             .pagination(Pagination::new("addresses-pagination", counts, &PAGE_SIZES));
         table.framed = false;
         table.caption = "Addresses";

@@ -1,6 +1,6 @@
-//! Which columns the Data tab never reads. A masked value is not selected at
-//! all: the page learns only whether it is set, so neither the page, its
-//! search nor its sort can disclose it, and there is no control to unmask it.
+//! Which columns hold a secret, judged by name. The Database Tables page never
+//! selects one (it learns only whether a value is set), and no list offers one
+//! in the table tab.
 //!
 //! A column is masked when Audit redacts its name (`GLOBAL_REDACTIONS` and
 //! every contributed `Redaction`), when its name reads as a credential, or
@@ -11,7 +11,7 @@ use bilibi_audit::{Redaction, GLOBAL_REDACTIONS, REDACTIONS};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Mask {
+pub enum Mask {
     Clear,
     Always,
     /// Masked on the rows where this boolean column of the same table is true.
@@ -57,10 +57,10 @@ const FRAGMENTS: [&str; 8] = [
     "code_verifier",
 ];
 
-pub(super) struct Rules {
+pub struct SensitiveColumns {
     redacted: BTreeSet<&'static str>,
 }
-impl Rules {
+impl SensitiveColumns {
     /// The redactions Audit applies, read once from the validated inventory.
     pub fn from_inventory() -> Self {
         let mut redacted: BTreeSet<&'static str> = GLOBAL_REDACTIONS.into_iter().collect();

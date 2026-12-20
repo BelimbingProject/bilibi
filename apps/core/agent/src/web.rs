@@ -41,6 +41,15 @@ use std::{
 };
 use tokio_postgres::GenericClient;
 
+bilibi_table_columns::table_columns! { "core/agent",
+    static CONNECTIONS = bilibi_table_columns::TableColumns::new("core_agent_connections")
+        .references(&[
+            ("acting_company_id", "companies"),
+            ("person_id", "persons"),
+            ("previous_company_id", "companies"),
+        ]);
+}
+
 /// `core/agent.pages`: one adapter for the three routes; the operation
 /// names the page. Every field is shared by the mounted states.
 #[derive(Clone)]
@@ -1262,6 +1271,7 @@ impl ConnectionsPage {
         Ok(Self {
             pages,
             viewer,
+            // columns: CONNECTIONS
             columns: ListColumns::mount(
                 "agent-connections",
                 vec![
@@ -1319,7 +1329,7 @@ impl ConnectionsPage {
             plugin: super::offers_plugin(scope, &instance.origin),
         }))
     }
-    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let (rows, error) = match self.pages.access.list_connections(db, scope).await {
             Ok(rows) => (rows, None),
             Err(error) => {
@@ -1617,14 +1627,20 @@ impl ConnectionsPage {
             }));
         }
         let columns = self.columns.flex_columns();
+        // A connection held in another tenant has a key of its own and loads nothing.
+        let ids: Vec<String> = rows
+            .iter()
+            .map(|row| row.key.clone())
+            .filter(|key| key.parse::<i64>().is_ok())
+            .collect();
+        CONNECTIONS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("agent-connections", columns, rows).phone_columns(&[
             "agent",
             "handle",
             "status",
             "chat_delivery",
         ]);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.actions = true;
         table.empty = Some(TableEmpty::State(if let Some(error) = error {
             EmptyState::missing("Connections unavailable", error).id("connections-error")
@@ -1657,6 +1673,10 @@ impl ConnectionsPage {
                 tenant_admin.push(&crate::tenant_switch_ui::render_control(tenant_ai_enabled)?);
             }
             if let Some(entries) = role_caps_entries.as_deref() {
+                let codes = entries.iter().map(|entry| entry.code.clone());
+                crate::role_caps_ui::ROLES
+                    .load(db, scope, &mut self.role_cap_columns, codes)
+                    .await?;
                 tenant_admin.push(&crate::role_caps_ui::render_section(
                     &self.role_cap_columns,
                     entries,

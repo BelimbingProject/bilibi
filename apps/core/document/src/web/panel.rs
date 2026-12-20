@@ -25,6 +25,14 @@ use bilibi_ui::{
 };
 use serde_json::Value;
 
+bilibi_table_columns::table_columns! { "core/document",
+    static DOCUMENTS = bilibi_table_columns::TableColumns::new("core_documents")
+        .references(&[
+            ("expiry_activity_id", "core_activities"),
+            ("expiry_user_id", "users"),
+        ]);
+}
+
 /// Rows shown; View all opens the Documents list filtered to the record.
 const ROWS: i64 = 10;
 
@@ -86,6 +94,7 @@ impl Panel {
             record: record(request.operation, request)?,
             anchor: anchor.clone(),
             framed: request.framed,
+            // columns: DOCUMENTS
             columns: ListColumns::mount(
                 &format!("{anchor}-table"),
                 vec![
@@ -136,11 +145,11 @@ impl Panel {
         Ok(())
     }
 
-    async fn view(&self, db: &Db, scope: &Scope) -> Result<Html> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "documents").await?;
 
-        let anchor = &self.anchor;
+        let anchor = &self.anchor.clone();
         let page = self
             .pages
             .documents
@@ -216,8 +225,17 @@ impl Panel {
             )?);
         }
         let table_id = format!("{anchor}-table");
+        DOCUMENTS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                page.entries.iter().map(|document| document.id),
+            )
+            .await?;
+        let client = db.get().await?;
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
+        self.columns.apply_to(&mut table);
         table.event = "grid";
         table.target = anchor;
         table.caption = "Documents";

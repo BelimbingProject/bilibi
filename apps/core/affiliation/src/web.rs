@@ -36,6 +36,15 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/affiliation",
+    static AFFILIATIONS = bilibi_table_columns::TableColumns::new("person_affiliations")
+        .labels(&[("title", "Role"), ("unlinked_at", "Unlinked")])
+        .shown(&[
+            ("effective_from", "from"),
+            ("effective_to", "to"),
+        ]);
+}
+
 pub const SERVICE: &str = "core/affiliation.pages";
 // Every write the panel makes is an Affiliation contract (ADR 01).
 inventory::submit! { bilibi_module_registry::Contribution::new(PAGE_WRITES, SERVICE, bilibi_module_registry::Provenance { module: "core/affiliation", source: file!(), line: line!() }, &PageWrites {
@@ -298,6 +307,7 @@ impl Panel {
         };
         let anchor = request.path.get("panel").cloned().ok_or(Error::Invalid)?;
         let (party, party_label) = host.party_column();
+        // columns: AFFILIATIONS
         let columns = ListColumns::mount(
             &format!("{anchor}-columns"),
             vec![
@@ -716,7 +726,7 @@ impl Panel {
             ..Modal::default()
         })
     }
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "person_affiliations").await?;
 
@@ -828,11 +838,18 @@ impl Panel {
         let pagination_id = self.dom("pagination");
         let mut pagination = Pagination::new(&pagination_id, counts, &SIZES);
         pagination.target = &self.anchor;
+        AFFILIATIONS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                page.entries.iter().map(Entry::key),
+            )
+            .await?;
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(pagination);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.target = &self.anchor;
         table.caption = if self.host.is_company() {
             "Contacts"

@@ -1,5 +1,6 @@
 //! The saved views of a list page: the strip of views a reader opens, the
-//! form that saves the current list as one, and the delete that asks first.
+//! form that saves the current list as one under a name of its own making, and
+//! the delete that asks first.
 //! A view is a link to the page's own address ([`SharedView::query`]); the
 //! store and its rules are [`crate::shared_views`].
 use super::{Outcome, PageColumns, ViewCaller};
@@ -9,8 +10,10 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::flex_table::{SaveViewDraft, ViewLink, ViewsBar};
+use bilibi_ui::list_state::SortDir;
+use bilibi_ui::{sort_words, view_name};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// What the page knows of its saved views; see [`PageColumns::refresh_views`].
 #[derive(Default)]
@@ -22,11 +25,11 @@ pub(super) struct Saved {
     confirming: Option<i64>,
     /// What the last delete said, when it was refused.
     notice: Option<String>,
-    /// Incremented after every successful save so the browser closes the modal.
+    /// Incremented after every successful save so the browser clears the form.
     save_seq: u64,
     /// What the last save said, when it was refused.
     save_error: Option<String>,
-    /// Draft values kept in the Save view modal after a refused save.
+    /// What the form keeps after a refused save.
     save_draft: SaveViewDraft,
 }
 
@@ -49,7 +52,7 @@ impl PageColumns {
         Ok(())
     }
 
-    /// The views strip and save modal state for the flexible table.
+    /// The views strip and save form state for the flexible table.
     pub(super) fn views_bar(&self) -> ViewsBar {
         let roles = self.saved.roles.clone().unwrap_or_default();
         ViewsBar {
@@ -76,6 +79,31 @@ impl PageColumns {
         }
     }
 
+    /// A view's name from the address, for a page that does not put its filters
+    /// in words: each value with its underscores spaced, then the sort.
+    fn name_from(&self, query: &BTreeMap<String, String>) -> String {
+        let is = |key: &str, names: [&str; 2]| names.iter().any(|name| key.ends_with(name));
+        let (mut filters, mut sort, mut dir) = (Vec::new(), None, None);
+        for (key, value) in query {
+            let value = value.trim();
+            if value.is_empty() || key.ends_with("page_size") || key.ends_with("per_page") {
+                continue;
+            }
+            if is(key, ["sort", "sort_by"]) {
+                let column = self
+                    .columns
+                    .iter()
+                    .find(|column| column.sort_key.as_deref().unwrap_or(&column.spec) == value);
+                sort = Some(column.map_or_else(|| spaced(value), |column| column.label.clone()));
+            } else if is(key, ["dir", "direction"]) && SortDir::parse(Some(value)).is_some() {
+                dir = SortDir::parse(Some(value));
+            } else {
+                filters.push(spaced(value));
+            }
+        }
+        view_name(&filters, sort.map(|column| sort_words(&column, dir)))
+    }
+
     /// Applies the views ops; `None` when `op` is not one of them.
     pub(super) async fn handle_views(
         &mut self,
@@ -93,11 +121,9 @@ impl PageColumns {
                 if !self.named_views {
                     return Err(Error::Invalid);
                 }
-                let name = get("name");
                 let raw_audience = get("audience");
                 let role_id = get("role_id");
                 let draft = SaveViewDraft {
-                    name: name.to_owned(),
                     audience: match raw_audience {
                         "" | "only_me" => "only_me".into(),
                         "everyone" => "everyone".into(),
@@ -139,6 +165,11 @@ impl PageColumns {
                     }
                 };
                 let query = crate::shared_views::clean_params(&caller.query.into_iter().collect())?;
+                let words = match get("name").trim() {
+                    "" => self.name_from(&query),
+                    name => name.to_owned(),
+                };
+                let name = self.views.free_name(db, scope, &self.table, &words).await?;
                 let result = caller
                     .contracts
                     .submit(
@@ -210,6 +241,16 @@ impl PageColumns {
         }
         Ok(Some(Outcome::Update))
     }
+}
+
+/// "http_error" as "Http error".
+fn spaced(value: &str) -> String {
+    let text = value.replace('_', " ");
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// What a refused write tells the reader; any other failure is the page's.

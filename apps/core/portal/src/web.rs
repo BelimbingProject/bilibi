@@ -47,6 +47,38 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/portal",
+    static INVITATIONS = bilibi_table_columns::TableColumns::new("customer_invitations")
+        .labels(&[
+            ("accepted_at", "Accepted"),
+            ("delivery", "Email sent"),
+            ("delivery_at", "Email sent at"),
+            ("revoked_at", "Taken back"),
+        ])
+        .references(&[
+            ("affiliation_id", "person_affiliations"),
+            ("invited_by", "users"),
+            ("organisation_id", "companies"),
+            ("person_id", "persons"),
+            ("user_id", "users"),
+        ])
+        .shown(&[("organisation_id", "company"), ("expires_at", "expires")]);
+    static ACCOUNTS = bilibi_table_columns::TableColumns::new("users")
+        .shown(&[("organisation_id", "company"), ("status", "access")]);
+    static REGISTRATIONS = bilibi_table_columns::TableColumns::new("customer_registrations")
+        .labels(&[
+            ("company_name", "Company (as typed)"),
+            ("decided_by", "Decided by"),
+            ("invitation_id", "Invitation"),
+            ("verified_at", "Email confirmed"),
+        ])
+        .references(&[
+            ("decided_by", "users"),
+            ("invitation_id", "customer_invitations"),
+        ])
+        .shown(&[("decision", "status"), ("created_at", "requested")]);
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "Where your customers sign in, and who has been invited.";
 /// The record kind the invite dialog's picker searches (`core/person`).
@@ -220,10 +252,12 @@ impl PortalPage {
         Ok(Self {
             pages: pages.clone(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: INVITATIONS
             columns: ListColumns::mount("customer-invitations", builtins())
                 .map_err(|_| Error::Internal)?,
             accounts: ListState::parse(query, ACCOUNTS_SPEC.clone())
                 .map_err(|_| Error::Internal)?,
+            // columns: ACCOUNTS
             account_columns: ListColumns::mount("customer-accounts", account_builtins())
                 .map_err(|_| Error::Internal)?,
             linked_recovery: query
@@ -238,6 +272,7 @@ impl PortalPage {
             reset_error: None,
             requests: ListState::parse(query, REQUESTS_SPEC.clone())
                 .map_err(|_| Error::Internal)?,
+            // columns: REGISTRATIONS
             request_columns: ListColumns::mount("customer-requests", request_builtins())
                 .map_err(|_| Error::Internal)?,
             reject: None,
@@ -309,7 +344,7 @@ impl PortalPage {
         Ok(names)
     }
 
-    async fn table(&mut self, db: &Db, scope: &Scope, can_manage: bool) -> Result<Html> {
+    async fn table(&mut self, db: &mut Db, scope: &Scope, can_manage: bool) -> Result<Html> {
         let (rows, total) = self.invitations(db, scope).await?;
         let companies = self.companies(db, scope, &rows).await?;
         let display = self.display(db, scope).await?;
@@ -379,11 +414,13 @@ impl PortalPage {
             expires.kind = bilibi_ui::flex_table::ColumnKind::Field;
         }
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        INVITATIONS
+            .load(db, scope, &mut self.columns, rows.iter().map(|row| row.id))
+            .await?;
         let mut table = FlexTable::new("customer-invitations", columns, flex_rows).pagination(
             Pagination::new("customer-invitations-pagination", counts, &PAGE_SIZES),
         );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = can_manage;
         table.caption = "Invitations";
@@ -398,7 +435,12 @@ impl PortalPage {
     }
 
     /// The customer accounts invitations made, with revoke and restore.
-    async fn accounts_table(&mut self, db: &Db, scope: &Scope, can_manage: bool) -> Result<Html> {
+    async fn accounts_table(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        can_manage: bool,
+    ) -> Result<Html> {
         let (mut rows, mut total) = {
             let client = db.get().await?;
             self.pages
@@ -571,14 +613,19 @@ impl PortalPage {
         let mut pagination = Pagination::new("customer-accounts-pagination", counts, &PAGE_SIZES);
         pagination.page_event = "accounts_page";
         pagination.filters_event = "accounts_filters";
+        // A recovery link can list another tenant's account; only this tenant's load.
+        let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        ACCOUNTS
+            .load(db, scope, &mut self.account_columns, ids)
+            .await?;
         let mut table = FlexTable::new(
             "customer-accounts",
             self.account_columns.flex_columns(),
             flex_rows,
         )
         .pagination(pagination);
-        table.zoom = self.account_columns.zoom;
-        table.suggestions = self.account_columns.flex_suggestions();
+        self.account_columns.apply_to(&mut table);
+        table.event = "accounts_grid";
         table.framed = false;
         table.actions = can_manage || !reset_requests.is_empty();
         table.caption = "Customer accounts";
@@ -591,7 +638,12 @@ impl PortalPage {
     }
 
     /// The requests for an account, with approve and reject on confirmed ones.
-    async fn requests_table(&mut self, db: &Db, scope: &Scope, can_manage: bool) -> Result<Html> {
+    async fn requests_table(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        can_manage: bool,
+    ) -> Result<Html> {
         let (rows, total) = {
             let client = db.get().await?;
             self.pages
@@ -655,14 +707,22 @@ impl PortalPage {
         let mut pagination = Pagination::new("customer-requests-pagination", counts, &PAGE_SIZES);
         pagination.page_event = "requests_page";
         pagination.filters_event = "requests_filters";
+        REGISTRATIONS
+            .load(
+                db,
+                scope,
+                &mut self.request_columns,
+                rows.iter().map(|row| row.id),
+            )
+            .await?;
         let mut table = FlexTable::new(
             "customer-requests",
             self.request_columns.flex_columns(),
             flex_rows,
         )
         .pagination(pagination);
-        table.zoom = self.request_columns.zoom;
-        table.suggestions = self.request_columns.flex_suggestions();
+        self.request_columns.apply_to(&mut table);
+        table.event = "requests_grid";
         table.framed = false;
         table.actions = can_manage;
         table.caption = "Requests for an account";
@@ -895,7 +955,7 @@ impl PortalPage {
             .hint("For a business customer, the company it signs in for. Leave empty for a private customer."))
     }
 
-    async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let can_manage = bilibi_authz::holds(&**db.get().await?, scope, MANAGE).await?;
         let site = self.site(db, scope).await?;
         let invitable = can_manage && site.as_ref().is_some_and(|site| site.enabled);
@@ -1251,7 +1311,7 @@ impl PortalPage {
                 .map_err(Error::refused)?;
                 self.list.apply_filters(&posted);
             }
-            "grid" => {
+            "grid" | "accounts_grid" | "requests_grid" => {
                 let params: HashMap<String, String> = value
                     .as_object()
                     .into_iter()
@@ -1262,7 +1322,12 @@ impl PortalPage {
                         _ => None,
                     })
                     .collect();
-                self.columns.handle(&params);
+                let columns = match get("type") {
+                    Some("accounts_grid") => &mut self.account_columns,
+                    Some("requests_grid") => &mut self.request_columns,
+                    _ => &mut self.columns,
+                };
+                columns.handle(&params);
             }
             "edit_options" => {
                 if !self.can_manage(db, scope).await? {

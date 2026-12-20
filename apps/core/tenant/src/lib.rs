@@ -367,7 +367,7 @@ bilibi_step_up::declare!(
 inventory::submit! {
     bilibi_module_registry::Module {
         id:"core/tenant", layer:bilibi_module_registry::Layer::Core,
-        dependencies:&["base/agent_api","base/authz","base/audit","base/database","base/datetime","base/grid","base/locale","base/mail","base/menu","base/module_registry","base/session","base/settings","base/step_up","base/system","base/tenancy","base/ui","core/company","core/user"], migrations:&[],
+        dependencies:&["base/table_columns", "base/agent_api","base/authz","base/audit","base/database","base/datetime","base/grid","base/locale","base/mail","base/menu","base/module_registry","base/session","base/settings","base/step_up","base/system","base/tenancy","base/ui","core/company","core/user"], migrations:&[],
         services:&[
             bilibi_module_registry::Service { id:SERVICE, factory:|services| {
                 let facade = Arc::new(TenantService {
@@ -428,3 +428,32 @@ bilibi_menu::contribute!(
         .requires(bilibi_menu::Requirement::Capability(bilibi_tenancy::LIST))
         .order(10)
 );
+
+/// Names tenants in another list's column: the reader's own, and every tenant
+/// for the platform operator, whose lists cross tenants.
+fn tenant_names<'a>(
+    client: &'a dyn bilibi_tenancy::ReadClient,
+    scope: &'a bilibi_tenancy::Scope,
+    ids: &'a [String],
+) -> bilibi_tenancy::ProofFuture<'a, std::collections::HashMap<String, String>> {
+    Box::pin(async move {
+        let operator = match bilibi_tenancy::prove_operator(client, scope).await {
+            Ok(_) => true,
+            Err(bilibi_database::Error::Forbidden) => false,
+            Err(error) => return Err(error),
+        };
+        Ok(client
+            .query(
+                "SELECT id::text,name FROM tenants WHERE id=ANY($1::text[]::bigint[]) AND ($2 OR id=$3)",
+                &[&ids, &operator, &scope.tenant()],
+            )
+            .await?
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect())
+    })
+}
+bilibi_table_columns::owned_table! { "core/tenant",
+    bilibi_table_columns::OwnedTable::new("tenants")
+        .named(bilibi_table_columns::NameSource::Read(tenant_names))
+}

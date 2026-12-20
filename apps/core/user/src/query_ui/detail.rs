@@ -198,6 +198,7 @@ impl Detail {
                             .is_none_or(|state| state.builtins() != builtins)
                         {
                             self.columns = Some(
+                                // no table: the columns are the query's own; the query decides what it reads
                                 ListColumns::projection("query-results-table", builtins)
                                     .map_err(|_| Error::Internal)?,
                             );

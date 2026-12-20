@@ -32,6 +32,18 @@ use bilibi_ui::{
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+bilibi_table_columns::table_columns! { "core/user",
+    static ASSIGNMENTS = bilibi_table_columns::TableColumns::new("principal_roles")
+        .key(&["user_id", "role_id", "company_id"])
+        .shown(&[
+            ("role_id", "role"),
+            ("company_id", "company"),
+            ("valid_from", "from"),
+            ("valid_until", "until"),
+        ])
+        .exclude(&[("user_id", "Every row is of the account this page shows")]);
+}
+
 const FORBIDDEN: &str = "You do not have permission to edit users.";
 const MANAGE_ROLES_FORBIDDEN: &str = "You do not have permission to manage roles.";
 const MANAGE_CAPS_FORBIDDEN: &str = "You do not have permission to manage capabilities.";
@@ -263,6 +275,7 @@ impl Detail {
             flash: Flash::default(),
             pending: None,
             access: AccessUi::default(),
+            // columns: ASSIGNMENTS
             assignment_columns: ListColumns::mount(
                 "user-role-assignments",
                 vec![
@@ -713,19 +726,31 @@ impl Detail {
         );
         table.event = "assignment_grid";
         table.framed = false;
-        table.zoom = self.assignment_columns.zoom;
-        table.suggestions = self.assignment_columns.flex_suggestions();
+        self.assignment_columns.apply_to(&mut table);
         table.actions = can_edit;
         table.empty = Some(TableEmpty::Content(Html::text("No role assignments.")));
         render(&table)
     }
 
-    async fn access(&self, db: &Db, scope: &Scope, loaded: &Loaded) -> Result<Html> {
+    async fn access(&mut self, db: &mut Db, scope: &Scope, loaded: &Loaded) -> Result<Html> {
         let client = db.get().await?;
         let user = self.id;
         let target: Effective =
             bilibi_authz::effective_capabilities_of(&**client, scope, user).await?;
         let assignments = bilibi_authz::roles::assignments(&**client, scope, user).await?;
+        let keys = assignments.iter().map(|held| {
+            let company = held
+                .bounds
+                .company_id
+                .map(|id| id.to_string())
+                .unwrap_or_default();
+            let stored = bilibi_table_columns::composite(&[&user, &held.role.id, &company]);
+            (format!("{}/{company}", held.role.id), stored)
+        });
+        ASSIGNMENTS
+            .load_keyed(db, scope, &mut self.assignment_columns, keys)
+            .await?;
+        let client = db.get().await?;
         let providers = bilibi_authz::roles::provider_assignments(&**client, scope, user).await?;
         let groups = bilibi_authz::roles::group_assignments(&**client, scope, user).await?;
         let actor = bilibi_authz::effective_capabilities_of(&**client, scope, scope.user()).await?;
@@ -1036,7 +1061,7 @@ impl Detail {
         })
     }
 
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let loaded = self.load(db, scope).await?;
         self.history =
             bilibi_authz::holds(&**db.get().await?, scope, "admin.audit.log.list").await?;

@@ -59,6 +59,7 @@ bilibi-software = { path = "software" }
 bilibi-step-up = { path = "step_up" }
 bilibi-system = { path = "system" }
 bilibi-system-agent = { path = "system_agent" }
+bilibi-table-columns = { path = "table_columns" }
 bilibi-templates = { path = "templates" }
 bilibi-tenancy = { path = "tenancy" }
 bilibi-tiling = { path = "tiling" }

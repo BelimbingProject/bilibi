@@ -108,6 +108,7 @@ fn columns(id: &str, sortable: bool) -> Result<ListColumns> {
         column.sort_id = Some(format!("{id}-sort-{}", key.replace('_', "-")));
         column
     };
+    // no table: a customer sees what was shared with them, never the stored record
     ListColumns::mount(
         id,
         vec![
@@ -307,7 +308,7 @@ impl List {
                 counts,
                 &PAGE_SIZES,
             ));
-        table.zoom = self.columns.zoom;
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = "Documents shared with you";
         table.empty = Some(TableEmpty::Content(Html::text(
@@ -441,7 +442,7 @@ impl Panel {
         })?;
         let table_id = format!("{anchor}-table");
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
+        self.columns.apply_to(&mut table);
         table.event = "grid";
         table.target = anchor;
         table.caption = "Documents shared with you";

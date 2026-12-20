@@ -49,6 +49,31 @@ use std::{
     time::SystemTime,
 };
 
+bilibi_table_columns::table_columns! { "base/audit_views",
+    static ACTIONS = bilibi_table_columns::TableColumns::new("base_audit_actions")
+        .labels(&[
+            ("actor_tenant_id", "Actor's tenant"),
+            ("agent_connection_id", "AI connection"),
+            ("agent_permission", "AI permission level"),
+            ("impersonator_id", "Signed in as them"),
+            ("ip_address", "IP address"),
+            ("is_retained", "Kept from removal"),
+            ("recorded_at", "Recorded"),
+            ("url", "Page address"),
+            ("user_agent", "Browser"),
+        ])
+        .references(&[
+            ("actor_tenant_id", "tenants"),
+            ("agent_connection_id", "core_agent_connections"),
+            ("impersonator_id", "users"),
+        ])
+        .shown(&[("actor_id", "actor_type"), ("is_retained", "retain")])
+        .exclude(&[
+            ("chain_seq", "The tamper-evidence chain's own order"),
+            ("partition_month", "Storage detail: the month partition"),
+        ]);
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "See what people and systems did in a period, newest first.";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
@@ -170,6 +195,7 @@ impl Actions {
             pages,
             list: parse(query)?,
             period: ListPeriod::new("actions-period", query),
+            // columns: ACTIONS
             columns: ListColumns::mount("actions-table", builtins())
                 .map_err(|_| Error::Internal)?,
             flash: None,
@@ -382,12 +408,13 @@ impl Actions {
             self.list.page_size,
             shown.page.total_entries,
         );
+        let ids = shown.page.entries.iter().map(|action| action.id);
+        ACTIONS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("actions-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .phone_columns(&["event", "result", "actor_type", "occurred_at"])
             .pagination(Pagination::new("actions-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = "Audit actions";
         if shown.page.total_entries == 0 {

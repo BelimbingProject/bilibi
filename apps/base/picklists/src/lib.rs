@@ -147,7 +147,7 @@ fn build(services: &bilibi_module_registry::Services) -> bilibi_module_registry:
 inventory::submit! {
     Module {
         id: "base/picklists", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/locale", "base/ui", "base/audit", "base/agent_api", "base/menu"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/locale", "base/ui", "base/audit", "base/agent_api", "base/menu"],
         migrations: &[("base-picklists-001-values", include_str!("../migrations/001-values.sql")), ("base-picklists-002-tenant-lists", include_str!("../migrations/002-tenant-lists.sql"))],
         services: &[
             Service { id: SERVICE, factory: |services| {

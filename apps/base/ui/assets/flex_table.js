@@ -4,7 +4,9 @@
 // do, and reports every intent as the table's one event with an `op` through
 // `this.emit` (the transport's queued `bilibi:event`):
 //
-//   * Dragging a chip or a heading onto another reorders the columns (`move`).
+//   * Dragging a column of the tab or a heading onto another reorders the
+//     columns (`move`). HTML drag and drop answers a mouse only, so a finger
+//     held on a column of the tab picks it up (TOUCH_HOLD).
 //   * The zoom controls carry data-zoom-op and no data-event, so each press is
 //     raised here as its own intent and the transport queues it: three presses
 //     on "Taller rows" are three steps, and Normal straight after Compact lands.
@@ -17,6 +19,11 @@
 // The notch's aria-expanded is the one record of open (DisclosureDismiss owns
 // it; the notch is data-live-ignore), so nothing here tracks open state.
 (() => {
+  // Milliseconds a finger rests on a column before it lifts, and the pixels it
+  // may drift meanwhile: anything else is a scroll.
+  const TOUCH_HOLD = 300
+  const TOUCH_SLOP = 8
+
   const FlexTable = {
     mounted() {
       // The card layout follows the list's own width, so a narrow tile on a
@@ -26,6 +33,7 @@
       this.onLocation = () => this.applyReturnAddress()
       window.addEventListener('bilibi:location', this.onLocation)
       this.drag = null
+      this.held = null
 
       this.onDragStart = (event) => this.dragStart(event)
       this.onDragOver = (event) => this.dragOver(event)
@@ -34,9 +42,14 @@
       this.onDragEnd = () => this.dragEnd()
       this.onClick = (event) => this.press(event)
       this.onChange = (event) => this.change(event)
-      this.onDialogClose = () => this.saveOpenButton()?.focus({preventScroll: true})
-      this.boundDialog = null
-      this.lastSavedSeq = this.saveDialog()?.dataset.savedSeq ?? null
+      this.onTouchStart = (event) => this.touchStart(event)
+      this.onTouchMove = (event) => this.touchMove(event)
+      this.onTouchEnd = (event) => this.touchEnd(event)
+      this.onTouchCancel = () => this.touchStop()
+      this.onContextMenu = (event) => {
+        if (this.held) event.preventDefault()
+      }
+      this.savedSeq = this.saveForm()?.dataset.savedSeq
 
       this.el.addEventListener('dragstart', this.onDragStart)
       this.el.addEventListener('dragover', this.onDragOver)
@@ -45,27 +58,23 @@
       this.el.addEventListener('dragend', this.onDragEnd)
       this.el.addEventListener('click', this.onClick)
       this.el.addEventListener('change', this.onChange)
+      this.el.addEventListener('touchstart', this.onTouchStart, {passive: true})
+      this.el.addEventListener('touchmove', this.onTouchMove, {passive: false})
+      this.el.addEventListener('touchend', this.onTouchEnd)
+      this.el.addEventListener('touchcancel', this.onTouchCancel)
+      this.el.addEventListener('contextmenu', this.onContextMenu)
 
-      this.bindSaveDialog()
-      this.syncSaveViewAudience(false)
+      this.syncAudience()
       this.orderColumns()
       this.applyBars()
       this.applyReturnAddress()
     },
 
     updated() {
-      this.bindSaveDialog()
-      const dialog = this.saveDialog()
-      if (dialog) {
-        const seq = dialog.dataset.savedSeq ?? null
-        if (this.lastSavedSeq !== null && seq !== this.lastSavedSeq) {
-          this.lastSavedSeq = seq
-          if (dialog.open) dialog.close()
-        } else if (this.lastSavedSeq === null) {
-          this.lastSavedSeq = seq
-        }
-        this.syncSaveViewAudience(false)
-      }
+      const seq = this.saveForm()?.dataset.savedSeq
+      if (seq !== this.savedSeq) this.clearSaveForm()
+      this.savedSeq = seq
+      this.syncAudience()
       this.orderColumns()
       this.applyBars()
       this.applyReturnAddress()
@@ -74,7 +83,7 @@
     destroyed() {
       this.widths.disconnect()
       window.removeEventListener('bilibi:location', this.onLocation)
-      if (this.boundDialog) this.boundDialog.removeEventListener('close', this.onDialogClose)
+      this.touchStop()
       this.el.removeEventListener('dragstart', this.onDragStart)
       this.el.removeEventListener('dragover', this.onDragOver)
       this.el.removeEventListener('dragleave', this.onDragLeave)
@@ -82,78 +91,40 @@
       this.el.removeEventListener('dragend', this.onDragEnd)
       this.el.removeEventListener('click', this.onClick)
       this.el.removeEventListener('change', this.onChange)
+      this.el.removeEventListener('touchstart', this.onTouchStart)
+      this.el.removeEventListener('touchmove', this.onTouchMove)
+      this.el.removeEventListener('touchend', this.onTouchEnd)
+      this.el.removeEventListener('touchcancel', this.onTouchCancel)
+      this.el.removeEventListener('contextmenu', this.onContextMenu)
     },
 
-    // --- save view modal -------------------------------------------------
+    // --- save view ---------------------------------------------------------
 
-    saveDialog() {
-      return this.el.querySelector(':scope > [data-save-view-dialog]')
+    saveForm() {
+      return this.el.querySelector(':scope > [data-table-customize] [data-save-view]')
     },
 
-    saveOpenButton() {
-      return document.getElementById(`${this.el.id}-save-view-open`)
+    // The role picker belongs to "Specific role" only.
+    syncAudience(focus = false) {
+      const form = this.saveForm()
+      const role = form?.querySelector('[data-save-view-role]')
+      if (!role) return
+      const asked = form.querySelector('input[name="audience"]:checked')?.value === 'role'
+      if (role.hidden === asked) role.hidden = !asked
+      if (asked && focus) role.querySelector('[role="combobox"]')?.focus({preventScroll: true})
     },
 
-    bindSaveDialog() {
-      const dialog = this.saveDialog()
-      if (this.boundDialog === dialog) return
-      if (this.boundDialog) this.boundDialog.removeEventListener('close', this.onDialogClose)
-      this.boundDialog = dialog
-      if (dialog) dialog.addEventListener('close', this.onDialogClose)
-    },
-
-    syncSaveViewAudience(focusRole = false) {
-      const dialog = this.saveDialog()
-      if (!dialog) return
-      const roleWrap = dialog.querySelector('[data-save-view-role]')
-      if (!roleWrap) return
-      const checked = dialog.querySelector('input[name="audience"]:checked')
-      const showRole = checked?.value === 'role'
-      if (roleWrap.hidden !== !showRole) roleWrap.hidden = !showRole
-      if (showRole && focusRole) {
-        roleWrap.querySelector('[role="combobox"]')?.focus({preventScroll: true})
-      }
-    },
-
-    resetSaveViewDialog() {
-      const dialog = this.saveDialog()
-      if (!dialog) return
-      const nameInput = dialog.querySelector('input[name="name"]')
-      if (nameInput) nameInput.value = ''
-      const onlyMe = dialog.querySelector('input[name="audience"][value="only_me"]')
+    // A saved view leaves the form as the page first drew it.
+    clearSaveForm() {
+      const form = this.saveForm()
+      const onlyMe = form?.querySelector('input[name="audience"][value="only_me"]')
       if (onlyMe) onlyMe.checked = true
-      const roleHidden = dialog.querySelector('input[name="role_id"]')
-      if (roleHidden) roleHidden.value = ''
-      const roleCombo = dialog.querySelector('[data-save-view-role] [role="combobox"]')
-      if (roleCombo) roleCombo.value = ''
-      const error = dialog.querySelector('[data-save-view-error]')
-      if (error) {
-        error.classList.add('hidden')
-        const text = error.querySelector('[data-save-view-error-text]')
-        if (text) text.textContent = ''
-      }
-      this.syncSaveViewAudience(false)
-    },
-
-    openSaveView() {
-      const dialog = this.saveDialog()
-      if (!dialog || dialog.open) return
-      this.resetSaveViewDialog()
-      dialog.showModal()
-      dialog.querySelector('input[name="name"]')?.focus({preventScroll: true})
-    },
-
-    closeSaveView() {
-      const dialog = this.saveDialog()
-      if (!dialog || !dialog.open) return
-      dialog.close()
+      for (const input of form?.querySelectorAll('[data-save-view-role] input') ?? []) input.value = ''
     },
 
     change(event) {
       const target = event.target
-      if (target instanceof HTMLInputElement && target.name === 'audience' && target.closest('[data-save-view-dialog]')) {
-        this.syncSaveViewAudience(target.value === 'role')
-      }
+      if (target.name === 'audience' && target.closest('[data-save-view]')) this.syncAudience(target.value === 'role')
     },
 
     applyReturnAddress() {
@@ -223,15 +194,6 @@
     // A step carries its direction and a preset its name, as data attributes
     // the server rendered. A disabled step is the end of the range.
     press(event) {
-      if (event.target.closest('[data-save-view-open]')) {
-        this.openSaveView()
-        return
-      }
-      const button = event.target.closest('button')
-      if (event.target.closest('[data-role="save-view-cancel"], [data-save-view-cancel]') || button?.id === `${this.el.id}-save-view-cancel`) {
-        this.closeSaveView()
-        return
-      }
       const control = event.target.closest('[data-zoom-op]')
       if (control && !control.disabled) {
         const {zoomOp: op, dir, preset} = control.dataset
@@ -259,8 +221,7 @@
     dragStart(event) {
       const source = event.target.closest('[data-chip], [data-header]')
       if (!source) return
-      this.drag = {spec: source.dataset.chip || source.dataset.header}
-      source.dataset.dragging = 'true'
+      this.lift(source)
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setData('text/plain', this.drag.spec)
     },
@@ -271,9 +232,7 @@
       if (!over) return
       event.preventDefault()
       event.dataTransfer.dropEffect = 'move'
-      this.clearDropMarks()
-      const spec = over.dataset.chip || over.dataset.header
-      if (spec !== this.drag.spec) over.dataset.drop = this.before(event, over) ? 'before' : 'after'
+      this.mark(event, over)
     },
 
     dragLeave(event) {
@@ -284,29 +243,43 @@
     drop(event) {
       if (!this.drag) return
       event.preventDefault()
-      const over = event.target.closest('[data-chip], [data-header]')
+      this.land(event, event.target.closest('[data-chip], [data-header]'))
+    },
+
+    lift(source) {
+      this.drag = {spec: source.dataset.chip || source.dataset.header}
+      source.dataset.dragging = 'true'
+    },
+
+    mark(point, over) {
+      this.clearDropMarks()
+      const spec = over.dataset.chip || over.dataset.header
+      if (spec !== this.drag.spec) over.dataset.drop = this.before(point, over) ? 'before' : 'after'
+    },
+
+    land(point, over) {
       const spec = this.drag.spec
-      if (over) {
-        const target = over.dataset.chip || over.dataset.header
-        if (target !== spec) {
-          const before = this.before(event, over)
-          this.push({op: 'move', spec, before: before ? target : this.after(target)})
-        }
+      const target = over && (over.dataset.chip || over.dataset.header)
+      if (target && target !== spec) {
+        this.push({op: 'move', spec, before: this.before(point, over) ? target : this.after(target)})
       }
       this.dragEnd()
     },
 
-    // The spec following `target` in the current order, or null at the end.
-    // The chips are the order: the server renders one per column.
+    // The spec following `target` in the tab, hidden columns included, or null
+    // at the end.
     after(target) {
       const specs = [...this.el.querySelectorAll('[data-chip]')].map((chip) => chip.dataset.chip)
       const index = specs.indexOf(target)
       return index >= 0 && index + 1 < specs.length ? specs[index + 1] : null
     },
 
-    before(event, element) {
+    // The tab's columns run down, the headings across.
+    before(point, element) {
       const box = element.getBoundingClientRect()
-      return event.clientX < box.left + box.width / 2
+      return element.dataset.chip === undefined
+        ? point.clientX < box.left + box.width / 2
+        : point.clientY < box.top + box.height / 2
     },
 
     dragEnd() {
@@ -318,211 +291,153 @@
     clearDropMarks() {
       for (const el of this.el.querySelectorAll('[data-drop]')) delete el.dataset.drop
     },
+
+    // --- the same by touch --------------------------------------------------
+
+    touchStart(event) {
+      this.touchStop()
+      const chip = event.target.closest('[data-chip]')
+      if (!chip || event.touches.length > 1 || event.target.closest('button')) return
+      const {clientX, clientY} = event.touches[0]
+      // The browser's own long-press drag would take the finger away.
+      chip.draggable = false
+      this.held = {chip, clientX, clientY, timer: setTimeout(() => this.lift(chip), TOUCH_HOLD)}
+    },
+
+    touchMove(event) {
+      if (!this.held) return
+      const point = event.touches[0]
+      if (!this.drag) {
+        const drift = Math.hypot(point.clientX - this.held.clientX, point.clientY - this.held.clientY)
+        if (drift > TOUCH_SLOP) this.touchStop()
+        return
+      }
+      event.preventDefault()
+      const list = this.held.chip.parentElement
+      const box = list.getBoundingClientRect()
+      if (point.clientY < box.top + 24) list.scrollTop -= 8
+      else if (point.clientY > box.bottom - 24) list.scrollTop += 8
+      const over = this.chipAt(point)
+      if (over) this.mark(point, over)
+      else this.clearDropMarks()
+    },
+
+    touchEnd(event) {
+      if (this.held && this.drag) {
+        event.preventDefault()
+        const point = event.changedTouches[0]
+        this.land(point, this.chipAt(point))
+      }
+      this.touchStop()
+    },
+
+    chipAt(point) {
+      const chip = document.elementFromPoint(point.clientX, point.clientY)?.closest('[data-chip]')
+      return chip && this.el.contains(chip) ? chip : null
+    },
+
+    touchStop() {
+      if (!this.held) return
+      clearTimeout(this.held.timer)
+      this.held.chip.draggable = true
+      this.held = null
+      this.dragEnd()
+    },
   }
 
-  // A live patch replaces the scoped choices, while the browser owns the
-  // query, current branch and highlight. Only a selection goes to the server.
-  const ColumnPicker = {
+  // The linked records as a tree. The server sends every column's key and
+  // name; the browser owns which records are open and draws a level only when
+  // it opens, so a catalog of thousands of fields costs no markup.
+  const LinkedColumns = {
     mounted() {
-      this.input = this.el.querySelector('input')
-      this.panel = this.el.querySelector('.floating-list')
-      this.list = this.el.querySelector('[role=listbox]')
-      this.back = this.el.querySelector('[data-back]')
-      this.status = this.el.querySelector('[role=status]')
-      this.template = this.el.querySelector('template')
-      this.input.onfocus = () => {
-        if (this.panel.hidden) this.open()
-      }
-      this.input.onclick = () => {
-        this.input.focus({preventScroll: true})
-        if (this.panel.hidden) this.open()
-      }
-      this.input.oninput = () => this.open()
-      this.back.onclick = () => this.browse(this.branch.parent)
-      this.jump = this.el.querySelector('[data-links]')
-      this.jump.onclick = () => {
-        this.input.focus({preventScroll: true})
-        this.highlight(this.branch.fields.length)
-        this.list.querySelector('[role=presentation]').scrollIntoView({block: 'start', container: 'nearest'})
-      }
-      this.el.querySelector('[data-close]').onclick = () => this.close(true)
-      this.el.onkeydown = event => this.key(event)
-      this.el.addEventListener('focusout', event => {
-        if (!this.el.contains(event.relatedTarget)) this.close()
-      })
-      // Keep focus on the combobox when selecting or scrolling with a mouse.
-      this.panel.onmousedown = event => event.preventDefault()
-      this.outside = event => {
-        if (!this.el.contains(event.target)) this.close()
-      }
+      this.open = new Set()
+      this.el.addEventListener('click', event => this.press(event))
+      this.render()
     },
 
     updated() {
-      if (this.source !== this.el.dataset.choices) {
-        this.source = null
-        if (!this.panel.hidden) this.open()
+      if (this.source !== this.el.dataset.choices) this.render()
+    },
+
+    render() {
+      const buttons = [...this.el.querySelectorAll('button')]
+      const focused = buttons.indexOf(document.activeElement)
+      this.source = this.el.dataset.choices
+      const root = {links: new Map(), fields: []}
+      for (const [spec, label] of JSON.parse(this.source)) {
+        // Group by link key, never by a possibly repeated display name.
+        // A count ends at its link. Other paths end in a field.
+        const keys = spec.split(':')[0].split('.')
+        if (!spec.endsWith(':count')) keys.pop()
+        const words = label.split(' › ')
+        let node = root
+        let path = ''
+        for (const key of keys) {
+          if (words.length < 2) break
+          const name = words.shift()
+          path += key + '.'
+          if (!node.links.has(key)) node.links.set(key, {name, path, links: new Map(), fields: []})
+          node = node.links.get(key)
+        }
+        node.fields.push({spec, name: words.join(' › ')})
+      }
+      this.el.querySelector(':scope > ul')?.remove()
+      this.el.append(this.level(root))
+      // Adding a column takes its button away; stay beside where it was.
+      if (focused >= 0) {
+        const left = this.el.querySelectorAll('button')
+        left[Math.min(focused, left.length - 1)]?.focus({preventScroll: true})
       }
     },
 
-    destroyed() {
-      document.removeEventListener('click', this.outside, true)
-    },
-
-    open() {
-      if (!this.source) {
-        this.source = this.el.dataset.choices
-        this.root = {links: new Map(), fields: [], path: []}
-        this.branch = this.root
-        this.fields = JSON.parse(this.source).map(([spec, label]) => {
-          // Group by link key, never by a possibly repeated display name.
-          // A count ends at its link. Other paths end in a field.
-          const keys = spec.split(':')[0].split('.')
-          if (!spec.endsWith(':count')) keys.pop()
-          const words = label.split(' › ')
-          let node = this.root
-          for (const key of keys) {
-            if (words.length < 2) break
-            const name = words.shift()
-            if (!node.links.has(key)) {
-              node.links.set(key, {name, parent: node, links: new Map(), fields: [], path: [...node.path, name], count: 0})
-            }
-            node = node.links.get(key)
-            node.count++
-          }
-          const field = {spec, label, depth: node.path.length, name: words.join(' › '), search: (label + ' ' + spec).toLowerCase()}
-          node.fields.push(field)
-          return field
-        })
+    level(node) {
+      const list = document.createElement('ul')
+      list.setAttribute('role', 'list')
+      for (const field of node.fields) {
+        const row = this.row('[data-field]', field.name)
+        row.firstElementChild.dataset.spec = field.spec
+        row.firstElementChild.setAttribute('aria-label', 'Add ' + field.name)
+        list.append(row)
       }
-      document.addEventListener('click', this.outside, true)
-      this.panel.hidden = false
-      this.input.setAttribute('aria-expanded', 'true')
-      this.render()
-    },
-
-    close(restore = false) {
-      if (this.panel.hidden) return
-      if (restore) this.input.focus({preventScroll: true})
-      this.panel.hidden = true
-      this.input.value = ''
-      this.input.setAttribute('aria-expanded', 'false')
-      this.input.removeAttribute('aria-activedescendant')
-      this.branch = this.root
-      this.list.replaceChildren()
-      document.removeEventListener('click', this.outside, true)
-    },
-
-    browse(node) {
-      this.input.focus({preventScroll: true})
-      this.branch = node
-      this.render()
-    },
-
-    render(limit = 50) {
-      const query = this.input.value.trim().toLowerCase()
-      const tokens = query.split(/[\s.:›>]+/).filter(Boolean)
-      const searching = tokens.length > 0
-      const {links, fields, path} = this.branch
-      this.back.hidden = searching || !path.length
-      this.options = []
-      this.active = -1
-      this.input.removeAttribute('aria-activedescendant')
-      const rows = document.createDocumentFragment()
-      const option = (name, detail, action, title) => {
-        const row = this.template.content.firstElementChild.cloneNode(true)
-        // Keep DOM focus on the input while exposing each active descendant
-        // to assistive technology without adding a tab stop per option.
-        row.tabIndex = -1
-        row.id = this.list.id + '-' + this.options.length
-        row.firstElementChild.textContent = name
-        row.lastElementChild.textContent = detail
-        if (title) row.title = title
-        row.onclick = action
-        this.options.push(row)
-        rows.append(row)
+      for (const link of node.links.values()) {
+        const row = this.row('[data-link]', link.name)
+        row.firstElementChild.dataset.path = link.path
+        row.node = link
+        list.append(row)
+        if (this.open.has(link.path)) this.expand(row)
       }
-      const add = field => option(searching ? field.label : field.name, '+', () => {
-        this.close(true)
-        const bar = this.el.closest('[data-table-customize]')
-        this.emit(this.el.dataset.gridEvent, {
-          op: 'add', spec: field.spec,
-          onReply: () => {
-            // The last choice removes the focused input. Leave a person who
-            // has already tabbed elsewhere where they are.
-            if (!this.el.isConnected && document.activeElement === document.body) {
-              bar.querySelector('button[aria-expanded]')?.focus({preventScroll: true})
-            }
-          },
-        })
-      }, field.spec)
-      if (searching) {
-        const matches = this.fields.filter(field => tokens.every(token => field.search.includes(token)))
-        // A pasted path wins. For the same field on several records,
-        // prefer the nearest record over the catalog's traversal order.
-        const rank = field => field.spec === query ? 0 : field.name.toLowerCase() === query ? 1 : 2
-        matches.sort((a, b) => rank(a) - rank(b) || a.depth - b.depth)
-        this.status.textContent = matches.length ? matches.length + (matches.length === 1 ? ' match' : ' matches') : 'No matching columns'
-        matches.slice(0, limit).forEach(add)
-        if (matches.length > limit) option('Show more', '', () => {
-          this.render(limit + 50)
-          this.highlight(limit)
-        })
+      return list
+    },
+
+    row(kind, name) {
+      const row = this.el.querySelector('template' + kind).content.firstElementChild.cloneNode(true)
+      row.querySelector('[data-name]').textContent = name
+      return row
+    },
+
+    expand(row) {
+      const list = this.level(row.node)
+      list.className = 'pl-4'
+      row.append(list)
+      row.firstElementChild.setAttribute('aria-expanded', 'true')
+    },
+
+    press(event) {
+      const button = event.target.closest('button')
+      if (!button) return
+      const {spec, path} = button.dataset
+      if (spec) {
+        this.emit(this.el.dataset.gridEvent, {op: 'add', spec})
+      } else if (this.open.delete(path)) {
+        button.nextElementSibling.remove()
+        button.setAttribute('aria-expanded', 'false')
       } else {
-        this.status.textContent = path.length ? path.join(' › ') : fields.length ? 'This record' : 'Linked records'
-        fields.forEach(add)
-        if (links.size && fields.length) {
-          const heading = document.createElement('div')
-          heading.className = 'px-2 pb-1 pt-2 text-xs text-ink-muted'
-          heading.setAttribute('role', 'presentation')
-          heading.textContent = 'Linked records'
-          rows.append(heading)
-        }
-        for (const child of links.values()) {
-          const count = child.count + (child.count === 1 ? ' column' : ' columns')
-          option(child.name, child.count + '  ›', () => this.browse(child), 'Browse ' + count)
-        }
-      }
-      this.list.replaceChildren(rows)
-      this.list.scrollTop = 0
-      this.jump.hidden = searching || !links.size || !fields.length ||
-        this.options[fields.length].getBoundingClientRect().bottom <= this.list.getBoundingClientRect().bottom
-      if (searching && this.options.length) this.highlight(0)
-    },
-
-    highlight(index) {
-      this.options[this.active]?.setAttribute('aria-selected', 'false')
-      this.active = index
-      const row = this.options[index]
-      row.setAttribute('aria-selected', 'true')
-      this.input.setAttribute('aria-activedescendant', row.id)
-      row.scrollIntoView({block: 'nearest', container: 'nearest'})
-    },
-
-    key(event) {
-      if (event.isComposing) return
-      if (event.key === 'Escape' && !this.panel.hidden) {
-        event.preventDefault()
-        event.stopPropagation()
-        this.close(true)
-      } else if (event.target === this.input) {
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault()
-          if (this.panel.hidden) this.open()
-          const length = this.options.length
-          const next = event.key === 'ArrowDown' ? this.active + 1 : this.active <= 0 ? length - 1 : this.active - 1
-          if (length) this.highlight(next % length)
-        } else if (event.key === 'Enter') {
-          event.preventDefault()
-          if (this.panel.hidden) this.open()
-          else this.options[this.active]?.click()
-        } else if (event.key === 'Backspace' && !this.input.value && this.branch.parent) {
-          event.preventDefault()
-          this.browse(this.branch.parent)
-        }
+        this.open.add(path)
+        this.expand(button.parentElement)
       }
     },
   }
 
   window.BilibiUI.registerHook('FlexTable', FlexTable)
-  window.BilibiUI.registerHook('ColumnPicker', ColumnPicker)
+  window.BilibiUI.registerHook('LinkedColumns', LinkedColumns)
 })()

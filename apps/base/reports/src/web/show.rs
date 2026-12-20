@@ -23,6 +23,33 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
+bilibi_table_columns::table_columns! { "base/reports",
+    static EXPORTS = bilibi_table_columns::TableColumns::new("base_report_exports")
+        .labels(&[("access", "Permission used"), ("expires_at", "File kept until")])
+        .references(&[("company_id", "companies"), ("requester_id", "users")])
+        .shown(&[
+            ("created_at", "asked"),
+            ("filename", "file"),
+            ("message", "file"),
+        ])
+        .exclude(&[
+            ("artifact_id", "Where the server keeps the file"),
+            ("report_id", "Every row is of the report this page shows"),
+        ]);
+    static SCHEDULES = bilibi_table_columns::TableColumns::new("base_report_subscriptions")
+        .labels(&[("include_owner", "Sent to owner"), ("last_run_at", "Last run")])
+        .references(&[("company_id", "companies"), ("owner_id", "users")])
+        .shown(&[
+            ("frequency", "when"),
+            ("at_minute", "when"),
+            ("weekday", "when"),
+            ("monthday", "when"),
+            ("timezone", "when"),
+            ("next_run_at", "next"),
+        ])
+        .exclude(&[("report_id", "Every row is of the report this page shows")]);
+}
+
 const TABS: [(&str, &str); 4] = [
     ("result", "Result"),
     ("definition", "Definition"),
@@ -387,11 +414,12 @@ impl Show {
             // The pager's page-size form: a report's page size is a setting.
             "filters" => {}
             // The table on screen: a summary's records once drilled into.
-            "grid" => {
-                let tab = if report.kind == Kind::Rows || self.as_rows {
-                    "rows"
-                } else {
-                    "summary"
+            table @ ("grid" | "exports_grid" | "schedules_grid") => {
+                let tab = match table {
+                    "exports_grid" => "exports",
+                    "schedules_grid" => "schedules",
+                    _ if report.kind == Kind::Rows || self.as_rows => "rows",
+                    _ => "summary",
                 };
                 if let Some((_, host)) = self.hosts.get_mut(tab) {
                     if let ColumnsOutcome::Sort(_) = host.handle(
@@ -1255,7 +1283,7 @@ impl Show {
 
     async fn schedules(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         report: &Report,
         can: Can,
@@ -1286,6 +1314,9 @@ impl Show {
             Vec::new()
         };
         self.host("schedules", &schedule::columns())?;
+        let (_, host) = self.hosts.get_mut("schedules").ok_or(Error::Internal)?;
+        let ids = subscriptions.iter().map(|subscription| subscription.id);
+        SCHEDULES.load(db, scope, host, ids).await?;
         let host = &self.hosts["schedules"].1;
         schedule::tab(
             host,
@@ -1300,7 +1331,7 @@ impl Show {
 
     /// The reader's prepared exports of this report, and the buttons that
     /// ask for one.
-    async fn exports(&mut self, db: &Db, scope: &Scope, report: &Report) -> Result<Html> {
+    async fn exports(&mut self, db: &mut Db, scope: &Scope, report: &Report) -> Result<Html> {
         if report.definition.oversight {
             return alert(
                 "report-oversight-live",
@@ -1361,9 +1392,13 @@ impl Show {
             bilibi_ui::BuiltinColumn::new("rows", "Rows").right(),
             bilibi_ui::BuiltinColumn::new("file", "File"),
         ];
-        let host = self.host("exports", &builtins)?;
+        self.host("exports", &builtins)?;
+        let (_, host) = self.hosts.get_mut("exports").ok_or(Error::Internal)?;
+        let ids = list.iter().map(|export| export.id);
+        EXPORTS.load(db, scope, host, ids).await?;
         let mut table = bilibi_ui::FlexTable::new("report-exports", host.flex_columns(), rows);
-        table.zoom = host.zoom;
+        host.apply_to(&mut table);
+        table.event = "exports_grid";
         table.caption = "Your exports of this report";
         table.framed = false;
         table.empty = Some(bilibi_ui::TableEmpty::Content(Html::text(
@@ -1414,6 +1449,7 @@ impl Show {
             .collect();
         let stale = self.hosts.get(which).is_none_or(|(held, _)| *held != key);
         if stale {
+            // columns: EXPORTS, SCHEDULES; a report's own rows are its chosen columns
             let host = ListColumns::mount(&format!("report-{which}"), builtins.to_vec())
                 .map_err(|_| Error::Internal)?;
             self.hosts.insert(which, (key, host));

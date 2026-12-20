@@ -39,6 +39,13 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/custom_fields",
+    static FIELDS = bilibi_table_columns::TableColumns::new("base_custom_fields")
+        .key(&["record_type", "key"])
+        .labels(&[("position", "Order"), ("archived_on", "Archived")])
+        .shown(&[("picklist", "kind"), ("target", "kind")]);
+}
+
 pub(crate) const INDEX: &str = "/admin/custom-fields";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission to change custom fields.";
@@ -201,6 +208,7 @@ impl Index {
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: FIELDS
             columns: ListColumns::mount("custom-fields", columns()).map_err(|_| Error::Internal)?,
             rows_changed: true,
             definitions: Vec::new(),
@@ -517,7 +525,7 @@ impl Index {
         inline
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
         let client = db.get().await?;
         let edits = effective_capabilities(&**client, scope)
@@ -684,12 +692,20 @@ impl Index {
             row.dom_id = Some(format!("custom-field-{}", definition.id));
             rows.push(row);
         }
+        let keys = entries.iter().map(|definition| {
+            let stored =
+                bilibi_table_columns::composite(&[&definition.record_type, &definition.key]);
+            (row_id(definition), stored)
+        });
+        FIELDS
+            .load_keyed(db, scope, &mut self.columns, keys)
+            .await?;
+        let client = db.get().await?;
         let mut table =
             FlexTable::new("custom-fields", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("custom-fields-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Custom fields";
         table.framed = false;
         table.actions = edits;

@@ -36,6 +36,16 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/watchers",
+    static WATCHERS = bilibi_table_columns::TableColumns::new("base_watchers")
+        .labels(&[
+            ("disabled_at", "Switched off"),
+            ("enabled_at", "Switched on"),
+            ("needs_review", "Needs review"),
+        ])
+        .shown(&[("active_version_id", "running")]);
+}
+
 mod editor;
 mod script_run;
 mod show;
@@ -176,6 +186,7 @@ impl Index {
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: WATCHERS
             columns: ListColumns::mount("watchers", builtins()).map_err(|_| Error::Internal)?,
             rows_changed: true,
             workspace,
@@ -312,10 +323,11 @@ impl Index {
             flex.push(row);
         }
         let counts = bilibi_ui::PageCounts::new(self.state.page, self.state.page_size, total);
+        let ids = rows.iter().map(|watcher| watcher.id);
+        WATCHERS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("watchers", self.columns.flex_columns(), flex)
             .pagination(Pagination::new("watchers-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Watchers";
         table.framed = false;
         if total == 0 {

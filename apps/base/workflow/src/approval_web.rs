@@ -8,6 +8,64 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, *};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
+
+bilibi_table_columns::table_columns! { "base/workflow",
+    static COVER = bilibi_table_columns::TableColumns::new("base_workflow_approval_delegations")
+        .labels(&[("case_key", "For approvals of"), ("revoked_at", "Ended early")])
+        .references(&[
+            ("company_id", "companies"),
+            ("delegate", "users"),
+            ("grantor", "users"),
+            ("issuer", "users"),
+        ])
+        .shown(&[
+            ("delegate", "requester"),
+            ("starts_at", "submitted"),
+            ("ends_at", "due"),
+        ]);
+    static EXCEPTIONS = bilibi_table_columns::TableColumns::new("base_workflow_control_exceptions")
+        .labels(&[
+            ("agent_connection", "AI connection"),
+            ("case_key", "Kind of approval"),
+            ("impersonator", "Signed in as them"),
+            ("subject_type", "Record kind"),
+        ])
+        .references(&[
+            ("agent_connection", "core_agent_connections"),
+            ("company_id", "companies"),
+            ("impersonator", "users"),
+        ])
+        .shown(&[
+            ("id", "request"),
+            ("company_id", "company"),
+            ("subject_id", "record"),
+            ("created_at", "created"),
+            ("kind", "requester"),
+            ("control_reference", "control"),
+            ("reason", "stage"),
+        ])
+        .exclude(&[("decision_id", "An internal key of the program")]);
+    static REQUESTS = bilibi_table_columns::TableColumns::new("base_workflow_approval_requests")
+        .labels(&[
+            ("activated_at", "Reached this stage"),
+            ("case_key", "Kind of approval"),
+            ("prior_request", "Sent again after request"),
+            ("subject_id", "Record ID"),
+            ("subject_type", "Record kind"),
+        ])
+        .references(&[("company_id", "companies")])
+        .shown(&[
+            ("company_id", "company"),
+            ("initiator", "requester"),
+            ("stage_index", "stage"),
+            ("submitted_at", "submitted"),
+        ])
+        .exclude(&[
+            ("policy_id", "An internal key of the program"),
+            ("routing_version", "An internal key of the program"),
+            ("run_id", "An internal key of the program"),
+        ]);
+}
 pub(crate) const SERVICE: &str = "base/workflow.approval-pages";
 pub(crate) const VIEW: &str = "workflow.approvals.view";
 #[derive(Clone)]
@@ -179,6 +237,7 @@ impl State {
             id: req.path.get("id").and_then(|v| v.parse().ok()),
             list: ListState::parse(req.query, spec.shared().map_err(|_| Error::Internal)?)
                 .map_err(|_| Error::Invalid)?,
+            // columns: COVER, EXCEPTIONS, REQUESTS
             columns: ListColumns::mount(
                 "approval-rows",
                 match req.operation {
@@ -586,7 +645,23 @@ impl State {
         )
     }
 
-    async fn body(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let (table, ids): (&'static bilibi_table_columns::TableColumns, Vec<i64>) = match self.mode
+        {
+            "cover" => {
+                let ids = self.cover.iter().filter_map(|cover| cover["id"].as_i64());
+                (&COVER, ids.collect())
+            }
+            "exceptions" => {
+                let ids = self.exceptions.iter().map(|item| item.id);
+                (&EXCEPTIONS, ids.collect())
+            }
+            _ => {
+                let ids = self.items.iter().map(|item| item.request.id);
+                (&REQUESTS, ids.collect())
+            }
+        };
+        table.load(db, scope, &mut self.columns, ids).await?;
         let navigation = render(Tabs {
             id: "approval-tabs",
             label: "Approval pages",
@@ -1204,7 +1279,7 @@ impl State {
         table.caption = caption;
         table.actions = true;
         table.event = "grid";
-        table.zoom = self.columns.zoom;
+        self.columns.apply_to(&mut table);
         let (title, detail) = match self.mode {
             "cover" if self.cases.is_empty() => (
                 "No cover arrangements",

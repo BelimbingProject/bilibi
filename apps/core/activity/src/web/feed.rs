@@ -26,6 +26,16 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/activity",
+    static LINKS = bilibi_table_columns::TableColumns::new("core_activity_feed_keys")
+        .key(&["user_id"])
+        .shown(&[
+            ("user_id", "person"),
+            ("created_at", "made"),
+            ("last_used_at", "used"),
+        ]);
+}
+
 /// Everyone's links: newest first, sortable by when each was made or last
 /// read, searched by the person's name or account email.
 const SIZES: [u64; 3] = [25, 50, 100];
@@ -99,6 +109,7 @@ impl Feed {
             pages,
             zone: BrowserZone::new(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: LINKS
             columns: ListColumns::mount(
                 "feed-keys",
                 vec![
@@ -309,7 +320,7 @@ impl Feed {
         Ok(())
     }
 
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let proof = match &self.confirm {
             Some(Confirm::Make) => Some(("make_link", "Make your calendar link", "The link shows what you take part in, read only. Anyone who has it can read that until you revoke it.", "Make link")),
             Some(Confirm::Replace) => Some(("replace_link", "Replace your calendar link?", "The old link stops working at once, and your calendar app needs the new one.", "Replace link")),
@@ -598,7 +609,12 @@ impl Feed {
 
     /// Every person's link, for an administrator: a list with search, sort
     /// and pages. `None` for anyone else.
-    async fn everyone(&mut self, db: &Db, scope: &Scope, clock: &Clock) -> Result<Option<Html>> {
+    async fn everyone(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        clock: &Clock,
+    ) -> Result<Option<Html>> {
         let Some(page) = self.keys(db, scope).await? else {
             return Ok(None);
         };
@@ -640,13 +656,20 @@ impl Feed {
             self.list.page_size,
             page.total.max(0) as u64,
         );
+        LINKS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                keys.iter().map(|key| key.user),
+            )
+            .await?;
         let mut table = FlexTable::new("feed-keys", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new("feed-keys-pagination", counts, &SIZES));
         table.event = "grid";
         table.sort_event = "sort";
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Calendar feed links";
         table.actions = true;
         table.framed = false;

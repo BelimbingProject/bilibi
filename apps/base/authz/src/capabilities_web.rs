@@ -49,6 +49,7 @@ pub(crate) fn columns() -> ListColumns {
             column
         },
     ];
+    // no table: the permissions the installed modules declare in code
     ListColumns::mount("capabilities", builtins).expect("capabilities columns")
 }
 
@@ -131,8 +132,7 @@ pub(crate) fn view(state: &mut ListState, columns: &ListColumns) -> Result<Strin
         page.counts,
         &PAGE_SIZES,
     ));
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.framed = false;
     if page.counts.total_entries == 0 {
         table.empty = Some(TableEmpty::Content(bilibi_ui::Html::text(

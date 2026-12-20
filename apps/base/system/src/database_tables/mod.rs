@@ -6,7 +6,6 @@ mod catalog;
 mod gate;
 mod index;
 mod owners;
-mod sensitive;
 mod show;
 
 use crate::render;
@@ -27,14 +26,14 @@ pub(crate) const DESCRIPTION: &str = "Read-only view of the database tables.";
 #[derive(Clone)]
 pub(crate) struct DatabaseTables {
     gate: gate::Gate,
-    rules: Arc<sensitive::Rules>,
+    rules: Arc<bilibi_table_columns::SensitiveColumns>,
     owners: Arc<owners::Owners>,
 }
 impl DatabaseTables {
     pub(crate) fn new(modules: &[&'static Module]) -> Self {
         Self {
             gate: gate::Gate,
-            rules: Arc::new(sensitive::Rules::from_inventory()),
+            rules: Arc::new(bilibi_table_columns::SensitiveColumns::from_inventory()),
             owners: Arc::new(owners::Owners::new(modules)),
         }
     }

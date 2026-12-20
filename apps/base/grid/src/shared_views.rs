@@ -263,6 +263,47 @@ impl PageViews {
         Ok(Some(bilibi_authz::staff_roles(&**client, scope).await?))
     }
 
+    /// `words` cut to a name this page does not have yet: the words alone, else
+    /// with 2, 3 … after them. Every shared view and the reader's own personal
+    /// ones count as taken, so no two views on the strip read alike.
+    pub(crate) async fn free_name(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        page: &str,
+        words: &str,
+    ) -> Result<String> {
+        let client = db.get().await?;
+        let taken: BTreeSet<String> = client
+            .query(
+                "SELECT lower(name) FROM base_grid_shared_views WHERE tenant_id=$1 AND page=$3 AND (NOT personal OR owner_id=$2)",
+                &[&scope.tenant(), &scope.user(), &page],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let mut number = 1;
+        loop {
+            let suffix = if number == 1 {
+                String::new()
+            } else {
+                format!(" {number}")
+            };
+            let room = MAX_NAME - suffix.chars().count();
+            let name = if words.chars().count() > room {
+                let cut: String = words.chars().take(room - 1).collect();
+                format!("{}…{suffix}", cut.trim_end())
+            } else {
+                format!("{words}{suffix}")
+            };
+            if !taken.contains(&name.to_lowercase()) {
+                return Ok(name);
+            }
+            number += 1;
+        }
+    }
+
     /// Saves `view` and the page's `params` under `name` for `audience`.
     /// Sharing with everyone or roles needs [`SHARE`]; saving for [`Audience::OnlyMe`]
     /// is allowed for any signed-in user. A taken name, too many views or an

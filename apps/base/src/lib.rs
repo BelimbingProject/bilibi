@@ -51,6 +51,7 @@ pub use bilibi_software as software;
 pub use bilibi_step_up as step_up;
 pub use bilibi_system as system;
 pub use bilibi_system_agent as system_agent;
+pub use bilibi_table_columns as table_columns;
 pub use bilibi_templates as templates;
 pub use bilibi_tenancy as tenancy;
 pub use bilibi_tiling as tiling;

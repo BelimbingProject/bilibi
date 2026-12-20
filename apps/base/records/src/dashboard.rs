@@ -11,6 +11,14 @@ use bilibi_ui::{
 };
 use std::{collections::HashSet, sync::Arc};
 
+bilibi_table_columns::table_columns! { "base/records",
+    static RECENTS = bilibi_table_columns::TableColumns::new("record_recents")
+        .key(&["user_id", "record_kind", "record_id"])
+        .labels(&[("opened_at", "Opened"), ("record_kind", "Kind")])
+        .shown(&[("record_id", "record")])
+        .exclude(&[("user_id", "Every row is the reader's own")]);
+}
+
 pub const SERVICE: &str = "base/records.dashboard";
 const SHOW: usize = 8;
 
@@ -37,6 +45,7 @@ impl Panel {
             records,
             args: PanelArgs::from_request(request)?,
             cache: PanelCache::default(),
+            // columns: RECENTS
             columns: ListColumns::mount(
                 "recently-opened",
                 vec![BuiltinColumn::new("record", "Record")],
@@ -46,13 +55,14 @@ impl Panel {
         })
     }
 
-    async fn drawn(&self, db: &mut Db, scope: &Scope) -> Result<Html> {
+    async fn drawn(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
         let opened = {
             let client = db.get().await?;
             self.records.recently_opened(&**client, scope).await?
         };
         let resolved = self.records.resolve(db, scope, &opened).await?;
         let mut rows = Vec::new();
+        let mut keys = Vec::new();
         let mut listed = HashSet::new();
         for item in resolved {
             if item.label.is_none()
@@ -68,6 +78,14 @@ impl Panel {
                 shown.path = None;
             }
             let id = format!("{}-{}", shown.reference.kind, shown.id);
+            keys.push((
+                id.clone(),
+                bilibi_table_columns::composite(&[
+                    &scope.user(),
+                    &shown.reference.kind,
+                    &shown.reference.id,
+                ]),
+            ));
             rows.push(FlexRow::new(&id).slot(
                 "record",
                 render(shown.pill(format!("recently-opened-{id}"), self.framed))?,
@@ -79,10 +97,12 @@ impl Panel {
             description: "Records you opened or changed, newest first.",
             ..SectionHeading::default()
         })?;
+        RECENTS
+            .load_keyed(db, scope, &mut self.columns, keys)
+            .await?;
         let mut table = FlexTable::new("recently-opened", self.columns.flex_columns(), rows)
             .phone_columns(&["record"]);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Recently opened";
         table.framed = false;
         table.empty = Some(TableEmpty::Content(render(

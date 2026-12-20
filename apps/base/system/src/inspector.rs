@@ -50,6 +50,7 @@ impl Inspector {
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // no table: the menu items the installed modules declare in code
             columns: ListColumns::mount(
                 "menu-inspector",
                 [
@@ -205,8 +206,7 @@ impl Inspector {
         table.caption = "Menu items";
         table.event = "grid";
         table.framed = false;
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.empty = Some(TableEmpty::Content(Html::text(
             if self.list.search.is_empty() && self.list.filters["source"].is_empty() {
                 "No menu items are registered."

@@ -7,7 +7,7 @@
 //! (`ListState`), the direction tabs, the outcome select, one search and the
 //! period filter, whose calendar days follow the actor's display mode and, in
 //! local mode, the zone the `BrowserTimeZone` hook reports. No Grid table is
-//! declared for exchanges, so the add box offers only removed built-ins. The route guard checks the list capability on every request
+//! declared for exchanges, so the table tab offers the columns of the exchange table and of the records it names. The route guard checks the list capability on every request
 //! and live event; the operator scope sees every tenant and the system rows.
 //!
 //! The detail page shows the metadata, inspects the retained payload only on
@@ -42,6 +42,39 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+bilibi_table_columns::table_columns! { "base/integration",
+    static EXCHANGES = bilibi_table_columns::TableColumns::new("base_integration_exchanges")
+        .key(&["public_id"])
+        .unscoped("Each row was read under the reader's own tenant, or the operator's scope over every tenant")
+        .labels(&[
+            ("agent_self_report_malformed", "AI self-report unreadable"),
+            ("correlation_id", "Request ID"),
+            ("error_class", "Error kind"),
+            ("public_id", "Exchange ID"),
+        ])
+        .references(&[
+            ("impersonator_id", "users"),
+            ("tenant_id", "tenants"),
+            ("user_id", "users"),
+        ])
+        .shown(&[
+            ("response_status", "status"),
+            ("duration_ms", "duration"),
+            ("path", "host"),
+            ("owner_type", "owner"),
+            ("owner_id", "owner"),
+            ("impersonator_id", "impersonator"),
+            ("connection_id", "connection"),
+            ("agent_id", "agent"),
+            ("run_id", "run"),
+            ("tenant_id", "tenant"),
+            ("agent_self_report", "self_report"),
+            ("error_message", "error"),
+        ]);
+}
+
+/// The columns this page draws itself that hold another record's key.
+const REFERENCES: [&str; 3] = ["impersonator_id", "tenant_id", "user_id"];
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "Review calls to and from other systems.";
 pub const INDEX_PATH: &str = "/system/api-exchanges";
@@ -433,6 +466,8 @@ impl Index {
             self.columns.load(db, scope, &keys, &display).await?;
             self.reload = false;
         }
+        let keys: Vec<String> = page.entries.iter().map(|row| row.id.clone()).collect();
+        let names = EXCHANGES.names(db, scope, &REFERENCES, &keys).await?;
         let hrefs: Vec<(String, &str, &str)> = DIRECTIONS
             .iter()
             .map(|(id, label)| (self.tab_href(id), *id, *label))
@@ -478,7 +513,20 @@ impl Index {
         toolbar.class = "mb-0 min-w-0 flex-1";
         let mut rows = Vec::with_capacity(page.entries.len());
         for exchange in &page.entries {
-            rows.push(self.row(&display, exchange)?);
+            let mut row = self.row(&display, exchange)?;
+            for (column, name) in names.get(&exchange.id).into_iter().flatten() {
+                let name = Html::text(name);
+                match column.as_str() {
+                    "user_id" => {
+                        row.slots.insert("actor".into(), name.clone());
+                        row.slots.insert("user_id".into(), name);
+                    }
+                    other => {
+                        row.slots.insert(other.trim_end_matches("_id").into(), name);
+                    }
+                }
+            }
+            rows.push(row);
         }
         let counts = PageCounts::new(
             self.list.page,
@@ -486,9 +534,18 @@ impl Index {
             page.total_entries.max(0) as u64,
         )
         .or_more(page.more);
+        // The tab and the period narrow the log too, beside its toolbar.
+        let mut words: Vec<String> = DIRECTIONS
+            .iter()
+            .filter(|(id, _)| self.list.filters["direction"] == *id)
+            .map(|(_, label)| (*label).to_owned())
+            .collect();
+        words.extend(toolbar.words());
+        words.push(period.label());
         let mut table = self
             .columns
             .flex_table("exchanges", rows)
+            .filtered(words)
             .pagination(Pagination::new("exchanges-pagination", counts, &PAGE_SIZES));
         table.framed = false;
         table.caption = "API exchanges";
@@ -953,8 +1010,10 @@ fn exchange_facts(
 }
 
 fn exchange_columns(views: Arc<PageViews>) -> Result<PageColumns> {
+    // columns: EXCHANGES
     PageColumns::mount(views, "integration-exchanges", builtins())
         .and_then(|columns| columns.with_record_slots(fields::ALL))
+        .map(|columns| columns.with_database(&EXCHANGES))
         .map_err(|_| Error::Internal)
 }
 
