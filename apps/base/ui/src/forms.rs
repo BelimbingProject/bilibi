@@ -140,6 +140,11 @@ pub const TEXTAREA_LABEL_CLASS: &str = "pointer-events-none absolute inset-x-px 
      rounded-t-md bg-surface px-3 pb-1 pt-1 text-[0.6875rem] font-medium leading-3 text-ink-muted \
      peer-disabled:bg-surface-sunken peer-read-only:bg-surface-sunken";
 
+/// Maximum character count for a label drawn inside the input box. Longer
+/// labels sit above the control and wrap across lines so they never clip on
+/// phones or inside narrow columns.
+pub const INSET_LABEL_MAX_CHARS: usize = 36;
+
 /// The space under a field whose label sits inside its box. It is tighter
 /// than the label-above field's `mb-4`, which also has its label line to
 /// clear, so stacked compact boxes read as one group.
@@ -817,7 +822,11 @@ impl Field {
 
     /// Where this field's label sits; see [`LabelPlacement`].
     pub fn placement(&self) -> LabelPlacement {
-        if self.label.is_empty() || !self.class.is_empty() || !self.label_class.is_empty() {
+        if self.label.is_empty()
+            || !self.class.is_empty()
+            || !self.label_class.is_empty()
+            || self.label_text().chars().count() > INSET_LABEL_MAX_CHARS
+        {
             return LabelPlacement::Above;
         }
         match self.kind {
@@ -1508,16 +1517,17 @@ impl Combobox {
         described_by(&self.id, !self.hint.is_empty(), self.errors.len())
     }
 
-    /// A labelled combobox pins its label inside the box, as a select does.
+    /// A labelled combobox pins its label inside the box, as a select does,
+    /// unless the label is too long for a single inset line.
     pub fn inset(&self) -> bool {
-        !self.label.is_empty()
+        !self.label.is_empty() && self.label_text().chars().count() <= INSET_LABEL_MAX_CHARS
     }
 
     pub fn label_classes(&self) -> &'static str {
         if self.inset() {
             PINNED_LABEL_CLASS
         } else {
-            "mb-1.5 block text-sm font-medium text-ink"
+            "mb-1.5 block text-sm font-medium text-ink ui-form-label"
         }
     }
 

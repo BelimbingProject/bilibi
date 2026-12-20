@@ -146,6 +146,7 @@ pub struct FormControls {
     pub optional_authenticator: CodeInput,
     pub invalid_authenticator: CodeInput,
     pub text: Field,
+    pub long_label: Field,
     pub search: Field,
     pub email: Field,
     pub tel: Field,
@@ -288,6 +289,9 @@ impl FormControls {
             text: sample("text_field", "Sample text value")
                 .label("Text")
                 .placeholder("Enter a value"),
+            long_label: sample("long_label_field", "Exceeds, Meets, Developing")
+                .label("Accepted performance outcomes (separated by commas)")
+                .required(),
             search: sample("search_field", "Search query")
                 .kind(InputKind::Search)
                 .label("Search")

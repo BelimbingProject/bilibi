@@ -1779,6 +1779,7 @@
       // read as part of the label at this size.
       label.className = ['app-nav-label app-pinned-label min-w-0 truncate', icon && 'ml-1'].filter(Boolean).join(' ');
       label.textContent = pinLabel;
+      label.title = pinLabel;
       link.append(label);
 
       const unpin = document.createElement('button');
