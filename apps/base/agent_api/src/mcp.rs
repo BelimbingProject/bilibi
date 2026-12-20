@@ -423,7 +423,8 @@ async fn nearest_operations(
         .operations
         .iter()
         .filter(|(_, operation)| {
-            crate::reach::allows(operation.definition.capability, scope, &reach)
+            operation.definition.channels.allows(scope.channel())
+                && crate::reach::allows(operation.definition.capability, scope, &reach)
         })
         .map(|(key, _)| *key)
         .collect();

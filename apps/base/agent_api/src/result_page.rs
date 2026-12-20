@@ -207,45 +207,34 @@ pub(crate) async fn resolve_committed(
         return Ok(resolved);
     }
     let mut candidates: Vec<(usize, &'static Route, String)> = Vec::new();
-    let mut direct: Vec<(usize, String)> = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         if let Some((route, path)) = declared_page(routes, step) {
             candidates.push((index, route, path));
             continue;
         }
         // The declared page could not be read from this write, but the
-        // operation may itself have returned where the record or the next
-        // action can be seen.
-        match returned_link(routes, origin, step.output) {
-            Some(Returned::Page(route, path)) => candidates.push((index, route, path)),
-            Some(Returned::Direct(path)) => direct.push((index, path)),
-            None => {}
+        // operation may itself have returned where the record can be seen.
+        // It is only a link when it names a mounted route, and that route
+        // still has to admit the caller.
+        if let Some((route, path)) = returned_page(routes, origin, step.output) {
+            candidates.push((index, route, path));
         }
     }
+    if candidates.is_empty() {
+        return Ok(resolved);
+    }
+    let access = ViewerAccess::load(tx, settings, parties, scope, &candidates).await?;
     let base = origin.trim_end_matches('/');
-    if !candidates.is_empty() {
-        let access = ViewerAccess::load(tx, settings, parties, scope, &candidates).await?;
-        for (index, route, path) in candidates {
-            if access.admits(route.access) {
-                let url = format!("{base}{path}");
-                resolved[index] = Some(ResolvedLink {
-                    operation: steps[index].key.to_owned(),
-                    title: steps[index].title.to_owned(),
-                    path,
-                    url,
-                });
-            }
+    for (index, route, path) in candidates {
+        if access.admits(route.access) {
+            let url = format!("{base}{path}");
+            resolved[index] = Some(ResolvedLink {
+                operation: steps[index].key.to_owned(),
+                title: steps[index].title.to_owned(),
+                path,
+                url,
+            });
         }
-    }
-    // An operation's own returned link is already in its answer, so sharing
-    // it adds no reach; it needs no route of its own.
-    for (index, path) in direct {
-        resolved[index] = Some(ResolvedLink {
-            operation: steps[index].key.to_owned(),
-            title: steps[index].title.to_owned(),
-            url: format!("{base}{path}"),
-            path,
-        });
     }
     Ok(resolved)
 }
@@ -262,23 +251,15 @@ fn declared_page(
     Some((route, path))
 }
 
-enum Returned {
-    /// A returned path that a mounted staff GET route serves.
-    Page(&'static Route, String),
-    /// A returned link with no page route of its own (an upload or download).
-    Direct(String),
-}
-
 /// Where an operation's own committed output says the work can be seen:
-/// `path`, `links.path` or `record.path`, else `url` or `links.url`. A path
-/// served by a mounted staff GET route carries that route so the caller's
-/// access is checked exactly as for a declared page; any other link the
-/// operation itself returned is passed through, on this installation only.
-fn returned_link(
+/// `path`, `links.path` or `record.path`, else `url` or `links.url`, matched
+/// to a mounted route. A portal route matches too, so the caller's access
+/// check refuses it like any other page it may not open.
+fn returned_page(
     routes: &BTreeMap<&'static str, &'static Route>,
     origin: &str,
     output: &Value,
-) -> Option<Returned> {
+) -> Option<(&'static Route, String)> {
     let origin = origin.trim_end_matches('/');
     let raw = ["/path", "/links/path", "/record/path", "/url", "/links/url"]
         .iter()
@@ -296,23 +277,21 @@ fn returned_link(
     let route = routes
         .values()
         .copied()
-        .filter(|route| route.method == Method::Get && !route.access.portal())
         .filter(|route| route_matches(route.path, bare))
-        .min_by_key(|route| route.path.matches('{').count());
-    match route {
-        Some(route) => Some(Returned::Page(route, path.to_owned())),
-        None => Some(Returned::Direct(path.to_owned())),
-    }
+        .min_by_key(|route| route.path.matches('{').count())?;
+    Some((route, path.to_owned()))
 }
 
-/// Whether a mounted route pattern (`/contacts/{id}`) serves `path`.
+/// Whether a mounted route pattern (`/contacts/{id}`) serves `path`. The
+/// first segment of a path that starts with `/` is empty on both sides, so a
+/// literal segment matches exactly and only a parameter needs a value.
 fn route_matches(pattern: &str, path: &str) -> bool {
     let pattern: Vec<&str> = pattern.split('/').collect();
     let path: Vec<&str> = path.split('/').collect();
     pattern.len() == path.len()
         && pattern.iter().zip(&path).all(|(pattern, segment)| {
-            !segment.is_empty()
-                && (pattern.starts_with('{') && pattern.ends_with('}') || pattern == segment)
+            pattern == segment
+                || (pattern.starts_with('{') && pattern.ends_with('}') && !segment.is_empty())
         })
 }
 
