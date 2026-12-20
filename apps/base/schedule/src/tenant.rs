@@ -190,7 +190,7 @@ impl Schedule {
         tenant: i64,
     ) -> Result<bool> {
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
-        if self.eligibility(client, key).await? != crate::Eligibility::Eligible {
+        if self.eligibility(client, key, Some(tenant)).await? != crate::Eligibility::Eligible {
             return Ok(false);
         }
         if item.definition.reach == Reach::EachTenant && !Self::fan_out_can_start(client).await? {
@@ -272,7 +272,7 @@ impl Schedule {
         };
         let intended_at = occurrence::micros(now);
         lock(tx.sql(), key).await?;
-        let refusal = match self.eligibility(tx.sql(), key).await? {
+        let refusal = match self.eligibility(tx.sql(), key, Some(tenant)).await? {
             Eligibility::Eligible => None,
             Eligibility::Waiting => Some(Refusal::Waiting),
             Eligibility::Disabled => Some(Refusal::Disabled),

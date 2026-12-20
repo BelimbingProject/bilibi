@@ -41,7 +41,7 @@ impl Schedule {
         // Without a choice a job runs, unless it still waits for a person.
         let was = match chosen {
             Some(was) => was,
-            None => self.decided(tx.sql(), &key, None).await?,
+            None => self.decided(tx.sql(), &key, Some(scope.tenant())).await?,
         };
         // Disabling a waiting job is still recorded, so that saving its keep
         // period later does not start it.
@@ -410,7 +410,7 @@ impl Schedule {
             Enqueuer::Operator(scope) => scope.tenant(),
         };
         lock(tx.sql(), key).await?;
-        let refusal = match self.eligibility(tx.sql(), key).await? {
+        let refusal = match self.eligibility(tx.sql(), key, None).await? {
             Eligibility::Eligible => None,
             Eligibility::Waiting => Some(Refusal::Waiting),
             Eligibility::Disabled => Some(Refusal::Disabled),

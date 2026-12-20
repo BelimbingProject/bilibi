@@ -196,7 +196,7 @@ async fn preview(
             authorize_operator(client, scope, bilibi_schedule::EXECUTE).await?;
             let key = required_key(input)?;
             let item = definition(bound, &key)?;
-            check_eligibility(bound.schedule.eligibility(client, &key).await?)?;
+            check_eligibility(bound.schedule.eligibility(client, &key, None).await?)?;
             let active_overlap = bound.schedule.has_active_overlap(client, &key).await?;
             let fans_out = item.definition().reach == Reach::EachTenant;
             if fans_out {
@@ -226,7 +226,12 @@ async fn preview(
             if in_operator_tenant(client, scope.tenant()).await? {
                 return Err(Error::Forbidden.into());
             }
-            check_eligibility(bound.schedule.eligibility(client, &key).await?)?;
+            check_eligibility(
+                bound
+                    .schedule
+                    .eligibility(client, &key, Some(scope.tenant()))
+                    .await?,
+            )?;
             let active_overlap = bound
                 .schedule
                 .has_active_tenant_overlap(client, &key, scope.tenant())

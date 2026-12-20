@@ -201,13 +201,14 @@ impl Schedule {
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         metadata: &Metadata,
+        tenant: Option<i64>,
     ) -> Result<Option<&'static str>> {
         Ok(match self.definitions.get(metadata.key.as_str()) {
             None => Some("schedule_removed"),
             Some(_) if self.timing(tx, &metadata.key).await?.version != metadata.fingerprint => {
                 Some("schedule_changed")
             }
-            Some(_) => match self.eligibility(tx, &metadata.key).await? {
+            Some(_) => match self.eligibility(tx, &metadata.key, tenant).await? {
                 Eligibility::Eligible => None,
                 Eligibility::Waiting => Some("schedule_waiting"),
                 Eligibility::Disabled => Some("schedule_disabled"),
@@ -227,7 +228,7 @@ impl Schedule {
         let client: &mut tokio_postgres::Client = client;
         let tx = client.transaction().await?;
         lock(&tx, &metadata.key).await?;
-        let refusal = self.start_refusal(&tx, metadata).await?;
+        let refusal = self.start_refusal(&tx, metadata, None).await?;
         let row = tx
             .query_opt(
                 "SELECT id FROM base_schedule_occurrences WHERE key=$1 AND intended_at=$2 AND trigger=$3 AND job_id=$4 AND finished_at IS NULL FOR UPDATE",
@@ -302,7 +303,8 @@ impl Schedule {
         } else if started {
             None
         } else {
-            self.start_refusal(&tx, metadata).await?
+            self.start_refusal(&tx, metadata, Some(execution.tenant()))
+                .await?
         };
         if let Some(code) = refusal {
             tx.execute(

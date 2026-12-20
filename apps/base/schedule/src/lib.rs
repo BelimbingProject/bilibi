@@ -499,9 +499,15 @@ impl Schedule {
 
     /// Trusted claim-time check for Q4 and queued-job start. Call it inside the
     /// transaction that holds [`lock`] so a concurrent disable or pause cannot
-    /// slip between the read and the claim. A database error is an `Err`, never
-    /// `Eligible`: uncertainty fails closed.
-    pub async fn eligibility(&self, client: &impl GenericClient, key: &str) -> Result<Eligibility> {
+    /// slip between the read and the claim. `tenant` is the run's own tenant
+    /// for tenant-scoped work and `None` for installation-wide work. A database
+    /// error is an `Err`, never `Eligible`: uncertainty fails closed.
+    pub async fn eligibility(
+        &self,
+        client: &impl GenericClient,
+        key: &str,
+        tenant: Option<i64>,
+    ) -> Result<Eligibility> {
         if !self.definitions.contains_key(key) {
             return Err(Error::NotFound);
         }
@@ -515,7 +521,7 @@ impl Schedule {
         if row.get::<_, Option<bool>>(0) == Some(false) {
             return Ok(Eligibility::Disabled);
         }
-        if !self.decided(client, key, None).await? {
+        if !self.decided(client, key, tenant).await? {
             return Ok(Eligibility::Waiting);
         }
         Ok(if row.get::<_, bool>(1) {
@@ -527,8 +533,9 @@ impl Schedule {
 
     /// Whether `key` may run without waiting for anyone: it has no
     /// [`Decision`], a person enabled it, or every keep period it deletes by is
-    /// saved, for `tenant` or the installation (`None`: by any tenant). A job
-    /// that visits tenants itself asks this for each one.
+    /// saved, for `tenant` or the installation (`None` is installation-wide:
+    /// a global value or any tenant's). A job that visits tenants itself asks
+    /// this for each one.
     pub async fn decided(
         &self,
         client: &impl GenericClient,

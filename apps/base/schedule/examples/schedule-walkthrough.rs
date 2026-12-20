@@ -129,9 +129,20 @@ inventory::submit! { Contribution::new(DEFINITIONS, ALLOW_KEY, provenance!(), &D
     name: "Every minute, in every tenant, overlap allowed", expression: "* * * * *", timezone: "Etc/UTC", task_name: "Every minute, in every tenant, overlap allowed",
     worker: TENANT_WORKER, args: || json!({}), overlap: Overlap::Allow, misfire: Misfire::Coalesce, reach: Reach::EachTenant, owner_route: None,
 }) }
-const KEYS: [&str; 7] = [
+// A keep-period decision, to show it is made per tenant.
+const DECIDED_KEY: &str = "schedule/walkthrough.decided";
+const KEEP_DAYS: &str = "schedule.walkthrough.keep_days";
+inventory::submit! { Contribution::new(bilibi_schedule::DECISIONS, DECIDED_KEY, provenance!(), &bilibi_schedule::Decision {
+    deletes: "walkthrough records", periods: &[KEEP_DAYS],
+}) }
+inventory::submit! { Contribution::new(DEFINITIONS, DECIDED_KEY, provenance!(), &Definition {
+    name: "Every minute, waiting for a keep period", expression: "* * * * *", timezone: "Etc/UTC", task_name: "Every minute, waiting for a keep period",
+    worker: TENANT_WORKER, args: || json!({}), overlap: Overlap::Allow, misfire: Misfire::Coalesce, reach: Reach::EachTenant, owner_route: None,
+}) }
+const KEYS: [&str; 8] = [
     TENANT_KEY,
     ALLOW_KEY,
+    DECIDED_KEY,
     "schedule/walkthrough.fold",
     "schedule/walkthrough.gap",
     "schedule/walkthrough.hourly",
@@ -307,7 +318,7 @@ async fn switches(services: &Services, db: &mut bilibi_database::Db) -> Result<(
     println!("== Every installed definition runs (clock {now})");
     table(&schedule.tasks(&**client, &admin, now).await?);
     assert_eq!(
-        schedule.eligibility(&**client, fold).await?,
+        schedule.eligibility(&**client, fold, None).await?,
         Eligibility::Eligible
     );
 
@@ -346,7 +357,7 @@ async fn switches(services: &Services, db: &mut bilibi_database::Db) -> Result<(
     );
     println!(
         "eligibility(fold) = {:?}",
-        schedule.eligibility(&**client, fold).await?
+        schedule.eligibility(&**client, fold, None).await?
     );
     println!(
         "resume            -> changed={}",
@@ -362,7 +373,7 @@ async fn switches(services: &Services, db: &mut bilibi_database::Db) -> Result<(
     );
     // The row holds only the key, so an update that changes the job keeps it.
     assert_eq!(
-        schedule.eligibility(&**client, fold).await?,
+        schedule.eligibility(&**client, fold, None).await?,
         Eligibility::Disabled
     );
     println!(
@@ -370,7 +381,7 @@ async fn switches(services: &Services, db: &mut bilibi_database::Db) -> Result<(
         schedule.set_enabled(client, &admin, fold, true).await?
     );
     assert_eq!(
-        schedule.eligibility(&**client, fold).await?,
+        schedule.eligibility(&**client, fold, None).await?,
         Eligibility::Eligible
     );
 
@@ -935,7 +946,7 @@ async fn reconcile(
     db: &mut Db,
 ) -> Result<()> {
     prepare(db).await?;
-    only(services, db, &[ALLOW_KEY]).await?;
+    only(services, db, &[ALLOW_KEY, DECIDED_KEY]).await?;
     let schedule = services.get::<Schedule>("base/schedule.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let mut client = bilibi_walkthrough_fixture::checking().await?;
@@ -1063,6 +1074,63 @@ async fn reconcile(
     check(
         "the runs whose job is still waiting stay unfinished",
         waiting >= 300,
+    )?;
+
+    println!("\n== A keep period saved by one tenant does not decide for another");
+    let mut client = db.get_mut().await?;
+    client
+        .execute(
+            "DELETE FROM base_schedule_choices WHERE key=$1",
+            &[&DECIDED_KEY],
+        )
+        .await?;
+    client
+        .execute("DELETE FROM base_settings WHERE key=$1", &[&KEEP_DAYS])
+        .await?;
+    client
+        .execute(
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,1,'tenant',1,'14',false)",
+            &[&KEEP_DAYS],
+        )
+        .await?;
+    check(
+        "the tenant that saved the keep period decided",
+        schedule.decided(&**client, DECIDED_KEY, Some(1)).await?,
+    )?;
+    check(
+        "another tenant has not decided",
+        !schedule.decided(&**client, DECIDED_KEY, Some(2)).await?,
+    )?;
+    check(
+        "installation-wide work still sees any tenant's saved period",
+        schedule.decided(&**client, DECIDED_KEY, None).await?,
+    )?;
+    check(
+        "the other tenant's eligibility waits",
+        schedule
+            .eligibility(&**client, DECIDED_KEY, Some(2))
+            .await?
+            == Eligibility::Waiting,
+    )?;
+    let refused = schedule
+        .run_now_for_tenant(&mut client, &tenant_admin, DECIDED_KEY, Timestamp::now())
+        .await?;
+    check(
+        "the other tenant's Run now waits instead of running",
+        refused.err() == Some(Refusal::Waiting),
+    )?;
+    client
+        .execute(
+            "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,2,'tenant',2,'30',false)",
+            &[&KEEP_DAYS],
+        )
+        .await?;
+    let accepted = schedule
+        .run_now_for_tenant(&mut client, &tenant_admin, DECIDED_KEY, Timestamp::now())
+        .await?;
+    check(
+        "after that tenant saves its own keep period, Run now runs",
+        accepted.is_ok(),
     )?;
     Ok(())
 }
