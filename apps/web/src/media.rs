@@ -280,7 +280,7 @@ fn services(
 /// `media-cleanup`: remove one tenant's abandoned attachment drafts, expired
 /// staged image uploads and due retired slot images now. The
 /// `base/media-draft-cleanup` schedule does the same hourly in every tenant
-/// that allows it, once an operator enables it.
+/// that has not withdrawn it.
 pub async fn cleanup(
     pool: &bilibi_database_pool::Pool,
     tenant: i64,

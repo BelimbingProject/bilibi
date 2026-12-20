@@ -1,6 +1,4 @@
 //! Daily retention of interaction rows past `ai.interaction_retention_days`.
-//! Like every contributed recurrence it runs nothing until an operator
-//! reviews and enables it on the Schedule board.
 use crate::contributions::{RETENTION_DAYS, RETENTION_MAX};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -35,6 +33,9 @@ fn no_arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: SERVICE, capability: EXECUTE }) }
+inventory::submit! { Contribution::new(bilibi_schedule::DECISIONS, WORKER, provenance!(), &bilibi_schedule::Decision {
+    deletes: "AI interaction records", periods: &[RETENTION_DAYS],
+}) }
 inventory::submit! { Contribution::new(DEFINITIONS, WORKER, provenance!(), &Definition {
     name: "Prune old AI interaction records", expression: "41 3 * * *", timezone: "Etc/UTC",
     task_name: "Base AI interaction retention", worker: WORKER, args: || json!({}),

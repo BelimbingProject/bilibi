@@ -3,7 +3,7 @@
 //! The claim puts bounded metadata under [`RESERVED_ARGUMENT`]. A scheduled
 //! worker's `validate` must go through [`validate`] so the owner sees only its
 //! own arguments, and its `Handler::perform` through [`Schedule::run`], which
-//! re-checks the definition, review, suppression and the durable occurrence
+//! re-checks the definition, enablement, suppression and the durable occurrence
 //! under the per-key lock before the owner's code starts, then records the
 //! attempt. Boot refuses a scheduled worker whose validator drops the metadata.
 use crate::{
@@ -138,7 +138,7 @@ pub(crate) fn probe(key: &str, name: &str, fingerprint: &str) -> Value {
 
 impl Schedule {
     /// Wrap the owner's handler body. Before it runs: the definition must still
-    /// exist with this fingerprint, be enabled and unsuppressed, and the
+    /// exist with this fingerprint, be neither disabled nor paused, and the
     /// durable occurrence must be unfinished and bound to this job; otherwise
     /// the occurrence is failed and the job cancelled with a bounded code.
     /// Each attempt is a run row; the occurrence finishes when the outcome is
@@ -196,20 +196,21 @@ impl Schedule {
         outcome
     }
     /// Why the definition may not start work now, or `None`. Callers hold the
-    /// per-key lock so a review or pause cannot slip in after the read.
+    /// per-key lock so a disable or pause cannot slip in after the read.
     async fn start_refusal(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         metadata: &Metadata,
+        tenant: Option<i64>,
     ) -> Result<Option<&'static str>> {
         Ok(match self.definitions.get(metadata.key.as_str()) {
             None => Some("schedule_removed"),
             Some(_) if self.timing(tx, &metadata.key).await?.version != metadata.fingerprint => {
                 Some("schedule_changed")
             }
-            Some(_) => match self.eligibility(tx, &metadata.key).await? {
+            Some(_) => match self.eligibility(tx, &metadata.key, tenant).await? {
                 Eligibility::Eligible => None,
-                Eligibility::Unreviewed => Some("schedule_unreviewed"),
+                Eligibility::Waiting => Some("schedule_waiting"),
                 Eligibility::Disabled => Some("schedule_disabled"),
                 Eligibility::Suppressed => Some("schedule_suppressed"),
             },
@@ -227,7 +228,7 @@ impl Schedule {
         let client: &mut tokio_postgres::Client = client;
         let tx = client.transaction().await?;
         lock(&tx, &metadata.key).await?;
-        let refusal = self.start_refusal(&tx, metadata).await?;
+        let refusal = self.start_refusal(&tx, metadata, None).await?;
         let row = tx
             .query_opt(
                 "SELECT id FROM base_schedule_occurrences WHERE key=$1 AND intended_at=$2 AND trigger=$3 AND job_id=$4 AND finished_at IS NULL FOR UPDATE",
@@ -241,6 +242,7 @@ impl Schedule {
         let id: i64 = row.get(0);
         if let Some(code) = refusal {
             occurrence::finish(&tx, id, "failed").await?;
+            occurrence::record_refused(&tx, id, None, code).await?;
             tx.commit().await?;
             return Ok(Err(code));
         }
@@ -256,7 +258,7 @@ impl Schedule {
     /// this job in exactly this tenant, under an occurrence of this instant.
     /// The global start check applies only until the run first starts; the
     /// durable `started_at` is the start decision, taken under the same
-    /// per-key lock as every review and pause. A retry of a started run
+    /// per-key lock as every disable and pause. A retry of a started run
     /// continues even if the definition was disabled since. Returns the run
     /// and its occurrence.
     async fn authorize_tenant_run(
@@ -286,7 +288,7 @@ impl Schedule {
         let item = self.definitions.get(metadata.key.as_str());
         let principal = execution.scope().and_then(|scope| scope.principal());
         // A started run may continue after a later disable, but it cannot
-        // acquire a different owner identity or unreviewed authority on retry.
+        // acquire a different owner identity or a changed bound on retry.
         // The ordinary default scheduler keeps its established retry policy.
         let authority_changed = match (principal, item) {
             (Some(principal), Some(item)) => {
@@ -301,7 +303,8 @@ impl Schedule {
         } else if started {
             None
         } else {
-            self.start_refusal(&tx, metadata).await?
+            self.start_refusal(&tx, metadata, Some(execution.tenant()))
+                .await?
         };
         if let Some(code) = refusal {
             tx.execute(
@@ -309,6 +312,7 @@ impl Schedule {
                 &[&id, &code],
             )
             .await?;
+            occurrence::record_refused(&tx, occurrence_id, Some(execution.tenant()), code).await?;
             tx.commit().await?;
             return Ok(Err(code));
         }

@@ -76,6 +76,8 @@ table. The daily `base/perf-retention` Schedule definition prunes both, and the
 writer re-enforces the row cap every 100 accepted rows. Retention runs even if
 recording is switched off.
 
+This prune and the access decision log prune delete for good, so each waits until a person enables it or saves its keep times.
+
 ## Running proof
 
 `examples/perf-walkthrough.rs` drives observation, redaction, settings policy,

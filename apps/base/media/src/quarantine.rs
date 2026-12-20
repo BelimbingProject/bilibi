@@ -22,9 +22,9 @@ use std::sync::Arc;
 pub use crate::web::PATH;
 pub const VIEW: &str = "admin.media.quarantine.view";
 pub const MANAGE: &str = "admin.media.quarantine.manage";
-/// The system principal purged bytes are removed as. Media holds [`REMOVE`]
-/// for it in every tenant (`StandingGrant`); a tenant that denies it keeps
-/// purged files' bytes on disk, unreadable.
+/// The system principal purged bytes are removed as. It holds [`REMOVE`] in
+/// every tenant; a tenant that denies it keeps purged files' bytes on disk,
+/// unreadable.
 pub(crate) const PURGER: &str = "media-purger";
 pub(crate) const REMOVE: &str = "media.file.purge";
 pub(crate) const WORKER: &str = "base/media-purge";

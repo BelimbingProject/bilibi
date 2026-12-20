@@ -36,7 +36,7 @@ inventory::submit! { Contribution::new(bilibi_residents::READERS, "voice/source"
 | Entry ID | The reader ID: starts with a lowercase letter or digit; contains lowercase letters, digits, `_`, `/`, `-`, at most 128 bytes. A meta-term, never a vendor or product name |
 | `service` | A service of the same module, resolving to `ReaderService(Arc<dyn Resident>)` |
 | `principal` | A system principal the same module declares; boot refuses another module's |
-| `capability` | Inside that principal's declaration. The tenant's grant decides (`Grants::set_system`), or a standing grant (`bilibi_authz::STANDING_GRANTS`) when no tenant should have to switch it on; a tenant's deny still wins |
+| `capability` | Inside that principal's declaration. The principal holds it as installed (ADR 47); a tenant's deny (`Grants::set_system`) still wins |
 | Boot | `Supervisor::from_services` refuses a missing or foreign service, principal or capability before any reader starts |
 
 ## Keep and release a key
@@ -155,15 +155,15 @@ It migrates the database, installs the walkthrough fixture, starts private serve
 
 | Step | Proves |
 | --- | --- |
-| A refused principal | A reading whose principal holds no grant does not start (`actor_refused`); it starts once the grant is given |
+| A denied principal | A reading whose principal is denied does not start (`actor_refused`); it starts once the deny is cleared |
 | One owner per key | Two processes, four keys: the worker capped at two holds two live readings and the other holds the rest; every key has one owner, and that owner's fenced, audited writes are the only ones for its lease |
 | Takeover | The owning process is killed; the other takes the keys that process still holds, within one lease, and the killed process's last write on each is before the new lease |
 | Fenced write | A reader whose lease was taken is refused by `Reading::begin` and cancelled; the unowned lease runs out and the reading starts again |
 | Failure and backoff | A reader that fails, then panics, is restarted after its backoff and then runs; one whose connection closes is restarted without a failure |
 | Release and keep | Two processes keep running while a released key is kept again; connection lifetime events prove the old reader stops before its replacement starts. The row is reused, then removed after final release; operator status excludes it |
-| Withdrawn grant | Revoking the principal's grant stops the readers; granting it again starts them |
+| Denied again | A saved deny stops the readers; clearing it starts them |
 | Clean stop | A stopped process cancels its readers, hands its leases back, and a new process starts them sooner than a lease could expire, its first write after the old owner's last |
-| Tenancy | The same key in another tenant is its own reading, refused there until that tenant grants the principal |
+| Tenancy | The same key in another tenant is its own reading, refused there while that tenant denies the principal |
 | Operator view | `Residents::list` and the System Info line as the platform operator; another tenant's administrator is refused |
 
 `residents-walkthrough serve`, with `APP_ORIGIN`, `BIND_ADDR` and a database that `./bilibi start` prepared, serves the whole app with the specimen reader, for a person to look at the Resident readers page: two readings run, one waits to retry and one waits for a free place.

@@ -3,8 +3,8 @@
 //! for manually deleted exchanges.
 use bilibi_audit::{Redaction, REDACTIONS};
 use bilibi_authz::{
-    CapabilityDefinition, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
+    VOCABULARY,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
@@ -43,10 +43,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/integration", provenanc
         RoleDefinition { code: "system_viewer", name: "System Viewer", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[LIST] },
     ],
     system_principals: &[SystemPrincipalDefinition { name: crate::reference_webhook::IDENTIFIER, capabilities: &[crate::reference_webhook::INGEST] }],
-}) }
-inventory::submit! { Contribution::new(STANDING_GRANTS, crate::reference_webhook::IDENTIFIER, provenance!(), &StandingGrant {
-    principal: crate::reference_webhook::IDENTIFIER,
-    capabilities: &[crate::reference_webhook::INGEST],
 }) }
 inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(RETENTION_DEFAULT), nullable: false, encrypted: false,

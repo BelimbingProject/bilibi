@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 pub const EXECUTION_PRINCIPALS: &str = "base/schedule.execution-principals";
 
 /// Select a principal declared by this definition's module in Authz vocabulary.
-/// It must declare EXECUTE and TENANT_WORK as possible grants, plus the exact
-/// business capabilities the worker needs. Declaration grants nothing. Use a
-/// dedicated principal for work with a different authority bound.
+/// It must declare EXECUTE and TENANT_WORK, plus the exact business
+/// capabilities the worker needs; it holds them in every tenant that has not
+/// denied them (ADR 47). Use a dedicated principal for work with a different
+/// authority bound.
 #[derive(Clone, Copy, Debug)]
 pub struct ExecutionPrincipal {
     pub principal: &'static str,
@@ -99,21 +100,14 @@ pub(crate) fn from_catalog(
                 "principal must declare EXECUTE and TENANT_WORK",
             ));
         }
-        // Scheduled owner authority always requires explicit durable grants.
-        // Standing grants would install business authority without review.
-        if vocabulary.standing.contains_key(principal.name) {
-            return Err(invalid(
-                entry,
-                "scheduled owner authority cannot have standing grants",
-            ));
-        }
         result.insert(entry.id, *principal);
     }
     Ok(result)
 }
 
-/// Bind review to the selected identity and its complete declared bound. The
-/// base fingerprint remains unchanged for definitions without this contribution.
+/// Bind a queued job to the selected identity and its complete declared bound,
+/// so a job queued before either changed is not run. The base fingerprint
+/// remains unchanged for definitions without this contribution.
 pub(crate) fn fingerprint(base: &str, principal: &SystemPrincipalDefinition) -> String {
     let mut hash = Sha256::new();
     let mut field = |value: &str| {

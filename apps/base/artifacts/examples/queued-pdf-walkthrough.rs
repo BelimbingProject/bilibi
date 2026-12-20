@@ -14,8 +14,7 @@ use bilibi_artifacts::{
     RequestFuture, Secret, Unrendered, RENDER_WORKER,
 };
 use bilibi_authz::{
-    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, VocabularyContribution,
-    STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,
 };
 use bilibi_database::{Change, Db, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Contribution, Module, Provenance, Service};
@@ -253,7 +252,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "pdf-queue-specimen", PROVENA
     domains: &["walkthrough"], verbs: &["settle"], capabilities: &[CapabilityDefinition::tenant(SETTLE)], roles: &[],
     system_principals: &[SystemPrincipalDefinition { name: MONITOR, capabilities: &[SETTLE] }],
 }) }
-inventory::submit! { Contribution::new(STANDING_GRANTS, MONITOR, PROVENANCE, &StandingGrant { principal: MONITOR, capabilities: &[SETTLE] }) }
 inventory::submit! { Contribution::new(ENDINGS, WORKER, PROVENANCE, &EndingBinding { service: ENDED, principal: MONITOR, capability: SETTLE }) }
 inventory::submit! { Module {
     id: MODULE, layer: bilibi_module_registry::Layer::Extensions,

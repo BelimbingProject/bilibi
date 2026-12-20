@@ -1173,7 +1173,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     );
     tx.rollback().await?;
 
-    println!("== a tenant that denies the scanner its standing grant");
+    println!("== a tenant that denies the scanner");
     // Demonstration only: what `Grants::set_system(.., Some(false))` stores.
     client.execute("INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES(2,'media-scanner','media.file.scan',false) ON CONFLICT (tenant_id,principal,capability) DO UPDATE SET is_allowed=false", &[]).await?;
     let denied = media

@@ -3,8 +3,7 @@
 //! A later abuse write already removes a batch of old hours for that tenant.
 //! A form that stops drawing abuse would keep those rows until one did. This
 //! schedule visits every active tenant and deletes what is past the keep
-//! time, audited the same way as that write. Like every contributed schedule
-//! it runs nothing until an operator reviews and enables it.
+//! time, audited the same way as that write.
 use crate::{
     abuse::{ABUSE_KIND, COUNT_DAYS},
     actions::{PRINCIPAL, PRUNE_BATCH},

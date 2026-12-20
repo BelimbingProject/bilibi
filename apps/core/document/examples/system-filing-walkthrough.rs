@@ -1,6 +1,7 @@
 //! Walkthrough proof of system-principal document filing under a named company:
 //! - refused without a company,
-//! - refused before a grant, with empty `company_ids`, or with a standing grant,
+//! - refused with no saved grant or with empty `company_ids` (the principal
+//!   holds the key, but it names no company),
 //! - allowed through `create_for_company` (plus `protect_revision`, `add_revision`,
 //!   and `share`) when the principal's `core.document.manage` grant names the company,
 //! - refused for another company in the same tenant, a cross-tenant company, an
@@ -11,8 +12,8 @@
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::Grants;
 use bilibi_authz::{
-    system_grant_companies, system_grant_names_company, StandingGrant, SystemAuthentication,
-    SystemPrincipalDefinition, SystemScope, VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    system_grant_companies, system_grant_names_company, SystemAuthentication,
+    SystemPrincipalDefinition, SystemScope, VocabularyContribution, VOCABULARY,
 };
 use bilibi_database::{Db, Error};
 use bilibi_document::{
@@ -31,7 +32,7 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const PRINCIPAL: &str = "document-filing-walkthrough";
-const STANDING_PRINCIPAL: &str = "document-filing-standing";
+const UNNAMED_PRINCIPAL: &str = "document-filing-unnamed";
 const SET: &str = "base.authz_agent.system_principal.set";
 
 inventory::submit! { Contribution::new(VOCABULARY, "core/document.system-filing-walkthrough", Provenance { module: "core/document", source: file!(), line: line!() }, &VocabularyContribution {
@@ -41,12 +42,8 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/document.system-filing-
     roles: &[],
     system_principals: &[
         SystemPrincipalDefinition { name: PRINCIPAL, capabilities: &[MANAGE, VIEW, bilibi_company::VIEW] },
-        SystemPrincipalDefinition { name: STANDING_PRINCIPAL, capabilities: &[MANAGE] },
+        SystemPrincipalDefinition { name: UNNAMED_PRINCIPAL, capabilities: &[MANAGE] },
     ],
-}) }
-inventory::submit! { Contribution::new(STANDING_GRANTS, STANDING_PRINCIPAL, Provenance { module: "core/document", source: file!(), line: line!() }, &StandingGrant {
-    principal: STANDING_PRINCIPAL,
-    capabilities: &[MANAGE],
 }) }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -211,7 +208,7 @@ async fn main() -> Result<()> {
     let viewer = app.security.guard(db, &viewer_login.token).await?;
 
     let principal = seal(&app, db, 1, PRINCIPAL).await?;
-    let standing = seal(&app, db, 1, STANDING_PRINCIPAL).await?;
+    let unnamed = seal(&app, db, 1, UNNAMED_PRINCIPAL).await?;
     let related = vec![Reference::new("company", "1")];
     let draft = external_draft(
         "Signed MSA - Company 001",
@@ -219,7 +216,7 @@ async fn main() -> Result<()> {
         related.clone(),
     );
 
-    // 1. Pre-authz checks & refused before any grant:
+    // 1. Pre-authz checks:
     //    - Unprivileged actor calling set_system_for_companies with nonexistent/archived
     //      ids is refused Forbidden (no existence oracle).
     //    - System principal calling prove_system_companies is refused Forbidden.
@@ -255,26 +252,16 @@ async fn main() -> Result<()> {
                 .is_empty()
         );
     }
-    {
-        let client = db.get().await?;
-        let preview = documents
-            .preview_create_for_company(&**client, &principal, 1, &draft)
-            .await;
-        assert!(
-            matches!(preview, Err(WriteError::Access(Error::Forbidden))),
-            "expected Forbidden before grant, got {preview:?}"
-        );
-    }
 
-    // 2. Refused with a standing grant that names no company.
-    {
+    // 2. Refused while a principal holds the key with no saved grant.
+    for actor in [&principal, &unnamed] {
         let client = db.get().await?;
         let preview = documents
-            .preview_create_for_company(&**client, &standing, 1, &draft)
+            .preview_create_for_company(&**client, actor, 1, &draft)
             .await;
         assert!(
             matches!(preview, Err(WriteError::Forbidden)),
-            "expected Forbidden for standing grant with no company_ids, got {preview:?}"
+            "expected Forbidden for a default grant with no company_ids, got {preview:?}"
         );
     }
 

@@ -56,11 +56,11 @@ inventory::submit! { Contribution::new(VOCABULARY, CONNECTOR, provenance!(CONNEC
 // The worker calls the connector behind a port, so the core module cannot
 // depend on it; it names the connector's key for its own principal.
 inventory::submit! { Contribution::new(OPTIONAL_CAPABILITIES, "optref-worker:connector", provenance!(CORE), &OptionalCapabilities {
-    principal: PRINCIPAL, module: CONNECTOR, capabilities: &[USE], standing: true,
+    principal: PRINCIPAL, module: CONNECTOR, capabilities: &[USE],
 }) }
 // A connector this composition never mounts: ignored, its key unchecked.
 inventory::submit! { Contribution::new(OPTIONAL_CAPABILITIES, "optref-worker:absent", provenance!(CORE), &OptionalCapabilities {
-    principal: PRINCIPAL, module: ABSENT, capabilities: &[ABSENT_USE], standing: true,
+    principal: PRINCIPAL, module: ABSENT, capabilities: &[ABSENT_USE],
 }) }
 
 static INTRUDER: Contribution = Contribution::new(
@@ -71,7 +71,6 @@ static INTRUDER: Contribution = Contribution::new(
         principal: PRINCIPAL,
         module: ABSENT,
         capabilities: &[ABSENT_USE],
-        standing: false,
     },
 );
 static UNKNOWN: Contribution = Contribution::new(
@@ -82,7 +81,6 @@ static UNKNOWN: Contribution = Contribution::new(
         principal: AUDITOR,
         module: CONNECTOR,
         capabilities: &["optref.connector.missing"],
-        standing: false,
     },
 );
 static FOREIGN_KEY: Contribution = Contribution::new(
@@ -93,7 +91,6 @@ static FOREIGN_KEY: Contribution = Contribution::new(
         principal: AUDITOR,
         module: CONNECTOR,
         capabilities: &["admin.authz.role.list"],
-        standing: false,
     },
 );
 static DEPENDENCY: Contribution = Contribution::new(
@@ -104,7 +101,6 @@ static DEPENDENCY: Contribution = Contribution::new(
         principal: AUDITOR,
         module: "base/authz",
         capabilities: &["admin.authz.role.list"],
-        standing: false,
     },
 );
 
@@ -134,12 +130,9 @@ fn report(vocabulary: &Vocabulary, label: &str) -> (bool, bool) {
         .filter(|role| role.capabilities.contains(USE))
         .map(|role| role.definition.code)
         .collect::<Vec<_>>();
-    println!(
-        "{label}: bounds={bounds:?} standing({USE})={} roles holding {USE}={in_role:?}",
-        vocabulary.standing(PRINCIPAL, USE)
-    );
+    println!("{label}: bounds={bounds:?} roles holding {USE}={in_role:?}");
     (
-        bounds.contains(&USE) && vocabulary.standing(PRINCIPAL, USE),
+        bounds.contains(&USE),
         in_role.is_empty() && !bounds.contains(&ABSENT_USE),
     )
 }

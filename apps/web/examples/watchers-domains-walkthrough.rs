@@ -316,7 +316,7 @@ async fn walkthrough() -> Result<()> {
         .await?;
     db.release();
     // The proof uses real permission grants for the watchers principal; event
-    // delivery runs under domain-events' standing grant by default.
+    // delivery is on as installed.
     for key in [
         "watchers.run.execute",
         "watchers.script.execute",

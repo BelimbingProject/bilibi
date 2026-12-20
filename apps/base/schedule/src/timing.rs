@@ -231,7 +231,7 @@ impl Schedule {
 
     /// Change one fixed clock time in the chosen IANA zone. Calendar fields
     /// (days/months/weekdays) stay as shown by the editor in that zone.
-    /// `version` fences concurrent edits. Review and pause state are preserved.
+    /// `version` fences concurrent edits. Enable and pause state are preserved.
     pub async fn set_time(
         &self,
         client: &mut Client,

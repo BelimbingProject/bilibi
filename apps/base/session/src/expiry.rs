@@ -1,5 +1,5 @@
 //! The scheduled sweep of expired sessions:
-//! every five minutes, once an operator enables it on the Schedule board. The
+//! every five minutes. The
 //! cutoff is the live `session.lifetime_minutes` setting, read by the sweep.
 use crate::Sessions;
 use bilibi_database::{Db, Error, MutationBoundary, Result};

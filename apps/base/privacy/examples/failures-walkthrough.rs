@@ -444,12 +444,6 @@ async fn main() -> Result<()> {
         }
         tx.commit().await?;
     }
-    let schedule = app
-        .services
-        .get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
-    schedule
-        .review(&mut client, &admin.scope, SWEEP_SCHEDULE, true)
-        .await?;
     grants
         .set_system(
             db,

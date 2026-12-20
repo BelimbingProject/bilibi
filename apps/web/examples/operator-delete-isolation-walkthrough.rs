@@ -1104,9 +1104,6 @@ async fn main() -> Result<()> {
     let worker_handle = tokio::spawn(executor.run(stopped_rx));
 
     // Platform operator enables the retention sweep schedule; Cas AD turns on closed-account retention.
-    schedule
-        .review(&mut client, &op_scope, SWEEP_SCHEDULE, true)
-        .await?;
     grants
         .set_system(
             db,

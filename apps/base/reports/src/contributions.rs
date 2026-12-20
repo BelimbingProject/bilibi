@@ -1,8 +1,8 @@
 //! What Reports declares to the platform: its capabilities and the bounds an
 //! operator sets for the installation, and overrides per company.
 use bilibi_authz::{
-    CapabilityDefinition, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
+    VOCABULARY,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS};
@@ -17,7 +17,7 @@ pub const SHARE: &str = "reports.share";
 /// Download a report's result as a file.
 pub const EXPORT: &str = "reports.export";
 /// Move a queued export to `failed` once its job ended without finishing.
-/// Only the monitor principal holds it (a standing grant).
+/// Only the monitor principal holds it.
 pub const EXPORT_FAIL: &str = "reports.export.fail";
 /// Set the report bounds.
 pub const MANAGE: &str = "reports.manage";
@@ -44,10 +44,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/reports", Provenance { 
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, AUTHOR, SHARE, EXPORT, MANAGE, SCHEDULE] }, RoleDefinition::staff(STAFF)],
     system_principals: &[SystemPrincipalDefinition { name: crate::exports::MONITOR, capabilities: &[EXPORT_FAIL] }],
 }) }
-// Recording that an export's job is gone is the way out of `queued`: no tenant
-// should have to switch it on. A tenant that denies it keeps such an export
-// `queued`, as before.
-inventory::submit! { Contribution::new(STANDING_GRANTS, crate::exports::MONITOR, Provenance { module: "base/reports", source: file!(), line: line!() }, &StandingGrant { principal: crate::exports::MONITOR, capabilities: &[EXPORT_FAIL] }) }
 
 macro_rules! bound {
     ($key:expr, $default:expr, $min:expr, $max:expr, $label:expr, $help:expr) => {

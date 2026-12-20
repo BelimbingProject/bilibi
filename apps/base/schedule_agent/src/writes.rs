@@ -4,8 +4,8 @@ use bilibi_agent_api::{invalid, text_field, OperationClient, OperationFuture, Wr
 use bilibi_authz::{authorize_key, authorize_operator, in_operator_tenant, SystemScope};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_schedule::{
-    keep_days, set_keep_days_in, Eligibility, Reach, Refusal, Registered, ReviewState, Task,
-    KEEP_DAYS_MAX, KEEP_DAYS_MIN, MANAGE, PRINCIPAL, TENANT_RUN,
+    keep_days, set_keep_days_in, Eligibility, Reach, Refusal, Registered, Task, KEEP_DAYS_MAX,
+    KEEP_DAYS_MIN, MANAGE, PRINCIPAL, TENANT_RUN,
 };
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -77,14 +77,6 @@ fn definition<'a>(bound: &'a Bound, key: &str) -> bilibi_agent_api::Result<&'a R
         .ok_or(bilibi_agent_api::Error::NotFound)
 }
 
-fn required_fingerprint(input: &Value) -> bilibi_agent_api::Result<&str> {
-    input
-        .get("fingerprint")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| invalid("fingerprint", "must be the fingerprint from task.list"))
-}
-
 async fn find_task(
     bound: &Bound,
     client: &(impl GenericClient + Sync),
@@ -100,18 +92,10 @@ async fn find_task(
         .ok_or(bilibi_agent_api::Error::NotFound)
 }
 
-fn review_label(review: ReviewState) -> &'static str {
-    match review {
-        ReviewState::Unreviewed => "unreviewed",
-        ReviewState::Enabled => "enabled",
-        ReviewState::Disabled => "disabled",
-    }
-}
-
 fn check_eligibility(eligibility: Eligibility) -> bilibi_agent_api::Result<()> {
     match eligibility {
         Eligibility::Eligible => Ok(()),
-        Eligibility::Unreviewed => Err(invalid("key", Refusal::Unreviewed.message())),
+        Eligibility::Waiting => Err(invalid("key", Refusal::Waiting.message())),
         Eligibility::Disabled => Err(invalid("key", Refusal::Disabled.message())),
         Eligibility::Suppressed => Err(invalid("key", Refusal::Suppressed.message())),
     }
@@ -147,33 +131,24 @@ async fn preview(
         Write::Enable => {
             authorize_operator(client, scope, MANAGE).await?;
             let key = required_key(input)?;
-            let item = definition(bound, &key)?;
-            let current_fingerprint = item.fingerprint();
-            if required_fingerprint(input)? != current_fingerprint {
-                return Err(bilibi_agent_api::record_changed(current_fingerprint));
-            }
+            let _ = definition(bound, &key)?;
             let task = find_task(bound, client, scope, &key).await?;
-            let mut facts = json!({
+            Ok(json!({
                 "summary": format!("Enable scheduled task “{}” ({})", task.name, task.key),
                 "key": task.key,
                 "name": task.name,
-                "fingerprint": task.fingerprint,
                 "expression": task.clock_expression,
                 "timezone": task.clock_timezone,
                 "execution_principal": task.execution_principal,
                 "execution_capabilities": task.execution_capabilities,
-                "current_review": review_label(task.review),
-                "review": "enabled",
+                "current_enabled": !task.disabled && task.waits_to_delete.is_none(),
+                "enabled": true,
                 "paused": task.suppressed,
-            });
-            if !task.execution_capabilities.is_empty() {
-                facts["automation_access_note"] = json!(format!(
-                    "Runs as “{}”, limited to: {}. Permissions must be granted separately in Automation access.",
-                    task.execution_principal,
-                    task.execution_capabilities.join(", ")
-                ));
-            }
-            Ok(facts)
+                // What it deletes for good, when enabling it is that decision.
+                "deletes": task.waits_to_delete,
+                // Permissions a person denied: the job stays blocked until allowed again.
+                "denied": task.denied,
+            }))
         }
         Write::Disable => {
             authorize_operator(client, scope, MANAGE).await?;
@@ -184,8 +159,8 @@ async fn preview(
                 "summary": format!("Disable scheduled task “{}” ({})", task.name, task.key),
                 "key": task.key,
                 "name": task.name,
-                "current_review": review_label(task.review),
-                "review": "disabled",
+                "current_enabled": !task.disabled && task.waits_to_delete.is_none(),
+                "enabled": false,
                 "paused": task.suppressed,
             }))
         }
@@ -221,7 +196,7 @@ async fn preview(
             authorize_operator(client, scope, bilibi_schedule::EXECUTE).await?;
             let key = required_key(input)?;
             let item = definition(bound, &key)?;
-            check_eligibility(bound.schedule.eligibility(client, &key).await?)?;
+            check_eligibility(bound.schedule.eligibility(client, &key, None).await?)?;
             let active_overlap = bound.schedule.has_active_overlap(client, &key).await?;
             let fans_out = item.definition().reach == Reach::EachTenant;
             if fans_out {
@@ -251,7 +226,12 @@ async fn preview(
             if in_operator_tenant(client, scope.tenant()).await? {
                 return Err(Error::Forbidden.into());
             }
-            check_eligibility(bound.schedule.eligibility(client, &key).await?)?;
+            check_eligibility(
+                bound
+                    .schedule
+                    .eligibility(client, &key, Some(scope.tenant()))
+                    .await?,
+            )?;
             let active_overlap = bound
                 .schedule
                 .has_active_tenant_overlap(client, &key, scope.tenant())
@@ -346,21 +326,31 @@ async fn commit(
             let enabled = matches!(write, Write::Enable);
             let key = required_key(input)?;
             let item = definition(bound, &key)?;
-            let expected = if enabled {
-                Some(required_fingerprint(input)?)
-            } else {
-                None
-            };
-            bound
+            let changed = bound
                 .schedule
-                .review_in(tx, scope, &key, enabled, expected)
+                .set_enabled_in(tx, scope, &key, enabled)
                 .await?;
+            let summary = if changed {
+                format!(
+                    "{} scheduled task “{}” ({})",
+                    if enabled { "Enabled" } else { "Disabled" },
+                    item.definition().name,
+                    item.key()
+                )
+            } else {
+                format!(
+                    "Scheduled task “{}” ({}) was already {}",
+                    item.definition().name,
+                    item.key(),
+                    if enabled { "enabled" } else { "disabled" }
+                )
+            };
             Ok(json!({
-                "summary": format!("{} scheduled task “{}” ({})", if enabled { "Enabled" } else { "Disabled" }, item.definition().name, item.key()),
+                "summary": summary,
                 "key": item.key(),
                 "name": item.definition().name,
-                "fingerprint": item.fingerprint(),
-                "review": if enabled { "enabled" } else { "disabled" },
+                "enabled": enabled,
+                "changed": changed,
             }))
         }
         Write::Pause | Write::Resume => {

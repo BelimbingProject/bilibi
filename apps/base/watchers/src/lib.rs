@@ -36,8 +36,7 @@ pub use store::{
 pub use transfer::{WatcherSetup, WatcherTransfer};
 
 use bilibi_authz::{
-    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, VocabularyContribution,
-    STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,
 };
 use bilibi_module_registry::{
     contributions::{
@@ -57,7 +56,8 @@ use std::sync::Arc;
 pub const SERVICE: &str = "base/watchers.watchers";
 /// The named automation principal watchers run as. Its bounds are its own
 /// capabilities plus what trigger and action owners offer it
-/// (`bilibi_authz::OFFERED_CAPABILITIES`); a tenant grants each by name.
+/// (`bilibi_authz::OFFERED_CAPABILITIES`); it holds them as installed until a
+/// tenant denies one.
 pub const PRINCIPAL: &str = "watchers";
 /// Read watchers, their versions and receipts.
 pub const VIEW: &str = "admin.watchers.view";
@@ -77,7 +77,7 @@ pub(crate) const AI_PROVIDER: &str = "watchers.ai_provider";
 pub(crate) const AI_OBSERVATIONS_PER_DAY: &str = "watchers.ai_observations_per_day";
 /// Most events a trial of an observing draft asks AI about.
 pub(crate) const TRIAL_OBSERVATIONS: &str = "watchers.trial_observations";
-/// The principal records why a run ended unfinished (a standing grant).
+/// The principal records why a run ended unfinished.
 pub const SETTLE: &str = "watchers.run.settle";
 
 /// Most actions one run may take.
@@ -131,8 +131,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/watchers.vocabulary", p
     roles: &[],
     system_principals: &[SystemPrincipalDefinition { name: PRINCIPAL, capabilities: &[RUN, RUN_SCRIPT, SETTLE] }],
 }) }
-// Recording why a run ended is the way out of a refused job, never an effect.
-inventory::submit! { Contribution::new(STANDING_GRANTS, PRINCIPAL, provenance!(), &StandingGrant { principal: PRINCIPAL, capabilities: &[SETTLE] }) }
 
 const fn limit(
     label: &'static str,

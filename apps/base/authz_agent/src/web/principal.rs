@@ -340,12 +340,15 @@ impl State {
                 ("deny", "Deny", "can_deny"),
                 ("clear", "Use default", "can_clear"),
             ] {
-                if rule == current || item[permission] != true {
+                // A key held by default needs no Grant.
+                let held = rule == "allow" && current == "clear" && granted;
+                if rule == current || item[permission] != true || held {
                     continue;
                 }
                 let value = token(principal, capability, rule, current, &company_ids);
                 // Only a change that takes access away is destructive.
-                let revokes = granted && rule != "allow";
+                let revokes =
+                    granted && (rule == "deny" || (rule == "clear" && !company_ids.is_empty()));
                 actions.push(&render(Button {
                     event: "request-principal",
                     name: "change",
@@ -490,13 +493,8 @@ impl State {
         };
         let next_rule = text(&review.facts["rule"]);
         let current_rule = text(&review.facts["current_rule"]);
-        let standing = review.facts["standing"] == true;
         let currently_granted = review.facts["currently_granted"] == true;
-        let next_granted = match next_rule {
-            "allow" => true,
-            "deny" => false,
-            _ => standing,
-        };
+        let next_granted = next_rule != "deny" && review.facts["default_granted"] == true;
         let capability = text(&review.facts["capability"]);
         let capability_name = bilibi_authz::vocabulary()?.capability_name(capability);
         let current_companies: Vec<&str> = review.facts["current_company_names"]
@@ -526,14 +524,14 @@ impl State {
                 if cleared {
                     "This blocks access for this tenant and clears the named companies listed below."
                 } else {
-                    "This blocks access for this tenant, even if it is granted by default."
+                    "This blocks access for this tenant."
                 },
             ),
             "clear" => (
                 "Use default access?",
                 "Use default",
                 "Using default…",
-                if currently_granted {
+                if currently_granted && cleared {
                     ButtonVariant::Danger
                 } else {
                     ButtonVariant::Primary

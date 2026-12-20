@@ -2,8 +2,8 @@
 //! [`record_class!`](crate::record_class), each company turns a class on and
 //! sets its period and legal minimum in System Settings (company scope; no
 //! class ships a default period, Bilibi sets no upper limit and no country
-//! rules), and one contributed daily schedule definition, run only after an
-//! operator enables it, sweeps each tenant in batches. Records that belong to
+//! rules), and one contributed daily schedule definition, which runs as
+//! installed unless an operator disables it, sweeps each tenant in batches. Records that belong to
 //! no one company follow the tenant's primary company. The same run erases
 //! audit evidence whose legal minimum has passed. Each run writes one summary
 //! per class.

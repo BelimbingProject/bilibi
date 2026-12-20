@@ -308,12 +308,6 @@ async fn main() -> Result<()> {
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let workers = tokio::spawn(executor.run(stopped));
-    let schedule = app
-        .services
-        .get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
-    schedule
-        .review(&mut client, &admin, SWEEP_SCHEDULE, true)
-        .await?;
     grants
         .set_system(
             db,

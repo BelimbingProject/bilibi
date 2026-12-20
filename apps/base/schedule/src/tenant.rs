@@ -148,8 +148,9 @@ impl Schedule {
         Ok(facts)
     }
 
-    /// Whether the selected principal may run here: the tenant's grant, or in
-    /// the operator tenant its `EXECUTE`. Read through Authz's one decision.
+    /// Whether the selected principal may run here: it holds the key unless
+    /// the tenant denies it, or in the operator tenant its `EXECUTE`. Read
+    /// through Authz's one decision.
     async fn consented(
         &self,
         client: &impl GenericClient,
@@ -166,8 +167,8 @@ impl Schedule {
     }
 
     /// Whether the scheduler can list tenants and start the fan-out. Both
-    /// grants are in the operator tenant. A missing operator, or either grant
-    /// missing, means no each-tenant definition can run.
+    /// keys are decided in the operator tenant. A missing operator, or either
+    /// key denied, means no each-tenant definition can run.
     async fn fan_out_can_start(client: &impl GenericClient) -> Result<bool> {
         let Some(operator) = bilibi_tenancy::platform_operator(client).await? else {
             return Ok(false);
@@ -176,12 +177,12 @@ impl Schedule {
         Ok(held.allowed.contains(EXECUTE) && held.allowed.contains(bilibi_tenancy::LIST))
     }
 
-    /// Whether `key` can run in `tenant` now: reviewed and enabled, not
-    /// paused, and this tenant has granted the execution principal. An
-    /// each-tenant definition also needs the scheduler's fan-out grants in
-    /// the operator tenant (`EXECUTE` and the tenant directory list), because
-    /// without them the fan-out ends `actor_refused` and nothing runs. A
-    /// record page may ask without Schedule view. The read uses the effective
+    /// Whether `key` can run in `tenant` now: not disabled, not
+    /// paused, and this tenant has not denied the execution principal. An
+    /// each-tenant definition also needs the scheduler's `EXECUTE` and
+    /// tenant directory list in the operator tenant, because without them the
+    /// fan-out ends `actor_refused` and nothing runs. A record page may ask
+    /// without Schedule view. The read uses the effective
     /// grants and writes no decision log. The answer is only that bool.
     pub async fn runs_here(
         &self,
@@ -190,7 +191,7 @@ impl Schedule {
         tenant: i64,
     ) -> Result<bool> {
         let item = self.definitions.get(key).ok_or(Error::NotFound)?;
-        if self.eligibility(client, key).await? != crate::Eligibility::Eligible {
+        if self.eligibility(client, key, Some(tenant)).await? != crate::Eligibility::Eligible {
             return Ok(false);
         }
         if item.definition.reach == Reach::EachTenant && !Self::fan_out_can_start(client).await? {
@@ -272,9 +273,9 @@ impl Schedule {
         };
         let intended_at = occurrence::micros(now);
         lock(tx.sql(), key).await?;
-        let refusal = match self.eligibility(tx.sql(), key).await? {
+        let refusal = match self.eligibility(tx.sql(), key, Some(tenant)).await? {
             Eligibility::Eligible => None,
-            Eligibility::Unreviewed => Some(Refusal::Unreviewed),
+            Eligibility::Waiting => Some(Refusal::Waiting),
             Eligibility::Disabled => Some(Refusal::Disabled),
             Eligibility::Suppressed => Some(Refusal::Suppressed),
         };
@@ -399,7 +400,7 @@ impl Schedule {
     /// A tenant administrator runs one each-tenant definition now, in their
     /// own tenant only, as themselves (`TENANT_RUN`); it creates no system
     /// grant. The operator tenant is refused: its operators use the board's
-    /// Run now, which fans out. Review, pause, overlap and the idempotent
+    /// Run now, which fans out. Pause, overlap and the idempotent
     /// manual-occurrence key apply as for the scheduled run.
     pub async fn run_now_for_tenant(
         &self,

@@ -178,7 +178,7 @@ pub(crate) async fn delivery_allowed_for(client: &impl GenericClient, tenant: i6
 
 impl Events {
     /// Whether cross-domain event delivery (`domain-events`) is currently
-    /// allowed in the scope's tenant (standing grant unless explicitly denied).
+    /// allowed in the scope's tenant (it is unless explicitly denied).
     /// Needs [`VIEW`].
     pub async fn delivery_allowed(
         &self,
@@ -379,8 +379,8 @@ impl Events {
     /// and never hands a delivered event over again, so a second replay finds
     /// nothing and writes nothing. One job per subject walks it in order.
     /// Needs [`REPLAY`], the tenant's step-up policy for
-    /// [`STEP_UP_REPLAY`], and `domain-events` allowed in the tenant (standing
-    /// grant by default unless explicitly denied).
+    /// [`STEP_UP_REPLAY`], and `domain-events` allowed in the tenant (it is
+    /// unless explicitly denied).
     pub async fn replay(
         &self,
         db: &mut Db,

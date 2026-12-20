@@ -7,8 +7,7 @@ use crate::{
     staging::{DISK as STAGING_DISK, HOURS as STAGING_HOURS},
 };
 use bilibi_authz::{
-    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, VocabularyContribution,
-    STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
@@ -42,11 +41,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/media", provenance!(), 
         SystemPrincipalDefinition { name: PURGER, capabilities: &[REMOVE] },
     ],
 }) }
-// Scanning and removing purged bytes are Platform work no tenant should have
-// to switch on; a tenant administrator may still deny either, and that
-// tenant's files then stay pending, or its purged bytes stay on disk.
-inventory::submit! { Contribution::new(STANDING_GRANTS, PRINCIPAL, provenance!(), &StandingGrant { principal: PRINCIPAL, capabilities: &[SCAN] }) }
-inventory::submit! { Contribution::new(STANDING_GRANTS, PURGER, provenance!(), &StandingGrant { principal: PURGER, capabilities: &[REMOVE] }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::SEEDS, "base/media.storage-policy", provenance!(), &bilibi_module_registry::contributions::Seed {
     version: "media-storage-policy-v1", mode: bilibi_module_registry::contributions::SeedMode::Production,
     action: bilibi_module_registry::contributions::SeedAction::Service { service: "base/media.install-policy", operation: "initialize" },

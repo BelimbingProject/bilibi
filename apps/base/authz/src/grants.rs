@@ -78,6 +78,16 @@ pub enum CreatedRole {
     Refused(RoleErrors),
 }
 
+/// Serialises one tenant's system-principal grant writes.
+async fn lock_system_grants(client: &(impl GenericClient + Sync), tenant: i64) -> Result<()> {
+    client
+        .execute(
+            "SELECT pg_advisory_xact_lock(841318,$1::integer)",
+            &[&i32::try_from(tenant).map_err(|_| Error::Invalid)?],
+        )
+        .await?;
+    Ok(())
+}
 pub struct Grants {
     boundary: Arc<MutationBoundary>,
     vocabulary: Vocabulary,
@@ -1003,14 +1013,31 @@ impl Grants {
         };
         self.verify_actor(tx.sql(), actor).await?;
         authorize_key(tx.sql(), actor, gate).await?;
+        // A declared key is held by default, so clearing a deny gives it back
+        // and takes what an allow takes. The lock holds that answer still.
+        let gives = match allowed {
+            Some(allowed) => allowed,
+            None => {
+                lock_system_grants(tx.sql(), actor.tenant()).await?;
+                tx.sql()
+                    .query_opt(
+                        "SELECT 1 FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3 AND NOT is_allowed",
+                        &[&actor.tenant(), &principal, &key],
+                    )
+                    .await?
+                    .is_some()
+            }
+        };
         // A named principal reaches all of the key's records (#683). Naming
         // companies does not narrow that decision; a filing path reads the list.
-        if allowed == Some(true)
-            && !crate::effective_capabilities_in_company(tx.sql(), actor, actor.user(), None)
+        if gives {
+            authorize_key(tx.sql(), actor, "admin.authz.system-principal.grant").await?;
+            if !crate::effective_capabilities_in_company(tx.sql(), actor, actor.user(), None)
                 .await?
                 .reaches(key, Reach::All)
-        {
-            return Err(Error::Forbidden);
+            {
+                return Err(Error::Forbidden);
+            }
         }
         let stored = match companies {
             Some(companies) => Some(
@@ -1037,11 +1064,7 @@ impl Grants {
         let replacing = stored.clone();
         tx.mutate(|sql| {
             Box::pin(async move {
-                sql.execute(
-                    "SELECT pg_advisory_xact_lock(841318,$1::integer)",
-                    &[&i32::try_from(tenant).map_err(|_| Error::Invalid)?],
-                )
-                .await?;
+                lock_system_grants(sql, tenant).await?;
                 let previous = sql
                     .query_opt(
                         "SELECT is_allowed,company_ids FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3",

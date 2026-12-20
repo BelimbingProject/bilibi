@@ -237,9 +237,6 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    let schedule = app
-        .services
-        .get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
     let executor = bilibi_base::queue::Executor::from_services(
         &app.services,
         &pool,
@@ -247,9 +244,6 @@ async fn main() -> Result<()> {
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let workers = tokio::spawn(executor.run(stopped));
-    schedule
-        .review(&mut client, &admin, SWEEP_SCHEDULE, true)
-        .await?;
     grants
         .set_system(
             db,

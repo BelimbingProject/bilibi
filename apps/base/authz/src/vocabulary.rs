@@ -3,10 +3,6 @@ use bilibi_module_registry::{Consumer, Contribution, Entry, Provenance, Registry
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const VOCABULARY: &str = "base/authz.vocabulary";
-/// The catalog a module grants its own system principal standing
-/// capabilities in: `Contribution::new(STANDING_GRANTS, "<principal>",
-/// provenance, &StandingGrant { principal, capabilities })`.
-pub const STANDING_GRANTS: &str = "base/authz.standing_grants";
 /// The catalog a module names, for its own system principal, capabilities of
 /// a module it uses only while that module is mounted (`OptionalCapabilities`).
 pub const OPTIONAL_CAPABILITIES: &str = "base/authz.optional_capabilities";
@@ -191,44 +187,32 @@ impl RoleDefinition {
 #[derive(Clone, Copy, Debug)]
 pub struct SystemPrincipalDefinition {
     pub name: &'static str,
-    /// This declaration bounds possible grants; it grants nothing by itself.
-    pub capabilities: &'static [&'static str],
-}
-/// Capabilities a principal holds in every live tenant with no stored grant,
-/// for Platform work no tenant should have to switch on (Media's malware
-/// scans). A tenant's denying grant (`Grants::set_system(.., Some(false))`)
-/// still wins. Boot refuses a grant from a module that does not declare the
-/// principal, for a capability outside its declaration or a platform one,
-/// and a second grant for one principal.
-#[derive(Clone, Copy, Debug)]
-pub struct StandingGrant {
-    pub principal: &'static str,
+    /// Everything the principal may ever do. It holds these in every live
+    /// tenant without a stored grant, so an installed module works; a saved
+    /// deny (`Grants::set_system(.., Some(false))`) wins (ADR 47).
     pub capabilities: &'static [&'static str],
 }
 /// Capabilities of `module`, a module the declaring module calls only while
 /// it is mounted (a connector behind a port), added to the bounds of the
-/// declaring module's own `principal` while `module` is installed. With
-/// `module` absent the entry is ignored and grants nothing; with it present,
-/// boot refuses a key `module` does not contribute, a portal key, an entry from
-/// a module that does not declare the principal, a `module` that is the
-/// declaring module or one of its dependencies (declare those keys in
-/// `SystemPrincipalDefinition`), and a second entry for one principal and
-/// module. The keys never enter a role. `standing` also holds them in every
-/// live tenant with no stored grant, as a `StandingGrant` does (tenant
-/// capabilities only); otherwise a tenant administrator grants them.
+/// declaring module's own `principal` while `module` is installed, and held
+/// like the declared ones. With `module` absent the entry is ignored and grants
+/// nothing; with it present, boot refuses a key `module` does not contribute, a
+/// platform, owner or portal key, an entry from a module that does not declare
+/// the principal, a `module` that is the declaring module or one of its
+/// dependencies (declare those keys in `SystemPrincipalDefinition`), and a
+/// second entry for one principal and module. The keys never enter a role.
 #[derive(Clone, Copy, Debug)]
 pub struct OptionalCapabilities {
     pub principal: &'static str,
     pub module: &'static str,
     pub capabilities: &'static [&'static str],
-    pub standing: bool,
 }
 /// Capabilities of the contributing module offered to `principal`, declared
 /// by a module the contributor depends on (Base Watchers' `watchers`): the owner of
 /// a key, not the principal's module, says that principal may hold it, so a
 /// Base principal can act on a Domain's records without Base naming the
-/// Domain. The keys join the principal's bounds; they grant nothing, a tenant
-/// administrator still grants each one (never standing). Boot refuses a key
+/// Domain. The keys join the principal's bounds and are held like the declared
+/// ones. Boot refuses a key
 /// the contributor does not own, a platform or portal key, a principal its
 /// own module or one it does not depend on declares, a key already in the
 /// bounds, and a second entry for one principal and module. The keys never
@@ -266,9 +250,7 @@ pub struct Vocabulary {
     pub capabilities: BTreeMap<&'static str, OwnedCapability>,
     pub roles: BTreeMap<&'static str, SystemRole>,
     pub system_principals: BTreeMap<&'static str, SystemPrincipalDefinition>,
-    /// Each principal's standing capabilities (`StandingGrant`).
     pub engagement_roles: BTreeSet<&'static str>,
-    pub standing: BTreeMap<&'static str, BTreeSet<&'static str>>,
     /// The module that declared each principal.
     principal_modules: BTreeMap<&'static str, &'static str>,
 }
@@ -469,7 +451,6 @@ impl Vocabulary {
     pub fn from_catalog(catalog: &bilibi_module_registry::Catalog) -> Result<Self> {
         let mut vocabulary =
             Self::from_entries(catalog.entries::<VocabularyContribution>(VOCABULARY)?)?;
-        vocabulary.add_standing(catalog.entries::<StandingGrant>(STANDING_GRANTS)?)?;
         vocabulary.add_optional(
             catalog,
             catalog.entries::<OptionalCapabilities>(OPTIONAL_CAPABILITIES)?,
@@ -499,38 +480,6 @@ impl Vocabulary {
             }
         }
         Ok(vocabulary)
-    }
-    fn add_standing(&mut self, entries: &[Entry]) -> Result<()> {
-        for entry in entries {
-            let grant = entry.get::<StandingGrant>()?;
-            let declared = self.system_principals.get(grant.principal);
-            let valid = entry.id == grant.principal
-                && self.principal_modules.get(grant.principal) == Some(&entry.provenance.module)
-                && !grant.capabilities.is_empty()
-                && declared.is_some_and(|declared| {
-                    grant.capabilities.iter().all(|key| {
-                        declared.capabilities.contains(key)
-                            && self.capabilities.get(key).is_some_and(|capability| {
-                                capability.definition.audience == Audience::Tenant
-                            })
-                    })
-                });
-            if !valid
-                || self
-                    .standing
-                    .insert(
-                        grant.principal,
-                        grant.capabilities.iter().copied().collect(),
-                    )
-                    .is_some()
-            {
-                return Err(invalid(format!(
-                    "invalid standing grant {} at {}:{}",
-                    entry.id, entry.provenance.source, entry.provenance.line
-                )));
-            }
-        }
-        Ok(())
     }
     fn add_offered(
         &mut self,
@@ -640,13 +589,11 @@ impl Vocabulary {
                     return Err(refuse(&format!("{key} is not declared")));
                 };
                 if capability.provenance.module != grant.module
-                    || capability.definition.audience == Audience::Portal
-                    || (grant.standing && capability.definition.audience != Audience::Tenant)
+                    || capability.definition.audience != Audience::Tenant
                     || declared.capabilities.contains(key)
                 {
                     return Err(refuse(&format!(
-                        "{key} is not a {} capability of {} the principal lacks",
-                        if grant.standing { "tenant" } else { "staff" },
+                        "{key} is not a tenant capability of {} the principal lacks",
                         grant.module
                     )));
                 }
@@ -665,12 +612,6 @@ impl Vocabulary {
                 .get_mut(grant.principal)
                 .expect("declared principal")
                 .capabilities = Vec::leak(merged);
-            if grant.standing {
-                self.standing
-                    .entry(grant.principal)
-                    .or_default()
-                    .extend(grant.capabilities.iter().copied());
-            }
         }
         Ok(())
     }
@@ -679,29 +620,21 @@ impl Vocabulary {
     pub fn principal_module(&self, principal: &str) -> Option<&'static str> {
         self.principal_modules.get(principal).copied()
     }
-    /// Whether one module's named principal is bounded to exactly one
-    /// non-empty standing grant. A request edge may seal such a principal
-    /// without letting a tenant grant it capabilities outside that declared
-    /// always-on purpose.
-    pub fn is_standing_principal(&self, module: &str, principal: &str) -> bool {
-        if self.principal_module(principal) != Some(module) {
-            return false;
-        }
-        let Some(granted) = self.standing.get(principal) else {
-            return false;
-        };
-        let declared = self.system_principals[principal]
-            .capabilities
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        !granted.is_empty() && declared == *granted
-    }
-    /// Whether `principal` holds `key` in every tenant that has not denied it.
-    pub fn standing(&self, principal: &str, key: &str) -> bool {
-        self.standing
-            .get(principal)
-            .is_some_and(|keys| keys.contains(key))
+    /// Whether `principal` is `module`'s own and its bounds are one or more
+    /// tenant capabilities: what an unauthenticated delivery may act as.
+    pub fn tenant_bounded_principal(&self, module: &str, principal: &str) -> bool {
+        self.principal_module(principal) == Some(module)
+            && self
+                .system_principals
+                .get(principal)
+                .is_some_and(|declared| {
+                    !declared.capabilities.is_empty()
+                        && declared.capabilities.iter().all(|key| {
+                            self.capabilities.get(key).is_some_and(|capability| {
+                                capability.definition.audience == Audience::Tenant
+                            })
+                        })
+                })
     }
     pub fn from_inventory() -> Result<Self> {
         let catalog =
@@ -713,7 +646,6 @@ impl Vocabulary {
 }
 inventory::submit! { Consumer::new::<VocabularyContribution>(VOCABULARY,"base/authz",|entries| Vocabulary::from_entries(entries).map(|_|())) }
 // The principal and capability checks need the whole vocabulary; `from_catalog` runs them.
-inventory::submit! { Consumer::new::<StandingGrant>(STANDING_GRANTS,"base/authz",|entries| entries.iter().try_for_each(|entry| entry.get::<StandingGrant>().map(|_| ()))) }
 inventory::submit! { Consumer::new::<OptionalCapabilities>(OPTIONAL_CAPABILITIES,"base/authz",|entries| entries.iter().try_for_each(|entry| entry.get::<OptionalCapabilities>().map(|_| ()))) }
 inventory::submit! { Consumer::new::<OfferedCapabilities>(OFFERED_CAPABILITIES,"base/authz",|entries| entries.iter().try_for_each(|entry| entry.get::<OfferedCapabilities>().map(|_| ()))) }
 

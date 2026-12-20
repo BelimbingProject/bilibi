@@ -164,10 +164,10 @@ impl Boundary {
                 })?;
             let principal = webhook.receives_deliveries.then_some(webhook.identifier);
             if principal.is_some_and(|principal| {
-                !vocabulary.is_standing_principal(entry.provenance.module, principal)
+                !vocabulary.tenant_bounded_principal(entry.provenance.module, principal)
             }) {
                 return Err(bilibi_module_registry::RegistryError::Contribution(format!(
-                    "webhook {} at {}:{} needs a principal of the same name, declared by its module and bounded to one standing grant",
+                    "webhook {} at {}:{} needs a principal of the same name, declared by its module with tenant capabilities only",
                     webhook.identifier, entry.provenance.source, entry.provenance.line
                 ))
                 .into());

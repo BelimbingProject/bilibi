@@ -66,6 +66,11 @@ const REASONS: &[(&str, &str)] = &[
         "The tenant granted the capability to this principal.",
     ),
     (
+        "system_principal_default",
+        "This principal holds the capability unless the tenant denies it.",
+    ),
+    // Recorded before ADR 47; old rows keep their sentence.
+    (
         "system_principal_standing",
         "This principal always holds the capability.",
     ),

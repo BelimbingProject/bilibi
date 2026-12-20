@@ -1255,7 +1255,7 @@ fn sweep_context(tenant: i64, action: &str) -> bilibi_database::Context {
     bilibi_database::Context::system(tenant, bilibi_schedule::PRINCIPAL, action)
 }
 
-/// The scheduled sweep, run through Schedule so review and suppression apply.
+/// The scheduled sweep, run through Schedule so disable and pause apply.
 pub(crate) struct Sweeper {
     pub reports: Arc<Reports>,
     pub schedule: Arc<bilibi_schedule::Schedule>,

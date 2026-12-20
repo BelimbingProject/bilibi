@@ -1,6 +1,6 @@
 //! The scheduled history prune and the
 //! authorization decision-log prune:
-//! daily, once an operator enables each on the Schedule board. They are Perf
+//! daily. They are Perf
 //! workers, not part of the recorder, so retention still runs if recording is
 //! switched off. The decision-log prune lives here because Schedule depends on
 //! Authz; an Authz-owned worker would be a cycle.
@@ -37,6 +37,9 @@ fn no_arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: "base/perf.retention", capability: EXECUTE }) }
+inventory::submit! { Contribution::new(bilibi_schedule::DECISIONS, "base/perf.retention", provenance!(), &bilibi_schedule::Decision {
+    deletes: "old performance history", periods: &[crate::recorder::KEEP_DAYS, crate::diagnostics::KEEP_DAYS],
+}) }
 inventory::submit! { Contribution::new(DEFINITIONS, "base/perf.retention", provenance!(), &Definition {
     name: "Prune performance history", expression: "17 3 * * *", timezone: "Etc/UTC",
     task_name: "Base Perf retention", worker: WORKER, args: || json!({}),
@@ -45,6 +48,9 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/perf.retention", prove
 
 inventory::submit! { Contribution::new(WORKERS, AUTHZ_WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, AUTHZ_WORKER, provenance!(), &HandlerBinding { service: "base/perf.authz_retention", capability: EXECUTE }) }
+inventory::submit! { Contribution::new(bilibi_schedule::DECISIONS, "base/authz.decision_log_retention", provenance!(), &bilibi_schedule::Decision {
+    deletes: "old access decision logs", periods: &[bilibi_authz::decision_logs::RETENTION_DAYS],
+}) }
 inventory::submit! { Contribution::new(DEFINITIONS, "base/authz.decision_log_retention", provenance!(), &Definition {
     name: "Prune authorization decision logs", expression: "23 3 * * *", timezone: "Etc/UTC",
     task_name: "Base Authz decision log retention", worker: AUTHZ_WORKER, args: || json!({}),

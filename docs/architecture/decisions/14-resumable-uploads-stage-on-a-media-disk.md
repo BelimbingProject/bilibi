@@ -37,4 +37,4 @@
 - Staging files are transport, not records: they are not audited and not scanned. What the owner stores from them is.
 - Staging keeps the bytes out of memory while they arrive, not after: a checked file is held in the page's state until the owner consumes it, since owners take bytes. A larger `media.max_bytes` therefore raises how much memory waiting uploads may hold.
 - A resumable input in a panel resumes only when the panel mounts with the page; otherwise choosing the file again resumes it.
-- The sweep runs only once an operator enables its schedule; until then the per-account bound caps staging, and an account's expired files go when it stages again.
+- The sweep runs as installed; while an operator has disabled its schedule, the per-account bound caps staging, and an account's expired files go when it stages again.

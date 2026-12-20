@@ -14,7 +14,7 @@
 //! error, malformed or empty reply, redirect, unreachable); that no pooled
 //! connection is held while the provider works; one text-free row per call;
 //! tenant isolation of the rows; the operator pages; and retention through
-//! the reviewed schedule only.
+//! its schedule only.
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -1122,7 +1122,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         matches!(direct_key, Err(Error::Forbidden)),
         format!("{:?}", direct_key.err()),
     );
-    // Denying ai-gateway's standing grant maps the Forbidden key read to
+    // Denying ai-gateway's key maps the Forbidden key read to
     // Unavailable(Disabled) and still records an interaction row.
     let before_deny_rows = rows(&**db.get().await?).await?;
     db.get()
@@ -1506,21 +1506,21 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         scheduled,
         RETENTION_WORKER,
     );
-    // The facade has no delete: pruning runs only as the reviewed schedule's
-    // job, under the scheduler principal's execute grant.
+    // The facade has no delete: pruning runs only as the schedule's job, which
+    // deletes for good and so waits until an operator enables it.
     db.get().await?.execute("UPDATE base_ai_interactions SET created_at=now()-interval '400 days' WHERE public_id=$1", &[&generated_id]).await?;
     let total = rows(&**db.get().await?).await?;
     let schedule = services.get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
     let grants = services.get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
     let client = db.get_mut().await?;
-    let unreviewed = schedule
+    let waiting = schedule
         .run_now(client, &admin, RETENTION_WORKER, jiff::Timestamp::now())
         .await;
     checks.check(
-        "retention runs nothing until an operator reviews it",
-        !matches!(unreviewed, Ok(Ok(_))) && rows(client).await? == total,
-        format!("run now: {:?}", unreviewed.map(|claim| claim.is_ok())),
+        "retention runs nothing until an operator enables it",
+        !matches!(waiting, Ok(Ok(_))) && rows(client).await? == total,
+        format!("run now: {:?}", waiting.map(|claim| claim.is_ok())),
     );
     let executor = bilibi_base::queue::Executor::from_services(
         &services,
@@ -1530,12 +1530,8 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let workers = tokio::spawn(executor.run(stopped));
     schedule
-        .review(client, &admin, RETENTION_WORKER, true)
+        .set_enabled(client, &admin, RETENTION_WORKER, true)
         .await?;
-    // The scheduler principal's execute grant, as an operator gives it on
-    // the access page (that page asks for a second factor this fixture
-    // account has not enrolled).
-    client.execute("INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES(1,$1,$2,true) ON CONFLICT(tenant_id,principal,capability) DO UPDATE SET is_allowed=true", &[&bilibi_base::schedule::PRINCIPAL, &bilibi_base::schedule::EXECUTE]).await?;
     let queued = schedule
         .run_now(client, &admin, RETENTION_WORKER, jiff::Timestamp::now())
         .await?;
@@ -1556,7 +1552,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let gone = ai.interaction(&**client, &admin, &generated_id).await;
     let left = rows(client).await?;
     checks.check(
-        "the reviewed schedule's job prunes only rows past the period",
+        "the enabled schedule's job prunes only rows past the period",
         queued.is_ok()
             && state == "completed"
             && matches!(gone, Err(Error::NotFound))

@@ -30,7 +30,7 @@ pub struct Webhook {
     pub service: &'static str,
     /// Whether verified POST deliveries reach `handle`, as the system
     /// principal named `identifier`. That principal is declared by this
-    /// contribution's module and has only a non-empty standing grant. `false`
+    /// contribution's module. `false`
     /// is for a challenge-only handler.
     pub receives_deliveries: bool,
     /// A receiver-specific default for verified POST deliveries per tenant and

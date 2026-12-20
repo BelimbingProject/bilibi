@@ -1,7 +1,5 @@
 //! Daily retention: saved previews first, then whole exchanges past their
-//! own, longer keep time. Like every contributed
-//! recurrence it runs nothing until an operator reviews and enables it on the
-//! Schedule board.
+//! own, longer keep time.
 use crate::contributions::{EXCHANGE_RETENTION_DAYS, RETENTION_DAYS, RETENTION_MAX};
 use crate::Integration;
 use bilibi_database::{Db, Error, Result};
@@ -35,6 +33,9 @@ fn no_arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: "base/integration.retention", capability: EXECUTE }) }
+inventory::submit! { Contribution::new(bilibi_schedule::DECISIONS, "base/integration-payload-retention", provenance!(), &bilibi_schedule::Decision {
+    deletes: "integration message history", periods: &[RETENTION_DAYS, EXCHANGE_RETENTION_DAYS],
+}) }
 inventory::submit! { Contribution::new(DEFINITIONS, "base/integration-payload-retention", provenance!(), &Definition {
     name: "Prune API exchange payloads and old exchanges", expression: "17 3 * * *", timezone: "Etc/UTC",
     task_name: "Base Integration payload retention", worker: WORKER, args: || json!({}),

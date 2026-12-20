@@ -110,7 +110,15 @@ impl ScheduleWriter for PageWriter {
                     }
                 }
             }
-            result.map(|_| ()).map_err(reads::map_page_error)
+            result
+                .map(|outcome| {
+                    outcome
+                        .get("result")
+                        .and_then(|result| result.get("changed"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true)
+                })
+                .map_err(reads::map_page_error)
         })
     }
 }
@@ -120,7 +128,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule_agent", prove
         Operation {
             key: TASK_LIST,
             title: "List scheduled tasks",
-            summary: "Inspect every installed scheduled task, its review state, pause state, effective schedule, timing version, execution principal, declared permission bound, and latest run facts.",
+            summary: "Inspect every installed scheduled task, whether it is enabled or paused, permissions a person denied, effective schedule, timing version, execution principal, declared permission bound, and latest run facts.",
             keywords: &["schedule", "task", "cron", "job", "retention", "enable", "pause"],
             capability: VIEW,
             input: schemas::task_list_schema,
@@ -180,10 +188,10 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule_agent", prove
         Operation {
             key: TASK_ENABLE,
             title: "Enable a scheduled task",
-            summary: "Review and enable a scheduled task for its current definition fingerprint. Permissions for its execution principal must still be granted separately in Automation access.",
-            keywords: &["schedule", "enable", "approve", "review", "task"],
+            summary: "Enable a scheduled task that is disabled or waiting for a person.",
+            keywords: &["schedule", "enable", "start", "task"],
             capability: MANAGE,
-            input: schemas::enable_schema,
+            input: schemas::key_schema,
             output: schemas::write_output,
             handler: Handler::SafeWrite(&writes::Write::Enable),
             channels: Channels::Every,
@@ -192,7 +200,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule_agent", prove
         Operation {
             key: TASK_DISABLE,
             title: "Disable a scheduled task",
-            summary: "Disable a scheduled task for its current definition fingerprint and stop future or queued runs.",
+            summary: "Disable a scheduled task and stop its future and queued runs.",
             keywords: &["schedule", "disable", "stop", "task"],
             capability: MANAGE,
             input: schemas::key_schema,
@@ -204,7 +212,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule_agent", prove
         Operation {
             key: TASK_PAUSE,
             title: "Pause a scheduled task",
-            summary: "Pause a scheduled task without clearing its review; queued unstarted runs are cancelled until resumed.",
+            summary: "Pause a scheduled task and cancel its queued runs until it is resumed.",
             keywords: &["schedule", "pause", "suppress", "task"],
             capability: MANAGE,
             input: schemas::key_schema,
@@ -290,18 +298,18 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule_agent", prove
         Guide {
             key: "base.schedule_agent",
             title: "Schedule administration and automation access",
-            summary: "Enable, pause, run, time-shift, and configure retention for scheduled tasks, plus grant system-principal automation access.",
+            summary: "Enable, pause, run, time-shift, and configure retention for scheduled tasks, and check the automation access a blocked task needs.",
             keywords: &["schedule", "automation", "scheduler", "system principal", "enable", "pause", "run"],
             capability: VIEW,
-            body: "Read base.schedule_agent.task.list first to see every installed task, its review state, pause state, timing_version, fingerprint, execution_principal, and execution_capabilities. Enabling a task (base.schedule_agent.task.enable) requires the fingerprint from task.list and records review for that fingerprint, but scheduled runs still require system-principal permissions in Automation access (requires 2FA step-up in Staging/Production): (1) in the operator tenant, grant scheduler admin.system.schedule.execute (via base.authz_agent.automation_consent.set with kind=schedule, granted=true) and admin.tenancy.tenant.list (via base.authz_agent.system_principal.set) for each-tenant fan-outs; (2) for any task whose execution_principal is not scheduler (or in each target tenant), grant that principal admin.schedule.tenant-work.execute (or admin.system.schedule.execute in the operator tenant) and every capability listed in execution_capabilities via base.authz_agent.system_principal.set. Use base.schedule_agent.task.pause, .resume, .disable, .run_now, .set_time, .reset_time, and base.schedule_agent.retention.set for ongoing schedule management, and base.schedule_agent.run.list to inspect run outcomes.",
+            body: "An installed scheduled task runs without any approval: it is enabled, and its system principals hold their declared permissions, until a person switches something off. Read base.schedule_agent.task.list to see every task with enabled, paused, denied (permissions a person denied or withdrew, which block the task), time_dropped (an update removed the custom time; set it again), timing_version, execution_principal and execution_capabilities. Fix a blocked task with .enable or .resume, or, for denied permissions, through base.authz_agent.system_principal.set (rule clear) or base.authz_agent.automation_consent.set (granted=true), both protected by 2FA step-up. Use base.schedule_agent.task.pause, .resume, .disable, .run_now, .set_time, .reset_time, and base.schedule_agent.retention.set for ongoing schedule management, and base.schedule_agent.run.list to inspect run outcomes; a failed run carries its reason.",
         },
         Guide {
             key: "base.schedule_agent.tenant",
-            title: "Tenant scheduled tasks and automation consent",
-            summary: "Inspect each-tenant schedules, trigger a manual run in your tenant, or grant automation consent.",
+            title: "Tenant scheduled tasks and automation access",
+            summary: "Inspect each-tenant schedules, trigger a manual run in your tenant, or restore automation access.",
             keywords: &["schedule", "tenant", "run now", "automation", "consent"],
             capability: TENANT_VIEW,
-            body: "Read base.schedule_agent.tenant_task.list to see each-tenant scheduled tasks (including execution_principal and execution_capabilities), whether this tenant has granted automation access, and recent outcomes. To let scheduled runs execute automatically in this tenant, inspect base.authz_agent.automation_consent.list and base.authz_agent.system_principal.list: grant consent via base.authz_agent.automation_consent.set (kind=schedule, granted=true) for tasks running as the shared scheduler principal, and for any task with its own execution_principal (as well as every capability listed in execution_capabilities), grant admin.schedule.tenant-work.execute and those declared capabilities directly on that execution_principal via base.authz_agent.system_principal.set (protected by 2FA step-up). To run an enabled, unpaused each-tenant task immediately as yourself, use base.schedule_agent.tenant_task.run_now, and inspect outcomes with base.schedule_agent.tenant_run.list.",
+            body: "Read base.schedule_agent.tenant_task.list to see each-tenant scheduled tasks (including execution_principal and execution_capabilities), whether access is in place in this tenant, and recent outcomes. Scheduled runs happen here without any approval unless someone withdrew access; to give it back, use base.authz_agent.automation_consent.set (kind=schedule, granted=true) for tasks running as the shared scheduler principal, or base.authz_agent.system_principal.set (rule clear) for a task with its own execution_principal (protected by 2FA step-up). To run an enabled, unpaused each-tenant task immediately as yourself, use base.schedule_agent.tenant_task.run_now, and inspect outcomes with base.schedule_agent.tenant_run.list.",
         },
     ],
 }) }

@@ -29,7 +29,7 @@ pub use effective::{
     effective_capabilities_in_company, effective_capabilities_of, effective_grants,
     effective_grants_in_company, effective_system, has_effective_role, holder_page, holders,
     holds_any_in_companies, holds_everything_of, holds_owner_authority, keys_held_in_companies,
-    keys_reaching, reaches_any_in_companies, role_page, Effective, RoleChoice,
+    keys_reaching, reaches_any_in_companies, role_page, system_default, Effective, RoleChoice,
 };
 pub use reach::{reach_admits, reach_proof, Reach, TEAM_SOURCE};
 pub use setup::{BUSINESS_DATA, OPERATOR_SETUP};
@@ -41,9 +41,8 @@ use std::{
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 pub use vocabulary::{
     Audience, CapabilityDefinition, EngagementRole, OfferedCapabilities, OptionalCapabilities,
-    RoleDefinition, StandingGrant, SystemPrincipalDefinition, Vocabulary, VocabularyContribution,
-    ENGAGEMENT_ROLES, OFFERED_CAPABILITIES, OPTIONAL_CAPABILITIES, STAFF_ROLE, STANDING_GRANTS,
-    VOCABULARY,
+    RoleDefinition, SystemPrincipalDefinition, Vocabulary, VocabularyContribution,
+    ENGAGEMENT_ROLES, OFFERED_CAPABILITIES, OPTIONAL_CAPABILITIES, STAFF_ROLE, VOCABULARY,
 };
 
 /// Immutable deployment snapshot. Database grants/restrictions are never cached.
@@ -466,9 +465,8 @@ async fn system_grant_admissible(
     Ok(true)
 }
 /// Whether an allowing grant for `principal` names `company`. An empty list,
-/// a deny, a missing row, an undeclared principal/capability, an inactive
-/// tenant, and a standing grant name no company: the capability decision is
-/// unchanged, and a filing path that requires a named company refuses. The
+/// a deny, a missing row, an undeclared principal/capability and an inactive
+/// tenant name no company: the capability decision is unchanged, and a filing path that requires a named company refuses. The
 /// principal's own tenant only; `company` is an id in that tenant.
 pub async fn system_grant_names_company(
     client: &dyn ProofClient,
@@ -676,9 +674,10 @@ impl Reader for Proof<'_> {
 }
 /// The named-principal rule, shared by `decide_system` and by `decide` /
 /// `decide_proof` on a principal's sealed scope: a live tenant, a known key, a
-/// named principal, the platform gate, the installed declaration, then the
-/// durable tenant grant, where a denying grant wins. Logged as `system` with
-/// the principal; roles and grant-all never apply.
+/// named principal, the platform gate and the installed declaration. A
+/// declared key is held unless the tenant saved a deny (ADR 47): installing a
+/// module is the approval. Logged as `system` with the principal; roles and
+/// grant-all never apply.
 async fn system_decision(
     client: &impl Reader,
     tenant: i64,
@@ -717,10 +716,7 @@ async fn system_decision(
                 {
                     Some(true) => Decision::allow("system_principal_grant"),
                     Some(false) => Decision::deny("denied_explicitly"),
-                    None if vocab.standing(name, key) => {
-                        Decision::allow("system_principal_standing")
-                    }
-                    None => Decision::deny("denied_missing_capability"),
+                    None => Decision::allow("system_principal_default"),
                 }
             }
         }
@@ -881,7 +877,7 @@ pub async fn restrictions_for(
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/authz",layer:bilibi_module_registry::Layer::Base,
     dependencies:&["base/table_columns", "base/module_registry","base/database","base/tenancy","base/audit","base/menu","base/settings","base/ui","base/locale","base/datetime","base/step_up","base/principal_directory"],
-    migrations:&[("base-authz-012-external-roles",include_str!("../migrations/012-external-roles.sql")),("007-authz-policy",include_str!("../migrations/007-policy.sql")),("base-authz-008-decision-log-restrictions",include_str!("../migrations/008-decision-log-restrictions.sql")),("base-authz-009-roles-admin",include_str!("../migrations/009-roles-admin.sql")),("base-authz-010-decision-log-retention",include_str!("../migrations/010-decision-log-retention.sql")),("base-authz-011-role-company",include_str!("../migrations/011-role-company.sql")),("base-authz-013-field-masks",include_str!("../migrations/013-field-masks.sql")),("base-authz-014-assignment-bounds",include_str!("../migrations/014-assignment-bounds.sql")),("base-authz-015-optional-engagement-dates",include_str!("../migrations/015-optional-engagement-dates.sql")),("base-authz-016-group-roles",include_str!("../migrations/016-group-roles.sql")),("base-authz-017-grant-reach",include_str!("../migrations/017-grant-reach.sql")),("base-authz-018-system-grant-companies",include_str!("../migrations/018-system-grant-companies.sql"))],
+    migrations:&[("base-authz-012-external-roles",include_str!("../migrations/012-external-roles.sql")),("007-authz-policy",include_str!("../migrations/007-policy.sql")),("base-authz-008-decision-log-restrictions",include_str!("../migrations/008-decision-log-restrictions.sql")),("base-authz-009-roles-admin",include_str!("../migrations/009-roles-admin.sql")),("base-authz-010-decision-log-retention",include_str!("../migrations/010-decision-log-retention.sql")),("base-authz-011-role-company",include_str!("../migrations/011-role-company.sql")),("base-authz-013-field-masks",include_str!("../migrations/013-field-masks.sql")),("base-authz-014-assignment-bounds",include_str!("../migrations/014-assignment-bounds.sql")),("base-authz-015-optional-engagement-dates",include_str!("../migrations/015-optional-engagement-dates.sql")),("base-authz-016-group-roles",include_str!("../migrations/016-group-roles.sql")),("base-authz-017-grant-reach",include_str!("../migrations/017-grant-reach.sql")),("base-authz-018-system-grant-companies",include_str!("../migrations/018-system-grant-companies.sql")),("base-authz-019-withdrawals-stay-denied",include_str!("../migrations/019-withdrawals-stay-denied.sql"))],
     services:&[bilibi_module_registry::Service {id:"base/authz.grants",factory:|services| Ok(Arc::new(grants::Grants::new(
         services.get("base/database.mutations")?, vocabulary::Vocabulary::from_inventory()?, services.get("base/tenancy.authentication")?,
         services.get("base/tenancy.parties")?, services.get(bilibi_step_up::SERVICE)?,

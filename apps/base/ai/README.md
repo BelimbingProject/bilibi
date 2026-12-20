@@ -15,7 +15,7 @@
 | `interactions`, `interaction` | the log, behind `admin.system.ai-interaction.list` |
 | `base.ai.interaction.list`, `base.ai.interaction.get` | the same rows for an AI bot, behind the same capability. Metadata only: the log stores no prompt or reply text |
 
-The facade deletes nothing: only the reviewed retention schedule prunes the log (see Retention).
+The facade deletes nothing: only the retention schedule prunes the log (see Retention).
 
 ```rust
 let answer = ai.generate(db, &scope, Request {
@@ -83,7 +83,7 @@ All on System Settings, group **AI**.
 
 ## Retention
 
-The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) deletes rows older than `ai.interaction_retention_days`, across tenants. Like every contributed recurrence it runs nothing until an operator enables it on `/system/schedule`; its job runs only as the scheduler principal with the schedule's execute grant. The delete is private to this module: no facade call reaches it.
+The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) deletes rows older than `ai.interaction_retention_days`, across tenants. It deletes for good, so it waits until a person enables it or saves the keep time ([Schedule](../schedule/README.md#installed-jobs-run)). Its job runs only as the scheduler principal. The delete is private to this module: no facade call reaches it.
 
 ## AI Interactions pages
 
@@ -101,4 +101,4 @@ The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) delet
 - invalid requests;
 - a generated answer, timeouts, HTTP error, malformed and empty replies, redirect, unreachable server;
 - no pooled connection held while the provider works;
-- one text-free row per call, tenant isolation, the operator pages, and retention only through the reviewed schedule.
+- one text-free row per call, tenant isolation, the operator pages, and retention only through the schedule.

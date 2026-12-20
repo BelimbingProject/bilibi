@@ -188,9 +188,8 @@ pub struct EndingService(pub Arc<dyn Ending>);
 /// owner's `service` resolves to [`EndingService`]. Queue seals the scope of
 /// `principal`, a system principal the same module declares, in the job's
 /// tenant and decides `capability` (inside that principal's declaration) in
-/// the same transaction before calling it. The tenant's grant decides, so a
-/// principal that must always be able to record the way out also needs a
-/// standing grant (`bilibi_authz::STANDING_GRANTS`).
+/// the same transaction before calling it. The principal holds its declared
+/// keys unless the tenant denies one (ADR 47).
 #[derive(Clone, Copy)]
 pub struct EndingBinding {
     pub service: &'static str,

@@ -1801,8 +1801,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
 }) }
 
 // Scheduled deliveries: Schedule's recurrence sweeps due subscriptions as the
-// `scheduler` principal; each delivery then runs as its recipient. Like every
-// contributed recurrence it runs nothing until an operator enables it.
+// `scheduler` principal; each delivery then runs as its recipient.
 // An export job that ends without finishing fails its export (queue README, "When a job ends without finishing").
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_queue::ENDINGS, exports::WORKER, bilibi_module_registry::Provenance { module: "base/reports", source: file!(), line: line!() }, &bilibi_queue::EndingBinding { service: EXPORT_ENDED, principal: exports::MONITOR, capability: contributions::EXPORT_FAIL }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_queue::WORKERS, schedules::SWEEP, bilibi_module_registry::Provenance { module: "base/reports", source: file!(), line: line!() }, &bilibi_queue::Worker { max_attempts: 5, validate: schedules::validate_sweep }) }

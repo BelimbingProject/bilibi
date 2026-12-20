@@ -10,7 +10,7 @@ A typical sale goes from quotation to sales order, delivery order and invoice. D
 
 ## Automatic drafts
 
-An operator can enable **Draft invoices from sales orders** on **Schedule**. A tenant administrator must allow scheduled work on **Administration → Security → Access → Automation access**, and grant the `finance-receivables-order-invoices` principal the permissions needed to create drafts and, when needed, customers. Cross-domain event delivery is on by default unless an administrator paused it on Automation access. See the [Receivables contract](https://github.com/BelimbingProject/bilibi-dom-finance/blob/main/receivables/README.md#sales-orders) for the precise grants.
+**Draft invoices from sales orders** runs as installed; **Schedule** shows it, and why if it is blocked. An operator can disable or pause it, and a tenant administrator can withdraw scheduled work, or a permission of `finance-receivables-order-invoices`, on **Administration → Security → Access → Automation access**. Cross-domain event delivery is on too. See the [Receivables contract](https://github.com/BelimbingProject/bilibi-dom-finance/blob/main/receivables/README.md#sales-orders) for the precise grants.
 
 Automatic preparation needs one active invoice series, receivables setup, the book currency and matching active tax codes. It creates a draft; a person still reviews and issues it.
 

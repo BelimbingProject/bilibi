@@ -1,5 +1,5 @@
 //! Trusted structural reconciliation, outbox retry and delivered-event retention.
-//! This schedule is unreviewed/disabled until an operator enables it.
+//! The schedule runs as installed until an operator disables or pauses it.
 use crate::{outbox, Engine};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -58,7 +58,6 @@ inventory::submit! {Contribution::new(bilibi_authz::VOCABULARY,"workflow.deliver
     domains:&[],verbs:&["deliver"],capabilities:&[bilibi_authz::CapabilityDefinition::tenant(outbox::DELIVER).describe("Deliver workflow transition events")],
     roles:&[],system_principals:&[bilibi_authz::SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[outbox::DELIVER] }],
 })}
-inventory::submit! { Contribution::new(bilibi_authz::STANDING_GRANTS, DELIVERY_PRINCIPAL, provenance!(), &bilibi_authz::StandingGrant { principal: DELIVERY_PRINCIPAL, capabilities: &[outbox::DELIVER] }) }
 inventory::submit! {Contribution::new(WORKERS,WORKER,provenance!(),&Worker {max_attempts:3,validate:|args|worker::validate(args,no_arguments)})}
 inventory::submit! {Contribution::new(HANDLERS,WORKER,provenance!(),&HandlerBinding {service:"base/workflow.maintenance",capability:EXECUTE})}
 inventory::submit! {Contribution::new(DEFINITIONS,"base/workflow-maintenance",provenance!(),&Definition {

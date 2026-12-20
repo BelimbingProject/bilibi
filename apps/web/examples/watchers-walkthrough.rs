@@ -759,6 +759,9 @@ async fn linked_custom_field_proof(db: &mut Db, proof: &Proof) -> Result<()> {
         "the offered field is in the vocabulary by its path, under the link and the tenant label",
     );
     let (watcher_id, number) = proof.draft(db, &one, watcher.clone()).await?;
+    proof
+        .grant(db, &one, "watchers", "admin.company.list", Some(false))
+        .await?;
     let client = db.get().await?;
     let review = proof
         .watchers
@@ -777,7 +780,7 @@ async fn linked_custom_field_proof(db: &mut Db, proof: &Proof) -> Result<()> {
         .await?;
 
     proof
-        .grant(db, &one, "watchers", "watcher-cases.case.view", None)
+        .grant(db, &one, "watchers", "watcher-cases.case.view", Some(false))
         .await?;
     check(
         proof.approve(db, &one, watcher_id, number).await.is_err(),
@@ -917,7 +920,7 @@ async fn linked_custom_field_proof(db: &mut Db, proof: &Proof) -> Result<()> {
 
     println!("\n== Without reach to the linked record the watcher is refused");
     proof
-        .grant(db, &one, "watchers", "admin.company.list", None)
+        .grant(db, &one, "watchers", "admin.company.list", Some(false))
         .await?;
     let unreachable = proof
         .open(
@@ -1221,8 +1224,8 @@ async fn mounted_proof(
     proof: &mut Proof,
 ) -> Result<()> {
     let (one, two) = (proof.one.clone(), proof.two.clone());
-    // Consent: event delivery runs under its standing grant by default; a
-    // tenant still grants the watchers principal its declared bounds by name.
+    // Event delivery and the watchers principal's keys are held as installed;
+    // saving them as explicit allows changes nothing.
     for scope in [&one, &two] {
         for key in WATCHER_CAPABILITIES {
             proof.grant(db, scope, "watchers", key, Some(true)).await?;

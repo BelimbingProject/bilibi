@@ -485,9 +485,9 @@ async fn holding_pairs(
 }
 
 /// What a named system principal holds in `tenant` right now (SP1): its
-/// declared keys with an allowing durable grant or a standing grant, and no
-/// denying one, a platform key only in the operator tenant. Roles and grant-all never apply
-/// to a principal, so `grant_all` is false and the overrides are the grants.
+/// declared keys without a denying grant (ADR 47), a platform key only in the
+/// operator tenant. Roles and grant-all never apply to a principal, so
+/// `grant_all` is false and the overrides are the saved rules.
 pub async fn effective_system(
     client: &impl GenericClient,
     tenant: i64,
@@ -497,14 +497,7 @@ pub async fn effective_system(
     let Some(declared) = vocabulary.system_principals.get(principal) else {
         return Ok(Effective::default());
     };
-    let live = client
-        .query_opt(
-            "SELECT id FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL",
-            &[&tenant],
-        )
-        .await?
-        .is_some();
-    if !live {
+    if !live_tenant(client, tenant).await? {
         return Ok(Effective::default());
     }
     let operator = crate::is_operator(client, tenant).await?;
@@ -528,16 +521,36 @@ pub async fn effective_system(
         .iter()
         .copied()
         .filter(|key| {
-            (effective.direct_allowed.contains(*key) || vocabulary.standing(principal, key))
-                && !effective.direct_denied.contains(*key)
-                && vocabulary.capabilities.get(key).is_some_and(|capability| {
-                    capability.definition.admits(AccountKind::Staff)
-                        && capability.definition.audience != crate::Audience::Owner
-                        && (operator || !capability.definition.is_platform())
-                })
+            !effective.direct_denied.contains(*key) && system_admits(vocabulary, key, operator)
         })
         .collect();
     Ok(effective)
+}
+
+/// Whether a system principal of `tenant` holds its declared `key` when no
+/// saved rule denies it.
+pub async fn system_default(client: &impl GenericClient, tenant: i64, key: &str) -> Result<bool> {
+    let vocabulary = crate::vocabulary()?;
+    Ok(live_tenant(client, tenant).await?
+        && system_admits(vocabulary, key, crate::is_operator(client, tenant).await?))
+}
+
+async fn live_tenant(client: &impl GenericClient, tenant: i64) -> Result<bool> {
+    Ok(client
+        .query_opt(
+            "SELECT id FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL",
+            &[&tenant],
+        )
+        .await?
+        .is_some())
+}
+
+fn system_admits(vocabulary: &crate::Vocabulary, key: &str, operator: bool) -> bool {
+    vocabulary.capabilities.get(key).is_some_and(|capability| {
+        capability.definition.admits(AccountKind::Staff)
+            && capability.definition.audience != crate::Audience::Owner
+            && (operator || !capability.definition.is_platform())
+    })
 }
 
 /// The accounts of `tenant` that hold tenant capability `key` through a

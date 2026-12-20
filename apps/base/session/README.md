@@ -185,10 +185,9 @@ Two reads answer "is anyone still here" without a session ID:
 
 **Prune expired sessions** (`src/expiry.rs`, `base/session-expiry`, every five
 minutes) deletes rows past the absolute expiry, idle beyond the lifetime
-setting, or marked ended. Each tenant's rows are deleted in one write as the `session-expiry` system principal, which records the notices above; a tenant that fails keeps its rows for the next run while the others commit. Review and enable it at `/system/schedule` before expecting scheduled
-cleanup or expiry notices; the enablement and delivery rules belong to Base Schedule.
+setting, or marked ended. Each tenant's rows are deleted in one write as the `session-expiry` system principal, which records the notices above; a tenant that fails keeps its rows for the next run while the others commit. It runs as installed; the rules for switching it off and for delivery belong to Base Schedule.
 
-The same sweep deletes `session_sign_ins` rows more than 90 days after the sign-in and `session_sign_in_alerts` claims after one to two days, for every tenant in one statement each. Until an operator enables the task, neither table is pruned, so enable it in production.
+The same sweep deletes `session_sign_ins` rows more than 90 days after the sign-in and `session_sign_in_alerts` claims after one to two days, for every tenant in one statement each. If an operator disables or pauses the task, neither table is pruned.
 
 ## Sign-in history and privacy
 

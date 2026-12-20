@@ -1,4 +1,4 @@
-//! Operator schedule commands (enable/disable review, pause/resume, manual
+//! Operator schedule commands (enable/disable, pause/resume, manual
 //! run-now, and occurrence claims). Both the standalone facade methods and the
 //! `*_in` variants for `base/agent_api` reviewed transactions share one path.
 use crate::{
@@ -16,67 +16,72 @@ use serde_json::{json, Value};
 use tokio_postgres::{Client, GenericClient};
 
 impl Schedule {
-    /// Records the decision for the definition's *current* fingerprint inside
-    /// a caller's transaction. When `expected_fingerprint` is given, a stale
-    /// review fails with `Error::Conflict`.
-    pub async fn review_in(
+    /// Enables or disables a definition inside a caller's transaction. An
+    /// installed job is enabled until a person disables it (ADR 47), and the
+    /// choice survives updates. Returns whether anything changed.
+    pub async fn set_enabled_in(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         key: &str,
         enabled: bool,
-        expected_fingerprint: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         authorize_operator(tx.sql(), scope, MANAGE).await?;
-        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
-        let fingerprint = item.fingerprint.clone();
-        if expected_fingerprint.is_some_and(|expected| expected != fingerprint) {
-            return Err(Error::stale(fingerprint));
-        }
+        let _ = self.definitions.get(key).ok_or(Error::NotFound)?;
         lock(tx.sql(), key).await?;
         let key = key.to_owned();
+        let chosen: Option<bool> = tx
+            .sql()
+            .query_opt(
+                "SELECT enabled FROM base_schedule_choices WHERE key=$1",
+                &[&key],
+            )
+            .await?
+            .map(|row| row.get(0));
+        // Without a choice a job runs, unless it still waits for a person.
+        // Decide with the caller's own tenant, as the board does: a keep period
+        // saved by another tenant does not count, an installation-wide one does.
+        let was = match chosen {
+            Some(was) => was,
+            None => self.decided(tx.sql(), &key, Some(scope.tenant())).await?,
+        };
+        // Disabling a waiting job is still recorded, so that saving its keep
+        // period later does not start it.
+        if chosen == Some(enabled) || (chosen.is_none() && enabled && was) {
+            return Ok(false);
+        }
         tx.mutate(move |sql| {
             Box::pin(async move {
-                let old = sql
-                    .query_opt(
-                        "SELECT fingerprint,enabled FROM base_schedule_definition_reviews WHERE key=$1",
-                        &[&key],
-                    )
-                    .await?
-                    .map(|row| json!({"fingerprint": row.get::<_, String>(0), "enabled": row.get::<_, bool>(1)}))
-                    .unwrap_or(Value::Null);
                 let id: i64 = sql
                     .query_one(
-                        "INSERT INTO base_schedule_definition_reviews(key,fingerprint,enabled) VALUES($1,$2,$3) \
-                         ON CONFLICT (key) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,enabled=EXCLUDED.enabled,reviewed_at=now() RETURNING id",
-                        &[&key, &fingerprint, &enabled],
+                        "INSERT INTO base_schedule_choices(key,enabled) VALUES($1,$2) \
+                         ON CONFLICT (key) DO UPDATE SET enabled=$2,chosen_at=now() RETURNING id",
+                        &[&key, &enabled],
                     )
                     .await?
                     .get(0);
                 Ok((
-                    (),
+                    true,
                     vec![Change {
                         kind: "base/schedule.review".into(),
                         id,
-                        old,
-                        new: json!({"key": key, "fingerprint": fingerprint, "enabled": enabled}),
+                        old: json!({"key": key, "enabled": was}),
+                        new: json!({"key": key, "enabled": enabled}),
                     }],
                 ))
             })
         })
-        .await?;
-        Ok(())
+        .await
     }
 
-    /// Records the decision for the definition's *current* fingerprint. A later
-    /// change to any material field makes it unreviewed again.
-    pub async fn review(
+    /// Enables or disables a definition. Returns whether anything changed.
+    pub async fn set_enabled(
         &self,
         client: &mut Client,
         scope: &Scope,
         key: &str,
         enabled: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         authorize_operator(&*client, scope, MANAGE).await?;
         let _ = self.definitions.get(key).ok_or(Error::NotFound)?;
         let action = if enabled {
@@ -88,8 +93,12 @@ impl Schedule {
             .boundary
             .begin(client, scope.mutation_context(action))
             .await?;
-        self.review_in(&mut tx, scope, key, enabled, None).await?;
-        tx.commit().await
+        if !self.set_enabled_in(&mut tx, scope, key, enabled).await? {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Pauses a definition inside a caller's transaction. Returns whether anything changed.
@@ -291,7 +300,7 @@ impl Schedule {
     /// Operator run-now: one manual occurrence at `now`, queued as the
     /// `scheduler` principal (never executed inline) and audited as the
     /// operator, `schedule.run.queued`. It goes
-    /// through the same review, suppression, overlap and claim path as the
+    /// through the same disable, suppression, overlap and claim path as the
     /// scheduler; an overlap refusal is recorded as a skipped run naming who asked.
     pub async fn run_now(
         &self,
@@ -403,9 +412,9 @@ impl Schedule {
             Enqueuer::Operator(scope) => scope.tenant(),
         };
         lock(tx.sql(), key).await?;
-        let refusal = match self.eligibility(tx.sql(), key).await? {
+        let refusal = match self.eligibility(tx.sql(), key, None).await? {
             Eligibility::Eligible => None,
-            Eligibility::Unreviewed => Some(Refusal::Unreviewed),
+            Eligibility::Waiting => Some(Refusal::Waiting),
             Eligibility::Disabled => Some(Refusal::Disabled),
             Eligibility::Suppressed => Some(Refusal::Suppressed),
         };
@@ -416,7 +425,7 @@ impl Schedule {
         if trigger == Trigger::Scheduled
             && timing.previous(intended_at).map_err(|_| Error::Invalid)? != Some(intended_at)
         {
-            return Ok(Err(Refusal::Unreviewed));
+            return Ok(Err(Refusal::Stale));
         }
         occurrence::reconcile(tx.sql(), Some(key)).await?;
         let at = occurrence::to_pg(intended_at);

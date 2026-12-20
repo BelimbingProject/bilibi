@@ -58,7 +58,7 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 | Send an erasure for approval | `privacy.request.receive` | A verified erasure becomes a round of Workflow's shared approval case `privacy.erasure` (ADR 15). The case's rules must be published for the company first (Approval rules, or `bilibi_privacy::erasure_rules()` from an installation step) |
 | Decide an erasure | `privacy.request.approve`, Step-up `base.privacy.erasure.approve` (`.always()`: a fresh code on every decision, on every deployment; no tenant, floor or development setting relaxes it) | On Waiting for my approval or `base.privacy.erasure.decide`: a person or their agent, never a system principal or job, and never impersonating. Excluded: every account linked to the data subject, whoever received or verified the request, and an operator who impersonated them. The final approval starts the run in the same transaction; a rejection (with its reason) or a recall returns the request to its receiver with a new version, to send again or refuse |
 | Refuse | `privacy.request.receive` | From `received` or `verified`, with a reason, once no approval round is open. The reason stays on the request row, never in Workflow history |
-| Fail | `privacy.request.fail`, held only by the `privacy-monitor` principal (a standing grant) | `running → failed`, recorded through Queue's ending hook when a store or finish job is cancelled (its approver can no longer run it) or discarded (out of attempts). A job's ending counts only while it is the job the store (or the finish step) currently waits on, so a stale ending from an earlier run changes nothing. The code (`cancelled_actor_refused`, `discarded_store_failed`, …) is on the request and the store; the flow's guard refuses anyone else, whatever an administrator grants |
+| Fail | `privacy.request.fail`, held only by the `privacy-monitor` principal | `running → failed`, recorded through Queue's ending hook when a store or finish job is cancelled (its approver can no longer run it) or discarded (out of attempts). A job's ending counts only while it is the job the store (or the finish step) currently waits on, so a stale ending from an earlier run changes nothing. The code (`cancelled_actor_refused`, `discarded_store_failed`, …) is on the request and the store; the flow's guard refuses anyone else, whatever an administrator grants |
 | Run again | `privacy.request.approve` | `failed → running` (`Privacy::run_again`, page Run again, agent `base.privacy.request.run_again`): a person or their agent, never a principal or job, who can file under the request's company. Asks again every store that has not answered (or finished), and every store mounted since the request ran, or finishes; the jobs run as them. An erasure's approval stands |
 
 - **The owner enforces the flow, whoever drives the Workflow engine:** an erasure becomes `approved` only while its approval case applies the final decision (a crate-private task-local, never a transition input); `running` needs a store row for every mounted store; `completed` needs every store row of the request answered and finished, and the export or certificate filed. A row whose store's module is no longer mounted is answered `unmounted` (nothing read or erased; the export and certificate name it), so a deploy that adds or removes a store never strands a request. Workflow comments on a request are refused (history is permanent; personal text must stay erasable).
@@ -97,13 +97,13 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 
 - An export larger than `artifacts.max_bytes` fails as `export_too_large`, never shorter.
 - A reader who sees any field restricted needs `privacy.field.reveal` and a reason (`?reason=`) to download an export; it is recorded as `privacy.export.revealed`.
-- Export purge: definition `base/privacy.export-purge` (03:30 UTC), runs once enabled, in every company an access request was filed under.
+- Export purge: definition `base/privacy.export-purge` (03:30 UTC), runs in every company an access request was filed under.
 
 ## Due notices
 
 **A daily task tells a request's handlers its due date is near, once.**
 
-- Definition `base/privacy.due-notices` (07:00 UTC), runs once enabled and the `scheduler` principal is granted.
+- Definition `base/privacy.due-notices` (07:00 UTC), runs as installed, as the `scheduler` principal.
 - Each tenant, as the `scheduler` principal: open requests due within `privacy.request.notice_days`, in due order, page after page, so ones nobody can be told about never hold back the rest.
 - Rechecked under the request's row lock: a request closed meanwhile is not notified.
 - Recipients: receiver, verifier, approver still active (`NotificationBoundary::eligible`), never a scope built for them.

@@ -443,15 +443,6 @@ inventory::submit! { Registration::new(
         }],
     }
 ) }
-inventory::submit! { Registration::new(
-    bilibi_authz::STANDING_GRANTS,
-    SYSTEM_PRINCIPAL,
-    Provenance {module:"extensions/workflow_reference",source:file!(),line:line!()},
-    &bilibi_authz::StandingGrant {
-        principal:SYSTEM_PRINCIPAL,
-        capabilities:&["companies.update"],
-    }
-) }
 // The reference flow's production seed: `seed` inserts it without the
 // operator's `initialize`, once per version.
 inventory::submit! { Registration::new(bilibi_module_registry::contributions::SEEDS, "reference.flow.seed",

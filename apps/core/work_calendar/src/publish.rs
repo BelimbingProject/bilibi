@@ -22,8 +22,8 @@ use jiff::civil::Date;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// The system principal the job runs as. The module holds [`PUBLISH`] for it
-/// in every tenant (`StandingGrant`); a tenant administrator may deny it.
+/// The system principal the job runs as. It holds [`PUBLISH`] in every tenant;
+/// a tenant administrator may deny it.
 pub const PUBLISHER: &str = "work-calendar-publisher";
 pub const PUBLISH: &str = "admin.work-calendar.publish";
 pub(crate) const WORKER: &str = "core/work-calendar-publish";

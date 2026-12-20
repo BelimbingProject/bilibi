@@ -41,8 +41,8 @@ pub enum Reach {
     /// Once for the installation, queued in the platform operator's tenant.
     Installation,
     /// Once in every live tenant, as that tenant: the occurrence is claimed
-    /// once and a Platform fan-out queues one job per tenant that has
-    /// granted the `scheduler` principal `TENANT_WORK` (or, in the operator
+    /// once and a Platform fan-out queues one job per tenant that has not
+    /// denied the execution principal `TENANT_WORK` (or, in the operator
     /// tenant, `EXECUTE`). Overlap is per tenant.
     EachTenant,
 }
@@ -147,7 +147,7 @@ fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
 inventory::submit! { Consumer::new::<Definition>(DEFINITIONS, "base/schedule", validate) }
 
 /// SHA-256 over every material field, length-prefixed so no two definitions can
-/// share an encoding. Changing any of them makes the definition unreviewed again.
+/// share an encoding. It binds a queued job and a custom time to the version they were made for.
 /// The owner route is display only and deliberately excluded. `owner` is the
 /// contributing module and `args` the arguments as contributed.
 pub fn fingerprint(key: &str, owner: &str, definition: &Definition, args: &Value) -> String {

@@ -3,8 +3,7 @@
 //! owed for it: no delivery of it is pending or failing, and every mounted
 //! subscriber that reads its name has a delivery for it. An event no mounted
 //! subscriber reads goes at the keep time too; one a legal hold names stays
-//! (ADR 05). Like every contributed recurrence the job runs nothing until an
-//! operator reviews and enables it on the Schedule board.
+//! (ADR 05).
 use crate::{privacy::KIND, Events, REPLAY};
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::Db;
@@ -25,6 +24,7 @@ use tokio_postgres::Client;
 
 /// Days to keep a recorded event: a tenant's own value, else the global one.
 pub const RETENTION_DAYS: &str = "events.retention_days";
+const DEFINITION: &str = "base/events-retention";
 const DEFAULT_DAYS: i64 = 90;
 const MIN_DAYS: i64 = 7;
 const MAX_DAYS: i64 = 3650;
@@ -57,11 +57,26 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, RETENTION_D
 })) }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: SERVICE, capability: EXECUTE }) }
-inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, "base/events-retention", provenance!(), &bilibi_schedule::Definition {
+inventory::submit! { Contribution::new(bilibi_schedule::DECISIONS, DEFINITION, provenance!(), &bilibi_schedule::Decision {
+    deletes: "old events", periods: &[RETENTION_DAYS],
+}) }
+inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, DEFINITION, provenance!(), &bilibi_schedule::Definition {
     name: "Delete old delivered events", expression: "47 3 * * *", timezone: "Etc/UTC",
     task_name: "Base Events retention", worker: WORKER, args: || json!({}),
     overlap: Overlap::Forbid, misfire: Misfire::Coalesce, reach: Reach::Installation, owner_route: None,
 }) }
+
+async fn active_tenants(client: &Client) -> Result<Vec<i64>> {
+    Ok(client
+        .query(
+            "SELECT id FROM tenants WHERE status='active' AND deleted_at IS NULL ORDER BY id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
+}
 
 // One page of a tenant's events older than the keep time, oldest first
 // through `base_events_recorded`, each with whether anything is still owed
@@ -87,15 +102,16 @@ impl Events {
     /// call finds nothing left to delete. A tenant that fails does not stop
     /// the others: the call then answers an error after visiting them all.
     pub async fn prune(&self, client: &mut Client, now: SystemTime) -> Result<u64> {
-        let tenants: Vec<i64> = client
-            .query(
-                "SELECT id FROM tenants WHERE status='active' AND deleted_at IS NULL ORDER BY id",
-                &[],
-            )
-            .await?
-            .iter()
-            .map(|row| row.get(0))
-            .collect();
+        let tenants = active_tenants(client).await?;
+        self.prune_in(client, tenants, now).await
+    }
+
+    async fn prune_in(
+        &self,
+        client: &mut Client,
+        tenants: Vec<i64>,
+        now: SystemTime,
+    ) -> Result<u64> {
         let (mut pruned, mut failed) = (0, false);
         for tenant in tenants {
             match self.prune_tenant(client, tenant, now).await {
@@ -252,7 +268,21 @@ impl Handler for Retention {
         Box::pin(self.schedule.run(db, execution, args, async |db, _| {
             let pruned = async {
                 let client = db.get_mut().await?;
-                self.events.prune(client, SystemTime::now()).await
+                // A tenant is pruned once a person decided: the job was
+                // enabled, or the keep time saved (ADR 47).
+                let mut tenants = Vec::new();
+                for tenant in active_tenants(client).await? {
+                    if self
+                        .schedule
+                        .decided(&**client, DEFINITION, Some(tenant))
+                        .await?
+                    {
+                        tenants.push(tenant);
+                    }
+                }
+                self.events
+                    .prune_in(client, tenants, SystemTime::now())
+                    .await
             }
             .await;
             match pruned {

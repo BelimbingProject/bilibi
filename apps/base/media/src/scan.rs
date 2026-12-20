@@ -29,9 +29,9 @@ use std::{
 use tokio::io::{AsyncRead, ReadBuf, Take};
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 
-/// The system principal scans run as. Media holds [`SCAN`] for it in every
-/// tenant (`StandingGrant`); a tenant administrator may deny it, and that
-/// tenant's files then stay `pending`.
+/// The system principal scans run as. It holds [`SCAN`] in every tenant; a
+/// tenant administrator may deny it, and that tenant's files then stay
+/// `pending`.
 pub const PRINCIPAL: &str = "media-scanner";
 pub const SCAN: &str = "media.file.scan";
 pub(crate) const WORKER: &str = "base/media-scan";

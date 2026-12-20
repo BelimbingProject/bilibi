@@ -364,7 +364,7 @@ No Domain owner is wired yet: the production worker catalog stays empty.
 **An owner whose request waits for the document binds the ending hook**, so a job that is cancelled (refusal, AI Connect switched off, an owner cancel) or discarded (out of attempts) leaves the request in a final state, never waiting.
 
 1. Implement `QueuedPdfOwner::pdf_ended(tx, scope, &Unrendered)` (the default does nothing). `Unrendered` has `request_id`, `job_id`, `state`, `failure_code`, `company` and `reference`. Move the waiting request to a final state (failed, or ready to ask again) in `tx`, audited, and return `Ok` when nothing waits on this job any more. Key it on the request ID: a request that already has its document is not failed.
-2. Declare a narrow system principal with one tenant capability of the owner's, and a `StandingGrant` for it.
+2. Declare a narrow system principal with one tenant capability of the owner's.
 3. Register `artifacts.pdf_ending(Arc::new(owner))` as an `EndingService` of the owner's module, and contribute `Contribution::new(ENDINGS, WORKER_ID, prov, &EndingBinding { service, principal, capability })`.
 
 `examples/queued-pdf-walkthrough.rs` is a running proof, not a test: against a

@@ -255,9 +255,6 @@ async fn main() -> Result<()> {
     )?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let workers = tokio::spawn(executor.run(stopped));
-    schedule
-        .review(client, &admin, SWEEP_SCHEDULE, true)
-        .await?;
     grants
         .set_system(
             db,

@@ -322,11 +322,6 @@ async fn main() -> Result<()> {
                     owner["granted"]
                 );
             }
-            "revoke-business" => {
-                grants
-                    .set_system(db, &admin, PRINCIPAL, bilibi_company::UPDATE, None)
-                    .await?
-            }
             "deny-business" => {
                 grants
                     .set_system(db, &admin, PRINCIPAL, bilibi_company::UPDATE, Some(false))
@@ -343,7 +338,7 @@ async fn main() -> Result<()> {
                         } else {
                             schedule::TENANT_WORK
                         },
-                        None,
+                        Some(false),
                     )
                     .await?
             }

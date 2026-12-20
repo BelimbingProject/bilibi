@@ -181,8 +181,8 @@ pub async fn require_writable_in(
 /// the actor is currently working in or `admin.company.tenant-wide.manage` for any
 /// other company of the tenant. Missing and cross-tenant ids are `NotFound`.
 /// A named system principal (`Scope::principal`, SP1) is affiliated with no
-/// company: once an administrator granted it the capability in this tenant,
-/// its reach is every live company of the tenant, with no second key.
+/// company: while it holds the capability in this tenant, its reach is every
+/// live company of the tenant, with no second key.
 pub async fn authorize_target(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

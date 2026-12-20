@@ -25,8 +25,8 @@ mod web;
 pub use operator::{Delivered, DeliveryState, Replay, ReplayFrom, SubscriberState, MISSED_CAP};
 
 use bilibi_authz::{
-    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, SystemScope,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, SystemPrincipalDefinition, SystemScope, VocabularyContribution,
+    VOCABULARY,
 };
 use bilibi_database::{Change, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{
@@ -51,9 +51,9 @@ pub const EVENTS: &str = "base/events.events";
 pub const SUBSCRIBERS: &str = "base/events.subscribers";
 /// The `Events` service publishers and operators resolve, after declaring `base/events`.
 pub const SERVICE: &str = "base/events.outbox";
-/// The system principal deliveries run as. It holds a standing grant for
-/// [`DELIVER`] so cross-domain delivery works out of the box in every live
-/// tenant; a tenant administrator may still deny it explicitly to pause
+/// The system principal deliveries run as. It holds
+/// [`DELIVER`] as installed so cross-domain delivery works in every live
+/// tenant; a tenant administrator may deny it to pause
 /// delivery (`Grants::set_system(..., Some(false))` or Automation access).
 pub const PRINCIPAL: &str = "domain-events";
 pub const DELIVER: &str = "events.delivery.deliver";
@@ -369,12 +369,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/events.vocabulary", pro
         SystemPrincipalDefinition { name: MONITOR, capabilities: &[DELIVERY_FAIL] },
     ],
 }) }
-// Cross-domain event delivery between mounted Domains works out of the box in
-// every live tenant; a tenant's explicit deny still wins and pauses delivery.
-inventory::submit! { Contribution::new(STANDING_GRANTS, PRINCIPAL, provenance!(), &StandingGrant { principal: PRINCIPAL, capabilities: &[DELIVER] }) }
-// Recording that a delivery job ended without finishing is the way out so
-// paused or discarded deliveries surface their reason instead of sitting silent.
-inventory::submit! { Contribution::new(STANDING_GRANTS, MONITOR, provenance!(), &StandingGrant { principal: MONITOR, capabilities: &[DELIVERY_FAIL] }) }
 
 fn build(services: &bilibi_module_registry::Services) -> RegistryResult<Events> {
     let modules = bilibi_module_registry::discover()?;
