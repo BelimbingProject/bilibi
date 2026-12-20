@@ -1,7 +1,7 @@
 use crate::{MODULE, RECORD};
 use bilibi_authz::{
-    CapabilityDefinition as C, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition as C, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
+    VOCABULARY,
 };
 use bilibi_database::Error;
 use bilibi_grid::{Field, FieldType, GridContribution, LinkDecl, LinkKind, Source, TableDecl};
@@ -28,7 +28,7 @@ pub const MANAGE: &str = "core.document.manage";
 /// and share grants on every document it unites.
 pub const MERGE: &str = "core.document.merge";
 /// Settle a queued document email `failed` once its job ended without
-/// finishing. Only the document monitor principal holds it (a standing grant),
+/// finishing. Only the document monitor principal holds it,
 /// and it belongs to no role.
 pub const EMAIL_FAIL: &str = "core.document.email.fail";
 /// Narrow system authority to settle one held revision after Media's verdict.
@@ -95,15 +95,6 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
         SystemPrincipalDefinition { name: crate::deletion::PRINCIPAL, capabilities: &[DELETION_SETTLE] },
     ],
 }) }
-// Recording that an email request's job is gone is the way out of `queued`: no
-// tenant should have to switch it on. A tenant that denies it keeps such a
-// request `queued`, as before.
-inventory::submit! { Contribution::new(STANDING_GRANTS, crate::email::MONITOR, provenance!(), &StandingGrant { principal: crate::email::MONITOR, capabilities: &[EMAIL_FAIL] }) }
-inventory::submit! { Contribution::new(STANDING_GRANTS, crate::scan::PRINCIPAL, provenance!(), &StandingGrant { principal: crate::scan::PRINCIPAL, capabilities: &[SCAN_SETTLE] }) }
-// Removing abandoned uploads is housekeeping no tenant has to switch on.
-inventory::submit! { Contribution::new(STANDING_GRANTS, crate::discard::PRINCIPAL, provenance!(), &StandingGrant { principal: crate::discard::PRINCIPAL, capabilities: &[DISCARD_SETTLE] }) }
-// Finishing a delete a person already confirmed is never switched off.
-inventory::submit! { Contribution::new(STANDING_GRANTS, crate::deletion::PRINCIPAL, provenance!(), &StandingGrant { principal: crate::deletion::PRINCIPAL, capabilities: &[DELETION_SETTLE] }) }
 
 // The Documents panel on record pages. Core company and Core person discover
 // their panel by record kind and pass `company_id` or `person_id`; neither

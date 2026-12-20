@@ -172,8 +172,8 @@ The New dialog shows the time fields its kind saves: Starts and Ends for a call 
 
 1. The activity is an open task with a due time, or an open call or meeting with a start time. A note is never reminded. An activity whose own `reminder_minutes` is `[]` asks for no reminder.
 2. An offset has come due and is not yet in `reminders_sent`: the activity's own offsets, or, when those are unset, the tenant lead time (`core.activity.reminder_minutes`, default 15). The creator's default is copied onto the activity when they create it.
-3. The definition `core/activity.reminders` is reviewed and enabled for its current fingerprint, and not paused, on System › Schedule. It starts unreviewed. Enabling it is an owner decision because the job writes rows and can email as a system principal (ADR 17). A redeploy that changes the job makes that review stale.
-4. This tenant has allowed the execution principal on Administration › Security › Access › Automation access (`TENANT_WORK`, or `EXECUTE` in the operator tenant). The operator tenant has also granted `scheduler` `EXECUTE` and the tenant directory list, or the fan-out never starts.
+3. The definition `core/activity.reminders` is neither disabled nor paused on System › Schedule. It runs as installed (ADR 47).
+4. No one has withdrawn or denied the execution principal's access on Administration › Security › Access › Automation access (`TENANT_WORK`, or `EXECUTE` in the operator tenant), nor the `scheduler`'s `EXECUTE` and tenant directory list in the operator tenant, which the fan-out needs.
 5. The app process is running, so the scheduler can claim the next minute. A missed minute is caught by the next run.
 
 Email is the extra: it is also sent only when the activity's `reminder_email`, else the creator's default, else the tenant setting (default off) turns it on.

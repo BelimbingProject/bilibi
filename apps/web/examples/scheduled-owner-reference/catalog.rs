@@ -1,7 +1,6 @@
 //! Executable boot-contract proof through the public Catalog and Schedule APIs.
 //! No database connection, source inspection or unit-test harness.
 use super::*;
-use bilibi_authz::StandingGrant;
 use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Catalog, Consumer, RegistryError};
 
@@ -182,22 +181,5 @@ pub(super) fn prove() -> Result<()> {
             println!("accepted {name}; review fingerprint checked");
         }
     }
-
-    let standing = Contribution::new(
-        bilibi_authz::STANDING_GRANTS,
-        PRINCIPAL,
-        provenance!(),
-        &StandingGrant {
-            principal: PRINCIPAL,
-            capabilities: &[bilibi_company::UPDATE],
-        },
-    );
-    let mut all = contributions();
-    all.push(&standing);
-    refusal(
-        "standing business grant",
-        all,
-        "cannot have standing grants",
-    );
     Ok(())
 }

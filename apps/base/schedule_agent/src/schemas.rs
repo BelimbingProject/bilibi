@@ -65,17 +65,6 @@ pub(crate) fn key_schema() -> Value {
     })
 }
 
-pub(crate) fn enable_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": ["key", "fingerprint"],
-        "properties": {
-            "key": { "type": "string", "maxLength": 255, "description": "Schedule definition key from task.list." },
-            "fingerprint": { "type": "string", "maxLength": 128, "description": "Required reviewed fingerprint from task.list to guard against code changes between read and enable." }
-        }
-    })
-}
-
 pub(crate) fn set_time_schema() -> Value {
     json!({
         "type": "object",

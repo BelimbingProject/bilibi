@@ -383,7 +383,7 @@ impl SubjectAdapter for Requests {
         Box::pin(async move {
             // The monitor reads a request and moves it out of `running` once
             // its job ended without finishing: nothing else, and by its own
-            // key (a standing grant), never `privacy.request.view`.
+            // key, never `privacy.request.view`.
             if scope.principal().is_some() {
                 return match operation {
                     Operation::Read | Operation::Transition => {

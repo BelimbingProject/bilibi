@@ -13,7 +13,7 @@
 //! `BILIBI_DOCUMENT_EXPIRY_RETENTION=disposable BILIBI_DOCUMENT_EXPIRY_RETENTION_ROOT=... DATABASE_URL=...
 //! cargo run -p bilibi-document --example expiry-retention-walkthrough --locked`
 use bilibi_agent_api::page::{Call, PageContracts};
-use bilibi_base::{authz::grants::Grants, schedule};
+use bilibi_base::schedule;
 use bilibi_database::Db;
 use bilibi_datetime::TIMEZONE_KEY;
 use bilibi_document::{
@@ -191,32 +191,9 @@ async fn poll_past_retention(
         .app
         .services
         .get::<schedule::Schedule>("base/schedule.store")?;
-    for item in schedule
-        .definitions()
-        .filter(|item| item.key() == CONTROL || item.owner() == bilibi_document::MODULE)
-    {
-        schedule
-            .review(db.get_mut().await?, &h.scope, item.key(), true)
-            .await?;
-    }
-    let grants = h.app.services.get::<Grants>("base/authz.grants")?;
-    grants
-        .set_system(
-            db,
-            &h.scope,
-            schedule::PRINCIPAL,
-            schedule::EXECUTE,
-            Some(true),
-        )
-        .await?;
-    grants
-        .set_system(
-            db,
-            &h.scope,
-            schedule::PRINCIPAL,
-            bilibi_tenancy::LIST,
-            Some(true),
-        )
+    // The control job deletes for good, so it waits for the operator's Enable.
+    schedule
+        .set_enabled(db.get_mut().await?, &h.scope, CONTROL, true)
         .await?;
     let scheduler =
         schedule::Scheduler::new(pool, schedule, schedule::scheduler::Config::default())?;

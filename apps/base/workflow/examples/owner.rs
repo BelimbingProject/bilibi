@@ -261,14 +261,6 @@ async fn main() -> Result<()> {
                 println!("effect event={} listener={} count={}",row.get::<_,String>(0),row.get::<_,String>(1),row.get::<_,i64>(2));
             }
         }
-        "schedule-review" => {
-            let schedule = services.get::<bilibi_schedule::Schedule>("base/schedule.store")?;
-            let client = db.get_mut().await?;
-            schedule
-                .review(client, &scope, "base/workflow.maintenance", true)
-                .await?;
-            println!("workflow maintenance reviewed/enabled");
-        }
         "schedule-run" => {
             let schedule = services.get::<bilibi_schedule::Schedule>("base/schedule.store")?;
             let client = db.get_mut().await?;

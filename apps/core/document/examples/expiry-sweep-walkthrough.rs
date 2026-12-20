@@ -11,7 +11,7 @@ use bilibi_document::{
 };
 use bilibi_picklists::{PickLists, ValueUpdate, SERVICE as PICKLISTS_SERVICE};
 use bilibi_queue::{Config as QueueConfig, Executor};
-use bilibi_schedule::{Reach, Schedule, EXECUTE, PRINCIPAL as SCHEDULE_PRINCIPAL, TENANT_RUN};
+use bilibi_schedule::{Reach, Schedule, PRINCIPAL as SCHEDULE_PRINCIPAL, TENANT_RUN};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -289,7 +289,7 @@ async fn main() -> Result<()> {
     db.release();
     let scope: Scope = app.security.guard(db, &login.token).await?;
 
-    // Create Doc E in tenant 2 (ungranted for scheduler fan-out).
+    // Create Doc E in tenant 2 (scheduled work withdrawn there).
     let login2 = app
         .user
         .login(
@@ -320,25 +320,14 @@ async fn main() -> Result<()> {
         )
         .await?);
 
-    // 4. Grant scheduler in operator tenant 1, review & enable schedule, run_now.
-    grants
-        .set_system(db, &scope, SCHEDULE_PRINCIPAL, EXECUTE, Some(true))
-        .await?;
-    grants
-        .set_system(
-            db,
-            &scope,
-            SCHEDULE_PRINCIPAL,
-            bilibi_tenancy::LIST,
-            Some(true),
+    // 4. Tenant 2 withdraws scheduled work (a saved deny); run_now.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES(2,$1,$2,false)",
+            &[&SCHEDULE_PRINCIPAL, &bilibi_schedule::TENANT_WORK],
         )
         .await?;
-    {
-        let client = db.get_mut().await?;
-        schedule
-            .review(&mut *client, &scope, EXPIRY_SCHEDULE, true)
-            .await?;
-    }
     db.release();
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -395,7 +384,7 @@ async fn main() -> Result<()> {
             || (after_d.status == EXPIRED && east_after > tomorrow))
         || after_e.status != ACTIVE
     {
-        return Err("Doc C/D or ungranted tenant 2 Doc E changed unexpectedly".into());
+        return Err("Doc C/D or withdrawn tenant 2 Doc E changed unexpectedly".into());
     }
     let label = {
         let client = db.get().await?;
@@ -437,7 +426,7 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
-    println!("ok   first sweep marked Doc A expired (Lapsed), respecting company dates and tenant grants");
+    println!("ok   first sweep marked Doc A expired (Lapsed), respecting company dates and tenant consent");
 
     // 5. Idempotent second run writes no new audit row for Doc A.
     let claim2 = {

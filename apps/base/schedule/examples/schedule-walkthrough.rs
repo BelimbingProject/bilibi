@@ -5,19 +5,20 @@
 //! directly. Every other mode needs BILIBI_DISPOSABLE_SCHEDULE_DEMO=yes and a
 //! disposable PostgreSQL in DATABASE_URL (migrated by `bilibi-web`):
 //!
-//! * `review`: fingerprint review, suppression, authorization and audit (Q3).
-//! * `prepare`: operator tenant, enabled definitions and the scheduler grant.
+//! * `disable`: installed definitions run; disable, pause, authorization and
+//!   audit (Q3).
+//! * `prepare`: the operator tenant, with nothing disabled, paused or denied.
 //! * `poll [instant]`: one scheduler poll at that clock; prints what it claimed.
 //! * `race [instant]`: two separate processes poll the same instant at once.
 //! * `coalesce`: a poll hours after the last claim enqueues one occurrence.
 //! * `overlap`: a forbid-overlap lease refuses, records a skipped run, and is
 //!   released when the job is cancelled.
 //! * `each-tenant`: one definition fanned out to every tenant (ADR 17): a
-//!   granted tenant, an ungranted one, a suspended one and the operator's own;
+//!   consenting tenant, a withdrawn one, a suspended one and the operator's own;
 //!   resume without duplicates, a tenant created later, a slow tenant skipped,
 //!   revoked and disabled work cancelled before it starts.
 //! * `execute [instant]`: claim, then run the Queue executor so the job goes
-//!   through `Schedule::run`; a stale review cancels the second job.
+//!   through `Schedule::run`; disabling cancels the second job.
 //! * `worker`: live scheduler plus executor on the real clock (Ctrl-C stops).
 //! * `inspect`: occurrences, run history and job states, redacted.
 use bilibi_authz::SystemScope;
@@ -28,7 +29,6 @@ use bilibi_queue::{
     HandlerFuture, HandlerService, Outcome, Queue, Worker, HANDLERS, WORKERS,
 };
 use bilibi_schedule::{
-    definition::fingerprint,
     recurrence,
     scheduler::{operator_tenant, Config as SchedulerConfig, Poll},
     worker, Definition, Eligibility, Misfire, Overlap, Reach, Refusal, Schedule, Scheduler,
@@ -274,11 +274,11 @@ fn dst(schedule: &Schedule, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn review(services: &Services, db: &mut bilibi_database::Db) -> Result<()> {
+async fn switches(services: &Services, db: &mut bilibi_database::Db) -> Result<()> {
     let schedule = services.get::<Schedule>("base/schedule.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let client = db.get_mut().await?;
-    client.batch_execute("INSERT INTO platform_operator(tenant_id) VALUES(1) ON CONFLICT DO NOTHING; DELETE FROM base_schedule_definition_reviews; DELETE FROM base_schedule_suppressions").await?;
+    client.batch_execute("INSERT INTO platform_operator(tenant_id) VALUES(1) ON CONFLICT DO NOTHING; DELETE FROM base_schedule_choices; DELETE FROM base_schedule_suppressions").await?;
     let now: Timestamp = "2026-11-01T05:45:00Z".parse().map_err(|_| Error::Invalid)?;
     let fold = "schedule/walkthrough.fold";
     // User 4 is the tenant-1 administrator (operator tenant, grant_all); user 1 is
@@ -295,27 +295,27 @@ async fn review(services: &Services, db: &mut bilibi_database::Db) -> Result<()>
     let table = |tasks: &[bilibi_schedule::Task]| {
         for task in tasks {
             println!(
-                "  {:<28} review={:?} suppressed={} fingerprint={}.. next_due={}",
+                "  {:<28} disabled={} suppressed={} denied={:?} next_due={}",
                 task.key,
-                task.review,
+                task.disabled,
                 task.suppressed,
-                &task.fingerprint[..12],
+                task.denied,
                 task.next_due_at.map_or("-".into(), |at| at.to_string())
             );
         }
     };
-    println!("== Every definition starts unreviewed (clock {now})");
+    println!("== Every installed definition runs (clock {now})");
     table(&schedule.tasks(&**client, &admin, now).await?);
-    println!(
-        "eligibility(fold) = {:?}",
-        schedule.eligibility(&**client, fold).await?
+    assert_eq!(
+        schedule.eligibility(&**client, fold).await?,
+        Eligibility::Eligible
     );
 
     println!("\n== Authorization: refusals write nothing");
     println!(
-        "manager review  -> {:?}",
+        "manager disable -> {:?}",
         schedule
-            .review(client, &manager, fold, true)
+            .set_enabled(client, &manager, fold, false)
             .await
             .map_err(|e| e.to_string())
     );
@@ -330,17 +330,12 @@ async fn review(services: &Services, db: &mut bilibi_database::Db) -> Result<()>
     println!(
         "unknown key     -> {:?}",
         schedule
-            .review(client, &admin, "no/such.key", true)
+            .set_enabled(client, &admin, "no/such.key", false)
             .await
             .map_err(|e| e.to_string())
     );
 
-    println!("\n== Review enables exactly this fingerprint");
-    schedule.review(client, &admin, fold, true).await?;
-    println!(
-        "eligibility(fold) = {:?}",
-        schedule.eligibility(&**client, fold).await?
-    );
+    println!("\n== Pause and disable are separate choices");
     println!(
         "suppress          -> changed={}",
         schedule.suppress(client, &admin, fold).await?
@@ -357,40 +352,26 @@ async fn review(services: &Services, db: &mut bilibi_database::Db) -> Result<()>
         "resume            -> changed={}",
         schedule.resume(client, &admin, fold).await?
     );
-    schedule.review(client, &admin, fold, false).await?;
     println!(
-        "after disable     = {:?}",
-        schedule.eligibility(&**client, fold).await?
+        "disable           -> changed={}",
+        schedule.set_enabled(client, &admin, fold, false).await?
     );
-    schedule.review(client, &admin, fold, true).await?;
-
-    println!("\n== A material change makes it unreviewed again");
-    let item = schedule.definition(fold).expect("registered");
-    let mut edited = *item.definition();
-    edited.expression = "45 1 * * *";
-    println!("fingerprint as deployed {}", item.fingerprint());
     println!(
-        "fingerprint, new cron   {}",
-        fingerprint(fold, item.owner(), &edited, item.args())
+        "disable again     -> changed={} (no audit row)",
+        schedule.set_enabled(client, &admin, fold, false).await?
     );
-    // A redeploy with the edited cron presents a different fingerprint to the
-    // stored review; replay that by storing a decision for the old value.
-    client
-        .execute(
-            "UPDATE base_schedule_definition_reviews SET fingerprint=$2 WHERE key=$1",
-            &[
-                &fold,
-                &fingerprint(fold, item.owner(), &edited, item.args()),
-            ],
-        )
-        .await?;
+    // The row holds only the key, so an update that changes the job keeps it.
+    assert_eq!(
+        schedule.eligibility(&**client, fold).await?,
+        Eligibility::Disabled
+    );
     println!(
-        "eligibility(fold) = {:?} (stored review is for the edited definition)",
-        schedule.eligibility(&**client, fold).await?
+        "enable            -> changed={}",
+        schedule.set_enabled(client, &admin, fold, true).await?
     );
     assert_eq!(
         schedule.eligibility(&**client, fold).await?,
-        Eligibility::Unreviewed
+        Eligibility::Eligible
     );
 
     println!("\n== Evidence");
@@ -420,7 +401,7 @@ async fn admin(services: &Services, db: &Db) -> Result<(Arc<Schedule>, Scope)> {
     Ok((schedule, admin))
 }
 /// Each mode starts from no walkthrough state and only the definitions it is
-/// about; the others are reviewed as disabled so their refusals stay out of
+/// about; the others are disabled so their refusals stay out of
 /// the picture.
 async fn only(services: &Services, db: &mut Db, keys: &[&str]) -> Result<()> {
     let (schedule, admin) = admin(services, db).await?;
@@ -428,7 +409,7 @@ async fn only(services: &Services, db: &mut Db, keys: &[&str]) -> Result<()> {
     client.batch_execute("DELETE FROM base_schedule_occurrences; DELETE FROM base_schedule_runs; DELETE FROM base_queue_jobs WHERE worker_id IN ('schedule/walkthrough','schedule/walkthrough-tenant','base/schedule-fan-out')").await?;
     for key in KEYS {
         schedule
-            .review(client, &admin, key, keys.contains(&key))
+            .set_enabled(client, &admin, key, keys.contains(&key))
             .await?;
     }
     Ok(())
@@ -441,7 +422,7 @@ fn show_poll(label: &str, poll: &Poll) {
     let mut ineligible = 0;
     for (key, at, refusal) in &poll.refused {
         match refusal {
-            Refusal::Unreviewed | Refusal::Disabled | Refusal::Suppressed => ineligible += 1,
+            Refusal::Disabled | Refusal::Suppressed => ineligible += 1,
             _ => println!("  refused  {key} intended_at={at} {}", refusal.as_str()),
         }
     }
@@ -488,21 +469,10 @@ async fn jobs(db: &Db) -> Result<()> {
     Ok(())
 }
 
-async fn prepare(services: &Services, db: &mut Db) -> Result<()> {
-    let (schedule, admin) = admin(services, db).await?;
-    let mut client = bilibi_walkthrough_fixture::checking().await?;
-    client.batch_execute("INSERT INTO platform_operator(tenant_id) VALUES(1) ON CONFLICT DO NOTHING; DELETE FROM base_schedule_occurrences; DELETE FROM base_schedule_runs; DELETE FROM base_schedule_suppressions; DELETE FROM base_queue_jobs WHERE worker_id IN ('schedule/walkthrough','schedule/walkthrough-tenant','base/schedule-fan-out')").await?;
-    for key in KEYS {
-        schedule.review(&mut client, &admin, key, true).await?;
-    }
-    println!("operator tenant 1; every walkthrough definition reviewed and enabled");
-    // Declaration alone grants nothing: the operator grants the scheduler
-    // principal the execute capability, audited like any other grant.
-    let grants = services.get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?;
-    grants
-        .set_system(db, &admin, PRINCIPAL, EXECUTE, Some(true))
-        .await?;
-    println!("system principal {PRINCIPAL:?} granted {EXECUTE} in tenant 1");
+async fn prepare(db: &Db) -> Result<()> {
+    let client = db.get().await?;
+    client.batch_execute("INSERT INTO platform_operator(tenant_id) VALUES(1) ON CONFLICT DO NOTHING; DELETE FROM base_schedule_occurrences; DELETE FROM base_schedule_runs; DELETE FROM base_schedule_suppressions; DELETE FROM base_schedule_choices; DELETE FROM authz_system_grants WHERE principal='scheduler'; DELETE FROM base_queue_jobs WHERE worker_id IN ('schedule/walkthrough','schedule/walkthrough-tenant','base/schedule-fan-out')").await?;
+    println!("operator tenant 1; every walkthrough definition runs, and {PRINCIPAL:?} holds {EXECUTE} as installed");
     Ok(())
 }
 async fn poll(
@@ -750,22 +720,14 @@ async fn execute(
     let later: Timestamp = now
         .checked_add(jiff::Span::new().minutes(1))
         .map_err(|_| Error::Invalid)?;
-    println!("-- a claim whose stored review goes stale before it starts is cancelled, not run");
+    println!("-- a claim disabled before it starts is cancelled, not run");
     poll(pool, services, db, later).await?;
-    let item = schedule.definition(key).expect("registered");
-    let mut edited = *item.definition();
-    edited.expression = "*/2 * * * *";
-    let client = db.get().await?;
-    client
-        .execute(
-            "UPDATE base_schedule_definition_reviews SET fingerprint=$2 WHERE key=$1",
-            &[&key, &fingerprint(key, item.owner(), &edited, item.args())],
-        )
-        .await?;
+    let client = db.get_mut().await?;
+    schedule.set_enabled(client, &admin, key, false).await?;
     db.release();
     execute_for(pool, services, 3).await?;
     let client = db.get_mut().await?;
-    schedule.review(client, &admin, key, true).await?;
+    schedule.set_enabled(client, &admin, key, true).await?;
     db.release();
     println!("-- evidence");
     jobs(db).await?;
@@ -801,14 +763,13 @@ async fn walkthrough_tenant(db: &Db, name: &str, status: &str) -> Result<i64> {
         .await?;
     Ok(tenant.id)
 }
-/// A tenant administrator's consent. Production does this through
+/// A tenant administrator's consent: `Some(false)` withdraws it, `None` returns
+/// to the default, which is on. Production does this through
 /// `Grants::set_system` as that tenant's administrator; the walkthrough writes
 /// the row so it needs no second signed-in person.
 async fn consent(db: &Db, tenant: i64, allowed: Option<bool>) -> Result<()> {
-    grant(db, tenant, bilibi_schedule::TENANT_WORK, allowed).await
-}
-async fn grant(db: &Db, tenant: i64, capability: &str, allowed: Option<bool>) -> Result<()> {
     let client = db.get().await?;
+    let capability = bilibi_schedule::TENANT_WORK;
     match allowed {
         Some(allowed) => client.execute(
             "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES($1,$2,$3,$4) ON CONFLICT (tenant_id,principal,capability) DO UPDATE SET is_allowed=EXCLUDED.is_allowed",
@@ -872,23 +833,20 @@ async fn each_tenant(
             )
             .await?;
     }
-    // The operator's two grants; the fan-out lists tenants as the principal.
-    // (Production uses `Grants::set_system`, which asks for step-up.)
-    grant(db, 1, EXECUTE, Some(true)).await?;
-    grant(db, 1, bilibi_tenancy::LIST, Some(true)).await?;
-    let granted = walkthrough_tenant(db, "Walkthrough granted", "active").await?;
-    let ungranted = walkthrough_tenant(db, "Walkthrough ungranted", "active").await?;
+    // The operator tenant consents as installed, and so does every other one.
+    let consenting = walkthrough_tenant(db, "Walkthrough consenting", "active").await?;
+    let withdrawn = walkthrough_tenant(db, "Walkthrough withdrawn", "active").await?;
     let suspended = walkthrough_tenant(db, "Walkthrough suspended", "active").await?;
     for (tenant, allowed) in [
-        (granted, Some(true)),
-        (ungranted, None),
-        (suspended, Some(true)),
-        (2, None),
+        (consenting, None),
+        (withdrawn, Some(false)),
+        (suspended, None),
+        (2, Some(false)),
     ] {
         consent(db, tenant, allowed).await?;
     }
     walkthrough_tenant(db, "Walkthrough suspended", "suspended").await?;
-    println!("== Tenants: 1 operator (EXECUTE granted), {granted} granted, {ungranted} ungranted, {suspended} suspended (granted), 2 ungranted");
+    println!("== Tenants: 1 operator, {consenting} consenting, {withdrawn} withdrawn, {suspended} suspended, 2 withdrawn");
     println!("== One occurrence: exactly one job per consenting active tenant");
     let first: Timestamp = "2026-06-03T10:00:30Z".parse().map_err(|_| Error::Invalid)?;
     poll(pool, services, db, first).await?;
@@ -903,23 +861,24 @@ async fn each_tenant(
     tenant_runs(db).await?;
 
     println!("\n== A tenant created after the fan-out joins the next occurrence, not this one");
-    let late = walkthrough_tenant(db, "Walkthrough late", "active").await?;
-    consent(db, late, Some(true)).await?;
+    walkthrough_tenant(db, "Walkthrough late", "active").await?;
     let second: Timestamp = "2026-06-03T10:01:30Z".parse().map_err(|_| Error::Invalid)?;
     poll(pool, services, db, second).await?;
     execute_for(pool, services, 4).await?;
     tenant_runs(db).await?;
 
-    println!("\n== Revoked consent and a suspended tenant cancel their waiting jobs; disabling cancels the rest");
+    println!("\n== Withdrawn consent and a suspended tenant cancel their waiting jobs; disabling cancels the rest");
     let third: Timestamp = "2026-06-03T10:02:30Z".parse().map_err(|_| Error::Invalid)?;
     poll(pool, services, db, third).await?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let slow = tokio::spawn(slow_executor(pool, services, Duration::from_secs(5))?.run(stopped));
     tokio::time::sleep(Duration::from_secs(3)).await;
-    consent(db, granted, None).await?;
+    consent(db, consenting, Some(false)).await?;
     walkthrough_tenant(db, "Walkthrough late", "suspended").await?;
     let client = db.get_mut().await?;
-    schedule.review(client, &admin, TENANT_KEY, false).await?;
+    schedule
+        .set_enabled(client, &admin, TENANT_KEY, false)
+        .await?;
     db.release();
     tokio::time::sleep(Duration::from_secs(20)).await;
     let _ = stop.send(true);
@@ -930,11 +889,13 @@ async fn each_tenant(
 
     println!("\n== A slow tenant: its next minute is skipped while the others run");
     let client = db.get_mut().await?;
-    schedule.review(client, &admin, TENANT_KEY, true).await?;
+    schedule
+        .set_enabled(client, &admin, TENANT_KEY, true)
+        .await?;
     db.release();
     walkthrough_tenant(db, "Walkthrough late", "active").await?;
-    consent(db, granted, Some(true)).await?;
-    SLOW_TENANT.store(granted, std::sync::atomic::Ordering::Relaxed);
+    consent(db, consenting, None).await?;
+    SLOW_TENANT.store(consenting, std::sync::atomic::Ordering::Relaxed);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let executor = Executor::from_services(
         services,
@@ -973,7 +934,7 @@ async fn reconcile(
     services: &Services,
     db: &mut Db,
 ) -> Result<()> {
-    prepare(services, db).await?;
+    prepare(db).await?;
     only(services, db, &[ALLOW_KEY]).await?;
     let schedule = services.get::<Schedule>("base/schedule.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
@@ -1072,7 +1033,7 @@ async fn reconcile(
     ).await?.get(0);
     let mut client = bilibi_walkthrough_fixture::checking().await?;
     schedule
-        .review(&mut client, &admin(services, db).await?.1, ALLOW_KEY, false)
+        .set_enabled(&mut client, &admin(services, db).await?.1, ALLOW_KEY, false)
         .await?;
     drop(client);
     let report = poll(pool, services, db, Timestamp::now()).await?;
@@ -1107,7 +1068,7 @@ async fn reconcile(
 }
 /// Manual clock-setting evidence against the real facade, Queue and Audit.
 async fn timing(pool: &bilibi_database_pool::Pool, services: &Services, db: &mut Db) -> Result<()> {
-    prepare(services, db).await?;
+    prepare(db).await?;
     let key = "schedule/walkthrough.fold";
     only(services, db, &[key]).await?;
     let (schedule, admin) = admin(services, db).await?;
@@ -1138,10 +1099,10 @@ async fn timing(pool: &bilibi_database_pool::Pool, services: &Services, db: &mut
         .await?;
     let changed = task(schedule.tasks(&**client, &admin, Timestamp::now()).await?)?;
     println!(
-        "saved: {} {} review={:?} overridden={} next={:?}",
+        "saved: {} {} disabled={} overridden={} next={:?}",
         changed.clock_expression,
         changed.clock_timezone,
-        changed.review,
+        changed.disabled,
         changed.time_overridden,
         changed.next_due_at
     );
@@ -1267,10 +1228,10 @@ async fn timing(pool: &bilibi_database_pool::Pool, services: &Services, db: &mut
         .await?;
     let reset = task(schedule.tasks(&**client, &admin, Timestamp::now()).await?)?;
     println!(
-        "reset: {} {} review={:?} overridden={} version_changed={}",
+        "reset: {} {} disabled={} overridden={} version_changed={}",
         reset.clock_expression,
         reset.clock_timezone,
-        reset.review,
+        reset.disabled,
         reset.time_overridden,
         reset.timing_version != current.timing_version
     );
@@ -1278,7 +1239,7 @@ async fn timing(pool: &bilibi_database_pool::Pool, services: &Services, db: &mut
     execute_for(pool, services, 3).await?;
     jobs(db).await?;
     let client = db.get_mut().await?;
-    println!("== Code fingerprint drift ignores the old override and review");
+    println!("== An update that changes the definition drops the custom time, and says so");
     schedule
         .set_time(
             client,
@@ -1295,16 +1256,13 @@ async fn timing(pool: &bilibi_database_pool::Pool, services: &Services, db: &mut
             &[&key],
         )
         .await?;
-    client
-        .execute(
-            "UPDATE base_schedule_definition_reviews SET fingerprint=repeat('0',64) WHERE key=$1",
-            &[&key],
-        )
-        .await?;
     let drifted = task(schedule.tasks(&**client, &admin, Timestamp::now()).await?)?;
     println!(
-        "new definition: {} {} review={:?} overridden={}",
-        drifted.clock_expression, drifted.clock_timezone, drifted.review, drifted.time_overridden
+        "new definition: {} {} overridden={} time_dropped={}",
+        drifted.clock_expression,
+        drifted.clock_timezone,
+        drifted.time_overridden,
+        drifted.time_dropped
     );
     println!("== Audited settings (actor, old, new)");
     for row in client.query("SELECT actor_type,actor_id,old_values::text,new_values::text FROM base_audit_mutations WHERE auditable_type='base/schedule.timing' ORDER BY id",&[]).await? {
@@ -1460,8 +1418,8 @@ async fn main() -> Result<()> {
         .schedule
         .set(services.get::<Schedule>("base/schedule.store")?);
     match command.as_str() {
-        "review" => review(&services, db).await,
-        "prepare" => prepare(&services, db).await,
+        "disable" => switches(&services, db).await,
+        "prepare" => prepare(db).await,
         "timing" => timing(&pool, &services, db).await,
         "poll" => poll(&pool, &services, db, instant(0)?).await.map(|_| ()),
         "race" => {

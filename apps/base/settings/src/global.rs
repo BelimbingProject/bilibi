@@ -166,3 +166,20 @@ impl Settings {
         Ok(out)
     }
 }
+
+/// Whether a person has saved `key` for the installation or, with `tenant`,
+/// for that tenant; with no `tenant`, for any tenant. A default is not a saved
+/// value. No value is read, so no `Scope` is asked for.
+pub async fn saved(
+    client: &impl tokio_postgres::GenericClient,
+    key: &str,
+    tenant: Option<i64>,
+) -> bilibi_database::Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_settings WHERE key=$1 AND (scope_type='global' OR (scope_type='tenant' AND ($2::bigint IS NULL OR tenant_id=$2))))",
+            &[&key, &tenant],
+        )
+        .await?
+        .get(0))
+}

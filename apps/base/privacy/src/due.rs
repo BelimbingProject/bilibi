@@ -1,5 +1,5 @@
 //! Notices as a request nears its due date (ADR 05). One contributed daily
-//! schedule definition, which runs only after an operator enables it, visits
+//! schedule definition visits
 //! every tenant as the scheduler principal and pages through its open
 //! requests whose due date falls within `privacy.request.notice_days`, in due
 //! order, past any it cannot notify. Each request is rechecked under its row

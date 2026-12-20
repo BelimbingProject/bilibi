@@ -154,7 +154,7 @@ pub trait QueuedPdfOwner: PdfOwner + HtmlOwner {
     /// keeps the request waiting moves it to a final state here, in `tx`, as
     /// the principal of `scope`, and returns `Ok` when nothing waits on this
     /// job any more. Called only when the owner binds the hook: it declares a
-    /// system principal with one capability and a standing grant, registers
+    /// system principal with one capability, registers
     /// `Artifacts::pdf_ending` as a service of its module, and contributes an
     /// `EndingBinding` naming that service under `bilibi_queue::ENDINGS` with
     /// its worker ID.

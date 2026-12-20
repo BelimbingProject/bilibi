@@ -1,9 +1,7 @@
 //! Queue's retention task: a daily scheduled job that deletes finished queue
 //! jobs older than `queue.jobs.keep_days`. It lives here because Queue is
 //! upstream of Schedule and cannot contribute a definition itself; the
-//! deleting is Queue's own (`Queue::prune`). Like every contributed recurrence
-//! it is unreviewed, and so runs nothing, until an operator enables it on the
-//! board.
+//! deleting is Queue's own (`Queue::prune`).
 use crate::{worker, Definition, Misfire, Overlap, Reach, Schedule, DEFINITIONS, EXECUTE};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -39,6 +37,9 @@ fn no_arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: "base/schedule.queue-retention", capability: EXECUTE }) }
+inventory::submit! { Contribution::new(crate::DECISIONS, "base/schedule.queue-retention", provenance!(), &crate::Decision {
+    deletes: "finished background jobs", periods: &[KEEP_DAYS],
+}) }
 inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule.queue-retention", provenance!(), &Definition {
     name: "Prune finished queue jobs", expression: "47 3 * * *", timezone: "Etc/UTC",
     task_name: "Base Queue job retention", worker: WORKER, args: || json!({}),

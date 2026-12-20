@@ -262,7 +262,7 @@ other business writes must commit with the transition. The engine runs inside
 the owner's audited `mutate`, so a guard denial after an earlier owner write
 poisons the whole transaction and the outer commit fails.
 
-A queued or scheduled job, or an owner write made without a signed-in person (such as a public form creating a record), may transition or adopt a subject and may start or drive a process run with the named system principal from its sealed `Scope`. The owner declares the principal and the capabilities it may use; an administrator grants those capabilities in the same tenant. Workflow rechecks the owner policy for every operation: `Transition` or `Adopt` for status writes, and both the subject and process adapters for each run write. A transition also rechecks its edge capability and every guard. The mutation context must name the same tenant and exact principal, with no impersonator or agent. Audit, and a transition's history fact, then name `System · <principal>`. Explicit reconciliation, comments, recorded facts, approval actions and human actions still require a person.
+A queued or scheduled job, or an owner write made without a signed-in person (such as a public form creating a record), may transition or adopt a subject and may start or drive a process run with the named system principal from its sealed `Scope`. The owner declares the principal and the capabilities it may use; it holds them in the tenant unless an administrator denies one. Workflow rechecks the owner policy for every operation: `Transition` or `Adopt` for status writes, and both the subject and process adapters for each run write. A transition also rechecks its edge capability and every guard. The mutation context must name the same tenant and exact principal, with no impersonator or agent. Audit, and a transition's history fact, then name `System · <principal>`. Explicit reconciliation, comments, recorded facts, approval actions and human actions still require a person.
 
 A transition is refused while an operator views as someone else (Administration › View as), before anything is written: `Error::Refused("Not while viewing as someone else.")`. View as is for seeing what someone sees, not for doing their work. Pages and AI Connect show the reason as it stands. An owner's preview of a write that transitions (a review or confirm step) calls `Engine::preview_transition(scope)` so it refuses the same way. `available` still lists the edges, and recorded facts and comments are not refused for this reason.
 
@@ -556,7 +556,7 @@ A transition atomically writes owner effects, history, one
 `base_workflow_transition_outbox` row keyed by history ID and an immediate
 `base/workflow-transition-delivery` queue job. The job is Platform delivery,
 not the transition author's command, so it is enqueued as the
-`workflow-delivery` system principal (standing grant for
+`workflow-delivery` system principal (which holds
 `workflow.transition.deliver`), from a job-scoped transaction too. Initial records and comments
 produce no transition event. Event facts contain the stored edge and immutable
 history, including status, version, attribution, comments and time. Delivery
@@ -572,14 +572,14 @@ for up to five minutes) or the event is not due yet, the job retries with
 which Queue spreads over about 17 minutes, so a retry arrives after the lease
 has run out.
 The immediate job needs `workflow.transition.deliver`. It runs as
-`workflow-delivery`, which holds it by standing grant so no tenant has to
+`workflow-delivery`, which holds it as installed so no tenant has to
 switch delivery on; a tenant's deny still wins, and the maintenance pass
 delivers the event anyway.
 
 `base/workflow-maintenance` appears on `/system/schedule` with a once-per-minute
-UTC recurrence, coalesced downtime and forbidden overlap. It stays unreviewed
-and disabled until an operator enables it. The handler uses Schedule's
-execution metadata/review gate; it does not accept unscheduled arguments.
+UTC recurrence, coalesced downtime and forbidden overlap. It runs as installed
+until an operator disables or pauses it. The handler uses Schedule's
+execution metadata gate; it does not accept unscheduled arguments.
 An operator may also call `Engine::maintain_workflows(scope, batch_size,
 keep_days)` using `admin.system.schedule.execute`.
 
@@ -723,7 +723,7 @@ Approval reasons and cover notes can contain personal data. Keep labels and noti
 
 The existing Workflow maintenance schedule sweeps saved UTC stage deadlines through Queue. Its durable execution lease and per-tenant keyset cursor bound recovery passes and keep unavailable owners from starving later requests. It can remind or reassign, and **never approves because time elapsed**. Notice receipts and notification intents share one transaction; retries do not repeat a saved notice. Escalation changes responsibility and routing versions while preserving the original activation time and history. A seat that has already decided leaving the routed set is not a reassignment. Maintenance resolves recipients only when a reminder or escalation is due and unrecorded; submission and voting still route immediate stage notices. Named-person routing retains the capability-holder walk, including live capability, independence and eligible-cover checks. An unchanged maintenance cursor produces no mutation or audit change after its initial creation.
 
-Before relying on reminders, explicitly review and enable `base/workflow-maintenance` in Schedule and grant `workflow.approvals.maintain` to the named principal `workflow-approval-maintenance` in each tenant. No grant is installed at boot. Missing owners, routing or grants defer that request while later rows remain reachable. Review maintenance logs when work is late.
+Reminders work as installed: `base/workflow-maintenance` runs and the named principal `workflow-approval-maintenance` holds `workflow.approvals.maintain` in each tenant until someone switches either off. Missing owners, routing or grants defer that request while later rows remain reachable. Review maintenance logs when work is late.
 
 ### Email approval notifications
 

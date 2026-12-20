@@ -29,8 +29,8 @@ pub use publish::{PUBLISH, PUBLISHER};
 pub use timetable::{TimeError, Timetable, MAX_WINDOW_DAYS, SEARCH_DAYS};
 
 use bilibi_authz::{
-    authorize_key, CapabilityDefinition, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    authorize_key, CapabilityDefinition, RoleDefinition, SystemPrincipalDefinition,
+    VocabularyContribution, VOCABULARY,
 };
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_events::{EventType, Events, EVENTS};
@@ -323,10 +323,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/work_calendar", provena
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, LIST, MANAGE] }],
     system_principals: &[SystemPrincipalDefinition { name: PUBLISHER, capabilities: &[PUBLISH] }],
 }) }
-// Telling a tenant of an installation-wide change is Platform work no tenant
-// should have to switch on; a tenant administrator may still deny it, and
-// that tenant then hears of no installation-wide change.
-inventory::submit! { Contribution::new(STANDING_GRANTS, PUBLISHER, provenance!(), &StandingGrant { principal: PUBLISHER, capabilities: &[PUBLISH] }) }
 inventory::submit! { Contribution::new(WORKERS, publish::WORKER, provenance!(), &Worker { max_attempts: publish::MAX_ATTEMPTS, validate: publish::arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, publish::WORKER, provenance!(), &HandlerBinding { service: publish::HANDLER, capability: PUBLISH }) }
 inventory::submit! { Contribution::new(EVENTS, CHANGED, provenance!(), &EventType { version: 1 }) }

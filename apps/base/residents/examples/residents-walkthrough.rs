@@ -36,8 +36,8 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 const MODULE: &str = "extensions/residents_walkthrough";
 const READER: &str = "residents_walkthrough/line";
 const SPECIMEN: &str = "extensions/residents_walkthrough.reader";
-/// The specimen's named system principal. Declaration grants nothing: an
-/// administrator gives it the capability, tenant by tenant.
+/// The specimen's named system principal. It holds its capability in every
+/// tenant until an administrator denies it (ADR 47).
 const PRINCIPAL: &str = "residents-specimen";
 const CAPABILITY: &str = "residents.specimen.read";
 /// Seconds a private worker's lease lasts; a killed owner is taken over
@@ -295,8 +295,8 @@ async fn serve(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         },
     )?;
     let _ = OWNER.set(supervisor.owner().to_owned());
-    // The launcher's administrator of the platform operator's tenant grants
-    // the principal and keeps the keys, as a Domain's own command would.
+    // The launcher's administrator of the platform operator's tenant keeps
+    // the keys, as a Domain's own command would.
     let admin = {
         let client = db.get().await?;
         let row = client.query_one("SELECT u.tenant_id,u.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE i.email='ai@agent.my'", &[]).await?;
@@ -305,10 +305,6 @@ async fn serve(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
             .authenticate(&**client, row.get(0), row.get(1), String::new())
             .await?
     };
-    services
-        .get::<Grants>("base/authz.grants")?
-        .set_system(db, &admin, PRINCIPAL, CAPABILITY, Some(true))
-        .await?;
     let residents = services.get::<Residents>(SERVICE)?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     for key in ["failing-1", "steady-1", "steady-2", "steady-3"] {
@@ -499,7 +495,10 @@ async fn main() -> Result<()> {
         "the owner's rollback leaves no reading",
     )?;
 
-    println!("== A refused principal: no grant, no reading");
+    println!("== A denied principal: no reading");
+    grants
+        .set_system(db, &admin, PRINCIPAL, CAPABILITY, Some(false))
+        .await?;
     let a = worker("A", 2)?;
     check(keep(db, &manager, "steady-1").await?, "steady-1 kept")?;
     check(
@@ -513,10 +512,10 @@ async fn main() -> Result<()> {
         "the refused reader never ran",
     )?;
     grants
-        .set_system(db, &admin, PRINCIPAL, CAPABILITY, Some(true))
+        .set_system(db, &admin, PRINCIPAL, CAPABILITY, None)
         .await?;
-    println!("granted {PRINCIPAL}: {CAPABILITY} in tenant 1");
-    until(db, 20, "after the grant both readings run in worker A", "SELECT count(*)=2 FROM base_resident_readings WHERE state='running' AND owner='A' AND lease_expires_at>clock_timestamp()").await?;
+    println!("cleared the deny: {PRINCIPAL} holds {CAPABILITY} in tenant 1 again");
+    until(db, 20, "with the deny cleared both readings run in worker A", "SELECT count(*)=2 FROM base_resident_readings WHERE state='running' AND owner='A' AND lease_expires_at>clock_timestamp()").await?;
 
     println!("== One owner per key across two processes");
     let b = worker("B", 8)?;
@@ -682,9 +681,9 @@ async fn main() -> Result<()> {
         "every keep and release is in the audit trail",
     )?;
 
-    println!("== Withdrawn grant: the readers stop until it is given again");
+    println!("== Denied again: the readers stop until the deny is cleared");
     grants
-        .set_system(db, &admin, PRINCIPAL, CAPABILITY, None)
+        .set_system(db, &admin, PRINCIPAL, CAPABILITY, Some(false))
         .await?;
     until(
         db,
@@ -694,9 +693,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     grants
-        .set_system(db, &admin, PRINCIPAL, CAPABILITY, Some(true))
+        .set_system(db, &admin, PRINCIPAL, CAPABILITY, None)
         .await?;
-    until(db, 20, "after the grant every reading runs again", "SELECT count(*)=4 AND bool_and(state='running' AND lease_expires_at>clock_timestamp()) FROM base_resident_readings").await?;
+    until(db, 20, "with the deny cleared every reading runs again", "SELECT count(*)=4 AND bool_and(state='running' AND lease_expires_at>clock_timestamp()) FROM base_resident_readings").await?;
 
     until(
         db,
@@ -852,12 +851,20 @@ async fn main() -> Result<()> {
 
     stop(d, "D").await?;
 
-    println!("== Tenancy: a key in another tenant is its own reading under that tenant's grant");
+    println!("== Tenancy: a key in another tenant is its own reading under that tenant's rule");
+    // Tenant 2 denies the principal; tenant 1's saved rule does not reach it.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES(2,$1,$2,false)",
+            &[&PRINCIPAL, &CAPABILITY],
+        )
+        .await?;
     check(
         keep(db, &other, "steady-1").await?,
         "tenant 2 keeps its own steady-1",
     )?;
-    until(db, 20, "tenant 2's reading is refused: the principal holds no grant there", "SELECT count(*)=1 FROM base_resident_readings WHERE tenant_id=2 AND key='steady-1' AND last_error='actor_refused' AND failures>0").await?;
+    until(db, 20, "tenant 2's reading is refused: the principal is denied there", "SELECT count(*)=1 FROM base_resident_readings WHERE tenant_id=2 AND key='steady-1' AND last_error='actor_refused' AND failures>0").await?;
     check(
         truth(db, "SELECT (SELECT count(*)=0 FROM resident_walkthrough_beats WHERE tenant_id=2) AND (SELECT count(*)=1 FROM base_resident_readings WHERE tenant_id=1 AND key='steady-1' AND state='running')").await?,
         "nothing was read in tenant 2, and tenant 1's steady-1 still runs",

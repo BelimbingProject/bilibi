@@ -978,9 +978,6 @@ async fn main() -> Result<()> {
             .await
             .map(|r| r.is_ok()),
     );
-    schedule
-        .review(&mut client, &admin, bilibi_privacy::DUE_SCHEDULE, true)
-        .await?;
     app.services
         .get::<Grants>("base/authz.grants")?
         .set_system(

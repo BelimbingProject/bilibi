@@ -255,33 +255,20 @@ async fn main() -> Result<()> {
         initial_runs["total"]
     );
 
-    println!("== 2. Operator enable + stale fingerprint refusal");
-    let missing = op
+    println!("== 2. A job that deletes for good waits until the operator enables it");
+    assert_eq!(initial["enabled"], false);
+    assert_eq!(initial["waits_to_delete"], "old job history");
+    let waiting_run = op
         .plan(
             db,
-            &json!([{ "key": bilibi_schedule_agent::TASK_ENABLE, "input": { "key": SCHEDULE_TASK } }]),
+            &json!([{ "key": bilibi_schedule_agent::TASK_RUN_NOW, "input": { "key": SCHEDULE_TASK } }]),
         )
         .await?;
-    assert_eq!(missing["valid"], false);
-    let stale = op
-        .plan(
-            db,
-            &json!([{
-                "key": bilibi_schedule_agent::TASK_ENABLE,
-                "input": { "key": SCHEDULE_TASK, "fingerprint": "0000" }
-            }]),
-        )
-        .await?;
-    assert_eq!(stale["valid"], false);
-    assert_eq!(stale["results"][0]["error"]["reason"], "record_changed");
-    assert_eq!(
-        stale["results"][0]["error"]["current_revision"],
-        initial["fingerprint"]
-    );
+    assert_eq!(waiting_run["valid"], false);
     op.write(
         db,
         bilibi_schedule_agent::TASK_ENABLE,
-        json!({ "key": SCHEDULE_TASK, "fingerprint": initial["fingerprint"] }),
+        json!({ "key": SCHEDULE_TASK }),
     )
     .await?;
 
@@ -494,11 +481,10 @@ async fn main() -> Result<()> {
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
 
     println!("== 7. Tenant admin (tenant 2) reads, consent, and tenant_task.run_now");
-    let each = find_task(&tasks, EACH_TENANT_TASK)?.clone();
     op.write(
         db,
         bilibi_schedule_agent::TASK_ENABLE,
-        json!({ "key": EACH_TENANT_TASK, "fingerprint": each["fingerprint"] }),
+        json!({ "key": EACH_TENANT_TASK }),
     )
     .await?;
     let (t2_scope, t2_access, t2_claims) = connect_agent(

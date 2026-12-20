@@ -1,7 +1,7 @@
 use crate::MODULE;
 use bilibi_authz::{
-    CapabilityDefinition as C, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition as C, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
+    VOCABULARY,
 };
 use bilibi_database::Error;
 use bilibi_grid::{Field, FieldType, GridContribution, Source, TableDecl};
@@ -29,7 +29,7 @@ pub const MANAGE: &str = "core.activity.manage";
 /// actor may see. Alone it grants nothing.
 pub const MANAGE_ALL: &str = "core.activity.all.manage";
 /// Record that a queued invitation or guest reminder email ended unsent. Only
-/// [`MAIL_MONITOR`] holds it (a standing grant), and it belongs to no role.
+/// [`MAIL_MONITOR`] holds it, and it belongs to no role.
 pub(crate) const MAIL_SETTLE: &str = "core.activity.mail.settle";
 pub(crate) const MAIL_MONITOR: &str = "activity-mail-monitor";
 /// What the tenant owner gets: their own work, never everyone's.
@@ -60,7 +60,6 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: OWNER_CAPABILITIES }, RoleDefinition::staff(OWNER_CAPABILITIES)],
     system_principals: &[SystemPrincipalDefinition { name: MAIL_MONITOR, capabilities: &[MAIL_SETTLE] }],
 }) }
-inventory::submit! { Contribution::new(STANDING_GRANTS, MAIL_MONITOR, provenance!(), &StandingGrant { principal: MAIL_MONITOR, capabilities: &[MAIL_SETTLE] }) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, REMINDER_MINUTES, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(15),

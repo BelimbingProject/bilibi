@@ -31,7 +31,10 @@ impl Trigger {
 /// Why a claim was not made. All of these are expected outcomes, not failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
-    Unreviewed,
+    /// A scheduled instant no longer matches the job's time.
+    Stale,
+    /// It deletes for good and no person has decided it may.
+    Waiting,
     Disabled,
     Suppressed,
     /// This exact intended instant was already claimed, by any process, ever.
@@ -44,7 +47,8 @@ pub enum Refusal {
 impl Refusal {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Unreviewed => "unreviewed",
+            Self::Stale => "stale",
+            Self::Waiting => "waiting",
             Self::Disabled => "disabled",
             Self::Suppressed => "suppressed",
             Self::AlreadyClaimed => "already_claimed",
@@ -53,9 +57,10 @@ impl Refusal {
     }
     pub fn message(self) -> &'static str {
         match self {
+            Self::Waiting => "Press Enable or set a keep time first.",
             Self::Disabled => "Enable this definition before queuing it.",
             Self::Suppressed => "Resume this task before queuing it.",
-            Self::Unreviewed => "Review and enable this definition before queuing it.",
+            Self::Stale => "The job time changed, so it runs at the next due time.",
             Self::Overlap => "This task already has an active occurrence.",
             Self::AlreadyClaimed => "Schedule state is unavailable; no action was confirmed.",
         }
@@ -88,6 +93,33 @@ pub struct Run {
     pub attempt: Option<i32>,
     /// The tenant the run happened in; `None` for an installation run.
     pub tenant_id: Option<i64>,
+}
+impl Run {
+    /// Why a run failed or was skipped, in words with the way to fix it.
+    /// `None` for a run that succeeded or still runs.
+    pub fn reason(&self) -> Option<String> {
+        if matches!(self.status.as_str(), "succeeded" | "running") {
+            return None;
+        }
+        let code = self.output_excerpt.as_deref()?;
+        Some(match code {
+            "actor_refused" => "Allow this job in Automation access.".into(),
+            "schedule_disabled" => "Disabled before it ran.".into(),
+            "schedule_waiting" | "waiting" => "Press Enable or set a keep time.".into(),
+            "schedule_suppressed" => "Paused before it ran.".into(),
+            "schedule_changed" => "The job changed before it ran.".into(),
+            "schedule_removed" => "This job is no longer installed.".into(),
+            "tenant_suspended" => "Reactivate the tenant to run it.".into(),
+            "not_granted" => "Grant cron jobs in Automation access.".into(),
+            "overlap" => "The earlier run was still going.".into(),
+            "abandoned" => "The worker stopped before it finished.".into(),
+            "linked_job_missing" | "job_ended" | "lease_expired" => {
+                "The job ended without a result.".into()
+            }
+            "worker_timed_out" => "The job took too long.".into(),
+            other => format!("The job reported: {}.", other.replace('_', " ")),
+        })
+    }
 }
 
 /// PostgreSQL keeps microseconds; a claim must store exactly what its job
@@ -173,19 +205,29 @@ async fn settle_occurrences(
     let mut settled = 0;
     for (tenant, pairs) in by_tenant {
         let ids: Vec<i64> = pairs.iter().map(|(_, job)| *job).collect();
-        let states: BTreeMap<i64, State> = store::states(client, tenant, &ids)
+        let states: BTreeMap<i64, store::JobStatus> = store::states(client, tenant, &ids)
             .await?
             .into_iter()
-            .map(|job| (job.id, job.state))
+            .map(|job| (job.id, job))
             .collect();
         for (occurrence, job) in pairs {
-            let outcome = match states.get(&job) {
-                Some(State::Completed) => "succeeded",
-                Some(state) if state.terminal() => "failed",
+            let code = match states.get(&job) {
+                Some(status) if status.state == State::Completed => None,
+                Some(status) if status.state.terminal() => Some(failure_code(status)),
                 Some(_) => continue,
-                None => "failed",
+                None => Some("linked_job_missing".into()),
             };
-            settled += finish(client, occurrence, outcome).await? as usize;
+            let outcome = if code.is_some() {
+                "failed"
+            } else {
+                "succeeded"
+            };
+            if finish(client, occurrence, outcome).await? {
+                settled += 1;
+                if let Some(code) = code {
+                    record_refused(client, occurrence, None, &code).await?;
+                }
+            }
         }
     }
     Ok(settled)
@@ -206,7 +248,7 @@ pub async fn reconcile_tenant_runs(
     for _ in 0..RECONCILE_PAGES {
         let rows = client
             .query(
-                "SELECT id,tenant_id,job_id,created_at FROM base_schedule_tenant_runs WHERE finished_at IS NULL AND ($1::text IS NULL OR key=$1) AND ($2::bigint IS NULL OR tenant_id=$2) \
+                "SELECT id,tenant_id,job_id,created_at,occurrence_id FROM base_schedule_tenant_runs WHERE finished_at IS NULL AND ($1::text IS NULL OR key=$1) AND ($2::bigint IS NULL OR tenant_id=$2) \
                  AND ($4::timestamptz IS NULL OR (created_at,id)>($4,$5)) ORDER BY created_at,id LIMIT $3",
                 &[&key, &tenant, &RECONCILE_BATCH, &after.map(|(at, _)| at), &after.map_or(0, |(_, id)| id)],
             )
@@ -224,45 +266,68 @@ async fn settle_tenant_runs(
     client: &impl GenericClient,
     rows: Vec<tokio_postgres::Row>,
 ) -> Result<usize> {
-    let mut by_tenant: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    let mut by_tenant: BTreeMap<i64, Vec<(i64, i64, i64)>> = BTreeMap::new();
     for row in rows {
         by_tenant
             .entry(row.get(1))
             .or_default()
-            .push((row.get(0), row.get(2)));
+            .push((row.get(0), row.get(2), row.get(4)));
     }
     let mut settled = 0;
-    for (tenant, pairs) in by_tenant {
-        let ids: Vec<i64> = pairs.iter().map(|(_, job)| *job).collect();
+    for (tenant, runs) in by_tenant {
+        let ids: Vec<i64> = runs.iter().map(|(_, job, _)| *job).collect();
         let states: BTreeMap<i64, store::JobStatus> = store::states(client, tenant, &ids)
             .await?
             .into_iter()
             .map(|job| (job.id, job))
             .collect();
-        for (run, job) in pairs {
+        for (run, job, occurrence) in runs {
             let (status, code) = match states.get(&job) {
                 Some(status) if status.state == State::Completed => ("succeeded", None),
-                Some(status) if status.state.terminal() => (
-                    "failed",
-                    Some(
-                        status
-                            .failure_code
-                            .clone()
-                            .unwrap_or_else(|| "job_ended".into()),
-                    ),
-                ),
+                Some(status) if status.state.terminal() => ("failed", Some(failure_code(status))),
                 Some(_) => continue,
                 None => ("failed", Some("linked_job_missing".into())),
             };
-            settled += client
+            let changed = client
                 .execute(
                     "UPDATE base_schedule_tenant_runs SET status=$2,code=$3,finished_at=clock_timestamp(),overlap_key=NULL WHERE id=$1 AND finished_at IS NULL",
                     &[&run, &status, &code],
                 )
-                .await? as usize;
+                .await?;
+            settled += changed as usize;
+            if let (1, Some(code)) = (changed, code) {
+                record_refused(client, occurrence, Some(tenant), &code).await?;
+            }
         }
     }
     Ok(settled)
+}
+fn failure_code(status: &store::JobStatus) -> String {
+    status
+        .failure_code
+        .clone()
+        .unwrap_or_else(|| "job_ended".into())
+}
+/// A run that ended before any attempt recorded itself (the job was refused,
+/// or the definition may no longer start) still shows in the history with its
+/// reason. A run that has an attempt row keeps that row alone.
+pub(crate) async fn record_refused(
+    client: &impl GenericClient,
+    occurrence: i64,
+    tenant: Option<i64>,
+    code: &str,
+) -> Result<()> {
+    client
+        .execute(
+            "INSERT INTO base_schedule_runs(key,name,trigger,status,started_at,finished_at,runtime_ms,output_excerpt,occurrence_id,tenant_id) \
+             SELECT o.key,COALESCE((SELECT p.name FROM base_schedule_runs p WHERE p.key=o.key ORDER BY p.started_at DESC LIMIT 1),o.key), \
+                    o.trigger,'failed',o.claimed_at,clock_timestamp(),0,$3,o.id,$2 \
+             FROM base_schedule_occurrences o WHERE o.id=$1 \
+               AND NOT EXISTS (SELECT 1 FROM base_schedule_runs r WHERE r.occurrence_id=o.id AND r.tenant_id IS NOT DISTINCT FROM $2)",
+            &[&occurrence, &tenant, &code],
+        )
+        .await?;
+    Ok(())
 }
 pub(crate) async fn finish(client: &impl GenericClient, id: i64, state: &str) -> Result<bool> {
     Ok(client

@@ -5,7 +5,7 @@
 //! Worker arguments and recorded output never cross these types.
 use crate::{
     occurrence::{self, Run, Trigger},
-    Audience, ReviewState, Schedule, Task, MANAGE,
+    Audience, Schedule, Task, MANAGE,
 };
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Error, MutationTransaction, Result};
@@ -24,31 +24,34 @@ pub const KEEP_DAYS: &str = "schedule.history.keep_days";
 pub const KEEP_DAYS_MIN: i64 = 0;
 pub const KEEP_DAYS_MAX: i64 = 3650;
 pub const KEEP_DAYS_DEFAULT: i64 = 90;
-pub const TASK_STATUSES: [&str; 8] = [
+pub const TASK_STATUSES: [&str; 9] = [
     "never",
     "running",
     "succeeded",
     "failed",
     "skipped",
     "paused",
-    "unreviewed",
+    "blocked",
     "disabled",
+    "off",
 ];
 pub const RUN_STATUSES: [&str; 4] = ["running", "succeeded", "failed", "skipped"];
 /// Every run row is a scheduler run; the `source` column has one value here.
 pub const SOURCE: &str = "scheduler";
 
-/// The one status a task row shows and filters by: a pause or a missing
-/// review outranks the last run.
+/// The one status a task row shows and filters by: a pause, a disable, a
+/// decision nobody made or a denied permission outranks the last run.
 pub fn task_status(task: &Task) -> &str {
     if task.suppressed {
         "paused"
+    } else if task.disabled {
+        "disabled"
+    } else if task.waits_to_delete.is_some() {
+        "off"
+    } else if !task.denied.is_empty() {
+        "blocked"
     } else {
-        match task.review {
-            ReviewState::Unreviewed => "unreviewed",
-            ReviewState::Disabled => "disabled",
-            ReviewState::Enabled => task.last_status.as_deref().unwrap_or("never"),
-        }
+        task.last_status.as_deref().unwrap_or("never")
     }
 }
 
@@ -236,7 +239,7 @@ impl Schedule {
         let rows = client
             .query(
                 &format!(
-                    "SELECT id,key,name,expression,trigger,triggered_by_user_id,triggered_by_name,status,started_at,finished_at,runtime_ms,tenant_id \
+                    "SELECT id,key,name,expression,trigger,triggered_by_user_id,triggered_by_name,status,started_at,finished_at,runtime_ms,tenant_id,output_excerpt \
                      FROM base_schedule_runs WHERE {filter} ORDER BY {order} LIMIT $6 OFFSET $7"
                 ),
                 &[&pattern, &query.status, &start, &end, &tenant, &limit, &offset],
@@ -257,7 +260,7 @@ impl Schedule {
                     started_at: occurrence::from_pg(row.get(8)),
                     finished_at: row.get::<_, Option<SystemTime>>(9).map(occurrence::from_pg),
                     runtime_ms: row.get(10),
-                    output_excerpt: None,
+                    output_excerpt: row.get(12),
                     occurrence_id: None,
                     job_id: None,
                     attempt: None,
@@ -313,7 +316,7 @@ impl Schedule {
         let mut due = false;
         for task in tasks
             .iter()
-            .filter(|task| task.review == ReviewState::Enabled && !task.suppressed)
+            .filter(|task| !task.disabled && task.waits_to_delete.is_none() && !task.suppressed)
         {
             let Ok(timing) = self.timing(client, task.key).await else {
                 return DueWork::Unknown;

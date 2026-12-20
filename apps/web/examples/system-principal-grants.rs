@@ -121,10 +121,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await
     );
-    state(db, "initial standing grant").await?;
+    state(db, "initial default access").await?;
     for (rule, expected, label) in [
-        ("allow", "clear", "grant without standing access"),
-        ("clear", "allow", "withdraw without standing access"),
+        ("allow", "clear", "save an allow over the default"),
+        ("clear", "allow", "clear the allow"),
     ] {
         attempt(
             db,
@@ -178,7 +178,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &plans,
         &admin,
         &browser,
-        "deny standing grant",
+        "deny the default access",
         &change("deny", "clear"),
     )
     .await;
@@ -216,7 +216,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &plans,
         &admin,
         &browser,
-        "clear restores standing grant",
+        "clear restores default access",
         &change("clear", "deny"),
     )
     .await;

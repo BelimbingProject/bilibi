@@ -141,7 +141,7 @@ Each write that moves dates records `core/work_calendar.changed` in its own tran
 
 A holiday change to an installation-wide set records `changed` for the operator's own calendars in its transaction. An event records only into its transaction's tenant, so when other tenants' calendars include the set, the write also queues one `core/work-calendar-publish` job in that transaction (`enqueue_system_within`): the change never commits without it.
 
-- The job runs as system principal `work-calendar-publisher`, which holds `admin.work-calendar.publish` in every tenant through a standing grant (`apps/base/authz/README.md`).
+- The job runs as system principal `work-calendar-publisher`, which holds `admin.work-calendar.publish` in every tenant as installed (`apps/base/authz/README.md`).
 - For each other tenant including the set, it opens one transaction in that tenant, rechecks the grant there and records `changed` for each calendar including the set, with the range a holiday write of that tenant's own would give it (see Ranges). Each event is audited as `work-calendar-publisher`.
 - Events are keyed by the operator's write's trace and the holidays' first and last dates, so a retried job records nothing twice. Each tenant's transaction is fenced on the job's lease (`Execution::begin`), so a cancelled or replaced job tells nobody more. A tenant that fails does not hold up the others; the job then retries with Queue's backoff (20 attempts, about a day).
 - A tenant that denies the principal, or is suspended, is told nothing; its calendars still read the new holidays at once, since the event only tells modules that keep computed results to recompute.

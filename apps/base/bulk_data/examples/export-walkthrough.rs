@@ -858,7 +858,7 @@ async fn main() -> Result<(), Failure> {
     println!("the Imports list shows it (expired, downloadable): {listed:?}");
 
     println!("\n== a tenant that refuses the sweeper never starves another tenant's files");
-    // Tenant 2 denies the sweeper its standing grant (what
+    // Tenant 2 denies the sweeper (what
     // `Grants::set_system(.., Some(false))` stores), and its expired file is
     // the oldest; batches of one file.
     let theirs = other

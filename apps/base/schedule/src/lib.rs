@@ -5,6 +5,7 @@
 mod board;
 mod commands;
 pub mod cron;
+mod decisions;
 pub mod definition;
 mod fan_out;
 mod occurrence;
@@ -23,6 +24,7 @@ pub use board::{
     Pruned, RunPage, RunQuery, RunSort, TaskSort, KEEP_DAYS, KEEP_DAYS_DEFAULT, KEEP_DAYS_MAX,
     KEEP_DAYS_MIN, RUN_STATUSES, TASK_STATUSES,
 };
+pub use decisions::{Decision, DECISIONS};
 pub use definition::{Definition, Misfire, Overlap, Reach, DEFINITIONS, RESERVED_ARGUMENT};
 pub use occurrence::{Refusal, Run, Trigger, TriggeredBy};
 pub use principals::{ExecutionPrincipal, EXECUTION_PRINCIPALS};
@@ -61,9 +63,9 @@ pub const VIEW: &str = "admin.system.schedule.view";
 pub const EXECUTE: &str = "admin.system.schedule.execute";
 pub const MANAGE: &str = "admin.system.schedule.manage";
 /// What a definition's execution principal needs outside the operator tenant to
-/// run a [`Reach::EachTenant`] definition there. A tenant administrator grants
-/// it (`Grants::set_system`); declaration, provisioning and the operator's own
-/// `EXECUTE` grant never confer it. In the operator tenant the principal uses
+/// run a [`Reach::EachTenant`] definition there. The principal holds it as
+/// installed until that tenant's administrator denies it
+/// (`Grants::set_system`). In the operator tenant the principal uses
 /// [`EXECUTE`].
 pub const TENANT_WORK: &str = "admin.schedule.tenant-work.execute";
 /// A tenant administrator runs one definition now, for their own tenant only.
@@ -79,9 +81,9 @@ pub const TENANT_POLICY: bilibi_queue::CapabilityPolicy = bilibi_queue::Capabili
     tenant_system: TENANT_WORK,
     tenant_user: TENANT_RUN,
 };
-/// The default execution principal, and the principal of every fan-out. It must be
-/// granted [`EXECUTE`] in the operator tenant (`Grants::set_system`) before
-/// any claimed job can run; declaration alone grants nothing.
+/// The default execution principal, and the principal of every fan-out. It holds
+/// [`EXECUTE`] in the operator tenant as installed; a deny
+/// (`Grants::set_system`) stops its jobs.
 pub const PRINCIPAL: &str = "scheduler";
 
 /// A validated definition with its owner, parsed recurrence and fingerprint.
@@ -94,6 +96,7 @@ pub struct Registered {
     args: Value,
     fingerprint: String,
     execution_principal: Option<SystemPrincipalDefinition>,
+    decision: Option<Decision>,
 }
 impl Registered {
     pub fn key(&self) -> &'static str {
@@ -133,18 +136,13 @@ impl Registered {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReviewState {
-    /// Never reviewed, or reviewed at a fingerprint the definition no longer has.
-    Unreviewed,
-    Enabled,
-    Disabled,
-}
-/// Whether work may be claimed now. Anything but `Eligible` must not run.
+/// Whether work may be claimed now. An installed job is eligible until a person
+/// disables or pauses it (ADR 47); anything but `Eligible` must not run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Eligibility {
     Eligible,
-    Unreviewed,
+    /// It deletes for good and no person has decided it may (see [`Decision`]).
+    Waiting,
     Disabled,
     Suppressed,
 }
@@ -165,8 +163,18 @@ pub struct Task {
     pub execution_principal: &'static str,
     pub execution_capabilities: Vec<&'static str>,
     pub fingerprint: String,
-    pub review: ReviewState,
+    /// A person disabled it; updates keep that choice.
+    pub disabled: bool,
+    /// What it would delete for good, while it waits for a person to decide.
+    pub waits_to_delete: Option<&'static str>,
+    /// A person paused it.
     pub suppressed: bool,
+    /// Permissions this job needs in the viewing tenant that a person denied
+    /// or withdrew. Empty means no permission stops it.
+    pub denied: Vec<&'static str>,
+    /// A custom time was set for an earlier version of the definition, so the
+    /// job runs at its default time until someone sets the time again.
+    pub time_dropped: bool,
     pub next_due_at: Option<Timestamp>,
     /// The operator setting, or the contribution defaults when none applies.
     pub clock_expression: String,
@@ -214,6 +222,7 @@ impl Schedule {
     ) -> bilibi_module_registry::Result<Self> {
         let mut definitions = BTreeMap::new();
         let principals = principals::from_catalog(catalog)?;
+        let decisions = decisions::from_catalog(catalog)?;
         for entry in catalog.entries::<Definition>(DEFINITIONS)? {
             let fail = |reason: &str| {
                 RegistryError::Contribution(format!(
@@ -283,6 +292,7 @@ impl Schedule {
                     zone,
                     fingerprint,
                     execution_principal,
+                    decision: decisions.get(entry.id).copied(),
                     args: normalized,
                 },
             );
@@ -343,19 +353,14 @@ impl Schedule {
             .collect();
         let tenant_filter = (audience == Audience::Tenant).then(|| scope.tenant());
         let facts = self.tenant_facts(client, scope, audience, &keys).await?;
-        let reviews: BTreeMap<String, (String, bool)> = client
+        let choices: BTreeMap<String, bool> = client
             .query(
-                "SELECT key,fingerprint,enabled FROM base_schedule_definition_reviews WHERE key=ANY($1)",
+                "SELECT key,enabled FROM base_schedule_choices WHERE key=ANY($1)",
                 &[&keys],
             )
             .await?
             .into_iter()
-            .map(|row| {
-                (
-                    row.get::<_, String>(0),
-                    (row.get::<_, String>(1), row.get::<_, bool>(2)),
-                )
-            })
+            .map(|row| (row.get(0), row.get(1)))
             .collect();
         let suppressed: Vec<String> = client
             .query(
@@ -389,6 +394,15 @@ impl Schedule {
             .into_iter()
             .map(|row| (row.get("key"), row))
             .collect();
+        let denied = self.denied(client, scope.tenant(), &keys).await?;
+        let mut waiting = BTreeMap::new();
+        for item in self.definitions.values() {
+            if let Some(decision) = item.decision.filter(|_| keys.contains(&item.key)) {
+                if !self.decided(client, item.key, tenant_filter).await? {
+                    waiting.insert(item.key, decision.deletes);
+                }
+            }
+        }
         self.definitions
             .values()
             .filter(|item| keys.contains(&item.key))
@@ -417,8 +431,14 @@ impl Schedule {
                     ),
                     tenants: facts.get(item.key).cloned(),
                     fingerprint: item.fingerprint.clone(),
-                    review: review_state(item, reviews.get(item.key)),
+                    disabled: choices.get(item.key) == Some(&false),
+                    waits_to_delete: waiting.get(item.key).copied(),
                     suppressed: suppressed.iter().any(|key| key == item.key),
+                    denied: denied.get(item.key).cloned().unwrap_or_default(),
+                    time_dropped: !timing.overridden
+                        && timings.get(item.key).is_some_and(|row| {
+                            row.get::<_, Option<String>>("expression").is_some()
+                        }),
                     next_due_at: timing.next(now),
                     clock_expression: timing.expression,
                     clock_timezone: timing.timezone,
@@ -432,32 +452,109 @@ impl Schedule {
             .collect()
     }
 
+    /// The denied permissions that stop each of `keys` in `tenant`: those of
+    /// its execution principal and, for an each-tenant job viewed from the
+    /// operator tenant, those of the scheduler that fans it out.
+    async fn denied(
+        &self,
+        client: &(impl GenericClient + Sync),
+        tenant: i64,
+        keys: &[&str],
+    ) -> Result<BTreeMap<&'static str, Vec<&'static str>>> {
+        let operator = bilibi_authz::in_operator_tenant(client, tenant).await?;
+        let mut rules = BTreeMap::new();
+        let mut denied = BTreeMap::new();
+        for item in self.definitions.values() {
+            if !keys.contains(&item.key) {
+                continue;
+            }
+            let principal = item.execution_principal();
+            let mut needed: Vec<(&'static str, &'static str)> = match item.execution_principal {
+                Some(declared) => declared
+                    .capabilities
+                    .iter()
+                    .map(|key| (principal, *key))
+                    .collect(),
+                None => vec![(PRINCIPAL, EXECUTE), (PRINCIPAL, TENANT_WORK)],
+            };
+            // The operator tenant runs on EXECUTE, every other on TENANT_WORK.
+            needed.retain(|(_, key)| *key != if operator { TENANT_WORK } else { EXECUTE });
+            if operator && item.definition.reach == Reach::EachTenant {
+                needed.extend([(PRINCIPAL, EXECUTE), (PRINCIPAL, bilibi_tenancy::LIST)]);
+            }
+            let mut found = Vec::new();
+            for (principal, key) in needed {
+                if !rules.contains_key(principal) {
+                    let held = bilibi_authz::effective_system(client, tenant, principal).await?;
+                    rules.insert(principal, held.direct_denied);
+                }
+                if rules[principal].contains(key) && !found.contains(&key) {
+                    found.push(key);
+                }
+            }
+            denied.insert(item.key, found);
+        }
+        Ok(denied)
+    }
+
     /// Trusted claim-time check for Q4 and queued-job start. Call it inside the
-    /// transaction that holds [`lock`] so a concurrent review or pause cannot
+    /// transaction that holds [`lock`] so a concurrent disable or pause cannot
     /// slip between the read and the claim. A database error is an `Err`, never
     /// `Eligible`: uncertainty fails closed.
     pub async fn eligibility(&self, client: &impl GenericClient, key: &str) -> Result<Eligibility> {
-        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
-        let review = client
-            .query_opt(
-                "SELECT fingerprint,enabled FROM base_schedule_definition_reviews WHERE key=$1",
+        if !self.definitions.contains_key(key) {
+            return Err(Error::NotFound);
+        }
+        let row = client
+            .query_one(
+                "SELECT (SELECT enabled FROM base_schedule_choices WHERE key=$1), \
+                        EXISTS(SELECT 1 FROM base_schedule_suppressions WHERE key=$1)",
                 &[&key],
             )
-            .await?
-            .map(|row| (row.get::<_, String>(0), row.get::<_, bool>(1)));
-        let paused = client
-            .query_opt(
-                "SELECT 1 FROM base_schedule_suppressions WHERE key=$1",
-                &[&key],
-            )
-            .await?
-            .is_some();
-        Ok(match review_state(item, review.as_ref()) {
-            ReviewState::Unreviewed => Eligibility::Unreviewed,
-            ReviewState::Disabled => Eligibility::Disabled,
-            ReviewState::Enabled if paused => Eligibility::Suppressed,
-            ReviewState::Enabled => Eligibility::Eligible,
+            .await?;
+        if row.get::<_, Option<bool>>(0) == Some(false) {
+            return Ok(Eligibility::Disabled);
+        }
+        if !self.decided(client, key, None).await? {
+            return Ok(Eligibility::Waiting);
+        }
+        Ok(if row.get::<_, bool>(1) {
+            Eligibility::Suppressed
+        } else {
+            Eligibility::Eligible
         })
+    }
+
+    /// Whether `key` may run without waiting for anyone: it has no
+    /// [`Decision`], a person enabled it, or every keep period it deletes by is
+    /// saved, for `tenant` or the installation (`None`: by any tenant). A job
+    /// that visits tenants itself asks this for each one.
+    pub async fn decided(
+        &self,
+        client: &impl GenericClient,
+        key: &str,
+        tenant: Option<i64>,
+    ) -> Result<bool> {
+        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        let Some(decision) = item.decision else {
+            return Ok(true);
+        };
+        let enabled: bool = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM base_schedule_choices WHERE key=$1 AND enabled)",
+                &[&key],
+            )
+            .await?
+            .get(0);
+        if enabled {
+            return Ok(true);
+        }
+        for period in decision.periods {
+            if !bilibi_settings::saved(client, period, tenant).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -478,7 +575,7 @@ impl Schedule {
     }
 }
 
-/// Serialises review, suppression and claims for one key until the
+/// Serialises disable, suppression and claims for one key until the
 /// surrounding transaction ends.
 pub async fn lock(tx: &Transaction<'_>, key: &str) -> Result<()> {
     tx.execute(
@@ -487,19 +584,6 @@ pub async fn lock(tx: &Transaction<'_>, key: &str) -> Result<()> {
     )
     .await?;
     Ok(())
-}
-
-fn review_state(item: &Registered, review: Option<&(String, bool)>) -> ReviewState {
-    match review {
-        Some((fingerprint, enabled)) if *fingerprint == item.fingerprint => {
-            if *enabled {
-                ReviewState::Enabled
-            } else {
-                ReviewState::Disabled
-            }
-        }
-        _ => ReviewState::Unreviewed,
-    }
 }
 
 inventory::submit! { Contribution::new(VOCABULARY, "base/schedule", Provenance { module: "base/schedule", source: file!(), line: line!() }, &VocabularyContribution {
@@ -513,7 +597,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/schedule", Provenance {
 inventory::submit! {
     Module { id: "base/schedule", layer: bilibi_module_registry::Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/audit", "base/tenancy", "base/authz", "base/queue", "base/settings", "base/locale", "base/datetime", "base/ui", "base/menu"],
-        migrations: &[("base-schedule-001", include_str!("../migrations/001-schedule.sql")), ("base-schedule-002", include_str!("../migrations/002-schedule-occurrences.sql")), ("base-schedule-003-schedule-timing", include_str!("../migrations/003-schedule-timing.sql")), ("base-schedule-004-tenant-runs", include_str!("../migrations/004-tenant-runs.sql")), ("base-schedule-005-reconcile-indexes", include_str!("../migrations/005-reconcile-indexes.sql"))],
+        migrations: &[("base-schedule-001", include_str!("../migrations/001-schedule.sql")), ("base-schedule-002", include_str!("../migrations/002-schedule-occurrences.sql")), ("base-schedule-003-schedule-timing", include_str!("../migrations/003-schedule-timing.sql")), ("base-schedule-004-tenant-runs", include_str!("../migrations/004-tenant-runs.sql")), ("base-schedule-005-reconcile-indexes", include_str!("../migrations/005-reconcile-indexes.sql")), ("base-schedule-006-runs-as-installed", include_str!("../migrations/006-runs-as-installed.sql"))],
         services: &[Service { id: "base/schedule.store", factory: |services| {
             let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
             let queue = services.get::<Queue>("base/queue.store")?;

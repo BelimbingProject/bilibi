@@ -450,6 +450,9 @@ fn no_arguments(args: Value) -> Result<Value> {
 inventory::submit! { Contribution::new(WORKERS, RETENTION_WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, RETENTION_WORKER, provenance!(), &HandlerBinding { service: RETENTION_SERVICE, capability: EXECUTE }) }
 inventory::submit! { Contribution::new(CAPABILITY_POLICIES, RETENTION_WORKER, provenance!(), &TENANT_POLICY) }
+inventory::submit! { Contribution::new(bilibi_schedule::DECISIONS, "core/agent.chat_retention", provenance!(), &bilibi_schedule::Decision {
+    deletes: "AI chat messages", periods: &[crate::chat::CHAT_RETENTION_DAYS],
+}) }
 inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.chat_retention", provenance!(), &Definition {
     name: "Delete expired AI chat messages",
     expression: "45 3 * * *",

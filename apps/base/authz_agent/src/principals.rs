@@ -1,7 +1,8 @@
 //! Reviewed administration of the installed vocabulary's named principals.
 use crate::{Bound, SYSTEM_LIST};
 use bilibi_authz::{
-    authorize_key, effective_capabilities_in_company, effective_system, Effective, Reach,
+    authorize_key, effective_capabilities_in_company, effective_system, system_default, Effective,
+    Reach,
 };
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -71,7 +72,6 @@ pub(crate) async fn list(
                 "rule": rule(&current, key), "granted": current.allowed.contains(key),
                 "company_ids": company_ids,
                 "company_names": company_names,
-                "standing": vocabulary.standing(principal.name, key),
                 "can_allow": actor.allowed.contains(GRANT) && actor.reaches(key, Reach::All),
                 "can_deny": actor.allowed.contains(GRANT),
                 "can_clear": actor.allowed.contains(REVOKE),
@@ -209,11 +209,11 @@ pub(crate) async fn review(
         "capability_description": capability_description(bound.grants.vocabulary(), key),
         "rule": next,
         "current_rule": expected, "currently_granted": current.allowed.contains(key),
+        "default_granted": system_default(client, scope.tenant(), key).await?,
         "company_ids": normalized,
         "company_names": company_names,
         "current_company_ids": current_company_ids,
         "current_company_names": current_company_names,
-        "standing": bound.grants.vocabulary().standing(principal, key),
         "step_up": [crate::STEP_UP_SYSTEM],
     }))
 }
@@ -271,5 +271,5 @@ pub(crate) fn input_schema() -> Value {
 }
 
 pub(crate) fn output_schema() -> Value {
-    json!({"type":"object","description":"Installed principal/capability pairs with stored rule (allow, deny or clear), effective access, company_ids (companies an allow names for filing; empty names none), standing grant and this administrator's allowed actions. Use the stored rule as expected_rule when planning a change."})
+    json!({"type":"object","description":"Installed principal/capability pairs with stored rule (allow, deny or clear), effective access (every declared pair is held unless the rule is deny), company_ids (companies an allow names for filing; empty names none) and this administrator's allowed actions. Use the stored rule as expected_rule when planning a change."})
 }

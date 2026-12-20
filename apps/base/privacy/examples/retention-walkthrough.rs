@@ -553,9 +553,6 @@ async fn main() -> Result<()> {
     let workers = tokio::spawn(executor.run(stopped));
 
     println!("== operator enables the sweep, but company 1 has not turned the classes on");
-    schedule
-        .review(&mut client, &admin, SWEEP_SCHEDULE, true)
-        .await?;
     grants
         .set_system(
             db,

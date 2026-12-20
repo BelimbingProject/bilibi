@@ -1152,9 +1152,9 @@ impl Authentication {
     /// is fresh so no form check can match. Never a browser constructor: the
     /// principal comes from a worker's rehydrated job row, a schedule
     /// definition or a webhook registration, and `Authz` (`SystemAuthentication::for_system`) proves
-    /// the declaration first. Identity only: the principal holds exactly the
-    /// capabilities an administrator granted it by name in this tenant, which
-    /// every decision re-reads.
+    /// the declaration first. Identity only: the principal holds exactly its
+    /// declared capabilities, less those denied in this tenant, which every
+    /// decision re-reads.
     pub async fn for_principal(
         &self,
         client: &dyn ProofClient,

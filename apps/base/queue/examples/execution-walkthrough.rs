@@ -25,7 +25,7 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 
 /// The specimen's named system principal, declared for the binding's
 /// capability and for the company secret's principal read capability.
-/// Declaration grants nothing: `grant` gives it the durable tenant grants.
+/// `grant` saves its tenant grants explicitly.
 const PRINCIPAL: &str = "queue-specimen";
 const SECRET_READ: &str = "companies.secret.read";
 const SECRET_EDIT: &str = "companies.secret.edit";
@@ -1023,13 +1023,15 @@ async fn main() -> Result<()> {
             }
             "revoke-secret" => {
                 grants
-                    .set_system(db, &admin, PRINCIPAL, SECRET_READ, None)
+                    .set_system(db, &admin, PRINCIPAL, SECRET_READ, Some(false))
                     .await?;
                 println!("revoked {PRINCIPAL}: {SECRET_READ}");
             }
             "revoke" => {
                 for key in ["companies.update", SECRET_READ] {
-                    grants.set_system(db, &admin, PRINCIPAL, key, None).await?;
+                    grants
+                        .set_system(db, &admin, PRINCIPAL, key, Some(false))
+                        .await?;
                 }
                 println!("revoked {PRINCIPAL}: companies.update, {SECRET_READ}");
             }

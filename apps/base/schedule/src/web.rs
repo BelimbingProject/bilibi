@@ -18,8 +18,8 @@
 //! browser-local or UTC).
 use crate::{
     board::{self, Availability, Diagnostics, DueWork, RunQuery, RunSort, TaskSort},
-    phrase, timing, Audience, OwnTenant, ReviewState, Run, Schedule, ScheduleWriter, Task,
-    TenantCounts, TenantFacts, Trigger, EXECUTE, MANAGE, TENANT_RUN, VIEW,
+    phrase, timing, Audience, OwnTenant, Run, Schedule, ScheduleWriter, Task, TenantCounts,
+    TenantFacts, Trigger, EXECUTE, MANAGE, TENANT_RUN, VIEW,
 };
 use askama::Template;
 use bilibi_authz::{authorize_operator, effective_capabilities};
@@ -262,27 +262,18 @@ impl Command {
         format!("Task “{}” will be {done}.", task.name)
     }
     fn detail(self, task: &Task) -> String {
-        let print = &task.fingerprint[..12];
-        let detail = match self {
-            Self::Enable if task.suppressed => format!(
-                "This version ({print}) is approved, but the task stays paused until you resume it. Any later change to the task needs approval again."
-            ),
-            Self::Enable => format!(
-                "It will run on its schedule ({}, {}) using this version ({print}). Any later change to the task stops it until approved.",
-                task.clock_expression, task.clock_timezone
-            ),
-            Self::Pause => "Runs already queued are cancelled. You can resume the task later.".into(),
-            Self::Disable => "Runs already queued are cancelled, and it will not run again until it is reviewed and enabled.".into(),
+        match self {
+            Self::Enable => match task.waits_to_delete {
+                Some(deletes) => format!("It will delete {deletes} for good."),
+                None if task.suppressed => "The task stays paused until it is resumed.".into(),
+                None => format!(
+                    "It runs on its schedule ({}, {}).",
+                    task.clock_expression, task.clock_timezone
+                ),
+            },
+            Self::Pause => "Runs already queued are cancelled.".into(),
+            Self::Disable => "Runs already queued are cancelled.".into(),
             Self::ResetTime => format!("The default is {}. Runs already queued at the old time are cancelled. Its enabled and paused state stays the same.", phrase::show(task.expression,task.timezone,task.timezone,Timestamp::now()).words),
-        };
-        if self == Self::Enable && !task.execution_capabilities.is_empty() {
-            format!(
-                "{detail} Runs as “{}”, limited to: {}. Permissions must be granted separately in Automation access.",
-                task.execution_principal,
-                task.execution_capabilities.join(", ")
-            )
-        } else {
-            detail
         }
     }
 }
@@ -664,11 +655,7 @@ impl Board {
                     return Ok(());
                 }
                 let (contract, input, success) = match command {
-                    Command::Enable => (
-                        TASK_ENABLE,
-                        json!({"key": task.key, "fingerprint": task.fingerprint}),
-                        "Task enabled.",
-                    ),
+                    Command::Enable => (TASK_ENABLE, json!({"key": task.key}), "Task enabled."),
                     Command::Disable => (TASK_DISABLE, json!({"key": task.key}), "Task disabled."),
                     Command::ResetTime => (
                         TASK_RESET_TIME,
@@ -915,17 +902,23 @@ impl Board {
                 ("Failed", "failed"),
                 ("Skipped", "skipped"),
                 ("Paused", "paused"),
-                ("Unreviewed", "unreviewed"),
                 ("Disabled", "disabled"),
+                ("Blocked", "blocked"),
+                ("Off", "off"),
             ]))
             .class("rounded-md border border-control-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-brand-strong focus:outline-none");
         let compact = self.task_columns.mode() == RowMode::Compact;
         let mut rows = Vec::new();
         for task in shown.iter().flatten() {
             let dom = format!("schedule-task-{}", dom_key(task.key));
-            let next = instant(display, format!("{dom}-next-due"), task.next_due_at);
+            let next = instant(
+                display,
+                format!("{dom}-next-due"),
+                task.next_due_at.filter(|_| task.waits_to_delete.is_none()),
+            );
             let last = instant(display, format!("{dom}-last-started"), task.last_started_at);
             let label = task_status_label(task);
+            let note = blocker(task)?;
             let result = status_label(task.last_status.as_deref().unwrap_or("never"));
             let overlap = format!(
                 "{} overlap · {} misfires",
@@ -948,6 +941,7 @@ impl Board {
                     Cell::TaskName {
                         name: task.name,
                         key: task.key,
+                        note: note.as_deref(),
                     },
                 ),
                 (
@@ -971,6 +965,7 @@ impl Board {
                         kind: task_status_kind(task),
                         label: &label,
                         detail: &overlap,
+                        note: note.as_deref(),
                     },
                 ),
                 ("last_run", Cell::Instant(&last)),
@@ -1245,6 +1240,7 @@ impl Board {
             let runtime = duration(run.runtime_ms);
             let status = status_label(&run.status);
             let trigger = trigger_label(run);
+            let reason = run.reason().unwrap_or_else(|| "—".to_owned());
             let tenant = match (run.tenant_id, operator) {
                 (None, _) => "Whole installation".to_owned(),
                 (Some(_), false) => "This tenant".to_owned(),
@@ -1265,6 +1261,7 @@ impl Board {
                     Cell::TaskName {
                         name: &run.name,
                         key: &run.key,
+                        note: None,
                     },
                 ),
                 ("source", Cell::RunSource { detail: &trigger }),
@@ -1276,7 +1273,7 @@ impl Board {
                     },
                 ),
                 ("tenant", Cell::Detail(&tenant)),
-                ("detail", Cell::Detail(&status)),
+                ("detail", Cell::Detail(&reason)),
             ];
             let mut row = FlexRow::new(run.id.to_string());
             row.dom_id = Some(dom);
@@ -1363,7 +1360,7 @@ fn tenant_summary(task: &Task) -> Option<String> {
                 (c.queued, "queued"),
                 (c.failed, "failed"),
                 (c.skipped, "skipped"),
-                (c.not_granted, "not granted"),
+                (c.not_granted, "withdrawn by the tenant"),
             ] {
                 if count > 0 {
                     line.push_str(&format!(" · {count} {label}"));
@@ -1371,9 +1368,7 @@ fn tenant_summary(task: &Task) -> Option<String> {
             }
             line
         }
-        TenantFacts::Own(OwnTenant { granted: false, .. }) => {
-            "Not granted here: an administrator must allow this task to run here.".to_owned()
-        }
+        TenantFacts::Own(OwnTenant { granted: false, .. }) => "Not run here".to_owned(),
         TenantFacts::Own(OwnTenant {
             granted: true,
             latest: None,
@@ -1440,8 +1435,33 @@ fn retention_panel(days: Option<i64>, can_manage: bool) -> Result<Html> {
     .and_then(|card| render(SettingsPanel { card }))
 }
 
+/// Why the job does not run, or what an update changed, with the way to fix it.
+fn blocker(task: &Task) -> Result<Option<String>> {
+    Ok(if task.suppressed {
+        Some("Press Resume to run it.".into())
+    } else if task.disabled {
+        Some("Press Enable to run it.".into())
+    } else if let Some(deletes) = task.waits_to_delete {
+        Some(format!(
+            "Press Enable or set a keep time, because it deletes {deletes} for good."
+        ))
+    } else if !task.denied.is_empty() {
+        let vocabulary = bilibi_authz::vocabulary()?;
+        let names: Vec<String> = task
+            .denied
+            .iter()
+            .map(|key| vocabulary.capability_name(key))
+            .collect();
+        Some(format!("Allow in Automation access: {}.", names.join(", ")))
+    } else if task.time_dropped {
+        Some("An update removed the custom time, so set it again.".into())
+    } else {
+        None
+    })
+}
+
 fn actions(task: &Task, dom: &str, can_execute: bool, can_manage: bool) -> Result<Html> {
-    let enabled = task.review == ReviewState::Enabled;
+    let enabled = !task.disabled && task.waits_to_delete.is_none();
     let mut buttons = Html::default();
     let mut add = |shown: bool, suffix: &str, event: &str, label: &str| -> Result<()> {
         if shown {
@@ -1499,29 +1519,22 @@ fn status_label(status: &str) -> String {
     })
 }
 fn task_status_label(task: &Task) -> String {
-    if task.suppressed {
-        "Paused".into()
-    } else {
-        match task.review {
-            ReviewState::Unreviewed => "Unreviewed".into(),
-            ReviewState::Disabled => "Disabled".into(),
-            ReviewState::Enabled => status_label(task.last_status.as_deref().unwrap_or("never")),
-        }
-    }
+    status_label(board::task_status(task))
 }
 fn status_kind(status: &str) -> BadgeKind {
     match status {
         "succeeded" | "available" => BadgeKind::Success,
         "failed" | "unavailable" => BadgeKind::Danger,
-        "running" | "unreviewed" | "unknown" => BadgeKind::Warning,
+        "running" | "unknown" => BadgeKind::Warning,
         _ => BadgeKind::Neutral,
     }
 }
 fn task_status_kind(task: &Task) -> BadgeKind {
-    match (task.suppressed, task.review) {
-        (true, _) | (_, ReviewState::Unreviewed) => BadgeKind::Warning,
-        (_, ReviewState::Disabled) => BadgeKind::Neutral,
-        _ => status_kind(task.last_status.as_deref().unwrap_or("never")),
+    match board::task_status(task) {
+        "paused" | "blocked" => BadgeKind::Warning,
+        "disabled" => BadgeKind::Neutral,
+        "off" => BadgeKind::Warning,
+        status => status_kind(status),
     }
 }
 // Schedule board facts: a cell's second line is hidden in compact rows,
@@ -1627,6 +1640,8 @@ pub(crate) enum Cell<'a> {
     TaskName {
         name: &'a str,
         key: &'a str,
+        /// Why it cannot run and what to do, under the name so no column widens.
+        note: Option<&'a str>,
     },
     Source {
         owner: &'a str,
@@ -1641,6 +1656,7 @@ pub(crate) enum Cell<'a> {
         kind: BadgeKind,
         label: &'a str,
         detail: &'a str,
+        note: Option<&'a str>,
     },
     Result {
         label: &'a str,

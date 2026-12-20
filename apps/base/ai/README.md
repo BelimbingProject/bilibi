@@ -83,7 +83,7 @@ All on System Settings, group **AI**.
 
 ## Retention
 
-The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) deletes rows older than `ai.interaction_retention_days`, across tenants. Like every contributed recurrence it runs nothing until an operator enables it on `/system/schedule`; its job runs only as the scheduler principal with the schedule's execute grant. The delete is private to this module: no facade call reaches it.
+The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) deletes rows older than `ai.interaction_retention_days`, across tenants. It deletes for good, so it waits until a person enables it or saves the keep time ([Schedule](../schedule/README.md#installed-jobs-run)). Its job runs only as the scheduler principal. The delete is private to this module: no facade call reaches it.
 
 ## AI Interactions pages
 

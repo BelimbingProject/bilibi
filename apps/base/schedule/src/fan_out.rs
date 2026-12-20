@@ -63,6 +63,7 @@ impl Handler for FanOut {
 enum Skipped {
     Suspended,
     NotGranted,
+    Waiting,
 }
 
 impl Schedule {
@@ -175,6 +176,22 @@ impl Schedule {
                 )
                 .await;
         }
+        if !self
+            .decided(&**db.get().await?, item.key(), Some(target.id))
+            .await?
+        {
+            return self
+                .record_skipped_tenant(
+                    db,
+                    execution,
+                    item,
+                    metadata,
+                    occurrence,
+                    target.id,
+                    Skipped::Waiting,
+                )
+                .await;
+        }
         // The live tenant, declared principal and durable grant are decided on
         // this tenant's own scope; Authz logs it and a deny beats any allow.
         let scope = {
@@ -254,6 +271,7 @@ impl Schedule {
         let (status, code) = match why {
             Skipped::Suspended => ("skipped", "tenant_suspended"),
             Skipped::NotGranted => ("not_granted", "not_granted"),
+            Skipped::Waiting => ("skipped", "waiting"),
         };
         let client = db.get_mut().await?;
         let mut tx = execution

@@ -38,8 +38,7 @@ pub use retention::{
 pub use runner::{FINISH_WORKER, STORE_WORKER};
 
 use bilibi_authz::{
-    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, VocabularyContribution,
-    STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,
 };
 use bilibi_database::{Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{
@@ -86,7 +85,7 @@ pub const REQUEST_RECEIVE: &str = "privacy.request.receive";
 /// independent of it.
 pub const REQUEST_APPROVE: &str = "privacy.request.approve";
 /// Move a running request to `failed` once its background job ended without
-/// finishing. Only [`MONITOR`] holds it (a standing grant); the flow's guard
+/// finishing. Only [`MONITOR`] holds it; the flow's guard
 /// refuses anyone else, whatever an administrator grants.
 pub const REQUEST_FAIL: &str = "privacy.request.fail";
 /// The system principal Queue's ending hook runs as to record that a
@@ -343,10 +342,6 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/privacy.vocabulary", pr
     roles: &[],
     system_principals: &[SystemPrincipalDefinition { name: MONITOR, capabilities: &[REQUEST_FAIL] }],
 }) }
-// Recording that a request's job is gone is the way out of `running`: no
-// tenant should have to switch it on. A tenant that denies it keeps such a
-// request `running`, as before.
-inventory::submit! { Contribution::new(STANDING_GRANTS, MONITOR, provenance!(), &StandingGrant { principal: MONITOR, capabilities: &[REQUEST_FAIL] }) }
 bilibi_step_up::declare!(
     "base/privacy",
     // The owner's rule: a fresh 2FA check on every erasure decision, on every
@@ -395,7 +390,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, AUDIT_MINIMUM, provenance!()
         help: "Days audit evidence keeps a person's values after an erasure, as the law requires this company. Empty erases them at once; the retention sweep erases them once the period has passed.",
         capability: Some(RETENTION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
-// Retention sweeps: a daily scheduled task, run only after an operator enables it.
+// Retention sweeps: a daily scheduled task.
 inventory::submit! { Contribution::new(WORKERS, SWEEP_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, retention::arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, SWEEP_WORKER, provenance!(), &HandlerBinding { service: "base/privacy.sweep_job", capability: bilibi_schedule::EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, SWEEP_SCHEDULE, provenance!(), &bilibi_schedule::Definition {
@@ -403,7 +398,7 @@ inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, SWEEP_SCHED
     task_name: "Personal-data retention sweep", worker: SWEEP_WORKER, args: || json!({}),
     overlap: bilibi_schedule::Overlap::Forbid, misfire: bilibi_schedule::Misfire::Coalesce, reach: bilibi_schedule::Reach::Installation, owner_route: Some(web::RETENTION_PATH),
 }) }
-// Expired exports: a daily scheduled task, run only after an operator enables it.
+// Expired exports: a daily scheduled task.
 inventory::submit! { Contribution::new(WORKERS, EXPORT_PURGE_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, retention::arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, EXPORT_PURGE_WORKER, provenance!(), &HandlerBinding { service: "base/privacy.export_purge_job", capability: bilibi_schedule::EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, EXPORT_PURGE_SCHEDULE, provenance!(), &bilibi_schedule::Definition {
@@ -411,7 +406,7 @@ inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, EXPORT_PURG
     task_name: "Personal-data export purge", worker: EXPORT_PURGE_WORKER, args: || json!({}),
     overlap: bilibi_schedule::Overlap::Forbid, misfire: bilibi_schedule::Misfire::Coalesce, reach: bilibi_schedule::Reach::Installation, owner_route: Some(web::REQUESTS_PATH),
 }) }
-// Due notices: a daily scheduled task, run only after an operator enables it.
+// Due notices: a daily scheduled task.
 inventory::submit! { Contribution::new(WORKERS, DUE_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, due::arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, DUE_WORKER, provenance!(), &HandlerBinding { service: "base/privacy.due_job", capability: bilibi_schedule::EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, DUE_SCHEDULE, provenance!(), &bilibi_schedule::Definition {

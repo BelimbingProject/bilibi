@@ -3,8 +3,8 @@
 //! and the log's retention.
 use crate::providers;
 use bilibi_authz::{
-    CapabilityDefinition, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
-    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
+    VOCABULARY,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{
@@ -79,10 +79,6 @@ inventory::submit! { Contribution::new(VOCABULARY, crate::MODULE, provenance!(),
         name: GATEWAY_PRINCIPAL,
         capabilities: &[PROVIDER_KEYS_READ],
     }],
-}) }
-inventory::submit! { Contribution::new(STANDING_GRANTS, GATEWAY_PRINCIPAL, provenance!(), &StandingGrant {
-    principal: GATEWAY_PRINCIPAL,
-    capabilities: &[PROVIDER_KEYS_READ],
 }) }
 
 fn accepts_providers(value: &Value) -> bool {

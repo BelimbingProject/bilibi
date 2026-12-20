@@ -5,8 +5,8 @@ use bilibi_agent_api::{
 };
 use bilibi_database::Error;
 use bilibi_schedule::{
-    filter_tasks, keep_days, task_status, ReviewState, Run, RunQuery, RunSort, Task, TaskSort,
-    TenantFacts, KEEP_DAYS_DEFAULT, KEEP_DAYS_MAX, KEEP_DAYS_MIN,
+    filter_tasks, keep_days, task_status, Run, RunQuery, RunSort, Task, TaskSort, TenantFacts,
+    KEEP_DAYS_DEFAULT, KEEP_DAYS_MAX, KEEP_DAYS_MIN,
 };
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
@@ -144,11 +144,6 @@ fn parse_date(input: &Value, field: &str) -> bilibi_agent_api::Result<Option<Dat
 }
 
 fn task_json(bound: &Bound, task: &Task) -> Value {
-    let review = match task.review {
-        ReviewState::Unreviewed => "unreviewed",
-        ReviewState::Enabled => "enabled",
-        ReviewState::Disabled => "disabled",
-    };
     let tenants = match &task.tenants {
         None => Value::Null,
         Some(TenantFacts::Counts(c)) => json!({
@@ -185,9 +180,11 @@ fn task_json(bound: &Bound, task: &Task) -> Value {
         "misfire": task.misfire.as_str(),
         "execution_principal": task.execution_principal,
         "execution_capabilities": task.execution_capabilities,
-        "fingerprint": task.fingerprint,
-        "review": review,
+        "enabled": !task.disabled && task.waits_to_delete.is_none(),
+        "waits_to_delete": task.waits_to_delete,
         "paused": task.suppressed,
+        "denied": task.denied,
+        "time_dropped": task.time_dropped,
         "status": task_status(task),
         "next_due_at": task.next_due_at.map(|ts| ts.to_string()),
         "last_status": task.last_status,
@@ -207,6 +204,8 @@ fn run_json(run: &Run) -> Value {
         "triggered_by_user_id": run.triggered_by_user_id,
         "triggered_by_name": run.triggered_by_name,
         "status": run.status,
+        "code": run.output_excerpt,
+        "reason": run.reason(),
         "started_at": run.started_at.to_string(),
         "finished_at": run.finished_at.map(|ts| ts.to_string()),
         "runtime_ms": run.runtime_ms,

@@ -1,5 +1,5 @@
 //! The scheduled cleanup of device receipts and expired refresh successors:
-//! hourly, once an operator enables it on the Schedule board. `POST /oauth/device_authorization` answers
+//! hourly. `POST /oauth/device_authorization` answers
 //! callers nobody signed in and writes one receipt per admitted request, so
 //! without this the table only grows. A receipt is useless ten minutes after
 //! it was written, whatever became of it (never approved, refused, approved

@@ -5,7 +5,7 @@
 //! Each document is purged in its own tenant's audited transaction as the
 //! `artifacts-sweeper` system principal, which holds
 //! `artifacts.document.purge` in every live tenant unless that tenant denies
-//! it (a standing grant, as Media's purger). Only what `purge_expired` would
+//! it (as Media's purger). Only what `purge_expired` would
 //! take is taken: ordinary documents past their expiry, or already deleted,
 //! never a retained or held one, with the same batch, retry interval and
 //! attempt limit, so an operator resolves a stuck purge as for any other.

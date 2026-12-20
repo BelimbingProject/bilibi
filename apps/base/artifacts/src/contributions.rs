@@ -1,8 +1,7 @@
 //! Installation policy through operator-authorized Settings.
 use crate::sweep::{PURGE, SWEEPER};
 use bilibi_authz::{
-    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, VocabularyContribution,
-    STANDING_GRANTS, VOCABULARY,
+    CapabilityDefinition, SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
@@ -22,10 +21,6 @@ inventory::submit! { Contribution::new(VOCABULARY,"base/artifacts",provenance!()
     system_principals:&[SystemPrincipalDefinition { name: SWEEPER, capabilities: &[PURGE] }],
 }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::CREDENTIAL_PATHS, "base/artifacts.pdf-render", provenance!(), &bilibi_module_registry::contributions::CredentialPath { path: crate::RENDER_ROUTE }) }
-// Purging expired documents is Platform housekeeping no tenant should have to
-// switch on (`Artifacts::sweep_expired`); a tenant may still deny it, and its
-// expired bytes then wait for the next purge a person in it triggers.
-inventory::submit! { Contribution::new(STANDING_GRANTS, SWEEPER, provenance!(), &StandingGrant { principal: SWEEPER, capabilities: &[PURGE] }) }
 macro_rules! setting {
     ($key:literal,$kind:ident,$default:expr,$nullable:expr,$min:expr,$max:expr,$label:literal,$help:literal) => {
         setting!($key,$kind,$default,$nullable,$min,$max,None,$label,$help);

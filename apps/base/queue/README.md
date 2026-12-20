@@ -118,8 +118,8 @@ already name that principal in the same tenant, and the principal must be
 declared in the Authz vocabulary. A system job carries `actor_kind='system'`,
 `system_principal` and no party facets. Each attempt rehydrates the principal
 (`SystemScope::rehydrate`: live tenant plus current declaration) and checks the
-binding's capability through `authorize_system`, which also needs the durable
-tenant grant (`Grants::set_system`); a principal without that grant cancels with
+binding's capability through `authorize_system`, which refuses a key the tenant
+denied (`Grants::set_system`); a refused principal's job cancels with
 `actor_refused`. `Execution::identity` says which kind of actor is running.
 `Execution::scope` is `Some` for both kinds (SP1): for a system job it is the
 principal's sealed scope, built on every attempt from the rehydrated principal
@@ -142,7 +142,7 @@ caller-supplied audit attribution cannot create execution authority.
 | Contribution | `Contribution::new(ENDINGS, <worker id>, provenance, &EndingBinding { service, principal, capability })` from the worker's own module |
 | `service` | The owner's service, resolving to `EndingService(Arc<dyn Ending>)` |
 | `principal` | A system principal the same module declares; boot refuses another module's |
-| `capability` | Inside that principal's declaration; decided (`authorize_system`) in the telling transaction. Give the principal a standing grant (`bilibi_authz::STANDING_GRANTS`) so no tenant has to switch the way out on; a tenant's deny still wins |
+| `capability` | Inside that principal's declaration; decided (`authorize_system`) in the telling transaction. The principal holds it as installed (ADR 47); a tenant's deny still wins |
 | Call | `Ending::ended(tx, scope, &Ended)`: `scope` is the principal's sealed scope in the job's tenant, `Ended` has the job ID, worker, `State::Cancelled` or `State::Discarded`, failure code and validated arguments, never the actor |
 | Transaction | One audited transaction per job, attributed to `System · <principal>` (action `queue.job.ended`); the owner's writes and the job's `ending='told'` commit together, so the owner is told exactly once |
 | Idempotent | Level-triggered: return `Ok` when nothing waits on the job any more (the record moved on or is gone) |
@@ -159,7 +159,7 @@ caller-supplied audit attribution cannot create execution authority.
 | Part | Rule |
 | --- | --- |
 | Setting | `queue.jobs.keep_days`, global, 0 to 3650, on System Settings under Schedule; 0 keeps every job |
-| Task | `base/schedule.queue-retention`, 03:47 UTC, forbid overlap. Schedule contributes it because Queue is upstream of Schedule (`apps/base/schedule/src/queue_retention.rs`). Like every definition it runs only after an operator enables it on the Schedule board |
+| Task | `base/schedule.queue-retention`, 03:47 UTC, forbid overlap. Schedule contributes it because Queue is upstream of Schedule (`apps/base/schedule/src/queue_retention.rs`). It deletes for good, so it waits until a person enables it or saves the keep time ([Schedule](../schedule/README.md#installed-jobs-run)). |
 | Deleted | `completed`, `cancelled` and `discarded` jobs last touched before the cutoff, 10,000 per statement (`Queue::prune`) |
 | Kept | Jobs that are not finished, and a cancelled or discarded job of a worker with an `EndingBinding` until its owner was told (untold and `failed` endings stay) |
 | Audit | None per deleted job: housekeeping over transport state. The audit rows of the enqueue and of owner commands stay |
@@ -193,10 +193,10 @@ The two contributed workers are linked only into the example; production has no
 specimen worker. An empty production worker catalog is valid.
 
 The private executor walkthrough below also proves SP1: `enqueue-system secret`
-enqueues the specimen job as the declared principal `queue-specimen`; the
-worker cancels it with `actor_refused` until `grant` gives the principal its
-two capabilities (`Grants::set_system`, step-up off for this fixture binary),
-then runs it as `System · queue-specimen`, reads the encrypted company setting
+enqueues the specimen job as the declared principal `queue-specimen`; after
+`revoke` denies its two capabilities the worker cancels it with `actor_refused`,
+and as installed, or after `grant` (`Grants::set_system`, step-up off for this
+fixture binary), it runs as `System · queue-specimen`, reads the encrypted company setting
 `queue.specimen.secret` through `Execution::scope()` (printing only that it
 decrypted and its length) through the setting's principal read capability, not
 its separate human editor capability, and records its effect; `revoke-secret`

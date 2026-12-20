@@ -23,7 +23,7 @@ Use the term in the first column for that thing. A word in the last column is a 
 | relationship role | How two parties relate. The installed labels are Vendor, Customer, Prospect and Partner. | Platform. Company relationships. | role, supplier |
 | 2FA | The authenticator check at sign-in, or before a protected action. | Platform. My settings, sign-in, Software. | two-factor, MFA, OTP |
 | step-up | A fresh 2FA code required before one operation. | Platform. Access → Step-up 2FA. | elevation, re-login, step up |
-| consent | The tenant's decision that scheduled work may run. Event subscriptions run by default and can be paused or withdrawn here. | Platform. Automation access. | choice, approval, permission |
+| consent | The tenant's say on whether cron jobs and event subscriptions act on its records. It is on as installed; an administrator can withdraw it and give it back. | Platform. Automation access. | choice, approval, permission |
 | grant | Giving a capability, a role or a consent. The button is Grant. | Platform. Access, Automation access. | choice, assign |
 | approval | A person's decision on a waiting workflow case. | Platform. Workflow. | consent, grant |
 | book | A company's accounting book. It has a currency and accounts. | Domain (Finance). Finance → Company books. Onboarding guide [Company and book](guides/onboard/company-and-book.md). | ledger, set of books |

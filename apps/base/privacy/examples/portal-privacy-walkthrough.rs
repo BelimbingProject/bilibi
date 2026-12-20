@@ -552,14 +552,6 @@ async fn check_due_notice(
     let schedule = app
         .services
         .get::<schedule::Schedule>("base/schedule.store")?;
-    schedule
-        .review(
-            db.get_mut().await?,
-            admin,
-            bilibi_privacy::DUE_SCHEDULE,
-            true,
-        )
-        .await?;
     app.services
         .get::<Grants>("base/authz.grants")?
         .set_system(

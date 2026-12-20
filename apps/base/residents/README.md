@@ -36,7 +36,7 @@ inventory::submit! { Contribution::new(bilibi_residents::READERS, "voice/source"
 | Entry ID | The reader ID: starts with a lowercase letter or digit; contains lowercase letters, digits, `_`, `/`, `-`, at most 128 bytes. A meta-term, never a vendor or product name |
 | `service` | A service of the same module, resolving to `ReaderService(Arc<dyn Resident>)` |
 | `principal` | A system principal the same module declares; boot refuses another module's |
-| `capability` | Inside that principal's declaration. The tenant's grant decides (`Grants::set_system`), or a standing grant (`bilibi_authz::STANDING_GRANTS`) when no tenant should have to switch it on; a tenant's deny still wins |
+| `capability` | Inside that principal's declaration. The principal holds it as installed (ADR 47); a tenant's deny (`Grants::set_system`) still wins |
 | Boot | `Supervisor::from_services` refuses a missing or foreign service, principal or capability before any reader starts |
 
 ## Keep and release a key

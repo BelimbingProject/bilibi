@@ -209,7 +209,7 @@ static GRID: GridContribution = GridContribution {
 bilibi_grid::contribute!("core/company", "company.grid", &GRID);
 // A watcher on a record that links to its company (an order, a case) may read
 // the company's fields as conditions, such as `company.cf_segment`. Bounds
-// only: each tenant grants the watchers principal this key on Automation access.
+// only: the watchers principal holds it until a tenant denies it on Automation access.
 inventory::submit! { Contribution::new(bilibi_authz::OFFERED_CAPABILITIES, "watchers:core/company", provenance!(), &bilibi_authz::OfferedCapabilities {
     principal: bilibi_watchers::PRINCIPAL, capabilities: &[LIST],
 }) }

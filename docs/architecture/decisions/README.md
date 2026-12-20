@@ -3,7 +3,7 @@
 **Document Type:** Index of architecture decision records
 **Status:** Active
 **Scope:** Decisions that shape Bilibi's architecture
-**Last Updated:** 2026-12-17
+**Last Updated:** 2026-12-20
 
 Each record states one decision, its context and its consequences. The architecture overview is [`../README.md`](../README.md).
 
@@ -88,6 +88,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 
 ### Scheduled work
 
+| [47 An installed module works; a person can switch parts off, and nothing blocked stays silent](./47-an-installed-module-works.md) | Accepted; implemented |
 | [17 One global schedule, fanned out under per-tenant consent](./17-per-tenant-scheduled-work.md) | Accepted |
 
 ### Background work

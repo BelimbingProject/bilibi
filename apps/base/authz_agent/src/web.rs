@@ -360,10 +360,8 @@ impl State {
     fn status(group: &Value) -> Result<Html> {
         if group["granted"].as_bool().unwrap_or(false) {
             render(Badge::status(BadgeKind::Success, "Granted"))
-        } else if group["standing"] == true {
-            render(Badge::status(BadgeKind::Warning, "Paused"))
         } else {
-            render(Badge::status(BadgeKind::Neutral, "Not granted"))
+            render(Badge::status(BadgeKind::Warning, "Withdrawn"))
         }
     }
 

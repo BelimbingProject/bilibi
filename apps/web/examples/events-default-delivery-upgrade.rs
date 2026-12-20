@@ -340,7 +340,7 @@ async fn main() -> Result<()> {
             format!("row={t2_row:?}, delivery_allowed={t2_allowed}"),
         );
         proof.check(
-            "never-granted tenant gets standing grant with no grant row",
+            "never-granted tenant holds delivery with no grant row",
             t1_row.is_none() && t1_allowed,
             format!("row={t1_row:?}, delivery_allowed={t1_allowed}"),
         );

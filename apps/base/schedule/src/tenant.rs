@@ -176,7 +176,7 @@ impl Schedule {
         Ok(held.allowed.contains(EXECUTE) && held.allowed.contains(bilibi_tenancy::LIST))
     }
 
-    /// Whether `key` can run in `tenant` now: reviewed and enabled, not
+    /// Whether `key` can run in `tenant` now: not disabled, not
     /// paused, and this tenant has granted the execution principal. An
     /// each-tenant definition also needs the scheduler's fan-out grants in
     /// the operator tenant (`EXECUTE` and the tenant directory list), because
@@ -274,7 +274,7 @@ impl Schedule {
         lock(tx.sql(), key).await?;
         let refusal = match self.eligibility(tx.sql(), key).await? {
             Eligibility::Eligible => None,
-            Eligibility::Unreviewed => Some(Refusal::Unreviewed),
+            Eligibility::Waiting => Some(Refusal::Waiting),
             Eligibility::Disabled => Some(Refusal::Disabled),
             Eligibility::Suppressed => Some(Refusal::Suppressed),
         };
