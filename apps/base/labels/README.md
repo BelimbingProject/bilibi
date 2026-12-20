@@ -10,7 +10,7 @@ A label override is data (ADR 28): a short plain text kept per tenant against a 
 | --- | --- | --- |
 | `menu` | A staff menu item ID (`base/menu`); portal items are excluded | The sidebar, the [menu-order reader preview](../menu_order/README.md) and the menu-order list. The workspace page picker and Menu Inspector show the contributed labels. |
 | `record` | A Grid table ID (`base/grid`) | The record types Reports offers, in place of the table's own label. |
-| `field` | `<table>.<field>`: a Grid table ID, a dot and a Grid field ID. Hidden fields are excluded | Every Grid column the tenant's readers see: list column heads, the add-a-column picker, filters, saved and shared views, Reports and exports. Record pages, forms and inline editors resolve the same words through `RecordWords`. |
+| `field` | `<table>.<field>`: a Grid table ID, a dot and a Grid field ID. Hidden fields are excluded | Every Grid column the tenant's readers see: list column heads, the table tab, filters, saved and shared views, Reports and exports. Record pages, forms and inline editors resolve the same words through `RecordWords`. |
 
 A field label replaces the field's own word only; a column reached through a link still names the link in front (`Company › Name`), and a record field read through a link uses the target field's override, falling back to its own declared word. Admin screens that name a field by its stable identity (field restrictions) keep the module's word.
 
