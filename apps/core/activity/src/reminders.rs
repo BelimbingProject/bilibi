@@ -31,7 +31,7 @@ pub(crate) const HANDLER: &str = "core/activity.reminders";
 /// it can run in a tenant; the bell does not wait for it.
 pub(crate) const DEFINITION: &str = "core/activity.reminders";
 /// Shown on an open activity that would be reminded, when the sweep cannot
-/// run here. The schedule review is the risk: the job writes and can email
+/// run here. The schedule decision is the risk: the job writes and can email
 /// as a system principal (ADR 17), so a fresh site does not turn it on.
 pub(crate) const SITE_OFF: &str =
     "Reminders are off for this site. Ask an owner to turn them on in Schedules.";

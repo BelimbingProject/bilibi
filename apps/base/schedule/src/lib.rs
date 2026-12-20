@@ -1,4 +1,4 @@
-//! Contributed recurrence defaults, operator clock settings, review and suppression, and
+//! Contributed recurrence defaults, operator clock settings, enablement and suppression, and
 //! the durable occurrence claim that hands exactly one job per occurrence to
 //! the Queue, the operator board at `/system/schedule` and history retention.
 //! Work itself runs on the Queue.
@@ -122,7 +122,7 @@ impl Registered {
     pub fn args(&self) -> &Value {
         &self.args
     }
-    /// Hex SHA-256 of every material field; review binds to this value.
+    /// Hex SHA-256 of every material field; a queued job binds to this value.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }

@@ -105,7 +105,7 @@ pub(crate) fn retention_set_schema() -> Value {
 }
 
 pub(crate) fn tasks_output() -> Value {
-    json!({"type": "object", "description": "Scheduled tasks with review, pause, effective schedule, timing_version, execution principal and latest run facts."})
+    json!({"type": "object", "description": "Scheduled tasks with enablement, pause, effective schedule, timing_version, execution principal and latest run facts."})
 }
 
 pub(crate) fn runs_output() -> Value {

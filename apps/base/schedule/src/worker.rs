@@ -3,7 +3,7 @@
 //! The claim puts bounded metadata under [`RESERVED_ARGUMENT`]. A scheduled
 //! worker's `validate` must go through [`validate`] so the owner sees only its
 //! own arguments, and its `Handler::perform` through [`Schedule::run`], which
-//! re-checks the definition, review, suppression and the durable occurrence
+//! re-checks the definition, enablement, suppression and the durable occurrence
 //! under the per-key lock before the owner's code starts, then records the
 //! attempt. Boot refuses a scheduled worker whose validator drops the metadata.
 use crate::{
