@@ -446,6 +446,11 @@ pub trait WriteHandler: Send + Sync {
     fn creates(&self) -> Option<CreatedRecord> {
         None
     }
+    /// Whether the [`Self::creates`] declaration makes this write a bulk
+    /// import target. An owner that only reports the new record answers `false`.
+    fn creates_import_target(&self) -> bool {
+        true
+    }
     /// Declare the mounted GET staff page (and record when there is one)
     /// where the person sees the result of this write.
     fn page(&self) -> Option<ResultPage> {

@@ -117,6 +117,9 @@ impl ReadHandler for DepartmentAvailableTypes {
 
 pub(super) struct DepartmentCreate;
 impl WriteHandler for DepartmentCreate {
+    fn creates_import_target(&self) -> bool {
+        false
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {
             kind: "department",

@@ -24,6 +24,9 @@ pub(super) fn facade() -> bilibi_agent_api::Result<&'static TenantService> {
 }
 struct Create;
 impl WriteHandler for Create {
+    fn creates_import_target(&self) -> bool {
+        false
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {
             kind: "tenant",

@@ -83,6 +83,9 @@ fn primary_company_input(input: &Value) -> bilibi_agent_api::Result<organisation
 
 pub(super) struct PrimaryCreate;
 impl WriteHandler for PrimaryCreate {
+    fn creates_import_target(&self) -> bool {
+        false
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {
             kind: "company",

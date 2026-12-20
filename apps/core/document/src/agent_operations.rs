@@ -1305,6 +1305,9 @@ fn staged_copy(stored: Option<&Value>) -> bilibi_agent_api::Result<Option<&str>>
 
 struct Copy;
 impl WriteHandler for Copy {
+    fn creates_import_target(&self) -> bool {
+        false
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {
             kind: crate::RECORD,

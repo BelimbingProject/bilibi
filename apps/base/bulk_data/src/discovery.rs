@@ -38,7 +38,9 @@ pub(super) fn register(
         {
             continue;
         }
-        let created = handler.creates();
+        let created = handler
+            .creates()
+            .filter(|_| handler.creates_import_target());
         let kind = match created {
             Some(created) => records.kind(created.kind),
             None => records.kind_of_operation(contract.key),

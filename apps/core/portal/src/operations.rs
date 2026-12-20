@@ -309,6 +309,9 @@ impl bilibi_agent_api::PreviewOn for Write {
     }
 }
 impl WriteHandler for Write {
+    fn creates_import_target(&self) -> bool {
+        false
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         matches!(self, Self::Invite).then_some(bilibi_agent_api::CreatedRecord {
             kind: "portal_invitation",
