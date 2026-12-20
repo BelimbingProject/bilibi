@@ -93,6 +93,7 @@ bilibi_ui::record_fields! { "core/tenant", pub(crate) mod fields {
     PRIMARY_COMPANY: bilibi_ui::RecordField::new("primary_company", "Primary company", bilibi_ui::RecordFieldType::String),
     ADDITIONAL_COMPANIES: bilibi_ui::RecordField::new("additional_companies", "Additional companies", bilibi_ui::RecordFieldType::Array).excluded("A list of companies, not a scalar tenant field"),
     OWNER_EMAIL: bilibi_ui::RecordField::new("owner_email", "Owner email", bilibi_ui::RecordFieldType::String).excluded("The address an owner invitation is sent to; not kept on the tenant"),
+    JOIN_AS_STAFF: bilibi_ui::RecordField::new("join_as_staff", "Join as staff", bilibi_ui::RecordFieldType::Boolean).excluded("A choice made while creating; the membership shows on Users"),
 } }
 
 fn builtin(field: bilibi_ui::RecordField) -> BuiltinColumn {
@@ -1343,6 +1344,7 @@ impl TenantsPage {
                     .and_then(|draft| draft.owner.clone())
                     .unwrap_or_else(|| OwnerDraft::new(OWNER_NONE));
                 owner.take(Some(&field("owner")), Some(&field("owner_email")));
+                owner.join = field("join_as_staff") == "true";
                 let mut draft = Draft {
                     name: field("name").trim().to_owned(),
                     parent_id: field("parent_id"),
@@ -1377,6 +1379,14 @@ impl TenantsPage {
                 if let Some(email) = owner_email {
                     input["owner_email"] = serde_json::json!(email);
                 }
+                // An owner already gets a desk, so their tick adds nothing.
+                if draft
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.join && owner.choice != OWNER_SELF)
+                {
+                    input["join_as_staff"] = serde_json::json!(true);
+                }
                 let call = Call {
                     scope,
                     credential,
@@ -1386,11 +1396,25 @@ impl TenantsPage {
                 };
                 match self.pages.contracts.submit(db, &call, input).await {
                     Ok(result) => {
-                        let (message, own) = match outcome(scope, &draft.name, &result) {
-                            Some((done, own)) => (format!("Tenant and companies created. {done}"), own),
-                            None => ("Tenant and companies created. Nobody can sign in to it until you choose its first owner.".into(), false),
+                        let joined = !result["result"]["staff"].is_null();
+                        let (done, own) = match outcome(scope, &draft.name, &result) {
+                            Some(done) => done,
+                            None if joined => {
+                                ("Invite its owner from its setup page.".into(), false)
+                            }
+                            None => (
+                                "Nobody can sign in to it until you choose its first owner.".into(),
+                                false,
+                            ),
                         };
-                        self.reload = own;
+                        let mut message = format!("Tenant and companies created. {done}");
+                        if joined {
+                            message.push_str(&format!(
+                                " To work in {}, choose it from the tenant name in the top bar.",
+                                draft.name
+                            ));
+                        }
+                        self.reload = own || joined;
                         self.create = None;
                         self.flash(StatusKind::Success, message);
                         Ok(true)

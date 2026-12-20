@@ -20,6 +20,8 @@ pub(crate) struct OwnerDraft {
     pub(crate) choice: String,
     pub(crate) email: String,
     pub(crate) errors: Vec<String>,
+    /// Join as staff, ticked in the Add Tenant form.
+    pub(crate) join: bool,
 }
 impl OwnerDraft {
     pub(crate) fn new(choice: &str) -> Self {
@@ -27,6 +29,7 @@ impl OwnerDraft {
             choice: choice.into(),
             email: String::new(),
             errors: Vec::new(),
+            join: false,
         }
     }
     /// Takes the posted choice and address, keeping a known choice only.
@@ -105,6 +108,16 @@ impl OwnerDraft {
         .value(self.email.clone())
         .errors(self.errors.clone());
         html.push(&render(field)?);
+        if let Some(form) = form {
+            html.push(&render(
+                Field::in_form(form, "join_as_staff")
+                    .id("tenant-join-as-staff")
+                    .label(fields::JOIN_AS_STAFF.label)
+                    .kind(InputKind::Switch)
+                    .value(self.join.to_string())
+                    .hint("You get the Staff role and a desk in the primary company."),
+            )?);
+        }
         Ok(html)
     }
 }
