@@ -15,7 +15,7 @@
 | `interactions`, `interaction` | the log, behind `admin.system.ai-interaction.list` |
 | `base.ai.interaction.list`, `base.ai.interaction.get` | the same rows for an AI bot, behind the same capability. Metadata only: the log stores no prompt or reply text |
 
-The facade deletes nothing: only the reviewed retention schedule prunes the log (see Retention).
+The facade deletes nothing: only the retention schedule prunes the log (see Retention).
 
 ```rust
 let answer = ai.generate(db, &scope, Request {
@@ -101,4 +101,4 @@ The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) delet
 - invalid requests;
 - a generated answer, timeouts, HTTP error, malformed and empty replies, redirect, unreachable server;
 - no pooled connection held while the provider works;
-- one text-free row per call, tenant isolation, the operator pages, and retention only through the reviewed schedule.
+- one text-free row per call, tenant isolation, the operator pages, and retention only through the schedule.

@@ -323,6 +323,7 @@ pub(crate) async fn record_refused(
              SELECT o.key,COALESCE((SELECT p.name FROM base_schedule_runs p WHERE p.key=o.key ORDER BY p.started_at DESC LIMIT 1),o.key), \
                     o.trigger,'failed',o.claimed_at,clock_timestamp(),0,$3,o.id,$2 \
              FROM base_schedule_occurrences o WHERE o.id=$1 \
+               AND ($2::bigint IS NOT NULL OR NOT EXISTS (SELECT 1 FROM base_schedule_tenant_runs t WHERE t.occurrence_id=o.id AND t.job_id=o.job_id)) \
                AND NOT EXISTS (SELECT 1 FROM base_schedule_runs r WHERE r.occurrence_id=o.id AND r.tenant_id IS NOT DISTINCT FROM $2)",
             &[&occurrence, &tenant, &code],
         )

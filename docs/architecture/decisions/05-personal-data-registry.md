@@ -99,7 +99,7 @@ Without a shared contract, each Domain (a CRM first) would build its own export,
 - The certificate lists the legal deadline and reason for each record kept. The sweep anonymises its declared personal fields after that date, subject to holds.
 - Every sweep anonymisation or purge writes through `MutationBoundary`, like request erasure. Audit records the record, field names and actor or system scope, with the sweep run as the cause.
 - Each sweep run writes one append-only summary row: tenant, record class, counts, and records skipped for legal hold or legal minimum.
-- One contributed schedule definition runs the sweeps in batches. Like every contributed task, it runs only after an operator enables it. General retention sweeps act only on classes that have a period set and are enabled.
+- One contributed schedule definition runs the sweeps in batches. Like every contributed task, it runs as installed; an operator can disable it ([ADR 47](./47-an-installed-module-works.md)). General retention sweeps act only on classes that have a period set and are enabled.
 - Schedule definitions are installation-wide today. The sweep worker visits each tenant that has enabled classes, under a system scope for that tenant. If per-tenant scheduled work ([issue 138](https://github.com/BelimbingProject/bilibi/issues/138)) lands first, the sweep uses it instead.
 
 ### Audit erasure

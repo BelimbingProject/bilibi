@@ -132,6 +132,9 @@ inventory::submit! { Contribution::new(DEFINITIONS, ALLOW_KEY, provenance!(), &D
 // A keep-period decision, to show it is made per tenant.
 const DECIDED_KEY: &str = "schedule/walkthrough.decided";
 const KEEP_DAYS: &str = "schedule.walkthrough.keep_days";
+inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, KEEP_DAYS, provenance!(), &bilibi_settings::Setting::Definition(bilibi_settings::Definition {
+    value_type: bilibi_settings::ValueType::Integer, scopes: &[bilibi_settings::ScopeKind::Tenant], default: || json!(30), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(3_650.0), validator: None, editor: None,
+})) }
 inventory::submit! { Contribution::new(bilibi_schedule::DECISIONS, DECIDED_KEY, provenance!(), &bilibi_schedule::Decision {
     deletes: "walkthrough records", periods: &[KEEP_DAYS],
 }) }

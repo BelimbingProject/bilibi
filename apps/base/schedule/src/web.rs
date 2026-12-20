@@ -1438,7 +1438,14 @@ fn retention_panel(days: Option<i64>, can_manage: bool) -> Result<Html> {
 /// Why the job does not run, or what an update changed, with the way to fix it.
 fn blocker(task: &Task) -> Result<Option<String>> {
     Ok(if task.suppressed {
-        Some("Press Resume to run it.".into())
+        Some(
+            if task.disabled || task.waits_to_delete.is_some() {
+                "Press Enable, then Resume, to run it."
+            } else {
+                "Press Resume to run it."
+            }
+            .into(),
+        )
     } else if task.disabled {
         Some("Press Enable to run it.".into())
     } else if let Some(deletes) = task.waits_to_delete {
