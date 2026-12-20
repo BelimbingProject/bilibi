@@ -756,8 +756,22 @@
       }
       if (this.el.getAttribute('href') !== href) this.el.setAttribute('href', href);
     },
-    mounted() { this.apply(); },
+    // While the page holds unsaved changes it marks the link
+    // `data-asking-event`: a plain click raises that event, carrying the
+    // link's `href`, so the page asks before leaving. A modified click opens a new tab and loses nothing.
+    ask(event) {
+      const asking = this.el.dataset.askingEvent;
+      if (!asking || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      this.emit(asking, {href: this.el.getAttribute('href')});
+    },
+    mounted() {
+      this.onClick = (event) => this.ask(event);
+      this.el.addEventListener('click', this.onClick);
+      this.apply();
+    },
     updated() { this.apply(); },
+    destroyed() { this.el.removeEventListener('click', this.onClick); },
   };
 
   // ---- Hook lifecycle ------------------------------------------------------

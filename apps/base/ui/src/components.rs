@@ -784,6 +784,27 @@ pub struct BackLink<'a> {
     pub class: &'a str,
 }
 
+impl BackLink<'_> {
+    /// Renders this link so a plain click raises `event`, carrying the
+    /// link's current `href` (with any grid return address), instead of
+    /// leaving, for a page holding unsaved changes: the page asks first ("Discard
+    /// changes" and "Cancel", `DESIGN.md`) and leaves only when told to. A
+    /// click that opens a new tab or window still follows the link.
+    pub fn asking(&self, event: &str) -> askama::Result<Html> {
+        Html::render(&AskingBackLink { link: self, event })
+    }
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::back_link(href=link.href, id=link.id, title=link.title, class=link.class, asking=event) %}{% endcall %}"#,
+    ext = "html"
+)]
+struct AskingBackLink<'a> {
+    link: &'a BackLink<'a>,
+    event: &'a str,
+}
+
 /// A demoted secondary action as a plain link; `method` marks an action that
 /// submits a request rather than navigating.
 #[derive(Template, Debug, Default)]

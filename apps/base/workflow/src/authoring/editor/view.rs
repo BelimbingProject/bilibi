@@ -164,12 +164,17 @@ impl Editor {
             badges.push(&badge(BadgeKind::Warning, "Unsaved changes")?);
         }
         let mut actions = Html::EMPTY;
-        actions.push(&render(BackLink {
+        let back = BackLink {
             href: INDEX,
             id: "workflow-back",
             title: "Back to workflows",
             ..BackLink::default()
-        })?);
+        };
+        actions.push(&if self.dirty {
+            back.asking("leave_open").map_err(|_| Error::Internal)?
+        } else {
+            render(back)?
+        });
         if let Some(record) = &definition.described {
             actions.push(&render(Button {
                 id: "workflow-record",
@@ -597,13 +602,17 @@ impl Editor {
                         "Apply",
                     ),
                 };
-                let body = render(Form {
+                // The server names an empty or wrong value under its box; the
+                // browser's own pop-up would stop the form first.
+                let body = Form {
                     id: FORM,
                     event: "step_form",
                     body: draft.fields(document, &self.kinds(), &read.records)?,
                     actions: actions("workflow-step", submit)?,
                     ..Form::default()
-                })?;
+                }
+                .submit_event_unvalidated("")
+                .map_err(|_| Error::Internal)?;
                 render(Modal {
                     id: "workflow-step-dialog",
                     title: &title,
@@ -643,6 +652,15 @@ impl Editor {
                 confirm: "Discard draft",
                 working: "Discarding…",
                 confirm_event: "discard",
+                cancel_event: "close",
+            }),
+            Dialog::Leave(_) => render(DestructiveConfirm {
+                id: "workflow-leave-dialog",
+                consequence: "Discard changes?",
+                detail: "Changes since you last saved are lost.",
+                confirm: "Discard changes",
+                working: "Leaving…",
+                confirm_event: "leave",
                 cancel_event: "close",
             }),
             Dialog::Restore(version) => render(ConfirmDialog {
