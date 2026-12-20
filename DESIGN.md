@@ -419,6 +419,8 @@ Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Tech
 | Version 0.2.0 supports Bilibi 0.2.1. There is no test record for the exact code running here. Ask your developer to test it first. | Works with Bilibi 0.2.1 |
 | Run these in your local Bilibi code folder, then test it in the browser. | *(removed: the commands say it)* |
 
+The Interface copy check (`scripts/interface-copy.py`) warns on these tells in the text a change adds; answer each warning in the pull request.
+
 ## Page review checklist
 
 Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a mouse and once in touch mode (DevTools device emulation, coarse pointer). Every answer must be yes.
