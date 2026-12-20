@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 
 const USER: i64 = 9601;
+const SIGNED_OUT: i64 = 9602;
 
 /// The connection as the host's doors prove and lock it.
 struct Connection<'a> {
@@ -52,16 +53,40 @@ async fn run(db: &Db, sql: &str) -> Checked<()> {
 }
 
 /// The account's Person and how many desks that Person has.
-async fn standing(db: &Db) -> Checked<(Option<i64>, i64)> {
+async fn standing(db: &Db, user: i64) -> Checked<(Option<i64>, i64)> {
     let row = db
         .get()
         .await?
         .query_one(
             "SELECT u.person_id,(SELECT count(*) FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id) FROM users u WHERE u.id=$1",
-            &[&USER],
+            &[&user],
         )
         .await?;
     Ok((row.get(0), row.get(1)))
+}
+
+/// A desk manager by direct grants, with no Person and no desk, who may not
+/// edit accounts yet; signed in.
+async fn desk_manager(
+    db: &Db,
+    authentication: &Authentication,
+    user: i64,
+    email: &str,
+) -> Checked<Scope> {
+    run(
+        db,
+        &format!(
+            "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE SELECT {user},kind,'{email}',password_hash,1 FROM user_identities WHERE id=(SELECT identity_id FROM users WHERE id=1);
+             INSERT INTO users(id,tenant_id,identity_id,name) OVERRIDING SYSTEM VALUE VALUES({user},1,{user},'First Desk {user}');
+             INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) SELECT 1,{user},key,true FROM unnest(ARRAY['admin.user.view','admin.user.desk.manage','admin.company.tenant-wide.manage','admin.company.view']) AS key;"
+        ),
+    )
+    .await?;
+    sign_in_session(&**db.get().await?, 1, user).await?;
+    let client = db.get().await?;
+    Ok(authentication
+        .authenticate(&**client, 1, user, "walkthrough".into())
+        .await?)
 }
 
 /// Whether a connection still works, and the Person it is bound to.
@@ -84,24 +109,7 @@ pub(super) async fn check(
     plans: &Plans,
 ) -> Checked<()> {
     println!("\n== one's own first desk through AI Connect ==");
-    // A desk manager by direct grants, with no Person and no desk, who may
-    // not edit accounts yet.
-    run(
-        db,
-        &format!(
-            "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE SELECT {USER},kind,'first-desk@example.test',password_hash,1 FROM user_identities WHERE id=(SELECT identity_id FROM users WHERE id=1);
-             INSERT INTO users(id,tenant_id,identity_id,name) OVERRIDING SYSTEM VALUE VALUES({USER},1,{USER},'First Desk');
-             INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) SELECT 1,{USER},key,true FROM unnest(ARRAY['admin.user.view','admin.user.desk.manage','admin.company.tenant-wide.manage','admin.company.view']) AS key;"
-        ),
-    )
-    .await?;
-    sign_in_session(&**db.get().await?, 1, USER).await?;
-    let actor = {
-        let client = db.get().await?;
-        authentication
-            .authenticate(&**client, 1, USER, "walkthrough".into())
-            .await?
-    };
+    let actor = desk_manager(db, authentication, USER, "first-desk@example.test").await?;
     let (asking, tokens) = connect(db, grants, &actor, "First desk agent").await?;
     let (other, _) = connect(db, grants, &actor, "Other first desk agent").await?;
     let claims = grants.authenticate(db, &tokens.access_token, None).await?;
@@ -120,7 +128,7 @@ pub(super) async fn check(
     // The browser asks for `admin.user.update` before it creates a Person.
     let scope = seal(db).await?;
     let refused = plans.commit(db, &scope, &authority, &[desk(1, USER)]).await;
-    if refused.is_ok() || standing(db).await? != (None, 0) {
+    if refused.is_ok() || standing(db, USER).await? != (None, 0) {
         return Err(
             format!("a first desk was given without admin.user.update: {refused:?}").into(),
         );
@@ -151,7 +159,7 @@ pub(super) async fn check(
             ],
         )
         .await;
-    if foreign.is_ok() || shared.is_ok() || standing(db).await? != (None, 0) {
+    if foreign.is_ok() || shared.is_ok() || standing(db, USER).await? != (None, 0) {
         return Err(format!("foreign: {foreign:?}; shared: {shared:?}").into());
     }
     println!("Refused at another tenant's company and beside another step: {shared:?}");
@@ -159,7 +167,7 @@ pub(super) async fn check(
     let done = plans
         .commit(db, &scope, &authority, &[desk(1, USER)])
         .await?;
-    let (person, desks) = standing(db).await?;
+    let (person, desks) = standing(db, USER).await?;
     let person = person.ok_or("the first desk created no Person")?;
     let after = seal(db).await?;
     if desks != 1
@@ -187,9 +195,49 @@ pub(super) async fn check(
     plans
         .commit(db, &scope, &authority, &[desk(1, USER)])
         .await?;
-    if standing(db).await? != (Some(person), 1) || !live(db, asking).await?.0 {
+    if standing(db, USER).await? != (Some(person), 1) || !live(db, asking).await?.0 {
         return Err("a first desk for an existing Person must keep the connection".into());
     }
     println!("First desk saved for an existing Person");
+
+    let actor = desk_manager(
+        db,
+        authentication,
+        SIGNED_OUT,
+        "signed-out-desk@example.test",
+    )
+    .await?;
+    let (asking, tokens) = connect(db, grants, &actor, "Signed out desk agent").await?;
+    let (other, _) = connect(db, grants, &actor, "Other signed out desk agent").await?;
+    run(
+        db,
+        &format!(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,{SIGNED_OUT},'admin.user.update',true);
+             DELETE FROM sessions WHERE tenant_id=1 AND user_id={SIGNED_OUT};"
+        ),
+    )
+    .await?;
+    let claims = grants.authenticate(db, &tokens.access_token, None).await?;
+    let authority = Connection {
+        grants,
+        claims: &claims,
+    };
+    let scope = grants.seal(db, &claims, "first-desk", None).await?;
+    plans
+        .commit(db, &scope, &authority, &[desk(1, SIGNED_OUT)])
+        .await?;
+    let (person, desks) = standing(db, SIGNED_OUT).await?;
+    if person.is_none()
+        || desks != 1
+        || live(db, asking).await? != (true, person)
+        || live(db, other).await?.0
+    {
+        return Err("a first desk after sign-out must keep the asking connection only".into());
+    }
+    grants
+        .refresh(db, super::CLIENT_ID, &tokens.refresh_token, None)
+        .await
+        .map_err(|error| format!("the signed-out connection cannot refresh: {error}"))?;
+    println!("First desk saved for new Person after the enabling browser session ended");
     Ok(())
 }

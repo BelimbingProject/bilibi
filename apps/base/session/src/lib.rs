@@ -540,7 +540,8 @@ impl Sessions {
     }
     /// [`Self::revoke`] for an account changing its own standing: the
     /// credential that proves `scope` stays, which is its browser session, or
-    /// its AI connection with the browser session that enabled it.
+    /// its AI connection with the browser session that enabled it, if that
+    /// session has not ended.
     pub async fn revoke_others(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -553,12 +554,15 @@ impl Sessions {
         {
             return Err(Error::Forbidden);
         }
-        let session = self
-            .current_id(tx.sql(), scope)
-            .await?
-            .ok_or(Error::Unauthorized)?;
         let connection = scope.agent().map(|agent| agent.connection());
-        self.revoke_except(tx, scope.user(), Some(session), connection)
+        let session = match self.current_id(tx.sql(), scope).await {
+            Err(Error::Unauthorized) if connection.is_some() => None,
+            current => current?,
+        };
+        if session.is_none() && connection.is_none() {
+            return Err(Error::Unauthorized);
+        }
+        self.revoke_except(tx, scope.user(), session, connection)
             .await
     }
     async fn revoke_except(
