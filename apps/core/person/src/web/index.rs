@@ -13,6 +13,10 @@ use bilibi_ui::{
 use serde_json::json;
 use std::{collections::BTreeMap, sync::LazyLock};
 
+bilibi_table_columns::table_columns! { "core/person",
+    static PERSONS = bilibi_table_columns::TableColumns::new("persons");
+}
+
 const SIZES: [u64; 4] = [25, 50, 100, 300];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -107,6 +111,7 @@ fn columns(
     masked: &std::collections::HashSet<String>,
     definitions: &[bilibi_custom_fields::Definition],
 ) -> Result<PageColumns> {
+    // columns: PERSONS
     PageColumns::mount(
         views,
         "persons",
@@ -130,7 +135,7 @@ fn columns(
         .collect(),
     )
     .map(|columns| {
-        columns.with_defaults(&[
+        columns.with_database(&PERSONS).with_defaults(&[
             "name",
             "code",
             "work.work_email:list",
@@ -267,7 +272,7 @@ impl Index {
         let (_, custom_errors) = super::custom::conditions(&self.list.filters, &self.definitions);
         let custom_controls =
             super::custom::controls(db, scope, &self.definitions, &form, &custom_errors).await?;
-        body.push(&render(FilterToolbar::new(
+        let toolbar = FilterToolbar::new(
             "persons-filters",
             [
                 ToolbarControl::search(
@@ -300,7 +305,9 @@ impl Index {
             .into_iter()
             .chain(custom_controls)
             .collect(),
-        ))?);
+        );
+        let words = toolbar.words();
+        body.push(&render(toolbar)?);
         // Where a contact may go from here (issue 265): rows become draggable
         // and offer "Non-local actions" only when a page the person may use accepts one.
         let add_to = self.pages.records.add_to(db, scope, PERSON_KIND).await?;
@@ -391,6 +398,7 @@ impl Index {
             .columns
             .flex_table("persons", rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .filtered(words)
             .pagination(Pagination::new("persons-pagination", counts, &SIZES));
         // Ticks and the bar only for people who may act on what they tick.
         if may_export || !bulk_fields.is_empty() || !add_to.is_empty() {

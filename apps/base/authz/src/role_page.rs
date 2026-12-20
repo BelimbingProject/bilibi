@@ -150,7 +150,7 @@ impl RoleShow {
     }
 
     /// The page and the role's name, for the shell's title.
-    pub(crate) async fn view(&self, db: &Db, scope: &Scope) -> Result<(String, String)> {
+    pub(crate) async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<(String, String)> {
         let client = db.get().await?;
         let companies = self
             .pages
@@ -205,6 +205,14 @@ impl RoleShow {
             &principals(&details.principals),
         )
         .await;
+        let role = self.id;
+        let holders = details.principals.iter().map(|user| {
+            let key = bilibi_table_columns::composite(&[&role, user]);
+            (user.to_string(), key)
+        });
+        crate::web::HOLDERS
+            .load_keyed(db, scope, &mut self.columns, holders)
+            .await?;
         Ok((
             self.render(&details, owner.as_ref(), &allowed, permissions, &known)?,
             details.role.name,
@@ -422,8 +430,7 @@ impl RoleShow {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut principals = FlexTable::new("role-principals", self.columns.flex_columns(), rows);
-        principals.zoom = self.columns.zoom;
-        principals.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut principals);
         principals.caption = "Principals";
         principals.framed = false;
         if details.principals.is_empty() {

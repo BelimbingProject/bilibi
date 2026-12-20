@@ -72,7 +72,35 @@ pub(crate) fn columns() -> ListColumns {
             column
         },
     ];
+    // columns: DECISIONS
     ListColumns::mount("decision-logs", builtins).expect("decision-logs columns")
+}
+
+bilibi_table_columns::table_columns! { "base/authz",
+    static DECISIONS = bilibi_table_columns::TableColumns::new("authz_decision_log")
+        .labels(&[("acting_for_user_id", "Acting for"), ("via", "Given through")])
+        .references(&[("user_id", "users"), ("acting_for_user_id", "users")])
+        .shown(&[
+            ("created_at", "occurred_at"),
+            ("principal_type", "actor_type"),
+            ("user_id", "actor_type"),
+            ("resource_type", "resource"),
+            ("resource_id", "resource"),
+        ]);
+    pub(crate) static ROLES = bilibi_table_columns::TableColumns::new("roles")
+        .labels(&[("requires_engagement", "For an engagement")]);
+    // A holder through a mapped group has no assignment of their own.
+    pub(crate) static HOLDERS = bilibi_table_columns::TableColumns::new("principal_roles")
+        .key(&["role_id", "user_id"])
+        .shown(&[("user_id", "principal_id")]);
+    pub(crate) static RESTRICTIONS = bilibi_table_columns::TableColumns::new("field_restrictions")
+        .key(&["table_id", "field_id"])
+        .shown(&[
+            ("table_id", "table"),
+            ("field_id", "field"),
+            ("role_id", "restricted_for"),
+            ("created_at", "since"),
+        ]);
 }
 
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
@@ -119,10 +147,10 @@ pub struct Pages {
 impl Pages {
     async fn view(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         state: &mut ListState,
-        columns: &ListColumns,
+        columns: &mut ListColumns,
     ) -> Result<String> {
         let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
@@ -147,6 +175,8 @@ impl Pages {
             page = decision_logs::list(&**client, scope, &query(state), reach).await?;
         }
         let known = names(&self.directory, &**client, scope, &actors(&page.entries)).await;
+        let ids = page.entries.iter().map(|log| log.id);
+        DECISIONS.load(db, scope, columns, ids).await?;
         render_page(
             state,
             columns,
@@ -473,8 +503,7 @@ fn render_page(
     )
     .sorted(state.sort_by.as_deref(), state.sort_dir)
     .pagination(Pagination::new("logs-pagination", counts, &PAGE_SIZES));
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.caption = "Authorization decisions";
     table.framed = false;
     if total == 0 {
@@ -545,7 +574,7 @@ impl Page<Scope, Error> for Pages {
             let mut title = None;
             let html = match request.operation {
                 "decision-logs" => {
-                    self.view(db, scope, &mut parse(request.query)?, &columns())
+                    self.view(db, scope, &mut parse(request.query)?, &mut columns())
                         .await?
                 }
                 "capabilities" => crate::capabilities_web::view(
@@ -557,7 +586,7 @@ impl Page<Scope, Error> for Pages {
                         db,
                         scope,
                         &mut crate::roles_web::parse(request.query)?,
-                        &crate::roles_web::columns(),
+                        &mut crate::roles_web::columns(),
                     )
                     .await?
                 }
@@ -679,7 +708,7 @@ impl LiveState<Scope, Error> for DecisionLogs {
             }
             let html = self
                 .pages
-                .view(db, request.scope, &mut self.state, &self.columns)
+                .view(db, request.scope, &mut self.state, &mut self.columns)
                 .await?;
             Ok(LiveBody {
                 html,

@@ -27,6 +27,7 @@ use crate::web::{render, Pages, TextCell, WhenCell};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_table_columns::composite;
 use bilibi_tenancy::Scope;
 use bilibi_ui::flex_table::key_id;
 use bilibi_ui::forms::{Attrs, Field, InputKind};
@@ -142,6 +143,7 @@ impl Screen {
     pub(crate) async fn mount(db: &Db, pages: &Pages, scope: &Scope) -> Result<Self> {
         let mut screen = Self {
             pages: pages.clone(),
+            // columns: RESTRICTIONS
             columns: ListColumns::mount("field-restrictions", builtins())
                 .map_err(|_| Error::Internal)?,
             catalog: FieldCatalog::default(),
@@ -591,7 +593,7 @@ impl Screen {
 
     // --- rendering -----------------------------------------------------------
 
-    pub(crate) async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
+    pub(crate) async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let client = db.get().await?;
         let locale = self
             .pages
@@ -603,6 +605,13 @@ impl Screen {
             .pages
             .display
             .display(&**client, scope, None, locale)
+            .await?;
+        let keys = self.restrictions.iter().map(|restriction| {
+            let stored = composite(&[&restriction.table_id, &restriction.field_id]);
+            (key(restriction), stored)
+        });
+        crate::web::RESTRICTIONS
+            .load_keyed(db, scope, &mut self.columns, keys)
             .await?;
         let mut rows = Vec::with_capacity(self.restrictions.len());
         for restriction in &self.restrictions {
@@ -685,8 +694,7 @@ impl Screen {
             rows.push(row);
         }
         let mut table = FlexTable::new("field-restrictions", self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = true;
         table.caption = "Field Restrictions";

@@ -174,4 +174,4 @@ To try the command itself offline, zip `sample/cities15000.txt` as
 serve that directory over HTTP and pass it as both `--base-url` and
 `--postcodes-url`.
 
-The Postcodes table shows **First-level division** names by default, and the column picker also offers **Latitude**, **Longitude** and **Accuracy** from the Edit postcode dialog. Shared record fields keep the labels together.
+The Postcodes table shows **First-level division** names by default, and the table tab also offers **Latitude**, **Longitude** and **Accuracy** from the Edit postcode dialog. Shared record fields keep the labels together.

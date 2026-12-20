@@ -23,7 +23,7 @@ still show) and actor type narrow the list in SQL. Actor type includes AI Connec
 (`ai`): a row whose action recorded an AI connection ID, an AI Connect permission, a client identity
 or a self-report. Actor ID (`actor_id`) with an actor type lists one actor: `actor_type=user&actor_id=2` is User 2's actions and nobody else's. An actor ID with no type, or with AI Connect, lists nothing and says to choose an actor type. A staff path on the action is a link. The URL keeps every filter,
 the period, the order and `page_size`, so Back and reload restore the view. The table is the
-shared FlexTable over `ListColumns` (reorder, remove, row height).
+shared FlexTable over `ListColumns` (show or hide, reorder, row height).
 
 ### Period and bounds (both lists)
 

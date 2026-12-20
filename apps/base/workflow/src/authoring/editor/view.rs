@@ -455,8 +455,7 @@ impl Editor {
             counts,
             &PAGE_SIZES,
         ));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Published versions";
         table.framed = false;
         table.actions = true;
@@ -723,6 +722,13 @@ impl Editor {
             .render()
             .map_err(|_| Error::Internal);
         };
+        let versions = definition.versions.iter().map(|row| {
+            let stored = bilibi_table_columns::composite(&[&definition.id, &row.version]);
+            (row.version.to_string(), stored)
+        });
+        super::PUBLISHED
+            .load_keyed(db, scope, &mut self.columns, versions)
+            .await?;
         let stale = if self.stale {
             let mut body = Html::text("Someone saved a newer draft while you were editing. ");
             body.push(&button(

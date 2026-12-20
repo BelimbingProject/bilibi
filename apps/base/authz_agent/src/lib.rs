@@ -869,7 +869,7 @@ inventory::submit! { Contribution::new(
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/authz_agent", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/events", "base/schedule", "base/ui", "base/menu", "base/settings", "base/system", "base/step_up"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/events", "base/schedule", "base/ui", "base/menu", "base/settings", "base/system", "base/step_up"],
         migrations: &[],
         services: &[bilibi_module_registry::Service { id: "base/authz_agent.binding", factory: |services| {
             policy::bind(services.get(bilibi_step_up::SERVICE)?)?;

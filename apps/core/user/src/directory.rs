@@ -66,3 +66,28 @@ impl PrincipalProvider for UserDirectory {
         })
     }
 }
+
+/// Names the accounts another list's column refers to, as [`UserDirectory`]
+/// does: the reader's tenant only, and a removed account has no name.
+fn account_names<'a>(
+    client: &'a dyn ReadClient,
+    scope: &'a Scope,
+    ids: &'a [String],
+) -> bilibi_tenancy::ProofFuture<'a, HashMap<String, String>> {
+    Box::pin(async move {
+        Ok(client
+            .query(
+                "SELECT id::text,name FROM users WHERE tenant_id=$1 AND id=ANY($2::text[]::bigint[]) AND deleted_at IS NULL",
+                &[&scope.tenant(), &ids],
+            )
+            .await?
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect())
+    })
+}
+bilibi_table_columns::owned_table! { "core/user",
+    bilibi_table_columns::OwnedTable::new("users")
+        .named(bilibi_table_columns::NameSource::Read(account_names))
+        .exclude(&[("identity_id", "The key of the sign-in behind the email, which lists show")])
+}

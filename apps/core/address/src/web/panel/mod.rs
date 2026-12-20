@@ -15,6 +15,11 @@ use super::{location::LocationDraft, *};
 use crate::{AddressInput, AttachedAddress, FieldError, Location};
 use bilibi_ui::{Choice, ListColumns, NoticeKind, SortDir};
 
+bilibi_table_columns::table_columns! { "core/address",
+    static ATTACHED = bilibi_table_columns::TableColumns::new("addresses")
+        .viewed_by(&[crate::contributions::VIEW, crate::contributions::LIST]);
+}
+
 const COLUMNS: [(&str, &str); 7] = [
     ("label", "Label"),
     ("line1", "Address"),
@@ -137,6 +142,7 @@ impl Panel {
             owner,
             profile: profile(owner),
             anchor,
+            // columns: ATTACHED
             columns: ListColumns::mount("addresses-table", columns).map_err(|_| Error::Internal)?,
             sort_by: "label".into(),
             sort_dir: SortDir::Asc,
@@ -225,6 +231,10 @@ impl LiveState<Scope, Error> for Panel {
                     self.reload(request.db, request.scope).await?
                 }
             }
+            let ids = self.attached.iter().map(|a| a.address.id);
+            ATTACHED
+                .load(request.db, request.scope, &mut self.columns, ids)
+                .await?;
             Ok(LiveBody {
                 html: self.view(request.db, request.scope).await?,
                 rows: self.attached.len(),

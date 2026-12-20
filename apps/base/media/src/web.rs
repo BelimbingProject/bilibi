@@ -41,6 +41,34 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/media",
+    static SCANNED = bilibi_table_columns::TableColumns::new("base_media_assets")
+        .labels(&[
+            ("mime_type", "File type"),
+            ("file_size", "Size in bytes"),
+            ("private", "Private"),
+            ("parent_id", "Made from file"),
+            ("created_by_id", "Uploaded by"),
+            ("created_by_principal", "Stored by the system"),
+            ("bytes_purged_at", "Contents removed"),
+            ("purge_requested_at", "Removal asked"),
+            ("scan_generation", "Times scanned"),
+        ])
+        .references(&[("created_by_id", "users")])
+        .shown(&[
+            ("original_filename", "file"),
+            ("scan_state", "state"),
+            ("scan_reason", "finding"),
+            ("scan_signature", "finding"),
+            ("created_at", "stored"),
+            ("scanned_at", "scanned"),
+        ])
+        .exclude(&[
+            ("disk", "Where the server keeps the bytes"),
+            ("storage_key", "Where the server keeps the bytes"),
+        ]);
+}
+
 pub const PATH: &str = "/system/media/quarantine";
 pub(crate) const PAGES: &str = "base/media.pages";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
@@ -171,6 +199,7 @@ impl Index {
         Ok(Self {
             pages,
             state: parse(query)?,
+            // columns: SCANNED
             columns: ListColumns::mount("media-quarantine", builtins())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -390,7 +419,7 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
         let client = db.get().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
@@ -551,12 +580,13 @@ impl Index {
             row.actions = actions;
             rows.push(row);
         }
+        let ids = self.rows.iter().map(|file| file.id);
+        SCANNED.load(db, scope, &mut self.columns, ids).await?;
         let mut table =
             FlexTable::new("media-quarantine", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("media-quarantine-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Scanned files";
         table.framed = false;
         table.actions = can_manage;

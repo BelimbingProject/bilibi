@@ -31,6 +31,12 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/labels",
+    static LABELS = bilibi_table_columns::TableColumns::new("base_labels")
+        .key(&["kind", "subject"])
+        .shown(&[("subject", "item")]);
+}
+
 pub(crate) const INDEX: &str = "/admin/labels";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission to change labels.";
@@ -138,6 +144,7 @@ impl Index {
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: LABELS
             columns: ListColumns::mount("labels", columns()).map_err(|_| Error::Internal)?,
             rows_changed: true,
             shown: 0,
@@ -297,7 +304,7 @@ impl Index {
         inline
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let labels = self.pages.labels.clone();
         let (edits, stored) = {
             let client = db.get().await?;
@@ -405,11 +412,17 @@ impl Index {
         }
         // A phone card shows the system label, the editable custom label and
         // where the item is found, so a label can be changed on a phone too.
+        let keys = entries.iter().map(|subject| {
+            let stored = bilibi_table_columns::composite(&[&subject.kind.key(), &subject.id]);
+            (format!("{}:{}", subject.kind.key(), subject.id), stored)
+        });
+        LABELS
+            .load_keyed(db, scope, &mut self.columns, keys)
+            .await?;
         let mut table = FlexTable::new("labels-table", self.columns.flex_columns(), rows)
             .pagination(Pagination::new("labels-pagination", counts, &PAGE_SIZES))
             .phone_columns(&["default", "label", "item"]);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Labels";
         table.framed = false;
         table.actions = edits;

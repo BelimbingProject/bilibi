@@ -4,12 +4,25 @@ use super::fields;
 use super::views::{badge, render};
 use super::{Pending, RecordPanel};
 use crate::Company;
-use bilibi_database::Result;
+use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::PanelSpec, *};
 use serde_json::Value;
 use std::collections::HashMap;
 use tokio_postgres::GenericClient;
+
+bilibi_table_columns::table_columns! { "core/company",
+    static DEPARTMENTS = bilibi_table_columns::TableColumns::new("company_departments")
+        .viewed_by(&[crate::VIEW, crate::LIST])
+        .labels(&[("head_affiliation_id", "Head")])
+        .references(&[("head_affiliation_id", "person_affiliations")])
+        .shown(&[("department_type_id", "type"), ("head_affiliation_id", "head")])
+        .exclude(&[("company_id", "Every row is of the company this page shows")]);
+    static SUBSIDIARIES = bilibi_table_columns::TableColumns::new("companies")
+        .viewed_by(&[crate::VIEW, crate::LIST])
+        .shown(&[("legal_entity_type_id", "legal_entity_type")])
+        .exclude(&[("parent_id", "Every row is of the company this page shows")]);
+}
 
 #[derive(Clone)]
 pub(super) struct AllowedPanel {
@@ -63,15 +76,17 @@ fn operation_name(op: crate::lifecycle::Operation) -> (&'static str, &'static st
 }
 
 pub(super) async fn subsidiaries_card(
-    client: &(impl GenericClient + Sync),
+    db: &mut Db,
     scope: &Scope,
     company: &Company,
     masked: &std::collections::HashSet<String>,
     can_add_subsidiary: bool,
     workspace: bool,
-    children_columns: &ListColumns,
+    children_columns: &mut ListColumns,
 ) -> Result<Html> {
-    let children = client
+    let children = db
+        .get()
+        .await?
         .query(
             "SELECT c.id,c.name,c.status,t.name AS legal_entity_type_name,CASE WHEN $3 THEN NULL ELSE c.jurisdiction END AS jurisdiction FROM companies c LEFT JOIN company_legal_entity_types t ON t.id=c.legal_entity_type_id WHERE c.tenant_id=$1 AND c.parent_id=$2 AND c.deleted_at IS NULL ORDER BY c.id LIMIT 301",
             &[&scope.tenant(), &company.id, &masked.contains("jurisdiction")],
@@ -146,10 +161,11 @@ pub(super) async fn subsidiaries_card(
         ..SectionHeading::default()
     })?;
     let empty = rows.is_empty();
+    let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+    SUBSIDIARIES.load(db, scope, children_columns, ids).await?;
     let mut table = FlexTable::new(&children_columns.id, children_columns.flex_columns(), rows);
     table.event = "children_grid";
-    table.zoom = children_columns.zoom;
-    table.suggestions = children_columns.flex_suggestions();
+    children_columns.apply_to(&mut table);
     table.framed = false;
     table.caption = "Subsidiaries";
     if empty {
@@ -169,11 +185,13 @@ pub(super) async fn subsidiaries_card(
 }
 
 pub(super) async fn departments_card(
-    client: &(impl GenericClient + Sync),
+    db: &mut Db,
     scope: &Scope,
     id: i64,
     columns: &mut ListColumns,
 ) -> Result<Html> {
+    let connection = db.get().await?;
+    let client = &**connection;
     let departments = crate::departments::list(
         client,
         scope,
@@ -229,10 +247,11 @@ pub(super) async fn departments_card(
                 ),
         );
     }
+    let ids = departments.iter().map(|department| department.id);
+    DEPARTMENTS.load(db, scope, columns, ids).await?;
     let mut table = FlexTable::new("company-departments-table", columns.flex_columns(), rows);
     table.event = "departments_grid";
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.caption = "Departments";
     table.framed = false;
     if departments.is_empty() {

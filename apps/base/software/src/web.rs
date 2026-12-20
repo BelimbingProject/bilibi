@@ -43,6 +43,19 @@ use std::{
     time::Duration,
 };
 
+bilibi_table_columns::table_columns! { "base/software",
+    static JOBS = bilibi_table_columns::TableColumns::new("base_software_jobs")
+        .labels(&[
+            ("cancel_requested_at", "Stop asked"),
+            ("cancel_requested_by", "Stop asked by"),
+            ("heartbeat_at", "Last sign of life"),
+            ("settled_at", "Result recorded"),
+            ("switch", "Version switch"),
+            ("undo_of", "Undoes job"),
+        ])
+        .references(&[("cancel_requested_by", "users"), ("requested_by", "users")]);
+}
+
 mod modules;
 
 pub const PATH: &str = "/system/software";
@@ -276,6 +289,7 @@ impl View {
         .map_err(|_| Error::Internal)?;
         Ok(Self {
             releases: crate::release_files::ReleaseFiles::new(pages.clone())?,
+            // no table: backup files on this server's disk
             backups: ListColumns::mount(
                 "software-backups",
                 vec![
@@ -294,6 +308,7 @@ impl View {
             dialog: None,
             flash: None,
             install_error: None,
+            // columns: JOBS
             columns: ListColumns::mount("software-jobs", history_columns())
                 .map(|columns| columns.with_record_fields(job_fields::ALL.iter().copied()))
                 .map_err(|_| Error::Internal)?,
@@ -731,6 +746,9 @@ impl View {
                 }
             }
             details.push(&self.backups_card(&display, &status)?);
+            let jobs = status["jobs"].as_array().into_iter().flatten();
+            let ids: Vec<i64> = jobs.filter_map(|job| job["id"].as_i64()).collect();
+            JOBS.load(db, scope, &mut self.columns, ids).await?;
             details.push(&self.history_card(&display, &status)?);
             self.releases
                 .body(db, scope, &display, active, job, details)
@@ -1191,8 +1209,7 @@ impl View {
         }
         let mut table = FlexTable::new("software-backups-table", self.backups.flex_columns(), rows);
         table.event = "grid_backups";
-        table.zoom = self.backups.zoom;
-        table.suggestions = self.backups.flex_suggestions();
+        self.backups.apply_to(&mut table);
         table.caption = "Database backups";
         table.framed = false;
         table.empty = Some(TableEmpty::Content(Html::text(
@@ -1360,8 +1377,7 @@ impl View {
             rows.push(row);
         }
         let mut table = FlexTable::new("software-jobs", self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Software jobs";
         table.framed = false;
         if jobs.is_empty() {

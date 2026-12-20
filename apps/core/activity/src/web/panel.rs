@@ -19,6 +19,18 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+bilibi_table_columns::table_columns! { "core/activity",
+    static ACTIVITIES = bilibi_table_columns::TableColumns::new("core_activities")
+        .shown(&[
+            ("subject", "title"),
+            ("assignee_user_id", "assignee"),
+        ])
+        .exclude(&[
+            ("related_id", "Every row is of the record this panel is on"),
+            ("related_kind", "Every row is of the record this panel is on"),
+        ]);
+}
+
 /// Rows per tab; View all opens the list filtered to the record.
 const ROWS: i64 = 10;
 
@@ -85,6 +97,7 @@ impl Panel {
             anchor: anchor.clone(),
             framed: request.framed,
             tab: PanelTab::Tasks,
+            // columns: ACTIVITIES
             columns: ListColumns::mount(
                 &format!("{anchor}-activities"),
                 vec![
@@ -287,7 +300,7 @@ impl Panel {
         Ok(row)
     }
 
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "activities").await?;
 
@@ -388,9 +401,17 @@ impl Panel {
             ],
             ..Tabs::default()
         })?);
+        ACTIVITIES
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                page.entries.iter().map(|activity| activity.id),
+            )
+            .await?;
         let mut table = FlexTable::new(&anchor, self.columns.flex_columns(), rows);
         table.event = "grid";
-        table.zoom = self.columns.zoom;
+        self.columns.apply_to(&mut table);
         table.caption = match self.tab {
             PanelTab::Tasks => "Tasks",
             PanelTab::Other => "Other activities",

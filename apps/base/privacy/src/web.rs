@@ -49,6 +49,56 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/privacy",
+    static REQUESTS = bilibi_table_columns::TableColumns::new("base_privacy_requests")
+        .labels(&[
+            ("approval_awaiting", "Waits for approval"),
+            ("approval_request", "Approval request"),
+            ("due_notified_at", "Reminded when due"),
+            ("erased_at", "Details erased"),
+            ("failure", "Why it failed"),
+            ("finish_attempts", "Attempts to finish"),
+            ("finish_error", "Why finishing failed"),
+            ("received_impersonator", "Received while impersonating"),
+            ("refused_reason", "Why it was refused"),
+            ("verification", "How the person was verified"),
+            ("verified_impersonator", "Verified while impersonating"),
+        ])
+        .references(&[
+            ("company_id", "companies"),
+            ("person_id", "persons"),
+            ("received_by", "users"),
+            ("received_impersonator", "users"),
+            ("verified_by", "users"),
+            ("verified_impersonator", "users"),
+            ("approved_by", "users"),
+            ("refused_by", "users"),
+        ])
+        .shown(&[
+            ("person_id", "person"),
+            ("received_at", "received"),
+            ("due_at", "due"),
+        ])
+        .exclude(&[
+            ("certificate_artifact", "The request's page opens the certificate"),
+            ("export_artifact", "The request's page hands out the export"),
+            ("finish_job_id", "The background queue's own number"),
+        ]);
+    static STORES = bilibi_table_columns::TableColumns::new("base_privacy_request_stores")
+        .key(&["request_id", "store"])
+        .shown(&[("result", "result")])
+        .exclude(&[("request_id", "Every row is of the request this page shows")]);
+    static HOLDS = bilibi_table_columns::TableColumns::new("base_privacy_holds")
+        .labels(&[("release_reason", "Why it was released")])
+        .references(&[("placed_by", "users"), ("released_by", "users")])
+        .shown(&[
+            ("person_id", "target"),
+            ("record_kind", "target"),
+            ("record_id", "target"),
+            ("placed_at", "placed"),
+        ]);
+}
+
 pub const REQUESTS_PATH: &str = "/privacy/requests";
 pub const HOLDS_PATH: &str = "/privacy/holds";
 pub const RETENTION_PATH: &str = "/privacy/retention";
@@ -306,6 +356,7 @@ impl Requests {
         Ok(Self {
             pages,
             state: parse(query)?,
+            // columns: REQUESTS
             columns: ListColumns::mount("privacy-requests", request_columns())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -477,7 +528,7 @@ impl Requests {
         }
         Ok(())
     }
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
         let client = db.get().await?;
         let display = display(&pages, client, scope).await?;
@@ -595,12 +646,20 @@ impl Requests {
             row.dom_id = Some(format!("privacy-request-{key}"));
             rows.push(row);
         }
+        REQUESTS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                self.rows.iter().map(|request| request.id),
+            )
+            .await?;
+        let client = db.get().await?;
         let mut table =
             FlexTable::new("privacy-requests", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("privacy-requests-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Data-subject requests";
         table.framed = false;
         if counts.total_entries == 0 {
@@ -925,6 +984,7 @@ impl RequestPage {
         Ok(Self {
             pages,
             id,
+            // columns: STORES
             columns: ListColumns::mount("privacy-request-stores", store_columns())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -1590,13 +1650,19 @@ impl RequestPage {
             let _ = row.attempts;
             table_rows.push(flex);
         }
+        let keys = self.rows.iter().map(|row| {
+            let stored = bilibi_table_columns::composite(&[&self.id, &row.store]);
+            (row.store.clone(), stored)
+        });
+        STORES
+            .load_keyed(db, scope, &mut self.columns, keys)
+            .await?;
         let mut table = FlexTable::new(
             "privacy-request-stores",
             self.columns.flex_columns(),
             table_rows,
         );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Stores";
         table.framed = false;
         if self.rows.is_empty() {
@@ -1900,6 +1966,7 @@ impl Holds {
         Ok(Self {
             pages,
             state: parse(query)?,
+            // columns: HOLDS
             columns: ListColumns::mount("privacy-holds", hold_columns())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -2338,12 +2405,19 @@ impl Holds {
             }
             rows.push(row);
         }
+        HOLDS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                self.rows.iter().map(|hold| hold.id),
+            )
+            .await?;
         let mut table =
             FlexTable::new("privacy-holds", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("privacy-holds-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Legal holds";
         table.framed = false;
         table.actions = can_manage;
@@ -2533,6 +2607,7 @@ impl Retention {
         Ok(Self {
             pages,
             state: parse(query)?,
+            // no table: the record classes the installed modules declare
             columns: ListColumns::mount("privacy-retention", retention_columns())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -2678,8 +2753,7 @@ impl Retention {
             FlexTable::new("privacy-retention", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("privacy-retention-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Record classes";
         table.framed = false;
         if counts.total_entries == 0 {

@@ -26,6 +26,32 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+bilibi_table_columns::table_columns! { "core/document",
+    static REVISIONS = bilibi_table_columns::TableColumns::new("core_document_revisions")
+        .labels(&[
+            ("byte_size", "Size"),
+            ("content_type", "File type"),
+            ("created_by_principal", "Added by program"),
+            ("external_url", "Web address"),
+            ("file_id", "Stored file"),
+            ("scan_status", "Virus scan"),
+            ("sha256", "File checksum"),
+        ])
+        .shown(&[
+            ("replaces_revision_id", "replaces"),
+            ("file_name", "file"),
+            ("byte_size", "size"),
+            ("created_by", "by"),
+            ("created_at", "at"),
+        ])
+        .exclude(&[
+            ("artifact_id", "An internal key of the program"),
+            ("document_id", "Every row is of the document this page shows"),
+            ("scan_job_id", "The background queue's own number"),
+            ("source", "The same as the document's"),
+        ]);
+}
+
 #[derive(Template)]
 #[template(path = "documents_detail.html")]
 struct View<'a> {
@@ -99,6 +125,7 @@ impl Detail {
             confirm: None,
             dialog: None,
             uploads,
+            // columns: REVISIONS
             revisions: ListColumns::mount(
                 "document-revisions",
                 vec![
@@ -1432,7 +1459,7 @@ impl Detail {
 
     async fn revisions(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         clock: &Clock,
         d: &Document,
@@ -1558,9 +1585,15 @@ impl Detail {
             actions,
             ..SectionHeading::default()
         })?;
+        let keys = revisions
+            .iter()
+            .map(|revision| (revision.revision.to_string(), revision.id.to_string()));
+        REVISIONS
+            .load_keyed(db, scope, &mut self.revisions, keys)
+            .await?;
         let mut table = FlexTable::new("document-revisions", self.revisions.flex_columns(), rows);
         table.event = "grid";
-        table.zoom = self.revisions.zoom;
+        self.revisions.apply_to(&mut table);
         table.caption = "Revisions";
         table.framed = false;
         table.empty = Some(TableEmpty::Content(Html::text("No revisions.")));

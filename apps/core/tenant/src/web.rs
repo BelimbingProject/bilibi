@@ -36,6 +36,20 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/tenant",
+    static TENANTS = bilibi_table_columns::TableColumns::new("tenants")
+        .labels(&[("name_version", "Name version")])
+        .shown(&[("parent_id", "parent")])
+        .unscoped("The platform operator's list of every tenant");
+    static OWN_TENANT = bilibi_table_columns::TableColumns::new("tenants")
+        .labels(&[("name_version", "Name version")])
+        .exclude(&[
+            ("suspended_at", "The platform operator's record of a suspension"),
+            ("suspension_reason", "The platform operator's record of a suspension"),
+        ])
+        .unscoped("Only the reader's own tenant is read, by the id in the scope");
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "A tenant is a separate customer with separate data.";
 const DENIED: &str = "You do not have permission to create a tenant.";
@@ -106,6 +120,12 @@ fn builtins() -> Vec<BuiltinColumn> {
         desks,
         status,
     ]
+}
+
+fn own_builtins() -> Vec<BuiltinColumn> {
+    let mut id = builtin(fields::ID).right();
+    id.kind = ColumnType::Integer;
+    vec![id, builtin(fields::NAME)]
 }
 
 /// The module's page adapter; every field is shared by mounted states.
@@ -391,6 +411,7 @@ struct TenantsPage {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
+    own_columns: ListColumns,
     create: Option<Draft>,
     moving: Option<MoveDraft>,
     owning: Option<OwnerDialogDraft>,
@@ -419,7 +440,11 @@ impl TenantsPage {
         Ok(Self {
             pages: pages.clone(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: TENANTS
             columns: ListColumns::mount("tenants", builtins()).map_err(|_| Error::Internal)?,
+            // columns: OWN_TENANT
+            own_columns: ListColumns::mount("own-tenant", own_builtins())
+                .map_err(|_| Error::Internal)?,
             create: None,
             moving: None,
             owning: None,
@@ -566,7 +591,7 @@ impl TenantsPage {
         }
     }
 
-    async fn own_body(&self, db: &mut Db, scope: &Scope) -> Result<String> {
+    async fn own_body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let result = self
             .pages
             .contracts
@@ -581,10 +606,6 @@ impl TenantsPage {
         let tenant = &result["result"];
         let id = tenant["id"].as_i64().ok_or(Error::Internal)?;
         let name = tenant["name"].as_str().ok_or(Error::Internal)?;
-        let mut id_column = builtin(fields::ID).right();
-        id_column.kind = ColumnType::Integer;
-        let columns = ListColumns::mount("own-tenant", vec![id_column, builtin(fields::NAME)])
-            .map_err(|_| Error::Internal)?;
         let row = FlexRow::new(id.to_string())
             .slot("id", render(NumberCell { value: id })?)
             .slot(
@@ -596,7 +617,12 @@ impl TenantsPage {
                     self.rename_allowed(db, scope, id).await?,
                 )?,
             );
-        let mut table = FlexTable::new("own-tenant", columns.flex_columns(), vec![row]);
+        OWN_TENANT
+            .load(db, scope, &mut self.own_columns, [id])
+            .await?;
+        let mut table = FlexTable::new("own-tenant", self.own_columns.flex_columns(), vec![row]);
+        self.own_columns.apply_to(&mut table);
+        table.event = "own_grid";
         table.caption = "Tenants";
         TenantsView {
             title_actions: Html::EMPTY,
@@ -710,8 +736,7 @@ impl TenantsPage {
         }
         let mut table = FlexTable::new("tenants", self.columns.flex_columns(), flex_rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = true;
         table.caption = "Tenants";
@@ -926,7 +951,11 @@ impl TenantsPage {
             title_actions: Html::EMPTY,
             flash,
             actions,
-            table: self.table(&rows, may)?,
+            table: {
+                let ids = rows.iter().map(|row| row.id);
+                TENANTS.load(db, scope, &mut self.columns, ids).await?;
+                self.table(&rows, may)?
+            },
             create: self.form(scope, &identities)?,
             moving: self.moving.as_ref().map(MoveDraft::render).transpose()?,
             owning: self
@@ -1056,7 +1085,7 @@ impl TenantsPage {
                 }
                 Ok(false)
             }
-            "grid" => {
+            table @ ("grid" | "own_grid") => {
                 let params: HashMap<String, String> = value
                     .as_object()
                     .into_iter()
@@ -1070,7 +1099,12 @@ impl TenantsPage {
                         Some((key.clone(), text))
                     })
                     .collect();
-                match self.columns.handle(&params) {
+                let columns = if table == "grid" {
+                    &mut self.columns
+                } else {
+                    &mut self.own_columns
+                };
+                match columns.handle(&params) {
                     ColumnsOutcome::Sort(column) => Ok(self.list.next_sort(&column)),
                     ColumnsOutcome::Update | ColumnsOutcome::Noop => Ok(false),
                 }

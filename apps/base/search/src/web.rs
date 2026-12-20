@@ -362,6 +362,7 @@ fn spec(search: &Search) -> Arc<ListSpec> {
 }
 
 fn columns() -> Result<ListColumns> {
+    // no table: a result comes from any module's records
     ListColumns::mount(
         "search-results",
         vec![
@@ -578,8 +579,7 @@ impl Results {
             counts,
             &SIZES,
         ));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Search results";
         table.framed = false;
         if found.hits.is_empty() {

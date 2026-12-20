@@ -367,7 +367,7 @@ impl AddressService {
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/address", layer: bilibi_module_registry::Layer::Core,
-        dependencies: &["base/audit", "base/agent_api", "base/bulk_data", "base/database", "base/datetime", "base/tenancy", "base/authz", "base/grid", "base/locale", "base/ui", "base/menu", "base/records", "base/search", "base/personal_data", "core/party", "core/company", "core/person", "core/geonames"],
+        dependencies: &["base/table_columns", "base/audit", "base/agent_api", "base/bulk_data", "base/database", "base/datetime", "base/tenancy", "base/authz", "base/grid", "base/locale", "base/ui", "base/menu", "base/records", "base/search", "base/personal_data", "core/party", "core/company", "core/person", "core/geonames"],
         migrations: &[MIGRATION, PERSONAL_DATA_MIGRATION, SUBJECT_LINEAGE_MIGRATION, SEARCH_MIGRATION],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             CHANGES.set(broadcast::channel(128).0).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate address change sender".into()))?;
@@ -401,3 +401,19 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     contracts: &[("grid","base.grid.view.save"),("grid","base.grid.view.delete"),("create","core.address.create"),("save_field","core.address.update"),("save_location","core.address.update"),("request_delete","core.address.delete"),("delete","core.address.delete"),("attach_address","core.address.company.attach"),("attach_address","core.address.person.attach"),("save_create_address","core.address.company.create_and_attach"),("save_create_address","core.address.person.create_and_attach"),("save_address_kinds","core.address.company.update_attachment"),("save_address_kinds","core.address.person.update_attachment"),("toggle_address_primary","core.address.company.update_attachment"),("toggle_address_primary","core.address.person.update_attachment"),("save_address_priority","core.address.company.update_attachment"),("save_address_priority","core.address.person.update_attachment"),("request_detach","core.address.company.detach"),("request_detach","core.address.person.detach"),("detach_address","core.address.company.detach"),("detach_address","core.address.person.detach")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
+
+bilibi_table_columns::owned_table! { "core/address",
+    bilibi_table_columns::OwnedTable::new("addresses")
+        .labels(&[
+            ("admin1_code", "State or province"),
+            ("country_iso", "Country"),
+            ("line1", "Line 1"),
+            ("line2", "Line 2"),
+            ("line3", "Line 3"),
+            ("raw_input", "As first typed"),
+        ])
+        .exclude(&[
+            ("deleted_at", "Every row listed is kept"),
+            ("display_name", "Copied from the other address fields to search them"),
+        ])
+}

@@ -358,7 +358,7 @@ bilibi_menu::contribute!(
 );
 inventory::submit! {
     Module { id: "base/system", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/authz", "base/datetime", "base/locale", "base/mail", "base/menu", "base/perf", "base/settings", "base/tenancy", "base/ui", "base/audit", "base/step_up", "base/queue", "base/residents"],
+        dependencies: &["base/module_registry", "base/table_columns", "base/database", "base/authz", "base/datetime", "base/locale", "base/mail", "base/menu", "base/perf", "base/settings", "base/tenancy", "base/ui", "base/audit", "base/step_up", "base/queue", "base/residents"],
         migrations: &[("base-system-001-feedback", include_str!("../migrations/001-feedback.sql")), ("base-system-002-feedback-connection", include_str!("../migrations/002-feedback-connection.sql"))], services: &[
         Service { id: "base/system.install-role", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(instance::InstallRole)))) },
         Service { id: SERVICE, factory: |services| {

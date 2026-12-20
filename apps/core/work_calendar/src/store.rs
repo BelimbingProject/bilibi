@@ -279,6 +279,22 @@ async fn set_row(client: &(impl GenericClient + Sync), tenant: i64, code: &str) 
         installation: row.get(6),
     })
 }
+/// The stored row a record page is about, for the columns a person adds to
+/// its lists. The set may be an installation-wide one.
+pub(crate) async fn calendar_id(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    code: &str,
+) -> Result<i64> {
+    Ok(calendar_row(client, scope.tenant(), code).await?.id)
+}
+pub(crate) async fn set_id(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    code: &str,
+) -> Result<i64> {
+    Ok(set_row(client, scope.tenant(), code).await?.id)
+}
 /// The set a write names: `NotFound` becomes a refusal on `field`.
 async fn named_set(
     client: &(impl GenericClient + Sync),

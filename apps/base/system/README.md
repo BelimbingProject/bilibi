@@ -126,7 +126,7 @@ Controls:
   (`password`, `token`, `secret`, `*_hash`, `api_key`, ...), the session id and
   CSRF value, and an encrypted setting's value are never selected; the page
   learns only whether they are set, cannot search or sort by them, and has no
-  unmask control (`src/database_tables/sensitive.rs`).
+  unmask control (`../table_columns/src/sensitive.rs`).
 - **Read-only and bounded.** No SQL entry. Identifiers come from `pg_catalog`
   and are quoted from its spelling; request text binds as parameters. Rows are
   read in a `READ ONLY` transaction with a 5 s statement timeout, at most 100 a

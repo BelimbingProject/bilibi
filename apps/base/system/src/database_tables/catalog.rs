@@ -4,8 +4,8 @@
 //! spelling; request text only ever binds as a parameter. Row reads run in a
 //! `READ ONLY` transaction under a statement timeout and never return more
 //! than one page or more than [`CELL_CHARS`] characters of any value.
-use super::sensitive::Mask;
 use bilibi_database::{Error, Result};
+use bilibi_table_columns::Mask;
 use tokio_postgres::{types::ToSql, GenericClient};
 
 /// What a data cell carries at most; a longer value is shown cut.

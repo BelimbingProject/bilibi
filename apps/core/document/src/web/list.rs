@@ -34,6 +34,19 @@ use std::{
 mod actions;
 use actions::{Deletion, Outcome, Previewing};
 
+bilibi_table_columns::table_columns! { "core/document",
+    static DOCUMENTS = bilibi_table_columns::TableColumns::new("core_documents")
+        .references(&[
+            ("expiry_activity_id", "core_activities"),
+            ("expiry_user_id", "users"),
+        ])
+        .shown(&[
+            ("document_type", "type"),
+            ("expires_on", "expires"),
+            ("last_revision_at", "last_revision"),
+        ]);
+}
+
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -63,6 +76,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 fn columns() -> Result<ListColumns> {
+    // columns: DOCUMENTS
     ListColumns::mount(
         "documents",
         vec![
@@ -502,7 +516,7 @@ impl Index {
         Ok(row)
     }
 
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "documents").await?;
         let revision_words =
@@ -689,13 +703,20 @@ impl Index {
             self.list.page_size,
             page.total.max(0) as u64,
         );
+        DOCUMENTS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                page.entries.iter().map(|document| document.id),
+            )
+            .await?;
         let mut table = FlexTable::new("documents", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new("documents-pagination", counts, &SIZES));
         table.event = "grid";
         table.sort_event = "sort";
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Documents";
         table.framed = false;
         // Ticks, the bar and a Delete on each row only for people who may

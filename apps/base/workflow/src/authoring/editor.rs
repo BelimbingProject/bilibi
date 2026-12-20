@@ -33,6 +33,18 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/workflow",
+    static PUBLISHED = bilibi_table_columns::TableColumns::new("base_workflow_definition_versions")
+        .key(&["definition_id", "version"])
+        .labels(&[("schema_version", "Format version")])
+        .references(&[("published_by", "users")])
+        .shown(&[("published_at", "published")])
+        .exclude(&[
+            ("definition_id", "Every row is of the process this page shows"),
+            ("document", "The whole process as data; the page draws it"),
+        ]);
+}
+
 const HISTORY_EMBED: &str = "audit.record-history";
 const HISTORY_PANEL: &str = "workflow-record-history";
 const AUDIT_LIST: &str = "admin.audit.log.list";
@@ -138,6 +150,7 @@ impl Editor {
             announcement: String::new(),
             step_up_error: String::new(),
             list: ListState::parse(query, VERSIONS.clone()).map_err(|_| Error::Internal)?,
+            // columns: PUBLISHED
             columns: ListColumns::mount(
                 "workflow-versions",
                 vec![

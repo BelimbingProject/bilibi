@@ -1,5 +1,6 @@
 //! The saved views of a list page: the strip of views a reader opens, the
-//! form that saves the current list as one, and the delete that asks first.
+//! form that saves the current list as one under a name of its own making, and
+//! the delete that asks first.
 //! A view is a link to the page's own address ([`SharedView::query`]); the
 //! store and its rules are [`crate::shared_views`].
 use super::{Outcome, PageColumns, ViewCaller};
@@ -22,11 +23,11 @@ pub(super) struct Saved {
     confirming: Option<i64>,
     /// What the last delete said, when it was refused.
     notice: Option<String>,
-    /// Incremented after every successful save so the browser closes the modal.
+    /// Incremented after every successful save so the browser clears the form.
     save_seq: u64,
     /// What the last save said, when it was refused.
     save_error: Option<String>,
-    /// Draft values kept in the Save view modal after a refused save.
+    /// What the form keeps after a refused save.
     save_draft: SaveViewDraft,
 }
 
@@ -49,7 +50,7 @@ impl PageColumns {
         Ok(())
     }
 
-    /// The views strip and save modal state for the flexible table.
+    /// The views strip and save form state for the flexible table.
     pub(super) fn views_bar(&self) -> ViewsBar {
         let roles = self.saved.roles.clone().unwrap_or_default();
         ViewsBar {
@@ -93,11 +94,9 @@ impl PageColumns {
                 if !self.named_views {
                     return Err(Error::Invalid);
                 }
-                let name = get("name");
                 let raw_audience = get("audience");
                 let role_id = get("role_id");
                 let draft = SaveViewDraft {
-                    name: name.to_owned(),
                     audience: match raw_audience {
                         "" | "only_me" => "only_me".into(),
                         "everyone" => "everyone".into(),
@@ -139,6 +138,10 @@ impl PageColumns {
                     }
                 };
                 let query = crate::shared_views::clean_params(&caller.query.into_iter().collect())?;
+                let name = self
+                    .views
+                    .free_name(db, scope, &self.table, get("name").trim())
+                    .await?;
                 let result = caller
                     .contracts
                     .submit(

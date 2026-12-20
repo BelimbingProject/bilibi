@@ -43,6 +43,10 @@ use std::{
     time::SystemTime,
 };
 
+bilibi_table_columns::table_columns! { "core/user",
+    static USERS = bilibi_table_columns::TableColumns::new("users");
+}
+
 const IMPERSONATE: &str = "admin.user.impersonate";
 /// The URL key of the Roles filter; its ids are comma-separated in the
 /// address and posted as the multi-select's `filters[roleIds][]` values.
@@ -364,7 +368,9 @@ impl Index {
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
+        // columns: USERS
         let mut columns = PageColumns::mount(pages.views.clone(), "users", builtins())
+            .map(|columns| columns.with_database(&USERS))
             .map_err(|_| Error::Internal)?;
         columns.from_params(db, scope, query).await?;
         let mut index = Self {
@@ -872,12 +878,15 @@ impl Index {
                 ],
             ));
         }
-        let toolbar = render(&FilterToolbar::new("users-filters", controls))?;
+        let toolbar = FilterToolbar::new("users-filters", controls);
+        let words = toolbar.words();
+        let toolbar = render(&toolbar)?;
         let counts = PageCounts::new(self.list.page, self.list.page_size, page.total_entries);
         let mut table = self
             .columns
             .flex_table("users", rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .filtered(words)
             .pagination(Pagination::new("users-pagination", counts, &PAGE_SIZES));
         // The reset column is only useful when a listed user has one pending.
         if page
@@ -1390,9 +1399,12 @@ fn agent_columns<'a>(
     _scope: &'a Scope,
     views: Arc<bilibi_grid::PageViews>,
 ) -> bilibi_grid::PageColumnsFuture<'a> {
-    Box::pin(
-        async move { PageColumns::mount(views, "users", builtins()).map_err(|_| Error::Internal) },
-    )
+    Box::pin(async move {
+        // columns: USERS
+        PageColumns::mount(views, "users", builtins())
+            .map(|columns| columns.with_database(&USERS))
+            .map_err(|_| Error::Internal)
+    })
 }
 
 bilibi_grid::contribute_page_metadata!(

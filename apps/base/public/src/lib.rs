@@ -277,7 +277,7 @@ impl Public {
 inventory::submit! {
     Module {
         id: "base/public", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu", "base/queue", "base/schedule"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu", "base/queue", "base/schedule"],
         migrations: &[
             ("base-public-001-sites", include_str!("../migrations/001-sites.sql")),
             ("base-public-002-actions", include_str!("../migrations/002-actions.sql")),

@@ -36,7 +36,7 @@
 {%- endif -%}
 {% endmacro %}
 
-{#- The lens switch on a chip: a disclosure of the lenses the column allows,
+{#- The lens switch on a column of the table tab: a disclosure of the lenses the column allows,
     closed by DisclosureDismiss on Escape or a click away, like the shell's other disclosures. -#}
 {% macro lens_menu(t, column) %}
 {%- let menu = t.lens_menu_id(column) -%}
@@ -53,73 +53,47 @@
 {%- endif -%}
 {% endmacro %}
 
-{% macro save_view_button(t) %}
-<button type="button" id="{{ t.id }}-save-view-open" data-save-view-open class="inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-1.5 text-xs text-ink-muted transition hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40">{% call ui::icon(name="bookmark", class="size-3.5") %}{% endcall %}Save view</button>
+{#- The table tab's first section: each column of the record with its lens
+    and a switch that shows or hides it. A row drags to another place. -#}
+{% macro tab_columns(t) %}
+<section aria-labelledby="{{ t.id }}-tab-columns" class="min-w-0"><h2 id="{{ t.id }}-tab-columns" class="mb-1 text-xs font-semibold text-ink-subtle">Columns</h2>
+<ul id="{{ t.id }}-chips" role="list" aria-labelledby="{{ t.id }}-tab-columns" data-chips class="max-h-80 overflow-y-auto">{% for item in t.tab_columns() %}{% let column = item.column %}{% let switch_id = format!("{}-show-{}", t.id, column.id) %}{% let switch_label = format!("Show {}", column.label) %}<li id="{{ t.id }}-chip-{{ column.id }}" data-chip="{{ column.spec }}" draggable="true" title="{{ column.label }}" class="flex cursor-grab select-none items-center gap-2 rounded-md px-2 py-0.5 text-xs text-ink hover:bg-surface-muted"><span class="min-w-0 flex-1 truncate">{{ column.label }}</span>{% if item.shown && column.lens_menu() %}{% call lens_menu(t=t, column=column) %}{% endcall %}{% endif %}{% call ui::toggle(on=item.shown, label=switch_label, id=switch_id, event=t.event, op=item.op(), name="spec", value=column.spec, disabled=!item.switchable) %}{% endcall %}</li>{% endfor %}</ul></section>
 {% endmacro %}
 
-{% macro save_view_dialog(t, v) %}
-{%- let close_id = format!("{}-save-view-close", t.id) -%}
-{%- let cancel_id = format!("{}-save-view-cancel", t.id) -%}
-{%- let submit_id = format!("{}-save-view-submit", t.id) -%}
-<dialog id="{{ t.id }}-save-view-dialog" data-save-view-dialog data-saved-seq="{{ v.save_seq }}" aria-modal="true" aria-labelledby="{{ t.id }}-save-view-title" tabindex="-1" class="{{ bilibi_ui::ModalWidth::Compact.dialog_class() }} max-sm:m-0 max-sm:h-full max-sm:max-h-full max-sm:w-full max-sm:max-w-full max-sm:rounded-none max-sm:border-0">
-<div id="{{ t.id }}-save-view-body" class="min-h-0 flex-auto overflow-y-auto px-panel py-2">
-<div class="mb-3 flex items-center justify-between gap-2">
-<h2 id="{{ t.id }}-save-view-title" class="text-base font-semibold tracking-tight text-ink-strong">Save view</h2>
-{% call ui::icon_button(icon="close", label="Close", id=close_id, data_role="save-view-cancel") %}{% endcall %}
-</div>
-<form id="{{ t.id }}-save-view" data-event="{{ t.event }}"{% if !t.target.is_empty() %} data-target="{{ t.target }}"{% endif %}>
-<input type="hidden" name="op" value="save_view" />
-{% let name_field = v.save_name_field(t.id) %}{% call forms::input(field=name_field) %}{% endcall %}
-{% if v.can_share %}
-{% let audience_group = v.save_audience_group(t.id) %}{% call forms::radio_group(group=audience_group) %}{% endcall %}
-{% if !v.roles.is_empty() %}
-<div id="{{ t.id }}-save-view-role-wrap" data-save-view-role{% if v.save_draft.audience() != "role" %} hidden{% endif %}>
-{% let role_combo = v.save_role_combobox(t.id) %}{{ role_combo|safe }}
-</div>
-{% endif %}
-{% else %}
-<input type="hidden" name="audience" value="only_me" />
-{% endif %}
-<p id="{{ t.id }}-save-view-error" data-save-view-error role="alert" class="mb-3 flex items-center gap-1.5 text-sm text-danger-ink{% if v.save_error.is_none() %} hidden{% endif %}">{% call ui::icon(name="error", class="size-4 shrink-0 text-danger") %}{% endcall %}<span data-save-view-error-text>{% if let Some(err) = v.save_error %}{{ err }}{% endif %}</span></p>
-<div class="mt-3 flex flex-wrap justify-end gap-2">
-{% call ui::button(id=cancel_id, button_type="button") %}Cancel{% endcall %}
-{% call ui::button(id=submit_id, button_type="submit", variant=bilibi_ui::ButtonVariant::Primary, working="Saving…") %}Save{% endcall %}
-</div>
-</form>
-</div>
-</dialog>
+{#- The second section: the linked records as a tree the browser opens a level
+    at a time (LinkedColumns). Pressing a column adds it to the first section. -#}
+{% macro tab_linked(t, choices) %}
+<section aria-labelledby="{{ t.id }}-tab-linked" class="min-w-0"><h2 id="{{ t.id }}-tab-linked" class="mb-1 text-xs font-semibold text-ink-subtle">Add linked columns</h2>
+<div id="{{ t.id }}-linked" data-hook="LinkedColumns" data-live-ignore data-choices="{{ choices }}" data-grid-event="{{ t.event }}" class="max-h-80 overflow-y-auto"><template data-link><li><button type="button" aria-expanded="false" class="ui-menu-item group flex w-full items-center gap-1 rounded-md px-2 text-left text-xs text-ink hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none">{% call ui::icon(name="expand", class="size-3.5 shrink-0 group-aria-expanded:hidden") %}{% endcall %}{% call ui::icon(name="collapse", class="hidden size-3.5 shrink-0 group-aria-expanded:block") %}{% endcall %}<span data-name class="min-w-0 break-words"></span></button></li></template><template data-field><li><button type="button" class="ui-menu-item flex w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs text-ink hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none"><span data-name class="min-w-0 break-words"></span>{% call ui::icon(name="create", class="size-3.5 shrink-0 text-ink-muted") %}{% endcall %}</button></li></template></div></section>
 {% endmacro %}
 
-{% macro column_picker(t) %}
-<div id="{{ t.id }}-add-column" data-hook="ColumnPicker" data-live-ignore data-choices="{{ t.picker_choices() }}" data-grid-event="{{ t.event }}" class="floating-scope relative w-56 max-w-full">
-<label for="{{ t.id }}-add-column-input" class="sr-only">Add a column</label>
-<div class="floating-anchor relative">
-{% call ui::icon(name="create", class="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-faint") %}{% endcall %}
-<input id="{{ t.id }}-add-column-input" type="search" autocomplete="off" placeholder="Add a column…" role="combobox" aria-expanded="false" aria-controls="{{ t.id }}-suggestions" aria-autocomplete="list" class="ui-field w-full rounded-md border border-control-line bg-surface pl-7 pr-2 text-ink placeholder:text-ink-faint focus:border-brand-strong focus:outline-none" />
-</div>
-<div hidden class="floating-list z-30 mt-1 min-w-[min(20rem,90vw)] rounded-lg border border-line bg-surface p-1 text-xs shadow-lg">
-<div class="flex items-center justify-between gap-2 pl-2 text-ink-muted">
-<button type="button" data-back class="ui-menu-item flex items-center gap-1 rounded-sm pr-1 text-brand-ink hover:bg-surface-sunken">‹ Back</button>
-<span role="status" class="min-w-0 flex-1 break-words"></span>
-<button type="button" data-links class="ui-menu-item shrink-0 rounded-sm px-1 text-brand-ink hover:bg-surface-sunken">Linked records ↓</button>
-<button type="button" data-close aria-label="Close column picker" title="Close" class="ui-icon-button grid size-6 place-items-center rounded-sm text-ink-muted hover:bg-surface-sunken">{% call ui::icon(name="close", class="size-3.5") %}{% endcall %}</button>
-</div>
-<div id="{{ t.id }}-suggestions" role="listbox" aria-label="Available columns" class="max-h-[min(18rem,40dvh)] overflow-y-auto overscroll-contain"></div>
-</div>
-<template><div role="option" aria-selected="false" class="ui-menu-item flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-ink hover:bg-surface-muted aria-selected:bg-surface-sunken"><span class="min-w-0 break-words"></span><span class="shrink-0 text-ink-muted" aria-hidden="true"></span></div></template>
-</div>
+{#- The third section: the row height, the date of a change-since lens while
+    one is worn, whom a saved view is for, Reset and Save view. The view's
+    name is the server's own (FlexTable::view_name). -#}
+{% macro tab_view(t) %}
+<section aria-labelledby="{{ t.id }}-tab-view" class="min-w-0"><h2 id="{{ t.id }}-tab-view" class="mb-1 text-xs font-semibold text-ink-subtle">View</h2>
+<div id="{{ t.id }}-zoom" role="group" aria-label="Row height" data-row-height class="mb-3 flex flex-col items-start gap-1">{% for preset in t.presets() %}<button type="button" id="{{ t.id }}-zoom-{{ preset.as_str() }}" data-zoom-op="zoom_preset" data-preset="{{ preset.as_str() }}" aria-pressed="{{ t.zoom() == preset.zoom() }}" class="inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-xs transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40 {% if t.zoom() == preset.zoom() %}border-selection-line bg-brand-surface text-brand-ink{% else %}border-line bg-surface text-ink-muted hover:bg-surface-sunken hover:text-ink{% endif %}">{% call ui::icon(name=preset.icon(), class="size-3.5") %}{% endcall %}{{ preset.label() }}</button>{% endfor %}<span class="inline-flex h-6 items-center overflow-hidden rounded-md border border-line bg-surface"><button type="button" id="{{ t.id }}-zoom-out" aria-label="Shorter rows" title="Shorter rows" class="grid size-6 place-items-center text-ink-muted transition hover:bg-surface-sunken hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"{% if t.shortest() %} disabled{% endif %} data-zoom-op="zoom" data-dir="out">{% call ui::icon(name="zoom-out", class="size-3.5") %}{% endcall %}</button><span id="{{ t.id }}-zoom-level" class="min-w-10 px-1 text-center text-xs tabular-nums text-ink-muted" title="Rows {{ t.zoom() }} px tall">{{ t.zoom() }} px</span><button type="button" id="{{ t.id }}-zoom-in" aria-label="Taller rows" title="Taller rows" class="grid size-6 place-items-center text-ink-muted transition hover:bg-surface-sunken hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"{% if t.tallest() %} disabled{% endif %} data-zoom-op="zoom" data-dir="in">{% call ui::icon(name="zoom-in", class="size-3.5") %}{% endcall %}</button></span></div>
+{% if t.delta() %}<form id="{{ t.id }}-since" data-event="{{ t.event }}" data-change{% if !t.target.is_empty() %} data-target="{{ t.target }}"{% endif %} class="mb-3 flex items-center gap-1.5 text-xs text-ink-muted"><input type="hidden" name="op" value="since" /><label for="{{ t.id }}-since-input">Change since</label>{% let since_value = t.since.unwrap_or_default() %}{% let since_text = t.since_text() %}{% call forms::date_box(id="{}-since-input"|format(t.id), name="since", value=since_value, text=since_text, class="h-7 w-32 rounded-md border border-line bg-surface pl-1.5 pr-7 text-xs text-ink focus:border-brand-strong focus:outline-none focus:ring-1 focus:ring-brand-strong/30", required=true) %}{% endcall %}</form>{% endif %}
+{% if let Some(v) = t.views %}<form id="{{ t.id }}-save-view" data-event="{{ t.event }}"{% if !t.target.is_empty() %} data-target="{{ t.target }}"{% endif %} data-save-view data-saved-seq="{{ v.save_seq }}" class="max-w-xs">
+<input type="hidden" name="op" value="save_view" /><input type="hidden" name="name" value="{{ t.view_name() }}" />
+{% if v.can_share %}{% let audience_group = v.save_audience_group(t.id) %}{% call forms::radio_group(group=audience_group) %}{% endcall %}
+{% if !v.roles.is_empty() %}<div id="{{ t.id }}-save-view-role-wrap" data-save-view-role{% if v.save_draft.audience() != "role" %} hidden{% endif %}>{% let role_combo = v.save_role_combobox(t.id) %}{{ role_combo|safe }}</div>{% endif %}
+{% else %}<input type="hidden" name="audience" value="only_me" />{% endif %}
+{% if let Some(error) = v.save_error %}<p id="{{ t.id }}-save-view-error" role="alert" class="mb-3 flex items-center gap-1.5 text-xs text-danger-ink">{% call ui::icon(name="error", class="size-4 shrink-0 text-danger") %}{% endcall %}<span>{{ error }}</span></p>{% endif %}
+<div class="flex flex-wrap items-center justify-end gap-2">{% call reset_button(t=t) %}{% endcall %}<button type="submit" id="{{ t.id }}-save-view-submit" data-working="Saving…" class="inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-1.5 text-xs text-ink-muted transition hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40">{% call ui::icon(name="bookmark", class="size-3.5") %}{% endcall %}Save view</button></div>
+</form>{% else %}{% call reset_button(t=t) %}{% endcall %}{% endif %}</section>
 {% endmacro %}
 
-{#- Table customization: the notch and the bar it opens. -#}
+{% macro reset_button(t) %}<button type="button" id="{{ t.id }}-reset" data-event="{{ t.event }}" data-op="reset" title="Reset to default columns" class="inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-1.5 text-xs text-ink-muted transition hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40">{% call ui::icon(name="arrow-uturn-left", class="size-3.5") %}{% endcall %}Reset</button>{% endmacro %}
+
+{#- Table customization: the notch and the tab it opens, three sections side by
+    side where the list is wide enough and stacked where it is not. -#}
 {% macro customization(t) %}
 <div id="{{ t.id }}-customizing" data-hook="DisclosureDismiss" data-keep-on-blur data-table-customize{% if t.framed %} class="flex flex-wrap items-end gap-x-2"{% endif %}><button id="{{ t.id }}-customize" type="button" aria-expanded="false" aria-controls="{{ t.id }}-customization" aria-label="Customize table" title="Customize table" data-live-ignore class="peer group {% if t.framed %}flex -mb-px{% else %}flex absolute -left-px -top-3.5{% endif %} h-3.5 w-7 items-center justify-center rounded-t-md border border-b-0 border-line bg-surface text-ink-muted transition hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40 aria-expanded:text-ink">{% call ui::icon(name="customize", class="size-3 group-aria-expanded:hidden") %}{% endcall %}{% call ui::icon(name="customizing", class="hidden size-3 group-aria-expanded:block") %}{% endcall %}</button>{% if let Some(total) = t.total_label() %}<span id="{{ t.id }}-total" class="{% if t.framed %}flex{% else %}absolute left-8 -top-3.5 flex{% endif %} h-3.5 items-center text-[11px] leading-none tabular-nums text-ink-subtle">{{ total }}</span>{% endif %}
-<div id="{{ t.id }}-customization" role="group" aria-label="Table customization" class="hidden w-full flex-wrap items-center gap-x-3 gap-y-2 bg-surface p-2 peer-aria-expanded:flex{% if t.framed %} border border-b-0 border-line{% endif %}">
-<ul id="{{ t.id }}-chips" role="list" aria-label="Columns" class="flex flex-wrap items-center gap-1">{% for column in t.columns %}<li id="{{ t.id }}-chip-{{ column.id }}" data-chip="{{ column.spec }}" draggable="true" title="{{ column.label }}" class="group flex h-6 cursor-grab items-center gap-0.5 rounded-md border border-line bg-surface pl-2 pr-0.5 text-xs text-ink"><span class="max-w-40 truncate">{{ column.short_label }}</span>{% if column.lens_menu() %}{% call lens_menu(t=t, column=column) %}{% endcall %}{% endif %}{% if column.removable %}<button type="button" id="{{ t.id }}-remove-{{ column.id }}" aria-label="Remove column {{ column.label }}" title="Remove column {{ column.label }}" class="{% call ui::icon_button_class(context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Neutral, chrome=bilibi_ui::Chrome::Utilities, busy=false, class="size-5") %}{% endcall %}" data-event="{{ t.event }}" data-op="remove" data-spec="{{ column.spec }}">{% call ui::icon(name="close", class="size-3.5") %}{% endcall %}</button>{% endif %}</li>{% endfor %}</ul>
-{% if !t.suggestions.is_empty() %}{% call column_picker(t=t) %}{% endcall %}{% endif %}
-<div id="{{ t.id }}-zoom" role="group" aria-label="Row height" class="flex items-center"><span class="inline-flex h-6 items-center overflow-hidden rounded-md border border-line bg-surface"><button type="button" id="{{ t.id }}-zoom-out" aria-label="Shorter rows" title="Shorter rows" class="grid size-6 place-items-center text-ink-muted transition hover:bg-surface-sunken hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"{% if t.shortest() %} disabled{% endif %} data-zoom-op="zoom" data-dir="out">{% call ui::icon(name="zoom-out", class="size-3.5") %}{% endcall %}</button><span id="{{ t.id }}-zoom-level" class="min-w-10 px-1 text-center text-xs tabular-nums text-ink-muted" title="Rows {{ t.zoom() }} px tall">{{ t.zoom() }} px</span><button type="button" id="{{ t.id }}-zoom-in" aria-label="Taller rows" title="Taller rows" class="grid size-6 place-items-center text-ink-muted transition hover:bg-surface-sunken hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"{% if t.tallest() %} disabled{% endif %} data-zoom-op="zoom" data-dir="in">{% call ui::icon(name="zoom-in", class="size-3.5") %}{% endcall %}</button></span>{% for preset in t.presets() %}<button type="button" id="{{ t.id }}-zoom-{{ preset.as_str() }}" data-zoom-op="zoom_preset" data-preset="{{ preset.as_str() }}" aria-pressed="{{ t.mode() == *preset }}" class="ml-1 inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-xs transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40 {% if t.mode() == *preset %}border-selection-line bg-brand-surface text-brand-ink{% else %}border-line bg-surface text-ink-muted hover:bg-surface-sunken hover:text-ink{% endif %}">{% call ui::icon(name=preset.icon(), class="size-3.5") %}{% endcall %}{{ preset.label() }}</button>{% endfor %}</div>
-{% if t.delta() %}<form id="{{ t.id }}-since" data-event="{{ t.event }}" data-change{% if !t.target.is_empty() %} data-target="{{ t.target }}"{% endif %} class="flex items-center gap-1.5 text-xs text-ink-muted"><input type="hidden" name="op" value="since" /><label for="{{ t.id }}-since-input">Change since</label>{% let since_value = t.since.unwrap_or_default() %}{% let since_text = t.since_text() %}{% call forms::date_box(id="{}-since-input"|format(t.id), name="since", value=since_value, text=since_text, class="h-7 w-32 rounded-md border border-line bg-surface pl-1.5 pr-7 text-xs text-ink focus:border-brand-strong focus:outline-none focus:ring-1 focus:ring-brand-strong/30", required=true) %}{% endcall %}</form>{% endif %}
-{% if t.views.is_some() %}{% call save_view_button(t=t) %}{% endcall %}{% endif %}
-<button type="button" id="{{ t.id }}-reset" data-event="{{ t.event }}" data-op="reset" title="Reset to default columns" class="inline-flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-1.5 text-xs text-ink-muted transition hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40">{% call ui::icon(name="arrow-uturn-left", class="size-3.5") %}{% endcall %}Reset</button>
+<div id="{{ t.id }}-customization" role="group" aria-label="Table customization" class="hidden w-full gap-4 bg-surface p-2 peer-aria-expanded:grid @2xl/flex-table:grid-cols-3{% if t.framed %} border border-b-0 border-line{% endif %}">
+{% call tab_columns(t=t) %}{% endcall %}
+{% let choices = t.linked_choices() %}{% if !choices.is_empty() %}{% call tab_linked(t=t, choices=choices) %}{% endcall %}{% endif %}
+{% call tab_view(t=t) %}{% endcall %}
 </div></div>
 {% endmacro %}
 
@@ -159,7 +133,6 @@
 {% if let Some(sel) = t.selection %}{% call selection_bar(t=t, sel=sel) %}{% endcall %}{% endif %}
 {% if let Some(v) = t.views %}{% call views_strip(t=t, v=v) %}{% endcall %}{% endif %}
 {% call customization(t=t) %}{% endcall %}
-{% if let Some(v) = t.views %}{% call save_view_dialog(t=t, v=v) %}{% endcall %}{% endif %}
 <div id="{{ t.id }}-viewport" data-viewport data-table-region class="relative overflow-auto bg-surface{% if t.framed %} border border-line{% endif %}" tabindex="0"><table class="w-full text-left {% if t.compact() %}text-xs{% else %}text-sm{% endif %}">{% if !t.caption.is_empty() %}<caption class="sr-only">{{ t.caption }}</caption>{% endif %}<thead class="border-b border-line bg-surface-sunken"><tr>{% if let Some(sel) = t.selection %}{% let page_id = format!("{}-tick-page", t.id) %}<th scope="col" class="w-0 {% if t.compact() %}px-1.5 py-0.5{% else %}px-2 py-1{% endif %}">{% call tick(id=page_id, sel=sel, op="page", key="", checked=t.page_ticked(), label="Select every row on this page") %}{% endcall %}</th>{% endif %}{% for column in t.columns %}<th id="{{ t.id }}-head-{{ column.id }}" scope="col" data-phone-rank="{{ t.phone_rank(column) }}" data-column-index="{{ loop.index0 }}"{% if let Some(role) = t.phone_role(column) %} data-phone-role="{{ role.as_str() }}"{% if role.is_field() %} data-phone-label="{{ column.short_label }}"{% endif %}{% endif %} draggable="true" data-header="{{ column.spec }}"{% if let Some(aria) = t.aria_sort(column) %} aria-sort="{{ aria }}"{% endif %} title="{{ column.label }}" class="cursor-grab text-xs font-semibold text-ink-subtle {% if t.compact() %}whitespace-nowrap px-1.5 py-0.5{% else %}px-2 py-1{% endif %}{% if column.align_right %} text-right{% endif %}">{% if column.sortable %}{% let sort_id = t.sort_id(column) %}{% let heading = t.heading(column, sort_id) %}{% let sort = t.sort_view(column) %}{% call lists::sort_heading(column=heading, sort=sort) %}{% endcall %}{% else %}<span>{{ column.short_label }}</span>{% endif %}{% if !column.hint.is_empty() %}{% let hint_id = format!("{}-head-{}-hint", t.id, column.id) %}{% call ui::hint_tip(id=hint_id, label=column.short_label, text=column.hint, end=column.align_right) %}{% endcall %}{% endif %}</th>{% endfor %}{% if t.actions %}<th scope="col" class="{% if t.compact() %}px-1.5{% else %}px-2 py-1{% endif %}"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
 <tbody id="{{ t.id }}-rows" class="divide-y divide-low-contrast-line">{% for row in t.rows %}{% call body_row(t=t, row=row) %}{% endcall %}{% endfor %}</tbody>
 {% if t.has_empty() %}{% if let Some(empty) = t.empty %}<tbody><tr id="{{ t.id }}-empty"><td data-phone-role="empty" colspan="{{ t.colspan() }}" class="px-2 py-4 text-center text-sm text-ink-muted">{% match empty %}{% when bilibi_ui::lists::TableEmpty::Content(content) %}{{ content|safe }}{% when bilibi_ui::lists::TableEmpty::State(state) %}{% call lists::empty_state(e=state) %}{% endcall %}{% endmatch %}</td></tr></tbody>{% endif %}{% endif %}

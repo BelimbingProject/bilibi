@@ -39,6 +39,16 @@ mod tiles;
 mod year;
 use tiles::{board_columns, slot_times, Slot};
 
+bilibi_table_columns::table_columns! { "core/activity",
+    static ACTIVITIES = bilibi_table_columns::TableColumns::new("core_activities")
+        .shown(&[
+            ("subject", "title"),
+            ("related_id", "related"),
+            ("related_kind", "related"),
+            ("assignee_user_id", "assignee"),
+        ]);
+}
+
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -77,6 +87,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 fn columns() -> Result<ListColumns> {
+    // columns: ACTIVITIES
     Ok(ListColumns::mount(
         "activities",
         vec![
@@ -1263,13 +1274,20 @@ impl Index {
             self.list.page_size,
             page.total.max(0) as u64,
         );
+        ACTIVITIES
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                page.entries.iter().map(|activity| activity.id),
+            )
+            .await?;
         let mut table = FlexTable::new("activities", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new("activities-pagination", counts, &SIZES));
         table.event = "grid";
         table.sort_event = "sort";
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Activities";
         table.actions = true;
         table.framed = false;

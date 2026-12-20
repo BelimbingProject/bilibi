@@ -102,8 +102,10 @@ impl ReleaseFiles {
                 ]),
                 UploadSpec::new(PROOF, 64 * 1024).accept([".json", "application/json"]),
             ]),
+            // no table: files waiting on this server's disk
             waiting: ListColumns::mount("release-files-waiting", waiting_columns())
                 .map_err(|_| Error::Internal)?,
+            // no table: releases read from GitHub
             github_columns: ListColumns::mount("release-files-github", github_columns())
                 .map_err(|_| Error::Internal)?,
             github_prerelease: false,
@@ -612,8 +614,7 @@ impl ReleaseFiles {
             rows,
         );
         table.event = "grid_waiting";
-        table.zoom = self.waiting.zoom;
-        table.suggestions = self.waiting.flex_suggestions();
+        self.waiting.apply_to(&mut table);
         table.framed = false;
         table.actions = manages;
         table.caption = "Uploaded releases";
@@ -819,8 +820,7 @@ impl ReleaseFiles {
             rows,
         );
         table.event = "grid_github";
-        table.zoom = self.github_columns.zoom;
-        table.suggestions = self.github_columns.flex_suggestions();
+        self.github_columns.apply_to(&mut table);
         table.framed = false;
         table.actions = can_review;
         table.caption = "GitHub releases";

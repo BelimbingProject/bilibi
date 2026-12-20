@@ -168,24 +168,6 @@ impl View {
         }
     }
 
-    /// Removes a column spec and its lens.
-    pub fn remove_column(&mut self, spec: &str) {
-        self.columns.retain(|known| known != spec);
-        self.lenses.remove(spec);
-    }
-
-    /// Moves `spec` before `before`, or to the end when `before` is none.
-    pub fn move_column(&mut self, spec: &str, before: Option<&str>) {
-        if !self.columns.iter().any(|known| known == spec) || before == Some(spec) {
-            return;
-        }
-        self.columns.retain(|known| known != spec);
-        let index = before
-            .and_then(|before| self.columns.iter().position(|known| known == before))
-            .unwrap_or(self.columns.len());
-        self.columns.insert(index, spec.into());
-    }
-
     /// The date a delta lens compares against: the view's, or thirty days ago.
     pub fn since(&self) -> civil::Date {
         self.since

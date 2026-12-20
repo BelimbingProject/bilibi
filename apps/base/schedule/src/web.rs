@@ -52,6 +52,25 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/schedule",
+    static RUN_LOG = bilibi_table_columns::TableColumns::new("base_schedule_runs")
+        .unscoped("The page read lists a tenant administrator their own tenant's runs only")
+        .labels(&[
+            ("attempt", "Try"),
+            ("expression", "Set to run at"),
+            ("key", "Task"),
+            ("occurrence_id", "Planned run"),
+        ])
+        .shown(&[
+            ("tenant_id", "tenant"),
+            ("trigger", "source"),
+            ("triggered_by_name", "source"),
+            ("triggered_by_user_id", "source"),
+            ("runtime_ms", "runtime"),
+        ])
+        .exclude(&[("output_excerpt", "Raw job output; the page never reads it")]);
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "See every scheduled task and how its last runs went.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
@@ -174,6 +193,7 @@ fn run_builtins() -> Vec<BuiltinColumn> {
     ]
 }
 fn columns(id: &str, builtins: Vec<BuiltinColumn>) -> Result<ListColumns> {
+    // columns: RUN_LOG; a task is declared in code and has no table
     ListColumns::mount(id, builtins).map_err(|_| Error::Internal)
 }
 
@@ -743,7 +763,7 @@ impl Board {
         Ok(())
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let core = self.core.clone();
         let client = db.get().await?;
         let now = Timestamp::now();
@@ -790,7 +810,7 @@ impl Board {
                 let zone = TimeZone::get(&zone_name).unwrap_or(TimeZone::UTC);
                 body.push(
                     &self
-                        .history_panel(db, &core, client, scope, &display, &clock, zone)
+                        .history_panel(db, &core, scope, &display, &clock, zone)
                         .await?,
                 )
             }
@@ -1012,8 +1032,7 @@ impl Board {
         }
         let mut table = FlexTable::new("schedule-tasks", self.task_columns.flex_columns(), rows)
             .sorted(self.tasks.sort_by.as_deref(), self.tasks.sort_dir);
-        table.zoom = self.task_columns.zoom;
-        table.suggestions = self.task_columns.flex_suggestions();
+        self.task_columns.apply_to(&mut table);
         table.event = "grid_tasks";
         table.caption = "Scheduled tasks";
         table.framed = false;
@@ -1123,14 +1142,14 @@ impl Board {
 
     async fn history_panel(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         core: &Core,
-        client: &tokio_postgres::Client,
         scope: &Scope,
         display: &DisplayContext,
         clock: &Clock,
         zone: TimeZone,
     ) -> Result<Html> {
+        let client: &tokio_postgres::Client = db.get().await?;
         let filters = self.runs.filters.clone();
         let period = Period::parse(|key| self.period_params.get(key).cloned(), clock.today);
         self.period = Some(period);
@@ -1290,6 +1309,8 @@ impl Board {
         }
         let counts = (loaded == Loaded::Available)
             .then(|| PageCounts::new(self.runs.page, self.runs.page_size, total));
+        let ids = entries.iter().map(|run| run.id);
+        RUN_LOG.load(db, scope, &mut self.run_columns, ids).await?;
         let mut table = FlexTable::new("schedule-runs", self.run_columns.flex_columns(), rows)
             .sorted(self.runs.sort_by.as_deref(), self.runs.sort_dir);
         if let Some(counts) = counts {
@@ -1298,8 +1319,7 @@ impl Board {
                 ..Pagination::new("schedule-history-pagination", counts, &PAGE_SIZES)
             });
         }
-        table.zoom = self.run_columns.zoom;
-        table.suggestions = self.run_columns.flex_suggestions();
+        self.run_columns.apply_to(&mut table);
         table.event = "grid_runs";
         table.caption = "Schedule run history";
         table.framed = false;

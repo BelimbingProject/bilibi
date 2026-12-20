@@ -15,6 +15,15 @@ use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+bilibi_table_columns::table_columns! { "core/activity",
+    static WORK = bilibi_table_columns::TableColumns::new("core_activities")
+        .shown(&[
+            ("subject", "activity"),
+            ("related_id", "about"),
+            ("related_kind", "about"),
+        ]);
+}
+
 pub(crate) struct MyWork {
     pages: Pages,
     args: PanelArgs,
@@ -32,6 +41,7 @@ impl MyWork {
             pages,
             args: PanelArgs::from_request(request)?,
             cache: PanelCache::default(),
+            // columns: WORK
             columns: ListColumns::mount(
                 "my-work",
                 vec![
@@ -145,10 +155,16 @@ impl MyWork {
                 body: Html::text(message),
             })?);
         }
+        WORK.load(
+            db,
+            scope,
+            &mut self.columns,
+            work.entries.iter().map(|activity| activity.id),
+        )
+        .await?;
         let mut table = FlexTable::new("my-work", self.columns.flex_columns(), rows)
             .phone_columns(&["activity", "when", "about"]);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "My work";
         table.framed = false;
         table.actions = true;

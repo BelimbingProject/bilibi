@@ -14,6 +14,13 @@ use bilibi_ui::{
 };
 use std::sync::LazyLock;
 
+bilibi_table_columns::table_columns! { "core/geonames",
+    static DIVISIONS = bilibi_table_columns::TableColumns::new("geonames_admin1")
+        .labels(&[("geoname_id", "GeoNames ID")])
+        .shown(&[("country_iso", "country_name")])
+        .unscoped("Place names are one list for the whole installation; every tenant reads them");
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str = "Edit the names of states and provinces.";
 const DENIED: &str = "You do not have permission to update first-level divisions.";
@@ -88,6 +95,7 @@ impl Admin1 {
         Ok(Self {
             pages,
             list: parse_index(query)?,
+            // columns: DIVISIONS
             columns: ListColumns::mount("admin1-table", builtins()).map_err(|_| Error::Internal)?,
             flash: Flash::default(),
             statuses: CommitStates::default(),
@@ -210,7 +218,7 @@ impl Admin1 {
         Ok(())
     }
 
-    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery || self.shown.is_none() {
             self.load(db, scope).await?;
         }
@@ -295,11 +303,18 @@ impl Admin1 {
             self.list.page_size,
             shown.page.total_entries,
         );
+        DIVISIONS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                shown.page.entries.iter().map(|admin1| admin1.id),
+            )
+            .await?;
         let mut table = FlexTable::new("admin1-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new("admin1-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = "First-level divisions";
         if shown.page.entries.is_empty() {

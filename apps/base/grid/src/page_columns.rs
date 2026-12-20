@@ -30,14 +30,15 @@
 //! says nothing, never from a copy held in the page: a copy goes stale the
 //! moment the account arranges something.
 //!
-//! A column a person removed can always come back: the add-a-column box
+//! A column a person removed can always come back: the table tab
 //! offers the page's removed built-ins by their label beside the catalog's
 //! columns, and the reset op returns the page to its own columns and rows
 //! and forgets what was kept.
 //!
 //! A page whose table is not in the account's catalog still works: the
-//! built-ins render and the add-a-column box offers only the page's removed
-//! built-ins. A spec the fresh catalog refuses (a field an operator restricted
+//! built-ins render and the table tab offers only the page's removed
+//! built-ins and its database table's columns
+//! ([`PageColumns::with_database`]). A spec the fresh catalog refuses (a field an operator restricted
 //! since, a table the account lost) is pruned from what is shown and from the
 //! address, and leaves the account's memory on the next arrangement.
 use bilibi_database::Db;
@@ -48,10 +49,12 @@ use crate::view::View;
 use crate::{lens, Catalog, Column, Lens, Lenses, Stats, MAX_COLUMNS};
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
+use bilibi_table_columns::{composite, Offers, TableColumns};
 use bilibi_tenancy::Scope;
 use bilibi_ui::flex_table::{step_zoom, Cost, FlexColumn, FlexRow, FlexTable, RowMode};
 use bilibi_ui::list_columns::{flex_column, BuiltinColumn};
 use bilibi_ui::list_state::SpecError;
+use bilibi_ui::ColumnOrder;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -73,6 +76,8 @@ pub enum Outcome {
 /// A column the view keeps: the page's own, or one walked through the catalog.
 enum Kept {
     Builtin(usize),
+    /// One of the page's database table ([`PageColumns::with_database`]).
+    Offered(Box<FlexColumn>),
     Walked(Box<Column>),
 }
 
@@ -95,10 +100,15 @@ pub struct PageColumns {
     pub cost: Option<Cost>,
     since: String,
     pub suggestions: Vec<FlexColumn>,
+    order: ColumnOrder,
     scalar_sorts: BTreeMap<String, String>,
     saved: views::Saved,
     named_views: bool,
     explicit: bool,
+    database: Option<&'static TableColumns>,
+    offers: Option<Offers>,
+    /// What the stored key holds before the row's own ([`Self::under`]).
+    under: Vec<String>,
 }
 
 pub struct ViewCaller<'a> {
@@ -152,10 +162,14 @@ impl PageColumns {
             cost: None,
             since: String::new(),
             suggestions: Vec::new(),
+            order: ColumnOrder::default(),
             scalar_sorts: BTreeMap::new(),
             saved: views::Saved::default(),
             named_views: false,
             explicit: false,
+            database: None,
+            offers: None,
+            under: Vec::new(),
         })
     }
 
@@ -164,6 +178,53 @@ impl PageColumns {
     pub fn with_defaults(mut self, specs: &[&str]) -> Self {
         self.defaults = specs.iter().map(|spec| (*spec).to_owned()).collect();
         self
+    }
+
+    /// The database table the rows are records of: every column of it that is
+    /// neither a built-in nor a field of the Grid table joins the picker, with
+    /// the records it refers to (`base/table_columns`).
+    pub fn with_database(mut self, table: &'static TableColumns) -> Self {
+        self.database = Some(table);
+        self
+    }
+
+    /// The rows belong to one record (a team's members): the first columns of
+    /// the table's key hold these values, and the row's own key the last.
+    pub fn under(mut self, parts: &[&dyn std::fmt::Display]) -> Self {
+        self.under = parts.iter().map(ToString::to_string).collect();
+        self
+    }
+
+    /// Read what the database table offers this reader now. [`Self::load`]
+    /// does it for a page; a caller that only previews columns calls it first.
+    pub async fn refresh_offers(
+        &mut self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+    ) -> Result<()> {
+        let Some(table) = self.database else {
+            return Ok(());
+        };
+        let mut drawn: Vec<String> = self.builtins.iter().map(|b| b.id.clone()).collect();
+        let installed = crate::installed().map_err(|_| Error::Internal)?;
+        let mut walked = Vec::new();
+        if let Some(grid) = installed.table(&self.table) {
+            let covered = crate::relations::covered(client, grid, table.table()).await?;
+            drawn.extend(covered.fields);
+            drawn.extend(covered.links.iter().cloned());
+            walked = covered.links;
+        }
+        let offers = table.offers(client, scope, &drawn).await?;
+        // The catalog walks these links itself, from the same column.
+        self.offers = Some(offers.without_links(&walked));
+        Ok(())
+    }
+
+    fn offered(&self) -> Vec<FlexColumn> {
+        self.offers
+            .as_ref()
+            .map(Offers::columns)
+            .unwrap_or_default()
     }
 
     /// Scalar facts already supplied by the owner's authorized read model.
@@ -329,6 +390,7 @@ impl PageColumns {
     ) -> Result<()> {
         let catalog = {
             let client = db.get().await?;
+            self.refresh_offers(client, scope).await?;
             Catalog::for_scope(&**client, scope)
                 .await?
                 .without_custom_references()
@@ -343,13 +405,14 @@ impl PageColumns {
             .iter()
             .filter_map(|kept| match kept {
                 Kept::Walked(column) => Some((**column).clone()),
-                Kept::Builtin(_) => None,
+                Kept::Builtin(_) | Kept::Offered(_) => None,
             })
             .collect();
         let kept_specs: Vec<&str> = kept
             .iter()
             .map(|kept| match kept {
                 Kept::Builtin(index) => builtins[*index].id.as_str(),
+                Kept::Offered(column) => column.spec.as_str(),
                 Kept::Walked(column) => column.spec.as_str(),
             })
             .collect();
@@ -403,6 +466,7 @@ impl PageColumns {
             .iter()
             .map(|kept| match kept {
                 Kept::Builtin(index) => flex_column(&builtins[*index]),
+                Kept::Offered(column) => (**column).clone().unsortable(),
                 Kept::Walked(column) => lens::flex_column(column, worn(column)),
             })
             .collect();
@@ -428,6 +492,23 @@ impl PageColumns {
                 row
             })
             .collect();
+        if let Some(offers) = &self.offers {
+            let wanted: Vec<String> = self.columns.iter().map(|c| c.spec.clone()).collect();
+            let stored = |key: &str| {
+                let parts = self.under.iter().map(|part| part as &dyn std::fmt::Display);
+                composite(
+                    &parts
+                        .chain([&key as &dyn std::fmt::Display])
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let texts: Vec<String> = keys.iter().map(|key| stored(&key_text(key))).collect();
+            let mut cells = offers.load(db, scope, &wanted, &texts, display).await?;
+            for row in &mut self.rows {
+                row.cells
+                    .extend(cells.remove(&stored(&row.key)).unwrap_or_default());
+            }
+        }
         self.cost = lens::cost(stats.estimated_cost);
         self.since = view.since().to_string();
         self.extras = extras;
@@ -435,6 +516,7 @@ impl PageColumns {
         self.refresh_picker();
         self.label_record_columns();
         for column in &mut self.columns {
+            column.added = !default_ids.contains(&column.spec);
             let path = self
                 .record_fields
                 .iter()
@@ -474,6 +556,7 @@ impl PageColumns {
             .iter()
             .map(|kept| match kept {
                 Kept::Builtin(index) => self.builtins[*index].id.clone(),
+                Kept::Offered(column) => column.spec.clone(),
                 Kept::Walked(column) => column.spec.clone(),
             })
             .collect()
@@ -481,6 +564,7 @@ impl PageColumns {
 
     fn keep(&self, catalog: &Catalog, specs: Vec<&str>) -> Vec<Kept> {
         let root = catalog.table(&self.table);
+        let offered = self.offered();
         let mut kept = Vec::new();
         let mut walked = 0;
         for spec in specs {
@@ -488,6 +572,8 @@ impl PageColumns {
                 if self.builtin_allowed(catalog, &self.builtins[index]) {
                     kept.push(Kept::Builtin(index));
                 }
+            } else if let Some(column) = offered.iter().find(|column| column.spec == spec) {
+                kept.push(Kept::Offered(Box::new(column.clone())));
             } else if let Some(column) = root
                 .filter(|_| walked < MAX_COLUMNS)
                 .and_then(|root| catalog.resolve(root, spec).ok())
@@ -542,6 +628,11 @@ impl PageColumns {
                         .unwrap_or_else(|| builtin.label.clone()),
                 )
             })
+            .chain(
+                self.offered()
+                    .into_iter()
+                    .map(|column| (column.spec, column.label)),
+            )
             .collect()
     }
 
@@ -563,6 +654,7 @@ impl PageColumns {
                             .unwrap_or_else(|| builtin.label.clone()),
                     )
                 }
+                Kept::Offered(column) => (column.spec.clone(), column.label.clone()),
                 Kept::Walked(column) => (column.spec.clone(), column.label.clone()),
             })
             .collect()
@@ -578,10 +670,27 @@ impl PageColumns {
         table.cost = self.cost;
         table.since = Some(&self.since);
         table.suggestions = self.suggestions.clone();
+        table.order = self.tab_order();
         if self.named_views {
             table.views = Some(self.views_bar());
         }
         table
+    }
+
+    /// The table tab's columns in order, hidden ones included.
+    fn tab_order(&self) -> Vec<String> {
+        let specs = |columns: &[FlexColumn]| -> Vec<String> {
+            let own = columns.iter().filter(|column| !column.linked());
+            own.map(|column| column.spec.clone()).collect()
+        };
+        let shown = if self.view.columns.is_empty() {
+            self.columns.iter().map(|c| c.spec.clone()).collect()
+        } else {
+            self.view.columns.clone()
+        };
+        let mut own = specs(&self.columns);
+        own.extend(specs(&self.suggestions));
+        self.order.specs(&self.defaults, &own, &shown)
     }
 
     /// Applies one `flex_table` op (the event's values as strings). A
@@ -649,19 +758,15 @@ impl PageColumns {
         if self.view.columns.is_empty() {
             self.view.columns.clone_from(&builtin_ids);
         }
+        let order = self.tab_order();
         let outcome = match get("op") {
-            "add" if !spec.is_empty() => {
-                self.view.add_column(spec);
-                true
-            }
-            "remove" if !spec.is_empty() => {
-                self.view.remove_column(spec);
-                true
-            }
-            "move" if !spec.is_empty() => {
-                let before = Some(get("before")).filter(|before| !before.is_empty());
-                self.view.move_column(spec, before);
-                true
+            op @ ("add" | "remove" | "move") => {
+                let shown = &mut self.view.columns;
+                let changed = self.order.apply(order, shown, op, spec, get("before"));
+                if changed && op == "remove" {
+                    self.view.lenses.remove(spec);
+                }
+                changed
             }
             // A lens belongs to a walked column the table shows, normalized
             // to what that column allows.
@@ -692,6 +797,7 @@ impl PageColumns {
             },
             "reset" => {
                 self.view.reset();
+                self.order.clear();
                 true
             }
             "since" => {

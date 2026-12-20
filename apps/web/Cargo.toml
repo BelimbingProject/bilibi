@@ -45,6 +45,7 @@ futures-core.workspace = true
 futures-util.workspace = true
 
 [dev-dependencies]
+bilibi-table-columns.workspace = true
 # Core modules record-reach uses; a mounted composition may not compose them.
 bilibi-activity.workspace = true
 bilibi-person.workspace = true

@@ -43,6 +43,60 @@ use std::{
     time::SystemTime,
 };
 
+bilibi_table_columns::table_columns! { "base/session",
+    static SESSIONS = bilibi_table_columns::TableColumns::new("sessions")
+        .unscoped("The page lists every tenant's sessions to its own operators")
+        .labels(&[
+            ("authentication_authority", "Signed in through"),
+            ("company_id", "Working at"),
+            ("held_company_id", "Company before signing in as them"),
+            ("impersonator_id", "Signed in as them"),
+            ("stepped_up_at", "Last 2FA check"),
+            ("step_up_used_at", "2FA check used"),
+            ("step_up_spent_at", "2FA check ended"),
+            ("ended_reason", "Why it ended"),
+            ("authentication_tenant_id", "Sign-in tenant"),
+            ("authentication_company_id", "Sign-in company"),
+        ])
+        .references(&[
+            ("tenant_id", "tenants"),
+            ("authentication_tenant_id", "tenants"),
+            ("authentication_company_id", "companies"),
+        ])
+        .exclude(&[
+            ("id", "Identifies a live sign-in"),
+            ("csrf", "Protects a live sign-in"),
+        ])
+        .shown(&[("place", "ip_address")]);
+    static OWN = bilibi_table_columns::TableColumns::new("sessions")
+        .labels(&[
+            ("authentication_authority", "Signed in through"),
+            ("company_id", "Working at"),
+            ("held_company_id", "Company before signing in as them"),
+            ("impersonator_id", "Signed in as them"),
+            ("stepped_up_at", "Last 2FA check"),
+            ("step_up_used_at", "2FA check used"),
+            ("step_up_spent_at", "2FA check ended"),
+            ("ended_reason", "Why it ended"),
+            ("authentication_tenant_id", "Sign-in tenant"),
+            ("authentication_company_id", "Sign-in company"),
+        ])
+        .references(&[
+            ("authentication_tenant_id", "tenants"),
+            ("authentication_company_id", "companies"),
+        ])
+        .exclude(&[
+            ("id", "Identifies a live sign-in"),
+            ("csrf", "Protects a live sign-in"),
+        ])
+        .shown(&[
+            ("signed_in_at", "signed_in"),
+            ("place", "ip_address"),
+            ("user_agent", "device"),
+            ("user_id", "device"),
+        ]);
+}
+
 const DENIED: &str = "You do not have permission to terminate sessions.";
 const CURRENT: &str = "You cannot terminate your current session.";
 const USER_AGENT_SHOWN: usize = 80;
@@ -203,6 +257,7 @@ impl Index {
         Ok(Self {
             core,
             state: parse(query)?,
+            // columns: SESSIONS
             columns: ListColumns::mount("sessions", builtins()).map_err(|_| Error::Internal)?,
             rows: Vec::new(),
             pending: None,
@@ -392,7 +447,7 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let core = self.core.clone();
         let client = db.get().await?;
         let current = core.sessions.identify(&**client, scope).await?;
@@ -483,11 +538,17 @@ impl Index {
             row.actions = actions;
             rows.push(row);
         }
+        let keys = page
+            .entries
+            .iter()
+            .map(|session| (session.key(), session.id.clone()));
+        SESSIONS
+            .load_keyed(db, scope, &mut self.columns, keys)
+            .await?;
         let mut table = FlexTable::new("sessions", self.columns.flex_columns(), rows)
             .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
             .pagination(Pagination::new("sessions-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Sessions";
         table.framed = false;
         table.actions = can_manage;
@@ -621,6 +682,7 @@ impl Own {
         Ok(Self {
             core,
             state: ListState::parse(query, OWN_SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: OWN
             columns: ListColumns::mount("own-sessions", own_builtins())
                 .map_err(|_| Error::Internal)?,
             rows: Vec::new(),
@@ -793,7 +855,7 @@ impl Own {
         .then_with(|| a.id.cmp(&b.id))
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let client = db.get().await?;
         let current = self.core.sessions.identify(&**client, scope).await?;
         let display = self.display(&**client, scope).await?;
@@ -887,6 +949,10 @@ impl Own {
             row.dom_id = Some(format!("own-session-{key}"));
             rows.push(row);
         }
+        let keys = shown
+            .iter()
+            .map(|session| (session.key(), session.id.clone()));
+        OWN.load_keyed(db, scope, &mut self.columns, keys).await?;
         let mut table = FlexTable::new("own-sessions", self.columns.flex_columns(), rows)
             .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
             .pagination(Pagination::new(
@@ -894,8 +960,7 @@ impl Own {
                 counts,
                 &PAGE_SIZES,
             ));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Your sessions";
         table.framed = false;
         table.actions = self.rows.iter().any(|row| row.id != current);

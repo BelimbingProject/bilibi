@@ -204,11 +204,13 @@ impl Pages {
             statuses: CommitStates::default(),
             views: self.views.clone(),
             masked: masked.clone(),
+            // columns: detail_tabs::DEPARTMENTS
             departments_columns: ListColumns::mount(
                 "company-departments-table",
                 views::department_builtins(),
             )
             .map_err(|_| Error::Internal)?,
+            // columns: detail_tabs::SUBSIDIARIES
             children_columns: ListColumns::mount(
                 "company-subsidiaries",
                 views::children_builtins(),
@@ -220,6 +222,7 @@ impl Pages {
             duplicate_candidates: Vec::new(),
             duplicate_review_revision: 0,
             duplicate_review_input: None,
+            // columns: create::DUPLICATES
             duplicate_columns: ListColumns::mount(
                 "company-duplicates",
                 create::duplicate_builtins(),
@@ -1070,7 +1073,7 @@ impl CompanyPage {
                         notice: self.notice.as_ref(),
                         pending_activity: self.pending_activity.as_ref(),
                         departments_columns: &mut self.departments_columns,
-                        children_columns: &self.children_columns,
+                        children_columns: &mut self.children_columns,
                         workspace: self.framed,
                         display: &display,
                         zone: views::ZonePicker {
@@ -1105,6 +1108,13 @@ impl CompanyPage {
                         self.duplicate_review_revision += 1;
                     }
                 }
+                if !self.duplicate_candidates.is_empty() {
+                    let ids = self.duplicate_candidates.iter().map(|found| found.id);
+                    create::DUPLICATES
+                        .load(db, scope, &mut self.duplicate_columns, ids)
+                        .await?;
+                }
+                let client = db.get().await?;
                 create::create(
                     &**client,
                     scope,

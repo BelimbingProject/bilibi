@@ -32,6 +32,26 @@ use bilibi_ui::{
 };
 use std::{collections::BTreeSet, sync::LazyLock};
 
+bilibi_table_columns::table_columns! { "core/geonames",
+    static POSTCODES = bilibi_table_columns::TableColumns::new("geonames_postcodes")
+        .labels(&[
+            ("admin1_code", "First-level code"),
+            ("admin_code1", "First-level source code"),
+            ("admin_code2", "Second-level code"),
+            ("admin_code3", "Third-level code"),
+            ("admin_name1", "First-level source name"),
+            ("admin_name2", "Second-level name"),
+            ("admin_name3", "Third-level name"),
+        ])
+        .shown(&[("country_iso", "country_name")])
+        .unscoped("Place names are one list for the whole installation; every tenant reads them");
+    static COUNTRIES = bilibi_table_columns::TableColumns::new("geonames_countries")
+        .viewed_by(&[crate::contributions::VIEW, crate::contributions::LIST])
+        .key(&["iso"])
+        .shown(&[("country", "country_name"), ("iso", "country_iso")])
+        .unscoped("Place names are one list for the whole installation; every tenant reads them");
+}
+
 const DENIED: &str = "You do not have permission to update postcodes.";
 const IMPORT_DENIED: &str = "You do not have permission to import postcodes.";
 const NONE_SELECTED: &str = "Select at least one country to import.";
@@ -318,9 +338,11 @@ impl Postcodes {
             pages,
             list: parse(query, &SPEC)?,
             summary: parse_summary(query)?,
+            // columns: POSTCODES
             columns: ListColumns::mount("postcodes-table", builtins())
                 .map(|columns| columns.with_record_fields(fields::ALL.iter().copied()))
                 .map_err(|_| Error::Internal)?,
+            // columns: COUNTRIES
             summary_columns: ListColumns::mount(
                 "postcodes-country-summary-rows",
                 summary_builtins(),
@@ -1225,7 +1247,7 @@ impl Postcodes {
         })
     }
 
-    pub async fn view(&mut self, db: &Db, scope: &Scope, requery: bool) -> Result<String> {
+    pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
         if requery || self.shown.is_none() {
             self.load(db, scope).await?;
         }
@@ -1287,6 +1309,17 @@ impl Postcodes {
                     )
                 })
                 .collect();
+            COUNTRIES
+                .load(
+                    db,
+                    scope,
+                    &mut self.summary_columns,
+                    shown
+                        .summaries
+                        .iter()
+                        .map(|summary| summary.country_iso.clone()),
+                )
+                .await?;
             let mut table = FlexTable::new(
                 "postcodes-country-summary-rows",
                 self.summary_columns.flex_columns(),
@@ -1294,8 +1327,7 @@ impl Postcodes {
             )
             .sorted(self.summary.sort_by.as_deref(), self.summary.sort_dir);
             table.event = "summary_grid";
-            table.zoom = self.summary_columns.zoom;
-            table.suggestions = self.summary_columns.flex_suggestions();
+            self.summary_columns.apply_to(&mut table);
             table.framed = false;
             table.caption = "Postcodes by country";
             render(Card {
@@ -1389,11 +1421,18 @@ impl Postcodes {
             self.list.page_size,
             shown.page.total_entries,
         );
+        POSTCODES
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                shown.page.entries.iter().map(|postcode| postcode.id),
+            )
+            .await?;
         let mut table = FlexTable::new("postcodes-table", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new("postcodes-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = can_update;
         table.caption = "Postcodes";

@@ -182,7 +182,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
 inventory::submit! {
     Module {
         id: "base/residents", layer: Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/ui", "base/menu", "base/datetime", "base/locale"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/authz", "base/ui", "base/menu", "base/datetime", "base/locale"],
         migrations: &[("base-residents-001-readings", include_str!("../migrations/001-readings.sql"))],
         services: &[
             Service { id: SERVICE, factory: |_| {

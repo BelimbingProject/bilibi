@@ -339,7 +339,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, DEFAULT, provenance!(), &Set
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/work_calendar", layer: bilibi_module_registry::Layer::Core,
-        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/grid", "base/menu", "base/party_ids", "base/queue", "base/settings", "base/tenancy", "base/ui", "core/geonames"],
+        dependencies: &["base/table_columns", "base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/grid", "base/menu", "base/party_ids", "base/queue", "base/settings", "base/tenancy", "base/ui", "core/geonames"],
         migrations: &[
             ("core-work-calendar-001-work-calendar", include_str!("../migrations/001-work-calendar.sql")),
             ("core-work-calendar-002-installation-holiday-sets", include_str!("../migrations/002-installation-holiday-sets.sql")),

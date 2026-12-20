@@ -26,6 +26,23 @@ use serde_json::Value;
 use sha2::Sha256;
 use std::{collections::HashMap, sync::Arc};
 
+bilibi_table_columns::table_columns! { "base/workflow",
+    static WORK = bilibi_table_columns::TableColumns::new("base_workflow_process_work_items")
+        .labels(&[
+            ("available_at", "Can start from"),
+            ("delay_seconds", "Waits (seconds)"),
+            ("dependency_mode", "Needs earlier steps"),
+            ("executor_key", "Done by"),
+            ("heartbeat_at", "Last sign of life"),
+            ("input_ref", "Input"),
+            ("lease_expires_at", "Held until"),
+            ("max_attempts", "Most tries"),
+            ("result_ref", "Result"),
+            ("step_key", "Step"),
+        ])
+        .exclude(&[("run_id", "An internal key of the program")]);
+}
+
 /// The route capability. Declared in the vocabulary; no system role holds it.
 pub const APPROVE: &str = "admin.reference.record.approve";
 /// The bounded, non-business subject the reference adapters own.
@@ -191,6 +208,7 @@ pub struct State {
 }
 
 fn columns(id: &str, builtins: Vec<BuiltinColumn>) -> Result<ListColumns> {
+    // columns: WORK
     ListColumns::mount(id, builtins).map_err(|_| Error::Internal)
 }
 fn render(fragment: impl Template) -> Result<Html> {
@@ -354,7 +372,9 @@ impl State {
             .await
     }
 
-    async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let ids = self.work.iter().map(|entry| entry.item.id);
+        WORK.load(db, scope, &mut self.work_columns, ids).await?;
         let display = self.display(db, scope).await?;
         let flash = match &self.flash {
             Some((StatusKind::Success, message)) => FlashMap {
@@ -404,8 +424,7 @@ impl State {
         }
         let mut table = FlexTable::new(WORK_LIST, self.work_columns.flex_columns(), rows);
         table.event = "work_grid";
-        table.zoom = self.work_columns.zoom;
-        table.suggestions = self.work_columns.flex_suggestions();
+        self.work_columns.apply_to(&mut table);
         table.caption = "Pending work";
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No pending work",

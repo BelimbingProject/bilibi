@@ -187,6 +187,7 @@ impl Modules {
     pub(super) fn new(query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
             list: parse(query)?,
+            // no table: the installed and published components, read from the build and the catalogue
             columns: ListColumns::mount(
                 "software-modules",
                 vec![
@@ -324,8 +325,7 @@ impl Modules {
             .phone_columns(&["name", "installed", "latest"])
             .pagination(pagination);
         table.event = "modules_grid";
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Domains and extensions";
         table.framed = false;
         table.actions = page.entries.iter().any(|entry| entry.commands);

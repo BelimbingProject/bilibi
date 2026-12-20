@@ -35,6 +35,41 @@ use std::{
     time::SystemTime,
 };
 
+bilibi_table_columns::table_columns! { "base/ai",
+    static INTERACTIONS = bilibi_table_columns::TableColumns::new("base_ai_interactions")
+        .key(&["public_id"])
+        .unscoped("Each row was read under the reader's own tenant, or the operator's scope over every tenant")
+        .labels(&[("public_id", "Call ID")])
+        .references(&[
+            ("company_id", "companies"),
+            ("connection_id", "core_agent_connections"),
+            ("impersonator_id", "users"),
+            ("tenant_id", "tenants"),
+            ("user_id", "users"),
+        ])
+        .shown(&[
+            ("provider", "model"),
+            ("outcome", "result"),
+            ("duration_ms", "duration"),
+            ("user_id", "actor"),
+            ("principal", "actor"),
+            ("company_id", "company"),
+            ("connection_id", "connection"),
+            ("impersonator_id", "impersonator"),
+            ("exchange_id", "exchange"),
+            ("tenant_id", "tenant"),
+            ("reason", "result"),
+        ]);
+}
+
+/// The columns this page draws itself that hold another record's key.
+const REFERENCES: [&str; 5] = [
+    "company_id",
+    "connection_id",
+    "impersonator_id",
+    "tenant_id",
+    "user_id",
+];
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "Review each AI call a module made. No text is kept here.";
 pub const INDEX_PATH: &str = "/system/ai-interactions";
@@ -191,7 +226,7 @@ struct Index {
     list: ListState,
     /// The column arrangement, remembered per account.
     columns: PageColumns,
-    /// The rows changed since the column picker last saw them.
+    /// The rows changed since the column catalogue last saw them.
     reload: bool,
 }
 
@@ -201,8 +236,10 @@ impl Index {
         Ok(Self {
             pages,
             list: parse(query)?,
+            // columns: INTERACTIONS
             columns: PageColumns::mount(views, "ai-interactions", builtins())
                 .and_then(|columns| columns.with_record_slots(fields::ALL))
+                .map(|columns| columns.with_database(&INTERACTIONS))
                 .map_err(|_| Error::Internal)?,
             reload: true,
         })
@@ -319,6 +356,8 @@ impl Index {
             self.columns.load(db, scope, &keys, &display).await?;
             self.reload = false;
         }
+        let keys: Vec<String> = page.entries.iter().map(|row| row.id.clone()).collect();
+        let names = INTERACTIONS.names(db, scope, &REFERENCES, &keys).await?;
         let form = self.list.filters_form();
         let mut toolbar = FilterToolbar::new(
             "interaction-filters",
@@ -346,7 +385,15 @@ impl Index {
         toolbar.class = "mb-0 min-w-0 flex-1";
         let mut rows = Vec::with_capacity(page.entries.len());
         for interaction in &page.entries {
-            rows.push(self.row(&display, interaction)?);
+            let mut row = self.row(&display, interaction)?;
+            for (column, name) in names.get(&interaction.id).into_iter().flatten() {
+                let slot = match column.as_str() {
+                    "user_id" => "actor",
+                    other => other.trim_end_matches("_id"),
+                };
+                row.slots.insert(slot.into(), Html::text(name));
+            }
+            rows.push(row);
         }
         let counts = PageCounts::new(
             self.list.page,
@@ -357,6 +404,7 @@ impl Index {
         let mut table = self
             .columns
             .flex_table("interactions", rows)
+            .filtered(toolbar.words())
             .pagination(Pagination::new(
                 "interactions-pagination",
                 counts,

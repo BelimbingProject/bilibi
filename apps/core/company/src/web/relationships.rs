@@ -64,6 +64,19 @@ use std::{
 };
 use tokio_postgres::GenericClient;
 
+bilibi_table_columns::table_columns! { "core/company",
+    static ROLES = bilibi_table_columns::TableColumns::new("company_relationship_roles")
+        .labels(&[("retired_on", "Retired on")]);
+    static LINKS = bilibi_table_columns::TableColumns::new("company_relationships")
+        .labels(&[
+            ("source_organisation_id", "From company"),
+            ("target_organisation_id", "To company"),
+            ("target_person_id", "To person"),
+            ("unlinked_at", "Unlinked"),
+        ])
+        .shown(&[("role_id", "role")]);
+}
+
 pub const SERVICE: &str = "core/company.relationship_pages";
 const FORBIDDEN: &str = "You do not have permission to change company administration data.";
 const ARCHIVED: &str = "This company is archived and read-only, so nothing was changed.";
@@ -638,6 +651,7 @@ fn status(kind: BadgeKind, text: &str) -> Result<Html> {
 // The relationship-role catalog.
 
 fn role_columns() -> Result<ListColumns> {
+    // columns: ROLES
     ListColumns::mount(
         "relationship-types",
         vec![
@@ -732,7 +746,7 @@ fn role_row(role: &RelationshipRole, mode: RowMode, can_update: bool) -> Result<
     Ok(row)
 }
 impl RolesPage {
-    async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn draw(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let can_create = bilibi_authz::holds(&**client, scope, CREATE).await?;
         let can_update = bilibi_authz::holds(&**client, scope, UPDATE).await?;
@@ -779,9 +793,16 @@ impl RolesPage {
             .iter()
             .map(|role| role_row(role, self.columns.mode(), can_update))
             .collect::<Result<Vec<_>>>()?;
+        ROLES
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                roles.iter().map(|role| role.id.get()),
+            )
+            .await?;
         let mut table = FlexTable::new("relationship-types", self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Relationship Roles";
         table.framed = false;
         table.actions = can_update;
@@ -1116,6 +1137,7 @@ fn link_columns(id: &str, page: bool) -> Result<ListColumns> {
             BuiltinColumn::new("status", "Status"),
         ]
     };
+    // columns: LINKS
     ListColumns::mount(id, columns)
         .map(|columns| columns.with_record_fields(link_fields::ALL.iter().copied()))
         .map_err(|_| Error::Internal)
@@ -1304,8 +1326,7 @@ fn link_table<'a>(
     empty: &str,
 ) -> FlexTable<'a> {
     let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.caption = caption;
     table.framed = false;
     table.actions = actions;
@@ -1376,7 +1397,7 @@ impl LinksPage {
             )
             .await
     }
-    async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn draw(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let company = organisation::heading(&**client, scope, self.company.get())
             .await?
@@ -1474,6 +1495,8 @@ impl LinksPage {
                 body: Html::text(message),
             })?);
         }
+        let ids = entries.iter().map(|entry| entry.relationship.id.get());
+        LINKS.load(db, scope, &mut self.columns, ids).await?;
         let rows = entries
             .iter()
             .map(|entry| {
@@ -2119,7 +2142,7 @@ impl Panel {
             }
         }
     }
-    async fn draw(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn draw(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let can_view_person =
             bilibi_authz::holds(&**db.get().await?, scope, bilibi_person::VIEW).await?;
         let mut links = self.links(db, scope).await?;
@@ -2155,6 +2178,8 @@ impl Panel {
             actions,
             ..SectionHeading::default()
         })?;
+        let ids = entries.iter().map(|entry| entry.relationship.id.get());
+        LINKS.load(db, scope, &mut self.columns, ids).await?;
         let rows = entries
             .iter()
             .map(|entry| {

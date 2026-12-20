@@ -180,8 +180,7 @@ pub(super) async fn index(
             counts,
             &SIZES,
         ));
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.framed = false;
     table.actions = editor;
     table.caption = "Database queries";
@@ -538,8 +537,7 @@ fn results(state: &detail::Detail, result: &ConsoleResult) -> Result<Html> {
         "",
     )));
     if let Some(columns) = &state.columns {
-        table.zoom = columns.zoom;
-        table.suggestions = columns.flex_suggestions();
+        columns.apply_to(&mut table);
     }
     fragment(&ResultsView {
         heading: fragment(&ResultsHeading {

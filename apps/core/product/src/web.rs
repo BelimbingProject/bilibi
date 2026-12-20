@@ -14,6 +14,15 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
+
+bilibi_table_columns::table_columns! { "core/product",
+    static PRODUCTS = bilibi_table_columns::TableColumns::new("core_products");
+    static PRICES = bilibi_table_columns::TableColumns::new("core_product_prices")
+        .labels(&[("selling_company", "Sold by")])
+        .references(&[("currency", "currencies"), ("selling_company", "companies")])
+        .exclude(&[("product_id", "Every row is of the product this page shows")]);
+}
+
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -102,9 +111,13 @@ impl Pages {
             id,
             framed: r.framed,
             list: ListState::parse(r.query, SPEC.clone()).map_err(|_| Error::Invalid)?,
+            // columns: PRODUCTS
             columns: PageColumns::mount(self.views.clone(), "products", cols(false))
+                .map(|columns| columns.with_database(&PRODUCTS))
                 .map_err(|_| Error::Internal)?,
+            // columns: PRICES
             price_columns: PageColumns::mount(self.views.clone(), "product-prices", cols(true))
+                .map(|columns| columns.with_database(&PRICES))
                 .map_err(|_| Error::Internal)?,
             products: Vec::new(),
             product: None,
@@ -761,7 +774,7 @@ impl State {
             ..Modal::default()
         })
     }
-    fn table(&self, price: bool) -> Result<Html> {
+    fn table(&self, price: bool, words: Vec<String>) -> Result<Html> {
         let columns = if price {
             &self.price_columns
         } else {
@@ -823,6 +836,7 @@ impl State {
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
         let mut table = columns
             .flex_table(if price { "product-prices" } else { "products" }, rows)
+            .filtered(words)
             .pagination(Pagination::new("product-pagination", counts, &SIZES));
         if !price {
             table.sort_by = self.list.sort_by.as_deref();
@@ -1006,7 +1020,7 @@ impl State {
                 ..SectionHeading::default()
             })?);
             if self.company.is_some() {
-                sections.push(self.table(true)?);
+                sections.push(self.table(true, Vec::new())?);
                 if p.status == "retired" {
                     sections.push(render(EmptyState::missing(
                         "Retired product",
@@ -1040,7 +1054,7 @@ impl State {
             })?
         } else {
             let filters = self.list.filters_form();
-            sections.push(render(FilterToolbar::new(
+            let toolbar = FilterToolbar::new(
                 "product-filters",
                 vec![
                     ToolbarControl::search(
@@ -1071,8 +1085,10 @@ impl State {
                     )
                     .grid_field("products.category"),
                 ],
-            ))?);
-            sections.push(self.table(false)?);
+            );
+            let filtered = toolbar.words();
+            sections.push(render(toolbar)?);
+            sections.push(self.table(false, filtered)?);
             if let Some(d) = &self.draft {
                 dialog = self.create_form(d, &words)?;
             }
@@ -1231,7 +1247,10 @@ fn agent_columns<'a>(
     views: Arc<bilibi_grid::PageViews>,
 ) -> bilibi_grid::PageColumnsFuture<'a> {
     Box::pin(async move {
-        PageColumns::mount(views, "products", cols(false)).map_err(|_| Error::Internal)
+        // columns: PRODUCTS
+        PageColumns::mount(views, "products", cols(false))
+            .map(|columns| columns.with_database(&PRODUCTS))
+            .map_err(|_| Error::Internal)
     })
 }
 
@@ -1255,7 +1274,10 @@ fn agent_price_columns<'a>(
     Box::pin(async move {
         let company = scope.current_company().ok_or(Error::Forbidden)?;
         bilibi_company::authorize_work_target(client, scope, company.get(), crate::VIEW).await?;
-        PageColumns::mount(views, "product-prices", cols(true)).map_err(|_| Error::Internal)
+        // columns: PRICES
+        PageColumns::mount(views, "product-prices", cols(true))
+            .map(|columns| columns.with_database(&PRICES))
+            .map_err(|_| Error::Internal)
     })
 }
 bilibi_grid::contribute_page_metadata!(

@@ -126,6 +126,7 @@ impl State {
                 .map_err(|_| Error::Invalid)?,
             flex: FlexSample::default(),
             // Live lists use independent hosts.
+            // no table: sample rows
             sample_columns: ListColumns::mount(
                 "sample-table",
                 vec![
@@ -136,6 +137,7 @@ impl State {
                 ],
             )
             .expect("sample columns"),
+            // no table: sample rows
             pattern_columns: ListColumns::mount(
                 "design-library-pattern-table",
                 vec![
@@ -146,6 +148,7 @@ impl State {
                 ],
             )
             .expect("pattern columns"),
+            // no table: sample rows
             confirm_columns: ListColumns::mount(
                 "design-library-confirm-rows",
                 vec![BuiltinColumn::new("name", "Name")],

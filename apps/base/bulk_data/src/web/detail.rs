@@ -30,6 +30,24 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/bulk_data",
+    static ROWS = bilibi_table_columns::TableColumns::new("base_bulk_data_rows")
+        .key(&["run_id", "pass", "row_number"])
+        .labels(&[("undone_at", "Undone"), ("record_version", "Record version")])
+        .shown(&[
+            ("row_number", "row"),
+            ("record_id", "record"),
+            ("source_key", "key"),
+            ("undo_outcome", "undo"),
+            ("undo_message", "message"),
+        ])
+        .exclude(&[
+            ("run_id", "Every row is of the import this page shows"),
+            ("pass", "The page shows one step's rows at a time"),
+            ("row_data", "Structured data; the import's own page reads it"),
+        ]);
+}
+
 const SERVICE: &str = super::PAGES;
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const FIXED: &str = "fixed";
@@ -260,6 +278,7 @@ impl Detail {
             pages,
             id,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: ROWS
             columns: ListColumns::mount("import-rows", row_builtins(&[], false, false))
                 .map_err(|_| Error::Internal)?,
             data_cols: Vec::new(),
@@ -939,7 +958,10 @@ impl Detail {
         };
         if counts.done() > 0 || live_stream {
             let readable = info.as_ref().filter(|_| own || at.is_some());
-            parts.push(self.results(&run, readable, pass, &results, total, counts)?);
+            parts.push(
+                self.results(db, scope, &run, readable, pass, &results, total, counts)
+                    .await?,
+            );
         }
         if self.confirm.is_some() {
             if let Some(dialog) = self.dialog()? {
@@ -1793,8 +1815,10 @@ impl Detail {
         })
     }
 
-    fn results(
+    async fn results(
         &mut self,
+        db: &mut Db,
+        scope: &Scope,
         run: &Run,
         info: Option<&TypeInfo>,
         pass: Pass,
@@ -1809,6 +1833,7 @@ impl Detail {
             run.undo_started_at.is_some() || results.iter().any(|r| r.undo_outcome.is_some());
         if data_cols != self.data_cols || show_key != self.show_key || show_undo != self.show_undo {
             self.columns =
+                // columns: ROWS
                 ListColumns::mount("import-rows", row_builtins(&data_cols, show_key, show_undo))
                     .map_err(|_| Error::Internal)?;
             self.data_cols = data_cols;
@@ -2066,12 +2091,16 @@ impl Detail {
             rows.push(row);
         }
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let keys = results.iter().map(|result| {
+            let stored = bilibi_table_columns::composite(&[&run.id, &pass.as_str(), &result.row]);
+            (result.row.to_string(), stored)
+        });
+        ROWS.load_keyed(db, scope, &mut self.columns, keys).await?;
         let mut table =
             FlexTable::new("import-rows", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("import-rows-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Row results";
         table.framed = false;
         if total == 0 {

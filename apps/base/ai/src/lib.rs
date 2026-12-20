@@ -152,7 +152,7 @@ impl Ai {
 
 inventory::submit! {
     Module { id: MODULE, layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/party_ids", "base/authz", "base/settings", "base/integration", "base/queue", "base/schedule", "base/ui", "base/datetime", "base/locale", "base/menu", "base/grid", "base/agent_api"],
+        dependencies: &["base/table_columns", "base/module_registry", "base/database", "base/tenancy", "base/party_ids", "base/authz", "base/settings", "base/integration", "base/queue", "base/schedule", "base/ui", "base/datetime", "base/locale", "base/menu", "base/grid", "base/agent_api"],
         migrations: &[
             ("base-ai-001-interactions", include_str!("../migrations/001-interactions.sql")),
             ("base-ai-002-system-budget", include_str!("../migrations/002-system-budget.sql")),

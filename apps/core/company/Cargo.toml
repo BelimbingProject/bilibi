@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+bilibi-table-columns.workspace = true
 bilibi-party-ids = { path = "../../base/party_ids" }
 bilibi-party = { path = "../party" }
 bilibi-principal-directory.workspace = true
