@@ -350,7 +350,7 @@ its inputs, as JSON lines.
 `PageColumns` is the host a list page composes: the page keeps its own query, filters, sort and
 pagination, declares the columns it draws itself as `BuiltinColumn`s, and
 `PageColumns` adds the walked columns for exactly the rows the page listed.
-Removed default columns appear first in the picker, including related columns.
+A removed default column keeps its place in the table tab, switched off. A host whose rows are records of a database table also offers that table's other columns (`.with_database`, [Table columns](../table_columns/README.md)).
 
 Do not host walked columns through `ListColumns` plus your own projection:
 `PageColumns` owns the catalog pruning, the memory and the URL shape.
@@ -387,7 +387,7 @@ or a spec no catalog knows is pruned from the table, the address and the
 suggestions, and leaves the memory on the next arrangement. A lens named
 for a column that is not shown is dropped rather than carried. A page whose
 table is not in the account's catalog still works: the built-ins render and
-the table tab lists only the page's own columns. Rollup expansion in place
+the table tab lists only the page's own columns and those of its database table. Rollup expansion in place
 (`expand`/`collapse`) is accepted and ignored until Grid has an expansion
 read; a rollup cell still shows its aggregate through every lens.
 

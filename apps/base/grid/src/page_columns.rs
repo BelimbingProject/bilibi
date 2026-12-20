@@ -37,7 +37,8 @@
 //!
 //! A page whose table is not in the account's catalog still works: the
 //! built-ins render and the table tab offers only the page's removed
-//! built-ins. A spec the fresh catalog refuses (a field an operator restricted
+//! built-ins and its database table's columns
+//! ([`PageColumns::with_database`]). A spec the fresh catalog refuses (a field an operator restricted
 //! since, a table the account lost) is pruned from what is shown and from the
 //! address, and leaves the account's memory on the next arrangement.
 use bilibi_database::Db;
