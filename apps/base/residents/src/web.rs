@@ -35,12 +35,12 @@ bilibi_table_columns::table_columns! { "base/residents",
             ("inserted_at", "Created"),
             ("kept", "Kept running"),
             ("reader_module", "Module"),
+            ("available_at", "Next start"),
         ])
         .shown(&[
             ("reader_id", "reader"),
             ("tenant_id", "tenant"),
             ("state", "status"),
-            ("available_at", "status"),
             ("last_error_at", "last_error"),
         ]);
 }

@@ -66,8 +66,7 @@ use tokio_postgres::GenericClient;
 
 bilibi_table_columns::table_columns! { "core/company",
     static ROLES = bilibi_table_columns::TableColumns::new("company_relationship_roles")
-        .labels(&[("retired_on", "Retired on")])
-        .shown(&[("retired_on", "status")]);
+        .labels(&[("retired_on", "Retired on")]);
     static LINKS = bilibi_table_columns::TableColumns::new("company_relationships")
         .labels(&[
             ("source_organisation_id", "From company"),

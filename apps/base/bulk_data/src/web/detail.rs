@@ -40,11 +40,11 @@ bilibi_table_columns::table_columns! { "base/bulk_data",
             ("source_key", "key"),
             ("undo_outcome", "undo"),
             ("undo_message", "message"),
-            ("row_data", "outcome"),
         ])
         .exclude(&[
             ("run_id", "Every row is of the import this page shows"),
             ("pass", "The page shows one step's rows at a time"),
+            ("row_data", "Structured data; the import's own page reads it"),
         ]);
 }
 

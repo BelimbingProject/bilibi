@@ -33,10 +33,9 @@ use std::{
 
 bilibi_table_columns::table_columns! { "core/user",
     static NOTIFICATIONS = bilibi_table_columns::TableColumns::new("notifications")
-        .labels(&[("url", "Link")])
+        .labels(&[("url", "Link"), ("read_at", "Read at")])
         .shown(&[
             ("title", "notification"),
-            ("read_at", "status"),
             ("created_at", "created"),
         ])
         .exclude(&[("user_id", "Every row is the reader's own")]);
