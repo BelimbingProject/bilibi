@@ -351,6 +351,10 @@ async fn commit(
                     })
                 })
                 .await?;
+            let wake_tenant = bilibi_tenancy::platform_operator(tx.sql())
+                .await?
+                .map_or(tenant_id, |operator| operator.id);
+            tx.after_commit(move || bilibi_system::feedback::notify(wake_tenant));
             Ok(json!({
                 "id": id,
                 "kind": kind_out,

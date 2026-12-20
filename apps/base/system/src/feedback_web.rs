@@ -10,10 +10,10 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     flex_table::{Cell, Instant},
     forms::Choice,
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BadgeKind, BuiltinColumn, Button, Card, CopyButton, EmptyState, Filter, FilterToolbar,
-    FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, ListColumns, ListSpec,
-    ListState, PageCounts, Pagination, StatusKind, TableEmpty, ToolbarControl,
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
+    params, BadgeKind, BuiltinColumn, Button, Card, CopyButton, EmptyState, FeedbackButton, Filter,
+    FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, ListColumns,
+    ListSpec, ListState, PageCounts, Pagination, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 use std::{
@@ -59,18 +59,12 @@ struct AreaCell<'a> {
     area: &'a str,
 }
 
-/// The row's own status commands as icon buttons on one line: event, the
-/// status it sets, icon, the name shown on a phone, and the tooltip.
-const ACTIONS: [(&str, &str, &str, &str, &str); 2] = [
-    ("triage", "triaged", "confirm", "Triage", "Mark as triaged"),
-    (
-        "promote",
-        "promoted",
-        "link",
-        "GitHub",
-        "Mark as filed on GitHub",
-    ),
-];
+/// The row's own status commands as icon buttons on one line: event, icon,
+/// the name shown on a phone, and the tooltip.
+const TRIAGE_ACTION: (&str, &str, &str, &str) = ("triage", "confirm", "Triage", "Mark as triaged");
+const PROMOTE_ACTION: (&str, &str, &str, &str) =
+    ("promote", "link", "GitHub", "Mark as filed on GitHub");
+const DISMISS_ACTION: (&str, &str, &str, &str) = ("dismiss", "dismiss", "Dismiss", "Dismiss");
 
 fn instant(display: &DisplayContext, at: std::time::SystemTime) -> Result<Instant> {
     let at = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
@@ -181,7 +175,10 @@ impl Inbox {
             let status_badge = match entry.status.as_str() {
                 "new" => bilibi_ui::status_badge(BadgeKind::Warning, "New"),
                 "triaged" => bilibi_ui::status_badge(BadgeKind::Neutral, "Triaged"),
-                "promoted" => bilibi_ui::status_badge(BadgeKind::Success, "GitHub"),
+                "promoted" => bilibi_ui::status_badges(&[
+                    (BadgeKind::Neutral, "Triaged"),
+                    (BadgeKind::Success, "GitHub"),
+                ]),
                 _ => bilibi_ui::status_badge(BadgeKind::Neutral, "Dismissed"),
             };
             let issue_md = format!(
@@ -200,8 +197,15 @@ impl Inbox {
                 label: "Copy as GitHub issue markdown",
             })?);
             let id = entry.id.to_string();
-            for (event, status, icon, label, title) in ACTIONS {
-                if entry.status != status {
+            for (show, (event, icon, label, title)) in [
+                (
+                    entry.status != "triaged" && entry.status != "promoted",
+                    TRIAGE_ACTION,
+                ),
+                (entry.status != "promoted", PROMOTE_ACTION),
+                (entry.status != "dismissed", DISMISS_ACTION),
+            ] {
+                if show {
                     action_html.push(&render(&IconButton {
                         id: &format!("feedback-{event}-{id}"),
                         event,
@@ -212,17 +216,6 @@ impl Inbox {
                         ..IconButton::new(icon, label)
                     })?);
                 }
-            }
-            if entry.status != "dismissed" {
-                action_html.push(&render(&IconButton {
-                    id: &format!("feedback-dismiss-{id}"),
-                    event: "dismiss",
-                    name: "value",
-                    value: &id,
-                    title: "Dismiss",
-                    class: "ui-named-action",
-                    ..IconButton::archive("Dismiss")
-                })?);
             }
             let mut row = FlexRow::new(entry.id.to_string())
                 .slot("source", Html::text(&source_label))
@@ -305,8 +298,12 @@ impl Inbox {
             } else {
                 EmptyState::missing(
                     "No feedback yet",
-                    "Submissions from users (hover the version badge) and AI bots appear here.",
+                    "Use + Feedback to report a bug, friction, or idea.",
                 )
+                .action(render(&FeedbackButton {
+                    id: "feedback-empty-create",
+                    ..FeedbackButton::default()
+                })?)
             }));
         }
 
@@ -325,6 +322,10 @@ impl Inbox {
         content.push(&render(&Header {
             title: Html::text("Feedback"),
             subtitle: DESCRIPTION,
+            actions: render(&FeedbackButton {
+                id: "feedback-create",
+                ..FeedbackButton::default()
+            })?,
             ..Header::default()
         })?);
         let mut card_body = toolbar;
@@ -344,6 +345,10 @@ impl Inbox {
 }
 
 impl LiveState<Scope, Error> for Inbox {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![feedback::subscribe()]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.pages
@@ -375,10 +380,10 @@ impl LiveState<Scope, Error> for Inbox {
                         "triage" | "promote" | "dismiss" => {
                             let id = params::positive_id(v.get("value").and_then(Value::as_str))
                                 .ok_or(Error::Invalid)?;
-                            let next = match event {
-                                "triage" => "triaged",
-                                "promote" => "promoted",
-                                _ => "dismissed",
+                            let (next, message) = match event {
+                                "triage" => ("triaged", "Marked as triaged."),
+                                "promote" => ("promoted", "Marked as filed on GitHub."),
+                                _ => ("dismissed", "Dismissed."),
                             };
                             feedback::set_status(
                                 request.db,
@@ -388,7 +393,7 @@ impl LiveState<Scope, Error> for Inbox {
                                 next,
                             )
                             .await?;
-                            self.flash = Some((StatusKind::Success, format!("Marked as {next}.")));
+                            self.flash = Some((StatusKind::Success, message.into()));
                         }
                         _ => {}
                     }

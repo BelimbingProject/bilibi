@@ -127,9 +127,11 @@
         }
       };
       this.onBlur = () => { if (this.openPanel()) this.closeAll(); };
+      this.onFeedbackOpen = (event) => this.openFeedbackModal(event.detail?.area);
       document.addEventListener('click', this.onClick);
       document.addEventListener('keydown', this.onKey);
       window.addEventListener('blur', this.onBlur);
+      window.addEventListener('bilibi:feedback-open', this.onFeedbackOpen);
       this.root.addEventListener('input', this.onInput);
       this.root.addEventListener('change', this.onChange);
       this.root.addEventListener('submit', this.onSubmit);
@@ -143,6 +145,7 @@
       document.removeEventListener('click', this.onClick);
       document.removeEventListener('keydown', this.onKey);
       window.removeEventListener('blur', this.onBlur);
+      window.removeEventListener('bilibi:feedback-open', this.onFeedbackOpen);
       this.root.removeEventListener('input', this.onInput);
       this.root.removeEventListener('change', this.onChange);
       this.root.removeEventListener('submit', this.onSubmit);
@@ -417,14 +420,14 @@
       if (dialog?.open) dialog.close();
       if (discard && chat) this.openChatWorkspace(chat);
     }
-    openFeedbackModal() {
+    openFeedbackModal(area = window.location.pathname) {
       const dialog = document.getElementById('app-feedback-modal');
       const form = document.getElementById('app-feedback-form');
       if (!dialog || !form) return;
-      const area = window.location.pathname;
+      const targetArea = typeof area === 'string' && area ? area : window.location.pathname;
       const label = document.getElementById('app-feedback-area-label');
-      if (label) label.textContent = area;
-      form.dataset.area = area;
+      if (label) label.textContent = targetArea;
+      form.dataset.area = targetArea;
       if (!dialog.open) dialog.showModal();
       document.getElementById('app-feedback-summary')?.focus();
     }
@@ -1883,11 +1886,28 @@
     },
   };
 
-  // A page inside a workspace tile has no chrome; it follows the same theme.
+  // A page inside a workspace tile has no chrome; it follows the same theme
+  // and delegates feedback modal triggers to the same-origin outer shell.
   const FramedDisplay = {
-    mounted() { projectTheme(this.el.dataset.themeChoice); this.pagePins = new PagePins(this.el, null); captureDeviceZone(this.el); },
+    mounted() {
+      projectTheme(this.el.dataset.themeChoice);
+      this.pagePins = new PagePins(this.el, null);
+      captureDeviceZone(this.el);
+      this.onClick = (event) => {
+        if (!event.target.closest?.('[data-feedback-open]')) return;
+        event.preventDefault();
+        if (window.parent === window) return;
+        try {
+          if (window.parent.location.origin !== window.location.origin) return;
+          window.parent.dispatchEvent(new CustomEvent('bilibi:feedback-open', {
+            detail: {area: window.location.pathname},
+          }));
+        } catch {}
+      };
+      document.addEventListener('click', this.onClick);
+    },
     updated() { projectTheme(this.el.dataset.themeChoice); this.pagePins?.apply(); captureDeviceZone(this.el); },
-    destroyed() { this.pagePins?.destroy(); },
+    destroyed() { document.removeEventListener('click', this.onClick); this.pagePins?.destroy(); },
   };
 
   window.BilibiUI.registerHook('AppShell', AppShell);

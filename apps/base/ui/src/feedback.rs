@@ -524,3 +524,23 @@ pub struct Tabs<'a> {
     pub class: &'a str,
     pub tabs: Vec<Tab<'a>>,
 }
+
+#[derive(Template, Debug)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::badge_group(parts=parts) %}{% endcall %}"#,
+    ext = "html"
+)]
+struct BadgeGroup {
+    parts: Vec<Html>,
+}
+
+/// Render multiple status badges on one wrapping line with tight spacing.
+///
+/// Shared helper: `.slot("status", bilibi_ui::status_badges(&[(BadgeKind::Neutral, "Triaged"), (BadgeKind::Success, "GitHub")]))`
+pub fn status_badges(badges: &[(crate::BadgeKind, &str)]) -> Html {
+    let parts = badges
+        .iter()
+        .map(|(kind, text)| crate::status_badge(*kind, text))
+        .collect();
+    Html::render(&BadgeGroup { parts }).unwrap_or(Html::EMPTY)
+}

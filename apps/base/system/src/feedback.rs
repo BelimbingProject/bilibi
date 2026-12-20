@@ -4,10 +4,29 @@
 use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
+use tokio::sync::broadcast;
 
 pub const KINDS: &[&str] = &["bug", "friction", "idea"];
 pub const STATUSES: &[&str] = &["new", "triaged", "promoted", "dismissed"];
 pub const SOURCES: &[&str] = &["human", "agent"];
+
+fn changes() -> &'static broadcast::Sender<bilibi_ui::page::Change> {
+    static CHANGES: OnceLock<broadcast::Sender<bilibi_ui::page::Change>> = OnceLock::new();
+    CHANGES.get_or_init(|| broadcast::channel(64).0)
+}
+
+/// Subscribe to feedback submissions and status changes for live inbox updates.
+pub fn subscribe() -> bilibi_ui::page::Subscription {
+    bilibi_ui::page::Subscription {
+        receiver: changes().subscribe(),
+    }
+}
+
+/// Wake open `/system/feedback` views after a feedback write commits.
+pub fn notify(tenant: i64) {
+    let _ = changes().send(bilibi_ui::page::Change { tenant, user: None });
+}
 
 #[derive(Clone, Debug)]
 pub struct NewFeedback {
@@ -115,6 +134,10 @@ pub async fn submit(
             })
         })
         .await?;
+    let wake_tenant = bilibi_tenancy::platform_operator(tx.sql())
+        .await?
+        .map_or(tenant_id, |operator| operator.id);
+    tx.after_commit(move || notify(wake_tenant));
     tx.commit().await?;
     Ok(id)
 }
@@ -139,7 +162,7 @@ pub async fn list(
     let total: i64 = client
         .query_one(
             "SELECT COUNT(*) FROM base_feedback \
-             WHERE ($1 = '' OR status = $1) \
+             WHERE ($1 = '' OR status = $1 OR ($1 = 'triaged' AND status = 'promoted')) \
                AND ($2 = '' OR source = $2) \
                AND ($3 = '%%' OR summary ILIKE $3 OR details ILIKE $3 OR area ILIKE $3 OR actor_name ILIKE $3)",
             &[&status, &source, &query],
@@ -150,7 +173,7 @@ pub async fn list(
         .query(
             "SELECT id, source, actor_name, actor_connection_id, kind, area, summary, details, app_version, status, created_at \
              FROM base_feedback \
-             WHERE ($1 = '' OR status = $1) \
+             WHERE ($1 = '' OR status = $1 OR ($1 = 'triaged' AND status = 'promoted')) \
                AND ($2 = '' OR source = $2) \
                AND ($3 = '%%' OR summary ILIKE $3 OR details ILIKE $3 OR area ILIKE $3 OR actor_name ILIKE $3) \
              ORDER BY id DESC LIMIT $4 OFFSET $5",
@@ -218,6 +241,10 @@ pub async fn set_status(
         })
     })
     .await?;
+    let wake_tenant = bilibi_tenancy::platform_operator(tx.sql())
+        .await?
+        .map_or(scope.tenant(), |operator| operator.id);
+    tx.after_commit(move || notify(wake_tenant));
     tx.commit().await?;
     Ok(())
 }
