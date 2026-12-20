@@ -757,13 +757,13 @@
       if (this.el.getAttribute('href') !== href) this.el.setAttribute('href', href);
     },
     // While the page holds unsaved changes it marks the link
-    // `data-asking-event`: a plain click raises that event so the page asks
-    // before leaving. A modified click opens a new tab and loses nothing.
+    // `data-asking-event`: a plain click raises that event, carrying the
+    // link's `href`, so the page asks before leaving. A modified click opens a new tab and loses nothing.
     ask(event) {
       const asking = this.el.dataset.askingEvent;
       if (!asking || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      this.emit(asking);
+      this.emit(asking, {href: this.el.getAttribute('href')});
     },
     mounted() {
       this.onClick = (event) => this.ask(event);

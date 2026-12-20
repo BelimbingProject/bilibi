@@ -60,8 +60,8 @@ enum Dialog {
     Changes(Vec<String>),
     Publish(InlinePrompt),
     Discard,
-    /// Leaving with unsaved changes.
-    Leave,
+    /// Leaving with unsaved changes for the address held.
+    Leave(String),
     Restore(i32),
     Version(i32),
 }
@@ -78,8 +78,8 @@ pub(crate) struct Editor {
     dirty: bool,
     /// The saved draft moved on while this page held unsaved changes.
     stale: bool,
-    /// The person chose to leave for the workflow list.
-    leaving: bool,
+    /// The person chose to leave for this workflow list address.
+    leaving: Option<String>,
     held: BTreeSet<&'static str>,
     dialog: Dialog,
     problems: Vec<Problem>,
@@ -131,7 +131,7 @@ impl Editor {
             fence: 0,
             dirty: false,
             stale: false,
-            leaving: false,
+            leaving: None,
             held: BTreeSet::new(),
             dialog: Dialog::Closed,
             problems: Vec::new(),
@@ -569,15 +569,22 @@ impl Editor {
             // Back with unsaved changes asks first; the changes live only on
             // this page, so leaving drops them.
             "leave_open" => {
+                let to = get("href")
+                    .filter(|href| back_to_index(href))
+                    .unwrap_or(INDEX)
+                    .to_owned();
                 if self.dirty {
-                    self.dialog = Dialog::Leave;
+                    self.dialog = Dialog::Leave(to);
                 } else {
-                    self.leaving = true;
+                    self.leaving = Some(to);
                 }
             }
             "leave" => {
-                self.dialog = Dialog::Closed;
-                self.leaving = true;
+                let to = match std::mem::replace(&mut self.dialog, Dialog::Closed) {
+                    Dialog::Leave(to) => to,
+                    _ => INDEX.to_owned(),
+                };
+                self.leaving = Some(to);
             }
             "discard" => {
                 self.dialog = Dialog::Closed;
@@ -650,9 +657,9 @@ impl LiveState<Scope, Error> for Editor {
                 LiveInput::Event(value) => {
                     self.event(request.db, request.scope, request.credential, value)
                         .await?;
-                    if std::mem::take(&mut self.leaving) {
+                    if let Some(to) = self.leaving.take() {
                         return Ok(LiveBody {
-                            redirect: Some(INDEX.into()),
+                            redirect: Some(to),
                             ..LiveBody::default()
                         });
                     }
@@ -686,4 +693,14 @@ impl LiveState<Scope, Error> for Editor {
             query: HashMap::new(),
         }]
     }
+}
+
+/// Whether `href` is a local address of the workflow list, as Back carries
+/// the list's search, sort and page.
+fn back_to_index(href: &str) -> bool {
+    href.starts_with('/')
+        && !href.starts_with("//")
+        && !href.contains('\\')
+        && !href.chars().any(char::is_control)
+        && href.split('?').next() == Some(INDEX)
 }

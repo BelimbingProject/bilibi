@@ -654,7 +654,7 @@ impl Editor {
                 confirm_event: "discard",
                 cancel_event: "close",
             }),
-            Dialog::Leave => render(DestructiveConfirm {
+            Dialog::Leave(_) => render(DestructiveConfirm {
                 id: "workflow-leave-dialog",
                 consequence: "Discard changes?",
                 detail: "The changes since you last saved the draft are lost. The saved draft stays.",
