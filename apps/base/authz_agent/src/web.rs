@@ -8,6 +8,7 @@
 use crate::consent::{Kind, LIST, SET};
 use bilibi_database::Db;
 mod principal;
+mod rows;
 mod words;
 use askama::Template;
 use bilibi_agent_api::{
@@ -27,6 +28,7 @@ use bilibi_ui::{
     ListSpec, ListState, LivePanelAnchor, SectionHeading, SortDir, StatusKind, Tab, TableEmpty,
     Tabs, ToolbarControl, NO_FLASH,
 };
+use rows::{EventRow, ScheduleRow};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -373,15 +375,12 @@ impl State {
             .into_iter()
             .flatten()
             .map(|item| {
-                let owner = text(&item["owner"]);
-                ScheduleRow {
-                    key: text(&item["key"]).to_owned(),
-                    name: text(&item["name"]).to_owned(),
-                    task: words::work(text(&item["task"]), owner),
-                    owner: words::module(owner),
-                    task_raw: text(&item["task"]).to_owned(),
-                    owner_raw: owner.to_owned(),
-                }
+                ScheduleRow::new(
+                    text(&item["key"]),
+                    text(&item["name"]),
+                    text(&item["task"]),
+                    text(&item["owner"]),
+                )
             })
             .filter(|row| row.matches(&search))
             .collect();
@@ -418,6 +417,13 @@ impl State {
                 },
             )));
         }
+        let mut body = render(SectionHeading {
+            id: "automation-schedules-heading",
+            title: "Consent",
+            title_actions: Self::status(group)?,
+            actions: Self::action(group, Kind::Schedule)?,
+            ..SectionHeading::default()
+        })?;
         let form = self.schedules.filters_form();
         let mut toolbar = FilterToolbar::new(
             "automation-schedule-filters",
@@ -430,7 +436,7 @@ impl State {
             )],
         );
         toolbar.event = "schedule-filters";
-        let mut body = render(toolbar)?;
+        body.push(&render(toolbar)?);
         body.push(&render(Card {
             id: "automation-schedules-card",
             inner_class: "p-0",
@@ -448,21 +454,13 @@ impl State {
             .into_iter()
             .flatten()
             .map(|item| {
-                let owner = text(&item["owner"]);
                 let events: Vec<String> = item["events"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .map(|event| text(event).to_owned())
                     .collect();
-                EventRow {
-                    key: text(&item["key"]).to_owned(),
-                    subscriber: words::subscription(text(&item["key"])),
-                    events: events.join(", "),
-                    owner: words::module(owner),
-                    owner_raw: owner.to_owned(),
-                    events_raw: events,
-                }
+                EventRow::new(text(&item["key"]), events, text(&item["owner"]))
             })
             .filter(|row| row.matches(&search))
             .collect();
@@ -496,6 +494,13 @@ impl State {
                 },
             )));
         }
+        let mut body = render(SectionHeading {
+            id: "automation-events-heading",
+            title: "Consent",
+            title_actions: Self::status(group)?,
+            actions: Self::action(group, Kind::Events)?,
+            ..SectionHeading::default()
+        })?;
         let form = self.events.filters_form();
         let mut toolbar = FilterToolbar::new(
             "automation-events-filters",
@@ -508,7 +513,7 @@ impl State {
             )],
         );
         toolbar.event = "events-filters";
-        let mut body = render(toolbar)?;
+        body.push(&render(toolbar)?);
         body.push(&render(Card {
             id: "automation-events-card",
             inner_class: "p-0",
@@ -552,24 +557,11 @@ impl State {
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let facts = self.pages.facts(db, scope).await?;
-        let (status, consent) = match self.tab {
-            "events" => (
-                Self::status(&facts["events"])?,
-                Self::action(&facts["events"], Kind::Events)?,
-            ),
-            "principals" => (Html::EMPTY, Html::EMPTY),
-            _ => (
-                Self::status(&facts["schedule"])?,
-                Self::action(&facts["schedule"], Kind::Schedule)?,
-            ),
-        };
-        let mut actions = consent;
-        actions.push(&render(LivePanelAnchor { id: HISTORY_PANEL })?);
         let header = render(Header {
             title: Html::text("Automation access"),
             subtitle: DESCRIPTION,
-            title_actions: status,
-            actions,
+            actions: render(LivePanelAnchor { id: HISTORY_PANEL })?,
+            ..Header::default()
         })?;
         let tabs = self.tabs()?;
         let card = match self.tab {
@@ -657,76 +649,6 @@ impl State {
     }
 }
 
-/// One shared schedule as the grid shows and orders it.
-struct ScheduleRow {
-    key: String,
-    name: String,
-    task: String,
-    owner: String,
-    task_raw: String,
-    owner_raw: String,
-}
-
-impl ScheduleRow {
-    fn matches(&self, search: &str) -> bool {
-        search.is_empty()
-            || [
-                &self.name,
-                &self.task,
-                &self.owner,
-                &self.task_raw,
-                &self.owner_raw,
-            ]
-            .iter()
-            .any(|value| value.to_lowercase().contains(search))
-    }
-
-    fn sort_key(&self, key: &str) -> &str {
-        match key {
-            "task" => &self.task,
-            "owner" => &self.owner,
-            _ => &self.name,
-        }
-    }
-}
-
-/// One event subscription as the grid shows and orders it.
-struct EventRow {
-    key: String,
-    subscriber: String,
-    events: String,
-    owner: String,
-    owner_raw: String,
-    events_raw: Vec<String>,
-}
-
-impl EventRow {
-    fn matches(&self, search: &str) -> bool {
-        search.is_empty()
-            || [
-                &self.key,
-                &self.subscriber,
-                &self.events,
-                &self.owner,
-                &self.owner_raw,
-            ]
-            .iter()
-            .any(|value| value.to_lowercase().contains(search))
-            || self
-                .events_raw
-                .iter()
-                .any(|event| event.to_lowercase().contains(search))
-    }
-
-    fn sort_key(&self, key: &str) -> &str {
-        match key {
-            "events" => &self.events,
-            "owner" => &self.owner,
-            _ => &self.subscriber,
-        }
-    }
-}
-
 #[derive(Template)]
 #[template(path = "automation_consent.html")]
 struct AutomationView<'a> {
@@ -788,7 +710,7 @@ impl LiveState<Scope, Error> for State {
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Choose which automatic work may run for your organisation.";
+const DESCRIPTION: &str = "Choose which automatic work may run for this tenant.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)

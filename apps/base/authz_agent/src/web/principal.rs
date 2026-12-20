@@ -454,7 +454,7 @@ impl State {
         toolbar.event = "principal-filters";
         let mut body = render(SectionHeading {
             id: "automation-principals-heading",
-            title: "Access by principal",
+            title: "Access",
             description:
                 "A system principal is a built-in account, not a person, that automatic jobs run as. A job can do only what its principal is allowed here.",
             ..SectionHeading::default()
