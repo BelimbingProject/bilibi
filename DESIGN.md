@@ -25,8 +25,7 @@ A feature is done when a first-time person, or their AI, finishes the real task 
 
 - **Count the friction.** Walk the task and count the steps, dead ends, waits and unclear messages. Every one you remove is part of the work.
 - **Friction blocks a merge, as a security defect does.** A new step, prompt, approval, permission grant, confirmation, off-by-default switch or dead end must pass the test in [`AGENTS.md`](AGENTS.md#productivity-and-joy-are-held-as-strictly-as-security). On a page that means:
-  - Ask only for a real decision: spending money, sending or writing something outside Bilibi, a loss that cannot be undone, or opening another party's data. Never ask twice for the same decision.
-  - Everything else works by default, with a visible way to switch it off or undo it.
+  - Whatever works by default has a visible way to switch it off or undo it.
   - A refusal says what to do next and links to the place to do it.
 - **An ugly or inconsistent page blocks a merge too.** Cluttered, misaligned, noisy, hard to scan, or unlike its neighbours and the shared components is a defect. View the rendered page on desktop and phone beside the closest existing pages; the reviewer judges screenshots, not only code.
 - **Prove it from a fresh start.** Run each key journey end to end in a new tenant with realistic, messy data (blank fields, duplicates, odd spellings, a real import file), not only with prepared fixtures.
@@ -449,7 +448,7 @@ Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a 
 13. Do results update live, with no Convert or Calculate button?
 14. Does `AddToMenu` ("More actions", or a direct icon link when there is only one) hold only actions that take the record to another module, with local ones (edit, delete, archive, on/off) as plain icon buttons on the row?
 15. Do sections, cards, toolbars and tables keep the standard gaps, with nothing touching, and do icon and close buttons stay inside their box on a touch screen?
-16. Does every step, prompt, approval, permission grant, confirmation and off-by-default switch ask for a real decision ([Joy bar](#joy-bar)), and only once?
+16. Does every step, prompt, approval, permission grant, confirmation, off-by-default switch and dead end pass the [friction test](AGENTS.md#productivity-and-joy-are-held-as-strictly-as-security)?
 17. Seen on desktop and phone beside the closest existing pages, does the page match them, line up, and scan at a glance, and are the screenshots in the pull request?
 
 How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
