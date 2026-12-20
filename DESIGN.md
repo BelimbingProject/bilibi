@@ -375,13 +375,25 @@ Use the shared `bilibi_ui::history::History` component for a chronological recor
 
 Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Technical English, adapted for screens. Bilibi does not use the aerospace word list. Use the words in [docs/GLOSSARY.md](docs/GLOSSARY.md).
 
+**No AI-speak. It blocks a merge.** This covers subtitles, section descriptions, field hints, empty states, dialogs and messages.
+
+- **Default to no subtitle or help text.** Add one only when a person would otherwise make a mistake.
+- **Then one short sentence** a colleague would say aloud, about what the person gets or does next.
+- **No internal words:** principal, capability, scope, effective, bounded. The glossary keeps some of them as labels on administration pages; help text never uses them.
+- **No unasked reassurance** ("Your data stays safe", "You can change this later").
+- **No explaining how the system works** behind the page: how filters relate to the top bar, how reports roll up, which rows are hidden.
+- **No stacked clauses.** One idea, no semicolon chain.
+- **Keep a warning that prevents a mistake,** such as "This cannot be undone."
+
+The rest of the standard:
+
 - **One sentence, one instruction.** A sentence gives one instruction or one fact. Write an instruction in the imperative and in the active voice.
-- **Short.** A procedure stays within 20 words. A description stays within 25. A title, label, badge or hint is usually much shorter. Titles and section headings are short noun phrases, never sentences. A help line is an instruction and starts with a verb.
+- **Short.** A procedure stays within 20 words. A description stays within 25. A title, label, badge or hint is usually much shorter. Titles and section headings are short noun phrases, never sentences.
 - **One topic.** A paragraph, a hint and a dialog have one topic.
-- **One word, one meaning.** Use the glossary word for that thing on every screen. A word does not take a second meaning. Technical names and technical verbs are allowed: tenant, posting, journal, principal, SST, e-invoice. Do not replace an existing term with a longer description of it. A roundabout description makes the reader guess which term is meant. Name the thing.
+- **One word, one meaning.** Use the glossary word for that thing on every screen. A word does not take a second meaning. Technical names and technical verbs are allowed: tenant, posting, journal, SST, e-invoice. Do not replace an existing term with a longer description of it. A roundabout description makes the reader guess which term is meant. Name the thing.
 - **No doubtful pronoun.** Do not write it, they or this when the reader could point at two nouns. Repeat the noun.
 - **No stacks.** Do not use a verb's -ing form as a noun. Do not put more than three nouns in a row.
-- **Literal sentences.** This is part of the same standard. Write short, plain, literal sentences. Avoid a long abstract rule, clauses chained with semicolons, a riddle for a closing line, and a clever cadence. "One choice covers every schedule below; withdrawing it stops work before it starts." names nothing. "This consent covers every schedule below. Withdraw the consent and those schedules do not start."
+- **Literal sentences.** This is part of the same standard. Write short, plain, literal sentences. Avoid a long abstract rule, clauses chained with semicolons, a riddle for a closing line, and a clever cadence. "One choice covers every schedule below; withdrawing it stops work before it starts." names nothing. Write "Turn this off to stop every schedule below."
 - **Scan before reading.** Headings, labels, badges, counts and table structure carry the workflow. Do not explain what a visible label already says.
 - **Put information where it acts.** A page title stays true across tabs. Tab guidance lives in the tab.
 - **Consistency.** Same thing, same look, same place.
@@ -396,15 +408,14 @@ Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Tech
 - **Facts, not advice.** State what is true in one short line ("Works with Bilibi 0.2.1") and stop. No paragraph of cautions, and no instruction for a step the control already makes plain ("Run these in your local code folder, then test it in the browser").
 - **True words.** Fact-check every word against what this page does for this reader: "Manage" on a read-only page is false; "Add the first rate" is false once a rate exists.
 - **No product notes.** Notes for builders ("Draft, awaiting accountant review" on a template) never show to users.
-- **No internals in hints.** Do not explain how the system works behind the page (how filters relate to the top bar, how reports roll up, which rows are hidden). Say what the person can do.
-- **Help text** (subtitles, section descriptions, field hints, empty states) uses short, plain sentences. A page hint explains the concept the page manages as well as what the person can do. Leave help text out when the title already says it or no short plain sentence helps. No text beats text that leaves the reader wondering. Keep a rule the reader needs, such as "This cannot be undone." Say "2FA", not "two-factor" or "MFA".
+- **2FA.** Say "2FA", not "two-factor" or "MFA".
 
 | Before | After |
 | --- | --- |
 | Which operations ask for the account holder's 2FA code before they go ahead | Set the actions that require 2FA. |
 | Every live company in this tenant | *(removed: the title says it)* |
 | Lowercase letters, digits and underscores. Unique within this tenant. | Lowercase letters, digits and underscores. Must be unique. |
-| One choice covers every schedule below; withdrawing it stops work before it starts. | This consent covers every schedule below. Withdraw the consent and those schedules do not start. |
+| One choice covers every schedule below; withdrawing it stops work before it starts. | Turn this off to stop every schedule below. |
 | This filter does not change the current company in the top bar. Each account opens in its named company. | *(removed: explains internals)* |
 | Reports roll amounts up in the base currency. A company can use its own. | *(removed: explains internals)* |
 | Companies you cannot work in are not listed. A row shows one company in its own currency; figures are never added across companies… | *(removed: explains internals)* |
@@ -423,9 +434,9 @@ Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Tech
 
 Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a mouse and once in touch mode (DevTools device emulation, coarse pointer). Every answer must be yes.
 
-1. Does every subtitle, hint and empty state say something the title and labels do not?
+1. Is every subtitle and hint needed to prevent a mistake, and is it one short sentence a colleague would say aloud? Remove the rest.
 2. Is every word true for this page and this reader (no "manage" on read-only, no "first" once done)?
-3. Is every hint free of how the system works behind the page, and of product notes, and short enough to read at a glance?
+3. Is every text free of internal words, unasked reassurance, stacked clauses, product notes and how the system works behind the page?
 4. Does the copy use the glossary word, one instruction or one fact per sentence, in the active voice, with no roundabout description, no doubtful pronoun, no "your developer" and no advice paragraph where one fact does?
 5. Does every page lead forward, with no loop between two pages and no dead end?
 6. Does every "Go to X" land on the exact place to act, and does a finished step land on the next one?

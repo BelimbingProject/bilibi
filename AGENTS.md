@@ -37,6 +37,7 @@ A friction defect is a defect of the same class as a security defect.
 - **Test:** ask a person only for a real decision: spending money, sending or writing something outside Bilibi, a loss that cannot be undone, or opening another party's data. Everything else works by default and can be switched off. Never ask twice for the same decision.
 - **Burden of proof:** whoever adds or keeps a step states what harm it prevents, to whom, and why a default with an off switch or undo is not enough. "More secure" alone is not a reason.
 - **Design counts too:** a page that departs from the shared components or `DESIGN.md`, is inconsistent with its neighbours, or is ugly (cluttered, misaligned, noisy, hard to scan) blocks a merge like a friction defect. Whoever changes a page views it rendered on desktop and phone beside the closest existing pages, and the reviewer judges screenshots, not only code.
+- **No AI-speak:** interface text that breaks this blocks a merge. Default to no subtitle or help text. Add one only when a person would otherwise make a mistake, as one short sentence a colleague would say aloud, about what they get or do next. No internal words (principal, capability, scope, effective, bounded), no unasked reassurance, no explaining how the system works, no stacked clauses. See [Writing and tone](DESIGN.md#writing-and-tone).
 - **Watch:** report every friction you see, even outside your task, ranked, as you would a security issue.
 - **Still protected:** money, outward sends, irreversible loss, another party's data and sign-in.
 
