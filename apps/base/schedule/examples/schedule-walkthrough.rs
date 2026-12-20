@@ -1080,6 +1080,7 @@ async fn reconcile(
     )?;
 
     println!("\n== A keep period saved by one tenant does not decide for another");
+    let (_, operator) = admin(services, db).await?;
     let client = db.get_mut().await?;
     client
         .execute(
@@ -1134,6 +1135,35 @@ async fn reconcile(
     check(
         "after that tenant saves its own keep period, Run now runs",
         accepted.is_ok(),
+    )?;
+    println!("\n== The operator's board and Enable agree on the installation's state");
+    client
+        .execute(
+            "DELETE FROM base_settings WHERE key=$1 AND tenant_id=1",
+            &[&KEEP_DAYS],
+        )
+        .await?;
+    let board = schedule
+        .tasks(&**client, &operator, Timestamp::now())
+        .await?;
+    check(
+        "the board does not show a job another tenant decided as waiting",
+        board
+            .iter()
+            .any(|task| task.key == DECIDED_KEY && task.waits_to_delete.is_none()),
+    )?;
+    check(
+        "Enable changes nothing there",
+        !schedule
+            .set_enabled(client, &operator, DECIDED_KEY, true)
+            .await?,
+    )?;
+    check(
+        "so the operator tenant's own runs still wait for its keep period",
+        schedule
+            .eligibility(&**client, DECIDED_KEY, Some(1))
+            .await?
+            == Eligibility::Waiting,
     )?;
     Ok(())
 }

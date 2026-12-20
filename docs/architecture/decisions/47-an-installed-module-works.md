@@ -18,7 +18,7 @@ The owner rejected this: "Installing a module shouldn't let it act on an organis
 
 1. **Jobs run as installed**, also after an update changes them. A person's disable or pause stops one, and that choice survives updates.
 2. **Organisation consent is on by default** for cron jobs and event subscriptions. A person can withdraw it, and give it back.
-3. **A system principal holds what it declares**, including keys offered to it and optional keys of a mounted module, in every live tenant, without a stored grant. A saved deny wins. A platform key still works only in the operator tenant.
+3. **A system principal holds what it declares**, including keys offered to it and optional keys of a mounted module, in every live tenant, without a stored grant. A saved deny wins, and removing one takes what granting the key takes. A platform key still works only in the operator tenant.
 4. **Nothing blocked stays silent.** Where a job or action is blocked (disabled, paused, denied, withdrawn, or missing setup it needs), the Cron jobs, Schedule and Automation access screens say so in plain words with the way to fix it, and a run that failed shows its reason.
 5. **The bound stays at boot.** A principal can hold only what a module declares for it: no portal key, no key a module offers that it does not own, and no optional key of a module that is a dependency or is unnamed.
 

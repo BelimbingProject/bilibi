@@ -620,6 +620,22 @@ impl Vocabulary {
     pub fn principal_module(&self, principal: &str) -> Option<&'static str> {
         self.principal_modules.get(principal).copied()
     }
+    /// Whether `principal` is `module`'s own and its bounds are one or more
+    /// tenant capabilities: what an unauthenticated delivery may act as.
+    pub fn tenant_bounded_principal(&self, module: &str, principal: &str) -> bool {
+        self.principal_module(principal) == Some(module)
+            && self
+                .system_principals
+                .get(principal)
+                .is_some_and(|declared| {
+                    !declared.capabilities.is_empty()
+                        && declared.capabilities.iter().all(|key| {
+                            self.capabilities.get(key).is_some_and(|capability| {
+                                capability.definition.audience == Audience::Tenant
+                            })
+                        })
+                })
+    }
     pub fn from_inventory() -> Result<Self> {
         let catalog =
             bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;

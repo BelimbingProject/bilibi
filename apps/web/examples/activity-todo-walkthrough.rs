@@ -1,6 +1,6 @@
 //! A fresh tenant lists an open task in the bell before any reminder runs,
-//! marks one that is already late, and says on the task when the reminder
-//! schedule is still off. A calendar slot's Ends typed by hand stays put
+//! marks one that is already late, and says on the task when a person switched
+//! the reminder schedule off. A calendar slot's Ends typed by hand stays put
 //! through More options. Explicit disposable database: this migrates
 //! `DATABASE_URL` and installs the walkthrough fixture.
 //!
@@ -300,7 +300,24 @@ async fn main() -> Result<(), Failure> {
     )?;
 
     let html = proof.html(db, &manager, later.id).await?;
-    prove("the task says reminders are off", html.contains(OFF))?;
+    prove(
+        "reminders run as installed, so the task does not say they are off",
+        !html.contains(OFF),
+    )?;
+    let (admin, _) = login(db, &app, "admin@example.test").await?;
+    let schedule = app
+        .services
+        .get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
+    let client = db.get_mut().await?;
+    schedule
+        .set_enabled(client, &admin, "core/activity.reminders", false)
+        .await?;
+    db.release();
+    let html = proof.html(db, &manager, later.id).await?;
+    prove(
+        "the task says reminders are off once disabled",
+        html.contains(OFF),
+    )?;
     let silenced = {
         let client = db.get_mut().await?;
         let mut tx = proof

@@ -183,6 +183,65 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     state(db, "deny wins and other tenant unchanged").await?;
+    // Clearing a deny gives the key back, so revoke authority is not enough.
+    for held_back in ["admin.authz.system-principal.grant", CAPABILITY] {
+        grants
+            .set_direct(
+                db,
+                &admin,
+                admin.user(),
+                held_back,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await?;
+        assert!(
+            plans
+                .preview(db, &browser, &change("clear", "deny"))
+                .await
+                .is_ok_and(|review| review["valid"] == false),
+            "review clears a deny without {held_back}"
+        );
+        assert!(
+            matches!(
+                grants
+                    .set_system(db, &admin, PRINCIPAL, CAPABILITY, None)
+                    .await,
+                Err(Error::Forbidden)
+            ),
+            "owner clears a deny without {held_back}"
+        );
+        let listed = registry
+            .read(
+                db,
+                &admin,
+                "base.authz_agent.system_principal.list",
+                &json!({}),
+            )
+            .await?;
+        assert!(
+            listed["result"]["entries"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(|entry| {
+                    entry["principal"] == PRINCIPAL
+                        && entry["capability"] == CAPABILITY
+                        && entry["can_clear"] == false
+                })),
+            "list offers to clear a deny without {held_back}"
+        );
+        grants
+            .set_direct(db, &admin, admin.user(), held_back, None)
+            .await?;
+        println!("clearing a deny refused without {held_back}");
+    }
+    state(db, "refused clear left the deny").await?;
+    let vocabulary = bilibi_authz::vocabulary()?;
+    assert!(vocabulary.tenant_bounded_principal("base/integration", "integration-reference"));
+    assert!(
+        !vocabulary.tenant_bounded_principal("base/schedule", bilibi_base::schedule::PRINCIPAL),
+        "a principal with a platform key may not receive webhooks"
+    );
+    assert!(!vocabulary.tenant_bounded_principal("base/media", "integration-reference"));
+    println!("webhook principals are their module's own and tenant capabilities only");
     attempt(
         db,
         &plans,

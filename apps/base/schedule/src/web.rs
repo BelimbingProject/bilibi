@@ -29,7 +29,7 @@ use bilibi_datetime::{
     Clock, DisplayContext, DisplayPolicy, Format, Mode, Period, Precision,
 };
 use bilibi_locale::Locales;
-use bilibi_settings::Settings;
+use bilibi_settings::{ScopeKind, Settings};
 use bilibi_tenancy::{Scope, Tenants};
 use bilibi_ui::{
     choices,
@@ -730,6 +730,26 @@ impl Board {
         Ok(())
     }
 
+    /// The Settings page narrowed to the keep periods `key` deletes by. A
+    /// period with no installation-wide value is saved on this tenant.
+    fn keep_settings(&self, key: &str) -> String {
+        let periods = self
+            .core
+            .schedule
+            .definition(key)
+            .and_then(|item| item.decision)
+            .map_or(&[][..], |decision| decision.periods);
+        let per_tenant = self.core.settings.definitions().all().any(|entry| {
+            periods.contains(&entry.pattern)
+                && entry
+                    .setting
+                    .definition()
+                    .is_some_and(|definition| !definition.scopes.contains(&ScopeKind::Global))
+        });
+        let scope = if per_tenant { "&company=tenant" } else { "" };
+        format!("/system/settings?keys={}{scope}", periods.join(","))
+    }
+
     async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let core = self.core.clone();
         let client = db.get().await?;
@@ -918,7 +938,8 @@ impl Board {
             );
             let last = instant(display, format!("{dom}-last-started"), task.last_started_at);
             let label = task_status_label(task);
-            let note = blocker(task)?;
+            let blocker = blocker(task, self.keep_settings(task.key))?;
+            let note = blocker.as_ref().map(|blocker| blocker.text.as_str());
             let result = status_label(task.last_status.as_deref().unwrap_or("never"));
             let overlap = format!(
                 "{} overlap · {} misfires",
@@ -941,7 +962,8 @@ impl Board {
                     Cell::TaskName {
                         name: task.name,
                         key: task.key,
-                        note: note.as_deref(),
+                        note,
+                        link: blocker.as_ref().and_then(|blocker| blocker.link.as_ref()),
                     },
                 ),
                 (
@@ -965,7 +987,7 @@ impl Board {
                         kind: task_status_kind(task),
                         label: &label,
                         detail: &overlap,
-                        note: note.as_deref(),
+                        note,
                     },
                 ),
                 ("last_run", Cell::Instant(&last)),
@@ -1262,6 +1284,7 @@ impl Board {
                         name: &run.name,
                         key: &run.key,
                         note: None,
+                        link: None,
                     },
                 ),
                 ("source", Cell::RunSource { detail: &trigger }),
@@ -1435,23 +1458,33 @@ fn retention_panel(days: Option<i64>, can_manage: bool) -> Result<Html> {
     .and_then(|card| render(SettingsPanel { card }))
 }
 
+struct Blocker {
+    text: String,
+    link: Option<(String, &'static str)>,
+}
+
 /// Why the job does not run, or what an update changed, with the way to fix it.
-fn blocker(task: &Task) -> Result<Option<String>> {
+/// `keep_settings` is where the keep periods of its decision are saved.
+fn blocker(task: &Task, keep_settings: String) -> Result<Option<Blocker>> {
+    let plain = |text: &str| Blocker {
+        text: text.into(),
+        link: None,
+    };
     Ok(if task.suppressed {
-        Some(
-            if task.disabled || task.waits_to_delete.is_some() {
-                "Press Enable, then Resume, to run it."
-            } else {
-                "Press Resume to run it."
-            }
-            .into(),
-        )
+        Some(plain(if task.disabled || task.waits_to_delete.is_some() {
+            "Press Enable, then Resume, to run it."
+        } else {
+            "Press Resume to run it."
+        }))
     } else if task.disabled {
-        Some("Press Enable to run it.".into())
+        Some(plain("Press Enable to run it."))
     } else if let Some(deletes) = task.waits_to_delete {
-        Some(format!(
-            "Press Enable or set a keep time, because it deletes {deletes} for good."
-        ))
+        Some(Blocker {
+            text: format!(
+                "Press Enable or set a keep time, because it deletes {deletes} for good."
+            ),
+            link: Some((keep_settings, "Set keep time")),
+        })
     } else if !task.denied.is_empty() {
         let vocabulary = bilibi_authz::vocabulary()?;
         let names: Vec<String> = task
@@ -1459,9 +1492,15 @@ fn blocker(task: &Task) -> Result<Option<String>> {
             .iter()
             .map(|key| vocabulary.capability_name(key))
             .collect();
-        Some(format!("Allow in Automation access: {}.", names.join(", ")))
+        Some(Blocker {
+            text: format!("Allow in Automation access: {}.", names.join(", ")),
+            link: Some((
+                "/authz/automation?tab=principals&principals_access=denied".into(),
+                "Open Automation access",
+            )),
+        })
     } else if task.time_dropped {
-        Some("An update removed the custom time, so set it again.".into())
+        Some(plain("An update removed the custom time, so set it again."))
     } else {
         None
     })
@@ -1479,6 +1518,8 @@ fn actions(task: &Task, dom: &str, can_execute: bool, can_manage: bool) -> Resul
                 event,
                 name: "key",
                 value: task.key,
+                // Named buttons take their own line on a phone card.
+                class: "ui-named-action",
                 body: Html::text(label),
                 ..Button::default()
             })?);
@@ -1649,6 +1690,8 @@ pub(crate) enum Cell<'a> {
         key: &'a str,
         /// Why it cannot run and what to do, under the name so no column widens.
         note: Option<&'a str>,
+        /// The page where the note's next step is taken, with its label.
+        link: Option<&'a (String, &'static str)>,
     },
     Source {
         owner: &'a str,

@@ -20,7 +20,7 @@ This module gives pages and agents the same reviewed doors for authorization cha
 | `base.authz_agent.step_up_policy.read` (read) | `admin.authz.step-up.manage` | Step-up policy and window snapshot | — |
 | `base.authz_agent.step_up_policy.set` | `admin.authz.step-up.manage`, plus installation ownership for floors and limits | Step-up policy and window setters | `base.step_up.policy.update` |
 | `base.authz_agent.system_principal.list` (read) | `admin.authz.system-principal.list` | installed vocabulary and `effective_system` | — |
-| `base.authz_agent.system_principal.set` | list, then grant for allow/deny or revoke for clear | `set_system_in` | `base.authz.system_principal.set` |
+| `base.authz_agent.system_principal.set` | list, then grant for allow/deny or revoke for clear (clearing a deny also needs what allow does) | `set_system_in` | `base.authz.system_principal.set` |
 | `base.authz_agent.automation_consent.list` (read) | `admin.authz.system-principal.list` | `effective_system` | — |
 | `base.authz_agent.automation_consent.set` | `admin.authz.system-principal.list`, then grant or revoke permission inside `Grants` | `set_system_in` | `base.authz.system_principal.set` |
 | `base.authz_agent.principal_role.set` | `admin.authz.role.update` | `assign_role_with_in` | `base.authz.principal_role.set`, plus `base.authz.grant_all_role.assign` when giving a full-access role |
@@ -62,7 +62,7 @@ Read `base.authz_agent.system_principal.list`, then review `base.authz_agent.sys
 
 - **Allow** needs the existing grant capability and the capability being granted without a company bound.
 - **Deny** needs the existing grant capability, matching Authz's stored-rule contract; a deny wins over the default access.
-- **Clear** needs the existing revoke capability and removes either stored rule. The capability is then held again.
+- **Clear** needs the existing revoke capability and removes either stored rule. The capability is then held again, so clearing a deny also needs what **Allow** needs.
 - Only an installed principal's declared capabilities are accepted. The live administrator is proved in preview and again by Authz at commit; Authz retains step-up and audited mutation ownership.
 - A changed stored rule refuses the review. Commit compares `expected_rule` while holding Authz's tenant grant lock, including when no grant row exists. Cancel and read/review again after a conflict.
 

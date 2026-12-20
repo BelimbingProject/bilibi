@@ -332,7 +332,9 @@ impl State {
                 ("deny", "Deny", "can_deny"),
                 ("clear", "Use default", "can_clear"),
             ] {
-                if rule == current || item[permission] != true {
+                // A key held by default needs no Grant.
+                let held = rule == "allow" && current == "clear" && granted;
+                if rule == current || item[permission] != true || held {
                     continue;
                 }
                 let value = token(principal, capability, rule, current, &company_ids);
@@ -506,7 +508,7 @@ impl State {
                 if cleared {
                     "This blocks access for this tenant and clears the named companies listed below."
                 } else {
-                    "This blocks access for this tenant, even if it is granted by default."
+                    "This blocks access for this tenant."
                 },
             ),
             "clear" => (

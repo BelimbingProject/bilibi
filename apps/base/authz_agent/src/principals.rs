@@ -66,15 +66,19 @@ pub(crate) async fn list(
                 .iter()
                 .map(|id| names.get(id).cloned().unwrap_or_else(|| format!("#{id}")))
                 .collect();
+            let rule = rule(&current, key);
+            let can_allow = actor.allowed.contains(GRANT) && actor.reaches(key, Reach::All);
+            // Clearing a deny gives the key back, so it takes what an allow takes.
+            let can_clear = actor.allowed.contains(REVOKE) && (rule != "deny" || can_allow);
             entries.push(json!({
                 "principal": principal.name, "capability": key,
                 "capability_description": capability_description(vocabulary, key),
-                "rule": rule(&current, key), "granted": current.allowed.contains(key),
+                "rule": rule, "granted": current.allowed.contains(key),
                 "company_ids": company_ids,
                 "company_names": company_names,
-                "can_allow": actor.allowed.contains(GRANT) && actor.reaches(key, Reach::All),
+                "can_allow": can_allow,
                 "can_deny": actor.allowed.contains(GRANT),
-                "can_clear": actor.allowed.contains(REVOKE),
+                "can_clear": can_clear,
             }));
         }
     }
@@ -123,14 +127,18 @@ pub(crate) async fn review(
         ));
     }
     // These are exactly the owner's gates: a stored deny is a grant rule;
-    // removing either stored rule requires revoke authority.
+    // removing either stored rule requires revoke authority, and clearing a
+    // deny gives the key back, so it also takes what an allow takes. A stale
+    // `expected_rule` is refused below.
     authorize_key(client, scope, if next == "clear" { REVOKE } else { GRANT }).await?;
-    if next == "allow"
-        && !effective_capabilities_in_company(client, scope, scope.user(), None)
+    if next == "allow" || (next == "clear" && expected == "deny") {
+        authorize_key(client, scope, GRANT).await?;
+        if !effective_capabilities_in_company(client, scope, scope.user(), None)
             .await?
             .reaches(key, Reach::All)
-    {
-        return Err(Error::Forbidden.into());
+        {
+            return Err(Error::Forbidden.into());
+        }
     }
     let requested = company_ids(input, next)?;
     let normalized = match requested {

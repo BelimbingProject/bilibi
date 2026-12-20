@@ -38,10 +38,12 @@ impl Schedule {
             )
             .await?
             .map(|row| row.get(0));
-        // Without a choice a job runs, unless it still waits for a person.
+        // Without a choice a job runs, unless it still waits for a person. The
+        // choice is the installation's, so `was` is what the operator's board
+        // shows: a keep period saved anywhere already runs the job.
         let was = match chosen {
             Some(was) => was,
-            None => self.decided(tx.sql(), &key, Some(scope.tenant())).await?,
+            None => self.decided(tx.sql(), &key, None).await?,
         };
         // Disabling a waiting job is still recorded, so that saving its keep
         // period later does not start it.
