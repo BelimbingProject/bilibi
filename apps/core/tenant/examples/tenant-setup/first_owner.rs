@@ -50,7 +50,7 @@ impl Fixture<'_> {
             .await?)
     }
     /// Commits one desk and answers the refusal's JSON text, if any.
-    async fn desk(
+    pub(super) async fn desk(
         &self,
         db: &mut Db,
         setup: &Scope,

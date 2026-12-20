@@ -167,6 +167,54 @@ pub(super) async fn check(
         reason.contains("your own account in that tenant"),
     );
 
+    // A Tenant Owner assignment whose dates have passed owns nothing, so it
+    // opens no way back to a lasting one.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id,valid_from,valid_until) VALUES($1,$2,$3,current_date-10,current_date-2)",
+            &[&tenant, &user, &owner_role],
+        )
+        .await?;
+    let lapsed = fixture
+        .plans
+        .commit(
+            db,
+            &setup,
+            &authority,
+            &[PlannedOperation {
+                key: "base.authz_agent.principal_role.set".into(),
+                input: json!({"user_id": user, "role_id": owner_role, "assigned": true}),
+            }],
+        )
+        .await;
+    let lapsed_direct = fixture
+        .plans
+        .commit(
+            db,
+            &setup,
+            &authority,
+            &[PlannedOperation {
+                key: "base.authz_agent.principal_capability.set".into(),
+                input: json!({"user_id": user, "capability": "admin.authz.role.update", "rule": "allow"}),
+            }],
+        )
+        .await;
+    let reason = refusal(&lapsed);
+    println!("  with an ownership that has ended: {reason}");
+    checks.check(
+        "an ownership that has ended lets the operator give themselves neither a role nor a permission",
+        reason.contains("your own account in that tenant")
+            && refusal(&lapsed_direct).contains("your own account in that tenant"),
+    );
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=$1 AND user_id=$2 AND role_id=$3",
+            &[&tenant, &user, &owner_role],
+        )
+        .await?;
+
     let enter = async |db: &Db, tenant: i64, user: i64| {
         let client = db.get().await?;
         fixture
@@ -197,7 +245,11 @@ pub(super) async fn check(
 
     println!("== 5g. joining before there is an owner, and losing the role");
     let made = create(db, fixture, "Westwind", None).await?;
-    let (tenant, user) = (id(&made["tenant"]["id"]), id(&made["staff"]["user_id"]));
+    let (tenant, user, company) = (
+        id(&made["tenant"]["id"]),
+        id(&made["staff"]["user_id"]),
+        id(&made["companies"][0]["id"]),
+    );
     checks.check("nobody owns it yet", made["owner"].is_null());
     let setup = fixture.setup(db, tenant).await?;
     let authority = fixture.plans.tenant_setup(fixture.browser, tenant);
@@ -224,6 +276,12 @@ pub(super) async fn check(
             &[&tenant, &user],
         )
         .await?;
+    let desk = fixture.desk(db, &setup, company, user).await;
+    println!("  a desk from setup without the Staff role: {desk:?}");
+    checks.check(
+        "without the Staff role setup gives them no desk either",
+        desk.is_err_and(|reason| reason.contains("no longer has the Staff role")),
+    );
     let entered = enter(db, tenant, user).await?;
     checks.check(
         "without the Staff role the first visit gives no desk",

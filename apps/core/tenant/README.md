@@ -36,7 +36,7 @@ The review names the owner by name and email, never as "me". [Core User](../user
 
 `join_as_staff` on `core.tenant.tenant.create` (**Join as staff** in the dialog) adds the operator to the tenant they are creating, while the customer's own person owns it:
 
-- The operator's sign-in gets the built-in Staff role, the role an ordinary invitation gives by default, and a desk in the primary company at their first visit. The commit's `staff.desk` says so.
+- The operator's sign-in gets the built-in Staff role, the role an ordinary invitation gives by default, and a desk in the primary company at their first visit, or from the setup page while it holds the Staff role. The commit's `staff.desk` says so.
 - It works with an invited owner or with no owner yet; the setup page's **Invite owner** adds one later. With the operator's own address as `owner_email` it is refused on that field, because they would be the owner.
 - **Only the transaction that creates the tenant can do it.** [Core User](../user/README.md#customer-tenant-owner) and Authz need Tenancy's `CreatedTenant` receipt, so no operator joins an existing tenant this way; there, an administrator of the tenant invites them.
 - The tenant's administrators see the account on Users, and change its role or remove it like any other. `user.operator.joined_as_staff` is recorded in both tenants' audit trails.

@@ -469,8 +469,8 @@ impl UserService {
                          JOIN companies c ON c.tenant_id=j.tenant_id AND c.id=j.company_id AND c.deleted_at IS NULL
                          WHERE j.tenant_id=$1 AND j.user_id=$2
                            AND u.person_id IS NULL AND u.status='active' AND u.deleted_at IS NULL
-                           AND EXISTS (SELECT 1 FROM principal_roles p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
-                               WHERE p.tenant_id=j.tenant_id AND p.user_id=j.user_id AND r.is_system AND r.code=$3)
+                           AND EXISTS (SELECT 1 FROM authz_roles_for(j.tenant_id,j.user_id,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
+                               WHERE r.is_system AND r.code=$3 AND p.company_id IS NULL AND p.via IS NULL)
                          FOR UPDATE OF j,u",
                         &[&scope.tenant(), &scope.user(), &bilibi_authz::STAFF_ROLE],
                     )

@@ -371,8 +371,9 @@ async fn check_setup_owner(
 ) -> Result<()> {
     let first = client
         .query_opt(
-            "SELECT c.id,c.name FROM (SELECT tenant_id,user_id,company_id FROM user_tenant_owner_bootstraps WHERE invitation_id IS NULL
-                 UNION ALL SELECT tenant_id,user_id,company_id FROM user_operator_joins) b
+            "SELECT c.id,c.name,b.seated FROM (SELECT tenant_id,user_id,company_id,true AS seated FROM user_tenant_owner_bootstraps WHERE invitation_id IS NULL
+                 UNION ALL SELECT j.tenant_id,j.user_id,j.company_id,EXISTS (SELECT 1 FROM authz_roles_for(j.tenant_id,j.user_id,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
+                     WHERE r.is_system AND r.code=$5 AND p.company_id IS NULL AND p.via IS NULL) FROM user_operator_joins j) b
              JOIN users u ON u.tenant_id=b.tenant_id AND u.id=b.user_id AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL
              JOIN users own ON own.identity_id=u.identity_id AND own.tenant_id=$3 AND own.id=$4 AND own.status='active' AND own.deleted_at IS NULL
              JOIN companies c ON c.tenant_id=b.tenant_id AND c.id=b.company_id AND c.deleted_at IS NULL
@@ -382,6 +383,7 @@ async fn check_setup_owner(
                 &user_id,
                 &operator.tenant(),
                 &operator.user(),
+                &bilibi_authz::STAFF_ROLE,
             ],
         )
         .await?
@@ -391,6 +393,14 @@ async fn check_setup_owner(
                     .into(),
             )
         })?;
+    // The same rule as the first visit: staff whose Staff role the tenant has
+    // taken away get a desk only from an administrator there.
+    if !first.get::<_, bool>(2) {
+        return Err(Error::Refused(
+            "Your account there no longer has the Staff role. An administrator of that tenant decides on your desk."
+                .into(),
+        ));
+    }
     if company.is_some_and(|company| company != first.get::<_, i64>(0)) {
         return Err(Error::Refused(format!(
             "Your first desk there is in {}. Give that one first, then add other companies.",

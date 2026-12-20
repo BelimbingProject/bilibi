@@ -115,7 +115,7 @@ impl OwnerDraft {
                     .label(fields::JOIN_AS_STAFF.label)
                     .kind(InputKind::Switch)
                     .value(self.join.to_string())
-                    .hint("You get the Staff role and a desk in the primary company."),
+                    .hint("If someone else owns it, you get the Staff role and a desk in the primary company."),
             )?);
         }
         Ok(html)

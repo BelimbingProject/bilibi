@@ -332,7 +332,8 @@ impl Grants {
     }
     /// The operator on a tenant's setup never gives their own membership there
     /// another role or permission: what they may open in the tenant is its owner's decision
-    /// (ADR 36). An operator who owns the tenant already decides that.
+    /// (ADR 36). An operator who owns the tenant today already decides that; an
+    /// ownership whose dates have passed or not begun does not count.
     async fn refuse_own_setup_grant(
         &self,
         client: &(impl GenericClient + Sync),
@@ -346,8 +347,8 @@ impl Grants {
             .query_opt(
                 "SELECT 1 FROM users u JOIN users own ON own.identity_id=u.identity_id AND own.tenant_id=$3 AND own.id=$4
                  WHERE u.tenant_id=$1 AND u.id=$2
-                   AND NOT EXISTS (SELECT 1 FROM principal_roles p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
-                       WHERE p.tenant_id=u.tenant_id AND p.user_id=u.id AND r.is_system AND r.code='tenant_owner')",
+                   AND NOT EXISTS (SELECT 1 FROM authz_roles_for(u.tenant_id,u.id,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
+                       WHERE r.is_system AND r.code='tenant_owner' AND p.company_id IS NULL AND p.via IS NULL)",
                 &[&actor.tenant(), &user, &operator.tenant(), &operator.user()],
             )
             .await?

@@ -1408,6 +1408,13 @@ impl TenantsPage {
                             ),
                         };
                         let mut message = format!("Tenant and companies created. {done}");
+                        // Join as staff ticked with yourself as owner: say why it
+                        // did nothing instead of dropping it unseen.
+                        if own && draft.owner.as_ref().is_some_and(|owner| owner.join) {
+                            message.push_str(
+                                " An owner has a desk already, so Join as staff was not needed.",
+                            );
+                        }
                         if joined {
                             message.push_str(&format!(
                                 " To work in {}, choose it from the tenant name in the top bar.",
