@@ -44,7 +44,16 @@ use std::{
 bilibi_table_columns::table_columns! { "core/tenant",
     static ACCOUNTS = bilibi_table_columns::TableColumns::new("users");
     static ROLE_ROWS = bilibi_table_columns::TableColumns::new("roles");
-    static COMPANY_ROWS = bilibi_table_columns::TableColumns::new("companies");
+    static COMPANY_ROWS = bilibi_table_columns::TableColumns::new("companies")
+        .exclude(&[
+            ("revenue", "The tenant's own business data, which setup does not show"),
+            ("email", "The tenant's own business data, which setup does not show"),
+            ("phone", "The tenant's own business data, which setup does not show"),
+            ("website", "The tenant's own business data, which setup does not show"),
+            ("jurisdiction", "The tenant's own business data, which setup does not show"),
+            ("legal_entity_type_id", "The tenant's own business data, which setup does not show"),
+            ("parent_id", "The tenant's own business data, which setup does not show"),
+        ]);
 }
 
 /// The line under the title, shared with `Page::description` for page search.

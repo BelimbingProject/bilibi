@@ -520,7 +520,11 @@ impl Desks {
         pagination.target = &self.anchor;
         let table = if self.company { &PEOPLE } else { &COMPANIES };
         let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
-        table.load(db, scope, &mut self.columns, ids).await?;
+        if self.company && !can_view_person {
+            self.columns.set_offers(Vec::new());
+        } else {
+            table.load(db, scope, &mut self.columns, ids).await?;
+        }
         let client = db.get().await?;
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
