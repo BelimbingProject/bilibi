@@ -1585,8 +1585,12 @@ impl Detail {
             actions,
             ..SectionHeading::default()
         })?;
-        let ids = revisions.iter().map(|revision| revision.id);
-        REVISIONS.load(db, scope, &mut self.revisions, ids).await?;
+        let keys = revisions
+            .iter()
+            .map(|revision| (revision.revision.to_string(), revision.id.to_string()));
+        REVISIONS
+            .load_keyed(db, scope, &mut self.revisions, keys)
+            .await?;
         let mut table = FlexTable::new("document-revisions", self.revisions.flex_columns(), rows);
         table.event = "grid";
         self.revisions.apply_to(&mut table);
