@@ -27,6 +27,7 @@ use std::{collections::HashMap, sync::Arc};
 
 bilibi_table_columns::table_columns! { "core/company",
     static DEPARTMENTS = bilibi_table_columns::TableColumns::new("company_departments")
+        .viewed_by(&[crate::VIEW, crate::LIST])
         .labels(&[("head_affiliation_id", "Head")])
         .references(&[("head_affiliation_id", "person_affiliations")])
         .shown(&[("department_type_id", "name"), ("head_affiliation_id", "head")])

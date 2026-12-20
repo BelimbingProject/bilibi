@@ -18,6 +18,7 @@ pub struct TableColumns {
     pub(crate) references: &'static [(&'static str, &'static str)],
     pub(crate) unscoped: Option<&'static str>,
     pub(crate) shared_when: Option<&'static str>,
+    pub(crate) viewed_by: &'static [&'static str],
 }
 
 impl TableColumns {
@@ -33,6 +34,7 @@ impl TableColumns {
             references: &[],
             unscoped: None,
             shared_when: None,
+            viewed_by: &[],
         }
     }
     /// The unique column the list's keys hold, or the columns that are unique
@@ -78,6 +80,16 @@ impl TableColumns {
     pub const fn shared_when(self, column: &'static str) -> Self {
         Self {
             shared_when: Some(column),
+            ..self
+        }
+    }
+    /// The permissions to view these records, when the page itself opens under
+    /// another one or under any of several: a reader holding none is offered
+    /// nothing. Without this, a table in the Grid catalog asks for the
+    /// capability the catalog reads it under.
+    pub const fn viewed_by(self, capabilities: &'static [&'static str]) -> Self {
+        Self {
+            viewed_by: capabilities,
             ..self
         }
     }

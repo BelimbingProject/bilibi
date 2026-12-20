@@ -94,8 +94,21 @@ bilibi_table_columns::owned_table! { "core/agent",
         .labels(&[
             ("chat_app_url", "Chat app address"),
             ("chat_push_last_at", "Last chat push"),
+            ("oauth_scope", "OAuth scope"),
             ("chat_push_last_error", "Last chat push error"),
             ("chat_push_last_status", "Last chat push status"),
         ])
-        .exclude(&[("chat_push_url", "The address may carry a secret")])
+        .exclude(&[
+            ("chat_push_url", "The address may carry a secret"),
+            ("identity_id", "An internal key of the program"),
+            ("provider_link", "An internal key of the program"),
+            ("provider_public", "An internal key of the program"),
+            ("provider_version", "An internal key of the program"),
+            ("acting_company_id", "Where the connection works in another tenant"),
+            ("acting_tenant_id", "Where the connection works in another tenant"),
+            ("acting_user_id", "Where the connection works in another tenant"),
+            ("previous_company_id", "Where the connection works in another tenant"),
+            ("previous_tenant_id", "Where the connection works in another tenant"),
+            ("previous_user_id", "Where the connection works in another tenant"),
+        ])
 }

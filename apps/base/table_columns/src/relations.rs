@@ -44,6 +44,8 @@ pub struct Described {
     pub restricted: BTreeMap<String, Access>,
     /// A restriction whose stored column cannot be told: offer nothing.
     pub unknown: bool,
+    /// The reader may not view this table's records: offer nothing.
+    pub closed: bool,
     /// Columns of linked records, by path: `user_id.person.email`.
     pub linked: Vec<Linked>,
     /// The reference columns whose records Grid can name for this reader.
@@ -74,11 +76,14 @@ pub type LinkedCells = HashMap<String, HashMap<String, Cell>>;
 /// Base Grid's half: its catalog holds every link between records, the
 /// capability each record is read under and every field restriction.
 pub trait Relations: Send + Sync {
+    /// `viewed_by` names the permissions of which one opens the table's
+    /// records; empty leaves it to the capability the catalog reads them under.
     fn describe<'a>(
         &'a self,
         client: &'a tokio_postgres::Client,
         scope: &'a Scope,
         table: &'a str,
+        viewed_by: &'a [&'static str],
         references: &'a [Reference],
     ) -> RelationsFuture<'a, Described>;
     /// Reads under the reader's grants, reach, restrictions and tenant. A

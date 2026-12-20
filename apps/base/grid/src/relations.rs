@@ -30,6 +30,7 @@ impl Relations for GridRelations {
         client: &'a tokio_postgres::Client,
         scope: &'a Scope,
         table: &'a str,
+        viewed_by: &'a [&'static str],
         references: &'a [Reference],
     ) -> Answer<'a, Described> {
         Box::pin(async move {
@@ -38,6 +39,10 @@ impl Relations for GridRelations {
                 .await?
                 .without_custom_references();
             let mut described = Described::default();
+            if !viewable(client, installed, &catalog, table, viewed_by).await? {
+                described.closed = true;
+                return Ok(described);
+            }
             restrict(client, installed, &catalog, table, &mut described).await?;
             for reference in references {
                 let Some(target) = keyed_by(client, &catalog, reference).await? else {
@@ -131,6 +136,38 @@ impl Relations for GridRelations {
     fn partial(&self, kind: &str, value: &str) -> String {
         bilibi_authz::fields::partial(kind, value)
     }
+}
+
+/// Whether this reader may view the records a list's stored table holds: under
+/// the permissions its declaration names, or else the one the catalog reads
+/// that table under. A table outside the catalog has only its page's own gate.
+async fn viewable(
+    client: &impl GenericClient,
+    installed: &Installed,
+    catalog: &Catalog,
+    table: &str,
+    viewed_by: &[&str],
+) -> Result<bool> {
+    if !viewed_by.is_empty() {
+        return Ok(catalog.holds_any(viewed_by));
+    }
+    let mut listed = false;
+    for (id, grid) in installed.map() {
+        let Some(key) = grid.field(grid.key()) else {
+            continue;
+        };
+        let source = describe_source(client, id, &grid.source()).await?;
+        if source
+            .origin(key.source_key())
+            .is_some_and(|(from, _)| from == table)
+        {
+            if catalog.holds_any(&[grid.capability()]) {
+                return Ok(true);
+            }
+            listed = true;
+        }
+    }
+    Ok(!listed)
 }
 
 /// The readable Grid table whose rows are the referenced table's, by its key.

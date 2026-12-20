@@ -13,11 +13,13 @@ use tokio_postgres::GenericClient;
 
 bilibi_table_columns::table_columns! { "core/company",
     static DEPARTMENTS = bilibi_table_columns::TableColumns::new("company_departments")
+        .viewed_by(&[crate::VIEW, crate::LIST])
         .labels(&[("head_affiliation_id", "Head")])
         .references(&[("head_affiliation_id", "person_affiliations")])
         .shown(&[("department_type_id", "type"), ("head_affiliation_id", "head")])
         .exclude(&[("company_id", "Every row is of the company this page shows")]);
     static SUBSIDIARIES = bilibi_table_columns::TableColumns::new("companies")
+        .viewed_by(&[crate::VIEW, crate::LIST])
         .shown(&[("legal_entity_type_id", "legal_entity_type")])
         .exclude(&[("parent_id", "Every row is of the company this page shows")]);
 }

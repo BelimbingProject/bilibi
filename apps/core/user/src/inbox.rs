@@ -427,12 +427,12 @@ async fn render_inbox(
         };
         tabs.tabs.push(tab);
     }
+    let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+    NOTIFICATIONS.load(db, scope, columns, ids).await?;
     let mut views = columns.flex_columns();
     if let Some(created) = views.iter_mut().find(|column| column.id == "created") {
         created.kind = bilibi_ui::flex_table::ColumnKind::Field;
     }
-    let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
-    NOTIFICATIONS.load(db, scope, columns, ids).await?;
     let mut table = FlexTable::new("notifications-list", views, rows).pagination(Pagination::new(
         "notifications-pagination",
         counts,

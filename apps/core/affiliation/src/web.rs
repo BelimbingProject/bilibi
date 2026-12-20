@@ -38,6 +38,7 @@ use std::{
 
 bilibi_table_columns::table_columns! { "core/affiliation",
     static AFFILIATIONS = bilibi_table_columns::TableColumns::new("person_affiliations")
+        .viewed_by(&[VIEW, LIST])
         .labels(&[("title", "Role"), ("unlinked_at", "Unlinked")])
         .shown(&[
             // The party column is one or the other, by the page it is on.

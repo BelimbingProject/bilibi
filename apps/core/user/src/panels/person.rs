@@ -25,6 +25,7 @@ use bilibi_ui::{
 
 bilibi_table_columns::table_columns! { "core/user",
     static ACCOUNTS = bilibi_table_columns::TableColumns::new("users")
+        .viewed_by(&[VIEW, crate::contributions::LIST])
         .shown(&[("organisation_id", "company")])
         .exclude(&[("person_id", "Every row is of the contact this panel is on")]);
 }

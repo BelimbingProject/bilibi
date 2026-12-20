@@ -23,8 +23,10 @@ use std::{
 };
 
 bilibi_table_columns::table_columns! { "core/user",
-    static PEOPLE = bilibi_table_columns::TableColumns::new("persons");
-    static COMPANIES = bilibi_table_columns::TableColumns::new("companies");
+    static PEOPLE = bilibi_table_columns::TableColumns::new("persons")
+        .viewed_by(&[bilibi_person::VIEW]);
+    static COMPANIES = bilibi_table_columns::TableColumns::new("companies")
+        .viewed_by(&[bilibi_company::VIEW, bilibi_company::LIST]);
 }
 
 /// The drop target of the company Desks panel: staff dropped on it open the
@@ -520,11 +522,7 @@ impl Desks {
         pagination.target = &self.anchor;
         let table = if self.company { &PEOPLE } else { &COMPANIES };
         let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
-        if self.company && !can_view_person {
-            self.columns.set_offers(Vec::new());
-        } else {
-            table.load(db, scope, &mut self.columns, ids).await?;
-        }
+        table.load(db, scope, &mut self.columns, ids).await?;
         let client = db.get().await?;
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)

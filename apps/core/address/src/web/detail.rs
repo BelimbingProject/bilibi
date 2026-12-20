@@ -27,6 +27,7 @@ use bilibi_ui::{
 
 bilibi_table_columns::table_columns! { "core/address",
     static LINKED = bilibi_table_columns::TableColumns::new("address_attachments")
+        .viewed_by(&[crate::contributions::VIEW, crate::contributions::LIST])
         .shown(&[("kinds", "kind"), ("organisation_id", "name"), ("person_id", "name")])
         .exclude(&[("address_id", "Every row is of the address this page shows")]);
 }

@@ -46,6 +46,7 @@ bilibi_table_columns::table_columns! { "core/geonames",
         .shown(&[("country_iso", "country_name")])
         .unscoped("Place names are one list for the whole installation; every tenant reads them");
     static COUNTRIES = bilibi_table_columns::TableColumns::new("geonames_countries")
+        .viewed_by(&[crate::contributions::VIEW, crate::contributions::LIST])
         .key(&["iso"])
         .shown(&[("country", "country_name"), ("iso", "country_iso")])
         .unscoped("Place names are one list for the whole installation; every tenant reads them");

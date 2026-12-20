@@ -16,7 +16,8 @@ use crate::{AddressInput, AttachedAddress, FieldError, Location};
 use bilibi_ui::{Choice, ListColumns, NoticeKind, SortDir};
 
 bilibi_table_columns::table_columns! { "core/address",
-    static ATTACHED = bilibi_table_columns::TableColumns::new("addresses");
+    static ATTACHED = bilibi_table_columns::TableColumns::new("addresses")
+        .viewed_by(&[crate::contributions::VIEW, crate::contributions::LIST]);
 }
 
 const COLUMNS: [(&str, &str); 7] = [

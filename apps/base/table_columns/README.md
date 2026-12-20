@@ -33,6 +33,8 @@ The database table is the source of truth. A list names its table once; every co
    self.columns.apply_to(&mut table);
    ```
 
+   Read `flex_columns()` after `load`, never before: `load` decides what this reader may see on this render.
+
 A list on Grid's `PageColumns` needs only `.with_database(&COMPANIES)` at its mount; `PageColumns::load` does the rest. Add `.under(&[&team])` when the rows belong to one record and the table's key starts with it.
 
 Add `base/table_columns` to the module's descriptor `dependencies` and `bilibi-table-columns` to its `Cargo.toml`.
@@ -46,6 +48,7 @@ Add `base/table_columns` to the module's descriptor `dependencies` and `bilibi-t
 | `.shown(&[(column, built-in)])` | A built-in of another id already draws the column. |
 | `.exclude(&[(column, reason)])` | The column must not be offered. The reason is required. |
 | `.references(&[(column, table)])` | The column names another table's record without a foreign key. |
+| `.viewed_by(&[capability])` | The page opens the records under another permission than the Grid catalog's, or under any of several. |
 | `.unscoped(reason)` | The rows are read without the reader's tenant: an operator's list, or installation-wide reference data. |
 | `.shared_when(column)` | A boolean column says the row belongs to every tenant. |
 
@@ -63,7 +66,8 @@ Name a table with `NameSource::Column` only when any reader of a referring list 
 ## What a reader sees
 
 - **Own tenant only.** Rows are read with the reader's tenant. A table without `tenant_id` offers nothing until its declaration says why that is safe.
-- **The page gates its own records.** `load` checks field restrictions, not the reader's permission on the list's table. A list shown under another permission (a company's desk holders are contacts) offers nothing to a reader without the record's view permission: `columns.set_offers(Vec::new())` instead of `load`.
+- **Records the reader may view.** A table in the Grid catalog asks for the capability the catalog reads it under, or for any one named in `.viewed_by(...)`; without it the list offers nothing. Any other table has its page's own gate.
+- **Tenant setup stays on setup facts.** Under a tenant-setup scope ([ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)) the catalog reads no table, so no linked column is offered; a setup list still leaves out its own table's business columns with `.exclude`.
 - **Field restrictions hold.** A restricted field is not offered and its values are not read, as on the record page. A value masked elsewhere is masked here.
 - **Names, not numbers.** A column that refers to another record shows its name when the reader may know it.
 - **Linked records** come from the [Grid catalog](../grid/README.md), under the reader's own permission on that record. A relationship a Domain or Extension contributes to the catalog appears by itself; there is no second list of relationships here.
@@ -84,7 +88,8 @@ Every table leaves these out, with no line in a declaration:
 
 ## Checks
 
-- `python3 scripts/list-columns.py --check` fails when a list mounts columns and neither names its table (`// columns: NAME`) nor says why it has none (`// no table: <reason>`). A Domain or Extension runs it on its own folder: `python3 scripts/list-columns.py --check apps/domains/<name>`.
+- `python3 scripts/list-columns.py --check` fails when a list mounts columns and neither names its table (`// columns: NAME`) nor says why it has none (`// no table: <reason>`). A Domain or Extension runs it on its own folder: `python3 scripts/list-columns.py --check apps/domains/<name>`. It also fails when a page reads `flex_columns()` before the same list's `load`.
+- `list-columns-access-walkthrough` (`apps/web/examples`) mounts pages as readers with and without access and reads what each table offers.
 - `cargo run -p bilibi-web --example list-columns`, with `DATABASE_URL` naming a migrated database, prints what every list shows, offers and leaves out, and fails when a declaration names a column the table does not have.
 
 Neither runs at boot. A wrong declaration is logged and offers nothing; it never stops the app or a page.

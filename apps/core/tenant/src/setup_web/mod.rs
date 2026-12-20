@@ -42,8 +42,15 @@ use std::{
 };
 
 bilibi_table_columns::table_columns! { "core/tenant",
-    static ACCOUNTS = bilibi_table_columns::TableColumns::new("users");
-    static ROLE_ROWS = bilibi_table_columns::TableColumns::new("roles");
+    static ACCOUNTS = bilibi_table_columns::TableColumns::new("users")
+        .exclude(&[
+            ("person_id", "The tenant's own business data, which setup does not show"),
+            ("affiliation_id", "The tenant's own business data, which setup does not show"),
+            ("organisation_id", "The tenant's own business data, which setup does not show"),
+            ("last_desk_id", "The tenant's own business data, which setup does not show"),
+        ]);
+    static ROLE_ROWS = bilibi_table_columns::TableColumns::new("roles")
+        .exclude(&[("company_id", "The tenant's own business data, which setup does not show")]);
     static COMPANY_ROWS = bilibi_table_columns::TableColumns::new("companies")
         .exclude(&[
             ("revenue", "The tenant's own business data, which setup does not show"),

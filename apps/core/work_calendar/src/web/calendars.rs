@@ -15,6 +15,7 @@ use std::sync::LazyLock;
 
 bilibi_table_columns::table_columns! { "core/work_calendar",
     static CALENDARS = bilibi_table_columns::TableColumns::new("core_work_calendars")
+        .viewed_by(&[crate::VIEW, crate::LIST])
         .key(&["code"]);
 }
 

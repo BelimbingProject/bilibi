@@ -43,10 +43,12 @@ use tokio_postgres::GenericClient;
 
 bilibi_table_columns::table_columns! { "core/agent",
     static CONNECTIONS = bilibi_table_columns::TableColumns::new("core_agent_connections")
-        .references(&[
-            ("acting_company_id", "companies"),
-            ("person_id", "persons"),
-            ("previous_company_id", "companies"),
+        .references(&[("person_id", "persons")])
+        .shown(&[
+            ("agent_id", "agent"),
+            ("display_label", "agent"),
+            ("permission_level", "permission"),
+            ("end_reason", "status"),
         ]);
 }
 
@@ -1626,7 +1628,6 @@ impl ConnectionsPage {
                 preview
             }));
         }
-        let columns = self.columns.flex_columns();
         // A connection held in another tenant has a key of its own and loads nothing.
         let ids: Vec<String> = rows
             .iter()
@@ -1634,12 +1635,8 @@ impl ConnectionsPage {
             .filter(|key| key.parse::<i64>().is_ok())
             .collect();
         CONNECTIONS.load(db, scope, &mut self.columns, ids).await?;
-        let mut table = FlexTable::new("agent-connections", columns, rows).phone_columns(&[
-            "agent",
-            "handle",
-            "status",
-            "chat_delivery",
-        ]);
+        let mut table = FlexTable::new("agent-connections", self.columns.flex_columns(), rows)
+            .phone_columns(&["agent", "handle", "status", "chat_delivery"]);
         self.columns.apply_to(&mut table);
         table.actions = true;
         table.empty = Some(TableEmpty::State(if let Some(error) = error {

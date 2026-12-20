@@ -64,6 +64,7 @@ bilibi_table_columns::table_columns! { "core/portal",
         ])
         .shown(&[("organisation_id", "company"), ("expires_at", "expires")]);
     static ACCOUNTS = bilibi_table_columns::TableColumns::new("users")
+        .viewed_by(&["admin.user.view", "admin.user.list"])
         .shown(&[("organisation_id", "company"), ("status", "access")]);
     static REGISTRATIONS = bilibi_table_columns::TableColumns::new("customer_registrations")
         .labels(&[
@@ -409,14 +410,14 @@ impl PortalPage {
             }
             flex_rows.push(flex);
         }
-        let mut columns = self.columns.flex_columns();
-        if let Some(expires) = columns.iter_mut().find(|column| column.id == "expires") {
-            expires.kind = bilibi_ui::flex_table::ColumnKind::Field;
-        }
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
         INVITATIONS
             .load(db, scope, &mut self.columns, rows.iter().map(|row| row.id))
             .await?;
+        let mut columns = self.columns.flex_columns();
+        if let Some(expires) = columns.iter_mut().find(|column| column.id == "expires") {
+            expires.kind = bilibi_ui::flex_table::ColumnKind::Field;
+        }
         let mut table = FlexTable::new("customer-invitations", columns, flex_rows).pagination(
             Pagination::new("customer-invitations-pagination", counts, &PAGE_SIZES),
         );

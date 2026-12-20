@@ -85,10 +85,17 @@ pub struct Catalog {
     /// Every restriction that binds this reader, also on tables it may not
     /// list: another page may read the same stored columns.
     restrictions: BTreeMap<&'static str, TableRestrictions>,
+    /// The capabilities this reader holds, read once with the tables.
+    held: BTreeSet<&'static str>,
     /// The tenant's own words for fields (`base/labels`), by table and field ID.
     names: Arc<bilibi_labels::FieldLabels>,
 }
 impl Catalog {
+    /// Whether this reader holds any of these capabilities.
+    pub(crate) fn holds_any(&self, keys: &[&str]) -> bool {
+        keys.iter().any(|key| self.held.contains(key))
+    }
+
     pub async fn for_report(
         client: &(impl GenericClient + Sync),
         scope: &Scope,
@@ -268,6 +275,13 @@ impl Catalog {
         let mut tables = BTreeMap::new();
         let mut masks = BTreeMap::new();
         for (id, table) in installed.map() {
+            // A source reads every row of its table. A tenant-setup scope
+            // (ADR 36) holds the list capabilities of accounts and companies
+            // for setup facts only, which their owners read row by row and
+            // field by field, so it reads no table here.
+            if scope.setup_operator().is_some() {
+                continue;
+            }
             if table.source().company_scoped && scope.current_company().is_none() {
                 continue;
             }
@@ -317,6 +331,7 @@ impl Catalog {
             tables,
             masks,
             restrictions,
+            held: grants.allowed,
             names: Arc::new(bilibi_labels::field_labels(client, scope).await?),
         };
         catalog.verify_sources(client).await?;

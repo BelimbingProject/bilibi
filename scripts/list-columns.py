@@ -9,6 +9,10 @@ carries one of these comments just above it:
     // columns: FEEDBACK            the table_columns! declaration it reads
     // no table: <reason>           the rows are not records of one table
 
+A page reads the columns it draws after it loads them: `load` decides what this
+reader may see now, so `flex_columns()` on the same list before it would draw
+what the reader could see a moment ago. The check refuses that order too.
+
 Which columns a declared table shows, offers and leaves out is the example
 `list-columns` (apps/web/examples), run against a migrated database.
 
@@ -26,6 +30,8 @@ MOUNT = re.compile(r"\b(?:ListColumns::(?:mount|projection)|PageColumns::mount)\
 COLUMNS = re.compile(r"^\s*// columns: (.+?)\s*$")
 NO_TABLE = re.compile(r"^\s*// no table: \S.{9,}$")
 NAME = re.compile(r"\b[A-Z][A-Z0-9_]+\b")
+LOAD = re.compile(r"\.load(?:_keyed)?\(\s*(?:\w+\.)?db\b[^;]*?&mut ((?:\w+\.)*\w+)\b|\.load(?:_keyed)?\(\s*(?:\w+\.)?db,\s*(?:\w+\.)?scope,\s*((?:\w+\.)*\w+),")
+FUNCTION = re.compile(r"^ *(?:pub(?:\([a-z ]+\))? )?(?:async )?fn \w+", re.M)
 # The comment stands above the statement the mount is part of.
 REACH = 14
 
@@ -38,6 +44,22 @@ def said(lines: list[str], mount: int) -> str | None:
     return None
 
 
+def early(text: str) -> list[int]:
+    """Offsets of `flex_columns()` standing before the load of the same list."""
+    starts = [match.start() for match in FUNCTION.finditer(text)] + [len(text)]
+    found = []
+    for start, end in zip(starts, starts[1:]):
+        body = text[start:end]
+        loads: dict[str, int] = {}
+        for load in LOAD.finditer(body):
+            loads.setdefault(load.group(1) or load.group(2), load.start())
+        for name, at in loads.items():
+            drawn = re.search(rf"(?<![\w.]){re.escape(name)}\s*\.flex_columns\(\)", body)
+            if drawn and drawn.start() < at:
+                found.append(start + drawn.start())
+    return found
+
+
 def check(folder: Path) -> list[str]:
     found = []
     for path in sorted(folder.rglob("*.rs")):
@@ -46,6 +68,11 @@ def check(folder: Path) -> list[str]:
             continue
         text = path.read_text(encoding="utf-8")
         lines = text.splitlines()
+        for at in early(text):
+            found.append(
+                f"{shown}:{text.count(chr(10), 0, at) + 1}: `flex_columns()` stands before this "
+                "list's load; read the columns after it"
+            )
         for number, line in enumerate(lines):
             if not MOUNT.search(line) or line.lstrip().startswith("//"):
                 continue

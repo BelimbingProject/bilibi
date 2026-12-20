@@ -15,6 +15,7 @@ use std::sync::LazyLock;
 
 bilibi_table_columns::table_columns! { "core/geonames",
     static COUNTRIES = bilibi_table_columns::TableColumns::new("geonames_countries")
+        .viewed_by(&[crate::contributions::VIEW, crate::contributions::LIST])
         .unscoped("Place names are one list for the whole installation; every tenant reads them");
 }
 

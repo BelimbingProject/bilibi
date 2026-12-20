@@ -14,7 +14,8 @@ use std::{collections::HashMap, sync::Arc};
 use tokio_postgres::GenericClient;
 
 bilibi_table_columns::table_columns! { "core/company",
-    pub(super) static DUPLICATES = bilibi_table_columns::TableColumns::new("companies");
+    pub(super) static DUPLICATES = bilibi_table_columns::TableColumns::new("companies")
+        .viewed_by(&[crate::VIEW, crate::LIST]);
 }
 
 #[derive(Template)]

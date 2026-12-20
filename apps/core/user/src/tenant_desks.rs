@@ -30,6 +30,7 @@ use std::{
 
 bilibi_table_columns::table_columns! { "core/user",
     static STAFF = bilibi_table_columns::TableColumns::new("users")
+        .viewed_by(&[VIEW, crate::contributions::LIST])
         .shown(&[("person_id", "person")]);
 }
 

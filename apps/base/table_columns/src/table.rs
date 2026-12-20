@@ -191,9 +191,16 @@ impl TableColumns {
             })
             .collect();
         let described = provider
-            .describe(client, scope, self.table, &offers.references)
+            .describe(
+                client,
+                scope,
+                self.table,
+                self.viewed_by,
+                &offers.references,
+            )
             .await?;
-        if described.unknown {
+        if described.closed || described.unknown {
+            offers.references.clear();
             return Ok(offers);
         }
         offers
