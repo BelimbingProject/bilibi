@@ -63,6 +63,7 @@ Name a table with `NameSource::Column` only when any reader of a referring list 
 ## What a reader sees
 
 - **Own tenant only.** Rows are read with the reader's tenant. A table without `tenant_id` offers nothing until its declaration says why that is safe.
+- **The page gates its own records.** `load` checks field restrictions, not the reader's permission on the list's table. A list shown under another permission (a company's desk holders are contacts) offers nothing to a reader without the record's view permission: `columns.set_offers(Vec::new())` instead of `load`.
 - **Field restrictions hold.** A restricted field is not offered and its values are not read, as on the record page. A value masked elsewhere is masked here.
 - **Names, not numbers.** A column that refers to another record shows its name when the reader may know it.
 - **Linked records** come from the [Grid catalog](../grid/README.md), under the reader's own permission on that record. A relationship a Domain or Extension contributes to the catalog appears by itself; there is no second list of relationships here.

@@ -56,7 +56,7 @@ pub(super) fn columns(
     })
     .collect();
     // The page's own columns are the defaults; a tenant's custom fields are
-    // there to add from the column picker, and sort by their own key (not
+    // there to add in the table tab, and sort by their own key (not
     // several choices or a record, which have no order to sort by).
     let defaults: Vec<String> = columns.iter().map(|column| column.id.clone()).collect();
     for field in custom.iter().take(crate::list_fields::MAX_CUSTOM_COLUMNS) {

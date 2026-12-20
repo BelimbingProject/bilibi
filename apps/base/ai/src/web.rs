@@ -226,7 +226,7 @@ struct Index {
     list: ListState,
     /// The column arrangement, remembered per account.
     columns: PageColumns,
-    /// The rows changed since the column picker last saw them.
+    /// The rows changed since the column catalogue last saw them.
     reload: bool,
 }
 
