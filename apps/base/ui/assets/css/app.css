@@ -1072,8 +1072,18 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 }
 
 .ui-form > [data-form-actions],
-.ui-form > :last-child:is(div):has(> button, > a) {
+.ui-form > :last-child:is(div):has(> button, > a),
+.ui-form > :last-child:not(:first-child):is(button, .ui-button) {
   margin-top: --spacing(1) !important;
+}
+
+@layer components {
+  /* Bare buttons placed directly inside `.ui-form` keep their intrinsic width
+   * instead of stretching across the form column; utilities (`w-full`,
+   * `sm:w-full`, `self-stretch`, `self-end`) still override this cleanly. */
+  .ui-form > :is(button, .ui-button):not(.w-full) {
+    align-self: flex-start;
+  }
 }
 
 dialog .ui-form > [data-form-actions] {

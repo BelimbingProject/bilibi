@@ -161,6 +161,23 @@ impl ListColumns {
             .collect();
         self.columns.retain(|id| !self.unavailable.contains(id));
     }
+    /// Update the default visible columns to a valid subset of built-in column
+    /// IDs without replacing reader customizations. Omitted built-ins stay in
+    /// the Add-a-column picker, and an empty valid subset keeps the current
+    /// defaults.
+    pub fn set_defaults(&mut self, ids: &[&str]) {
+        let mut defaults = Vec::with_capacity(ids.len());
+        for &id in ids {
+            if self.builtins.iter().any(|column| column.id == id)
+                && !defaults.iter().any(|seen: &String| seen == id)
+            {
+                defaults.push(id.to_owned());
+            }
+        }
+        if !defaults.is_empty() {
+            self.defaults = defaults;
+        }
+    }
     pub fn builtins(&self) -> &[BuiltinColumn] {
         &self.builtins
     }

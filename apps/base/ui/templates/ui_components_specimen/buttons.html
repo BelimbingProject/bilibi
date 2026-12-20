@@ -8,6 +8,12 @@
 {% call ui::button() %}{% call ui::icon(name="edit") %}{% endcall %} Edit{% endcall %}
 {% call ui::button(variant=ButtonVariant::Danger) %}{% call ui::icon(name="delete") %}{% endcall %} Delete{% endcall %}
 </div>
+{% call ui::card(id="specimen-form-buttons", title="Buttons inside a form") %}
+<form id="specimen-form-button-width" class="ui-form">
+{% call ui::button(id="specimen-form-button-intrinsic", variant=ButtonVariant::Primary, button_type="button") %}Save{% endcall %}
+{% call ui::button(id="specimen-form-button-full", variant=ButtonVariant::Primary, button_type="button", class="w-full") %}Continue{% endcall %}
+</form>
+{% endcall %}
 {% call ui::card(id="specimen-icon-button", title="Compact icon actions", inner_class="p-4") %}
 <div class="flex flex-wrap items-center gap-4">
 <div class="flex items-center gap-2 text-sm text-ink-muted">Inline {% call ui::icon_button(icon="pin", label="Pin Design Library", context=IconContext::Inline) %}{% endcall %}</div>
