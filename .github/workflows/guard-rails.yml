@@ -5,7 +5,10 @@
 # may only fall (scripts/ratchets.py) and the list of new escape hatches the pull
 # request body must explain under "## Exceptions" (scripts/exceptions.py). Its own
 # workflow so it
-# re-runs when the body is edited. Clippy rules are clippy.toml and Cargo.toml.
+# re-runs when the body is edited. Interface copy (scripts/interface-copy.py)
+# only warns about likely AI-speak in the text a change adds, and the pull
+# request answers each warning under "## Interface copy". Clippy rules are
+# clippy.toml and Cargo.toml.
 name: Guard rails
 
 on:
@@ -37,6 +40,10 @@ jobs:
         run: python3 scripts/ratchets.py --base "origin/${{ github.base_ref }}"
       - name: New escape hatches are explained in the pull request
         run: python3 scripts/exceptions.py --base "origin/${{ github.base_ref }}"
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+      - name: Interface copy warns, never fails
+        run: python3 scripts/interface-copy.py --base "origin/${{ github.base_ref }}"
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
       - name: Page changes include browser proof

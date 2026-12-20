@@ -32,6 +32,14 @@ Only when CI lists a Rust file over 800 lines that is new or grew: one line per 
 Otherwise delete this section.
 -->
 
+## Interface copy
+
+<!--
+Only when the Interface copy check warns about likely AI-speak in text you added: one line per warning,
+`<path>:<line>: keep: <reason it is the shortest true sentence>` or `<path>:<line>: fix: <what changed>`.
+It warns, never fails. Otherwise delete this section.
+-->
+
 ## Platform reuse
 
 <!--
