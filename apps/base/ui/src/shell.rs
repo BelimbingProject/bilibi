@@ -429,3 +429,15 @@ pub struct TenantSwitchButton<'a> {
     pub role: Option<i64>,
     pub label: &'a str,
 }
+
+/// Primary "+ Feedback" button that opens the shell's shared feedback dialog
+/// (`data-feedback-open`) without a server round-trip.
+#[derive(Template, Debug, Default)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::create_button(noun="Feedback", id=id, class=class, button_type="button", feedback_open=true) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct FeedbackButton<'a> {
+    pub id: &'a str,
+    pub class: &'a str,
+}

@@ -90,8 +90,8 @@ pub use portal::{
 };
 pub use shell::{
     company_bar, navigation, navigation_unpinned, tenant_bar, AppShell, BuildTime, CompanyChoice,
-    DisplayPreferences, Framed, NavNode, ShellContext, StandaloneReview, TenantChoice,
-    TenantSwitchButton, VersionBadge, VersionComponent,
+    DisplayPreferences, FeedbackButton, Framed, NavNode, ShellContext, StandaloneReview,
+    TenantChoice, TenantSwitchButton, VersionBadge, VersionComponent,
 };
 
 pub use auth::{
@@ -118,9 +118,9 @@ pub use error_page::{
     DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
-    Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm, ErrorSummary, Flash,
-    FlashGroup, FlashMap, FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice,
-    StatusKind, SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
+    status_badges, Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm,
+    ErrorSummary, Flash, FlashGroup, FlashMap, FloatingFlashGroup, Modal, ModalWidth, NoticeKind,
+    PanelNotice, StatusKind, SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
 };
 pub use feedback_specimen::FeedbackSpecimen;
 pub use flex_table::{

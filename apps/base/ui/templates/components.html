@@ -50,6 +50,11 @@
 <span data-badge class="inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px text-xs font-medium {{ kind.class() }}{% if !class.is_empty() %} {{ class }}{% endif %}"><span class="inline-block whitespace-nowrap{% if capitalise %} first-letter:uppercase{% endif %}">{{ caller() }}</span></span>
 {% endmacro %}
 
+{#- Multiple status badges on one wrapping line with 4 px spacing. -#}
+{% macro badge_group(parts) %}
+<span class="inline-flex flex-wrap items-center gap-1">{% for part in parts %}{{ part|safe }}{% endfor %}</span>
+{% endmacro %}
+
 {#- One resolved day: its date, its type as a tint and as a word, then the
     owner's lines (opening hours, a holiday's name, why), each on its own
     line. Belimbing's x-ui.day-tile. description is
@@ -91,12 +96,12 @@
     working names the label the browser shows, disabled and aria-busy, from the
     click until the server replies. aria_busy announces
     an in-flight disabled control without busy's spinner and progress styling. -#}
-{% macro button(variant=bilibi_ui::ButtonVariant::Secondary, class="", href="", id="", button_type="", name="", value="", disabled=false, busy=false, aria_busy=false, event="", working="", aria_label="", download="", data_version="", aria_describedby="", data_key="", step_up_setup=false) %}
+{% macro button(variant=bilibi_ui::ButtonVariant::Secondary, class="", href="", id="", button_type="", name="", value="", disabled=false, busy=false, aria_busy=false, event="", working="", aria_label="", download="", data_version="", aria_describedby="", data_key="", step_up_setup=false, feedback_open=false) %}
 {%- let sized = bilibi_ui::button_class(class) -%}
 {%- if !href.is_empty() -%}
 <a href="{{ href }}"{% if !id.is_empty() %} id="{{ id }}"{% endif %}{% if !download.is_empty() %} download="{{ download }}"{% endif %}{% if step_up_setup %} data-step-up-setup{% endif %} class="ui-button inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-medium transition focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 {{ variant.class() }}{% if !sized.is_empty() %} {{ sized }}{% endif %}">{{ caller() }}</a>
 {%- else -%}
-<button{% if !id.is_empty() %} id="{{ id }}"{% endif %} class="ui-button inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-medium transition focus-visible:outline-none {% if busy %}cursor-progress{% else %}disabled:cursor-not-allowed disabled:opacity-50{% endif %} {{ variant.class() }}{% if !sized.is_empty() %} {{ sized }}{% endif %}"{% if busy || aria_busy %} aria-busy="true"{% endif %}{% if busy || disabled %} disabled{% endif %}{% if !button_type.is_empty() %} type="{{ button_type }}"{% endif %}{% if !name.is_empty() %} name="{{ name }}"{% endif %}{% if !value.is_empty() %} value="{{ value }}"{% endif %}{% if !event.is_empty() %} data-event="{{ event }}"{% endif %}{% if !working.is_empty() %} data-working="{{ working }}"{% endif %}{% if !data_version.is_empty() %} data-value-version="{{ data_version }}"{% endif %}{% if !data_key.is_empty() %} data-value-key="{{ data_key }}"{% endif %}{% if !aria_label.is_empty() %} aria-label="{{ aria_label }}"{% endif %}{% if !aria_describedby.is_empty() %} aria-describedby="{{ aria_describedby }}"{% endif %}>{% if busy %}{% call icon(name="arrow-path", class="size-4 motion-safe:animate-spin") %}{% endcall %}{% endif %}{{ caller() }}</button>
+<button{% if !id.is_empty() %} id="{{ id }}"{% endif %} class="ui-button inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-medium transition focus-visible:outline-none {% if busy %}cursor-progress{% else %}disabled:cursor-not-allowed disabled:opacity-50{% endif %} {{ variant.class() }}{% if !sized.is_empty() %} {{ sized }}{% endif %}"{% if busy || aria_busy %} aria-busy="true"{% endif %}{% if busy || disabled %} disabled{% endif %}{% if !button_type.is_empty() %} type="{{ button_type }}"{% endif %}{% if !name.is_empty() %} name="{{ name }}"{% endif %}{% if !value.is_empty() %} value="{{ value }}"{% endif %}{% if !event.is_empty() %} data-event="{{ event }}"{% endif %}{% if !working.is_empty() %} data-working="{{ working }}"{% endif %}{% if !data_version.is_empty() %} data-value-version="{{ data_version }}"{% endif %}{% if !data_key.is_empty() %} data-value-key="{{ data_key }}"{% endif %}{% if feedback_open %} data-feedback-open{% endif %}{% if !aria_label.is_empty() %} aria-label="{{ aria_label }}"{% endif %}{% if !aria_describedby.is_empty() %} aria-describedby="{{ aria_describedby }}"{% endif %}>{% if busy %}{% call icon(name="arrow-path", class="size-4 motion-safe:animate-spin") %}{% endcall %}{% endif %}{{ caller() }}</button>
 {%- endif -%}
 {% endmacro %}
 
@@ -129,8 +134,8 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 {% endmacro %}
 
 {#- The primary create button of a list page header: "+ Noun", named "New Noun". -#}
-{% macro create_button(noun, href="", id="", class="", event="", button_type="") %}
-{% call button(variant=bilibi_ui::ButtonVariant::Primary, class=class, href=href, id=id, event=event, button_type=button_type) %}{% call icon(name="create", class="size-4") %}{% endcall %}<span class="sr-only">New </span>{{ noun }}{% endcall %}
+{% macro create_button(noun, href="", id="", class="", event="", button_type="", feedback_open=false) %}
+{% call button(variant=bilibi_ui::ButtonVariant::Primary, class=class, href=href, id=id, event=event, button_type=button_type, feedback_open=feedback_open) %}{% call icon(name="create", class="size-4") %}{% endcall %}<span class="sr-only">New </span>{{ noun }}{% endcall %}
 {% endmacro %}
 
 {#- The demoted "← Back" link; title names the destination and must start with "Back". -#}
