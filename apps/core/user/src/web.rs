@@ -244,9 +244,6 @@ impl Pages {
 }
 
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "invite").then_some(crate::account_ui::INVITE_DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "create" => Some("Create User"),

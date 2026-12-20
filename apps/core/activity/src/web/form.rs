@@ -1047,8 +1047,12 @@ impl Dialog {
                 .id(format!("{prefix}-repeat-working"))
                 .label("Working days only")
                 .kind(InputKind::Switch)
-                .value(if self.value("repeat_working") == "true" { "true" } else { "false" })
-                .hint("Leaves out the days your company's work calendar marks as rest, off or holiday."),
+                .value(if self.value("repeat_working") == "true" {
+                    "true"
+                } else {
+                    "false"
+                })
+                .hint("Skips rest days, days off and holidays in the company work calendar."),
         )?);
         Ok(out)
     }

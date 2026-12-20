@@ -131,7 +131,6 @@ impl LiveState<Scope, Error> for Choices {
                     } else {
                         "My settings"
                     }),
-                    subtitle: "Choose a 2FA method.",
                     ..Header::default()
                 })?,
                 confirm: self.confirm,

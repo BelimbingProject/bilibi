@@ -570,7 +570,6 @@ impl Detail {
             id: "address-location-heading",
             title: "Geographic Location",
             title_actions: edit,
-            description: "Country, state, postcode and locality are edited together.",
             ..SectionHeading::default()
         })?;
         body.push(&render(CommitOutcome {
@@ -706,7 +705,6 @@ impl Detail {
         let mut body = render(SectionHeading {
             id: "address-provenance-heading",
             title: "Provenance",
-            description: "See where this address came from and how it was entered.",
             ..SectionHeading::default()
         })?;
         body.push(&render(Facts {
@@ -793,7 +791,6 @@ impl Detail {
             render(SectionHeading {
                 id: "address-linked-entities-heading",
                 title: "Linked Entities",
-                description: "See which companies and people use this address.",
                 ..SectionHeading::default()
             })?
         ));

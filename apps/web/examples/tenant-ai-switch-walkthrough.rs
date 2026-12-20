@@ -1080,8 +1080,9 @@ async fn main() -> Result<()> {
         run.check(
             "device consent page shows off notice while Tenant 1 is off",
             r.status == 200
-                && r.body
-                    .contains("An administrator turned AI Connect off in this tenant."),
+                && r.body.contains(
+                    "AI Connect is off in this tenant, so this app cannot act until an administrator turns it on.",
+                ),
             format!("status={}", r.status),
         );
 

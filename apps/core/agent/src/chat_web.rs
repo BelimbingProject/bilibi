@@ -18,7 +18,6 @@ use bilibi_ui::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const CHAT_LIST_PATH: &str = "/ai/chat";
-pub(crate) const CHAT_DESCRIPTION: &str = "Delegate tasks to your connected AI.";
 
 #[derive(Clone, Copy)]
 pub(crate) struct LocalFlash {
@@ -68,7 +67,6 @@ struct AiConnectLink<'a> {
 #[template(path = "chat_list.html")]
 struct ChatListView {
     flash: FlashMap<'static>,
-    subtitle: String,
     header_actions: Html,
     tenant_ai_enabled: bool,
     unavailable: bool,
@@ -123,7 +121,6 @@ impl ChatListPage {
             Err(OAuthError::AccessDenied) => {
                 return ChatListView {
                     flash: flash_map(self.flash),
-                    subtitle: CHAT_DESCRIPTION.into(),
                     header_actions: Html::EMPTY,
                     tenant_ai_enabled,
                     unavailable: true,
@@ -203,7 +200,6 @@ impl ChatListPage {
         };
         ChatListView {
             flash: flash_map(self.flash),
-            subtitle: CHAT_DESCRIPTION.into(),
             header_actions: Html::EMPTY,
             tenant_ai_enabled,
             unavailable: false,

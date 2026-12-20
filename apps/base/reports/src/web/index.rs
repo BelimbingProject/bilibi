@@ -28,7 +28,7 @@ use std::{
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str =
-    "Saved questions about your records. Each person who runs one sees only what they may see.";
+    "People who run a report see only the records they already have access to.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission to build reports.";
 /// Own columns a new rows report starts with.

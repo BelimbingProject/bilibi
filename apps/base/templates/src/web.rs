@@ -462,7 +462,6 @@ impl Index {
         }
         let header = render(Header {
             title: Html::text("Templates"),
-            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let mut line = Html::text("Change a template with your AI bot. Set it up in ");
@@ -623,13 +622,7 @@ impl LiveState<Scope, Error> for Index {
     }
 }
 
-const DESCRIPTION: &str =
-    "Email and message wording, and print layouts such as invoices and delivery orders.";
-
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some(DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Templates")
     }

@@ -237,7 +237,7 @@ impl Ownership {
                 })?,
                 current: bilibi_ui::SettingsTab::Ownership,
                 heading: "Installation ownership",
-                subheading: "One person holds the installation's highest authority.",
+                subheading: "The installation owner has the highest authority on this server.",
                 card,
             }
             .render()

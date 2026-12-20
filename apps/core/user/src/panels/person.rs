@@ -268,15 +268,20 @@ impl PersonAccounts {
             None => Html::EMPTY,
         };
         let dialog = if let Some(user) = &self.pending_unlink {
-            render(&ConfirmDialog{ id: &self.dom("unlink-confirm"),
+            render(&ConfirmDialog {
+                id: &self.dom("unlink-confirm"),
                 consequence: &format!(
                     "{} will be unlinked from {}.",
                     user.account.name, person.name
                 ),
-                detail: "The account is kept and can be linked again. Unlinking removes access to this person's desks and ends open sessions.",
+                detail: "The account is signed out and loses these desks, but is not deleted.",
                 confirm: "Unlink",
                 working: "Unlinking…",
-                confirm_event: if user.account.id == scope.user() { UNLINK_SELF } else { "unlink" },
+                confirm_event: if user.account.id == scope.user() {
+                    UNLINK_SELF
+                } else {
+                    "unlink"
+                },
                 cancel_event: "cancel_unlink",
             })?
         } else if self.linking && can_manage {
@@ -406,7 +411,7 @@ impl PersonAccounts {
         render(&Modal {
             id: &self.dom("link-dialog"),
             title: "Link account",
-            description: "Choose an unlinked staff account to sign in as this person.",
+            description: "The account you choose will sign in as this person.",
             cancel_event: "close_link_account",
             close_icon: true,
             body,

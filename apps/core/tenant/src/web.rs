@@ -37,7 +37,7 @@ use std::{
 };
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Each tenant is a separate customer with its own data. Switch between the tenants you belong to from the tenant name in the top bar.";
+const DESCRIPTION: &str = "A tenant is a separate customer with separate data.";
 const DENIED: &str = "You do not have permission to create a tenant.";
 /// The address parameter that says the Add Tenant dialog is open. The dialog
 /// lives in the mounted state, which a dropped socket's remount and a step-up
@@ -288,7 +288,7 @@ impl MoveDraft {
         let (consequence, detail, confirm, working) = match self.change {
             Move::Suspend => (
                 format!("{} will be suspended.", self.name),
-                "Everyone signed in to it is signed out now, and nobody can sign in until you reactivate it. Its data is kept.",
+                "Everyone is signed out until you reactivate the tenant, and no data is deleted.",
                 "Suspend",
                 "Suspending…",
             ),

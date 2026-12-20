@@ -722,7 +722,7 @@ async fn preferences(db: &mut Db, pages: &Pages, scope: &Scope, saved: bool) -> 
         })?,
         current: SettingsTab::Search,
         heading: "Search",
-        subheading: "Choose which records appear in your search results.",
+        subheading: "",
         body,
     })
     .map(|html| html.to_string())

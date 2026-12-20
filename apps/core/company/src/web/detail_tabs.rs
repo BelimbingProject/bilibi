@@ -140,7 +140,7 @@ pub(super) async fn subsidiaries_card(
         description: if truncated {
             "Showing the first 300 subsidiaries. Use Companies to search the full directory."
         } else {
-            "Direct child companies under this company."
+            ""
         },
         actions,
         ..SectionHeading::default()
@@ -155,7 +155,7 @@ pub(super) async fn subsidiaries_card(
     if empty {
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No subsidiaries.",
-            "Companies whose parent company is set to this one appear here.",
+            "Set this company as the parent on another company.",
         )));
     }
     body.push(&render(&table)?);
@@ -188,7 +188,6 @@ pub(super) async fn departments_card(
         id: "company-departments-heading",
         title: "Departments",
         count: Some(departments.len()),
-        description: "Operating units within this company.",
         actions: render(&ActionLink {
             id: "company-departments-manage",
             icon: "manage",
@@ -281,8 +280,6 @@ pub(super) async fn administration_tab(
         let body = render(&SectionHeading {
             id: "company-settings-heading",
             title: "Settings",
-            description:
-                "Branding, numbering, localization and other settings scoped to this company.",
             actions: render(&Button {
                 id: "company-open-settings",
                 href: &href,
@@ -333,7 +330,6 @@ pub(super) async fn administration_tab(
     let mut meta_body = render(&SectionHeading {
         id: "company-metadata-heading",
         title: "Metadata",
-        description: "Structured JSON attributes stored on this company for integrations.",
         ..SectionHeading::default()
     })?;
     meta_body.push(&render(&Facts {
@@ -363,11 +359,11 @@ pub(super) async fn administration_tab(
                 )
             });
             let description = if primary && has_restricted {
-                "Your organisation's primary company cannot be suspended or archived."
+                "You cannot suspend or archive the primary company."
             } else if current_workplace && has_restricted {
                 "Switch to another company in the top bar before suspending or archiving this one."
             } else {
-                "Suspending puts a company on hold without locking edits. Archiving makes it read-only permanently."
+                "Suspending can be undone, but archiving cannot."
             };
             let mut buttons = Vec::new();
             for op in ops {
@@ -426,7 +422,7 @@ pub(super) fn detail_modal(
                 consequence: &format!(
                     "Business activity “{activity}” will be removed from this company."
                 ),
-                detail: "The company and its other activities are kept.",
+                detail: "",
                 confirm: "Remove",
                 working: "Removing…",
                 confirm_event: "remove_activity",
@@ -451,10 +447,10 @@ pub(super) fn detail_modal(
     );
     let detail = match pending.operation {
         crate::lifecycle::Operation::Archive => {
-            "Its records stay readable, but the company becomes read-only permanently and cannot be reactivated."
+            "The company stays readable but can never be edited or reactivated."
         }
         crate::lifecycle::Operation::Suspend => {
-            "Marks the company as suspended. Its records stay readable and editable, and reactivating lifts the suspension."
+            "You can still edit the company and reactivate it later."
         }
         crate::lifecycle::Operation::Activate => {
             "The company becomes active. It can be suspended later."

@@ -170,7 +170,6 @@ pub(super) fn view(state: &State) -> Result<(Html, Vec<Html>, PageVariant)> {
     };
     let header = render(Header {
         title: Html::text("Teams"),
-        subtitle: super::DESCRIPTION,
         actions,
         ..Header::default()
     })?;

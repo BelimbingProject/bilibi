@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str =
-    "Public holidays by country or state, which calendars include.";
+    "A holiday set is a list of public holidays for work calendars.";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: [

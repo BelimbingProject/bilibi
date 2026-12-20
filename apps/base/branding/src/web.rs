@@ -31,9 +31,6 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const INDEX: &str = "/admin/brand";
 pub(crate) const PAGES: &str = "base/branding.pages";
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str =
-    "Set the name, logo and accent colour shown on sign-in pages, in the sidebar and in email.";
 const DENIED: &str = "You do not have permission to change the brand.";
 const SAVED: &str = "Saved.";
 /// The element the logo panel is mounted on.
@@ -293,7 +290,6 @@ impl Editor {
             flash: messages,
             header: render(Header {
                 title: Html::text("Brand"),
-                subtitle: DESCRIPTION,
                 ..Header::default()
             })?,
             sections,
@@ -340,9 +336,6 @@ impl LiveState<Scope, Error> for Editor {
 }
 
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some(DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("Brand")
     }

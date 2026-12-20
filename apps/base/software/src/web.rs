@@ -745,7 +745,6 @@ impl View {
     fn page(&mut self, content: Html) -> Result<String> {
         let header = render(Header {
             title: Html::text("Software"),
-            subtitle: DESCRIPTION,
             ..Header::default()
         })?;
         let releases = self.query.get("tab").is_some_and(|tab| tab == "releases");
@@ -1774,12 +1773,7 @@ impl LiveState<Scope, Error> for View {
     }
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "See what this server runs and install updates from the Releases tab.";
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some(DESCRIPTION)
-    }
     fn redirect(&self, operation: &str) -> Option<&'static str> {
         (operation == "legacy_releases").then_some("/system/software?tab=releases")
     }

@@ -392,6 +392,7 @@ The rest of the standard:
 - **One topic.** A paragraph, a hint and a dialog have one topic.
 - **One word, one meaning.** Use the glossary word for that thing on every screen. A word does not take a second meaning. Technical names and technical verbs are allowed: tenant, posting, journal, SST, e-invoice. Do not replace an existing term with a longer description of it. A roundabout description makes the reader guess which term is meant. Name the thing.
 - **No doubtful pronoun.** Do not write it, they or this when the reader could point at two nouns. Repeat the noun.
+- **No possessives on things.** Write "the desks of this person" or "desks in this company", not "its desks" or "the company's desks". People own things: "your password".
 - **No stacks.** Do not use a verb's -ing form as a noun. Do not put more than three nouns in a row.
 - **Literal sentences.** This is part of the same standard. Write short, plain, literal sentences. Avoid a long abstract rule, clauses chained with semicolons, a riddle for a closing line, and a clever cadence. "One choice covers every schedule below; withdrawing it stops work before it starts." names nothing. Write "Turn this off to stop every schedule below."
 - **Scan before reading.** Headings, labels, badges, counts and table structure carry the workflow. Do not explain what a visible label already says.

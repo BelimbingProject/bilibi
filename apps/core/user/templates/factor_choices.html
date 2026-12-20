@@ -13,7 +13,7 @@
 {{ header }}
 {% call method_card(choices, confirm) %}{% endcall %}
 {% else %}
-{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::TwoFactor, heading="2FA methods", subheading="Choose how to confirm it is you.") %}
+{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::TwoFactor, heading="2FA methods") %}
 {% call method_card(choices, confirm) %}{% endcall %}
 {% endcall %}
 {% endif %}

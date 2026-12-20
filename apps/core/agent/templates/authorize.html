@@ -24,7 +24,7 @@
 {% endif %}
 {% if let Some(request) = request %}
 {% if !tenant_ai_enabled %}
-{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="oauth-tenant-off-notice") %}An administrator turned AI Connect off in this tenant. You can approve this connection now, but it will not be able to act until AI Connect is turned back on.{% endcall %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="oauth-tenant-off-notice") %}AI Connect is off in this tenant, so this app cannot act until an administrator turns it on.{% endcall %}
 {% endif %}
 <div id="oauth-consent" class="wrap-anywhere">
 {% call ui::section_heading(title="Review connection") %}{% endcall %}
@@ -43,7 +43,7 @@
 {% endfor %}
 {% call forms::radio_group(group=replacement) %}{% endcall %}
 {% endif %}
-{% call ui::section_heading(title="What this app can do", description="This app works as you in the companies you may act in: it can read what you can read and make the changes you can make. New apps start with Full access (up to your role's limit). You can lower Permissions or revoke access at any time in AI Connect.") %}{% endcall %}
+{% call ui::section_heading(title="What this app can do", description="This app acts as you with the most access your role allows, until you lower or revoke it in AI Connect.") %}{% endcall %}
 {% endcall %}
 <p id="oauth-approval-ai" class="mt-2 text-xs text-ink-muted">Approving also turns AI on in this browser.</p>
 </div>

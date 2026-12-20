@@ -19,7 +19,7 @@ use std::{
 pub(super) const PAGES: &str = "core/tenant.oversight_pages";
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str =
-    "Only access granted by each child is available to its parent. Unclassified sources, including Core Contacts, accounts, affiliations, addresses and companies, are unavailable until their owners complete field classification and required privacy/store contracts. Existing grants cannot enable them.";
+    "A parent tenant sees only what each child tenant shares. Contacts, accounts, affiliations, addresses and companies cannot be shared yet.";
 const PATH: &str = "/tenancy/oversight";
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {

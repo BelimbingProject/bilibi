@@ -1223,7 +1223,7 @@ impl Pages {
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Choices offered in forms. Organisations keep their own values.";
+const DESCRIPTION: &str = "A pick-list is a set of choices offered in forms.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)

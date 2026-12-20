@@ -22,7 +22,7 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, LazyLock},
 };
 
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
@@ -88,7 +88,7 @@ struct View<'a> {
 /// A person's own customisations, in the shared My settings layout.
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}{% import "settings.html" as settings %}<div data-shared-ui>{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="customisations-page") %}{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::Customisations, heading="Customisations", subheading="Undo a change to return it to the standard setting. Customisations are changes you made to the standard settings, such as your pins, landing page and dashboard.") %}{{ restricted }}{{ body }}{% endcall %}{{ dialog }}{% endcall %}</div>"#,
+    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}{% import "settings.html" as settings %}<div data-shared-ui>{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="customisations-page") %}{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::Customisations, heading="Customisations", subheading="Customisations are changes you made to the standard settings.") %}{{ restricted }}{{ body }}{% endcall %}{{ dialog }}{% endcall %}</div>"#,
     ext = "html"
 )]
 struct PersonalView<'a> {
@@ -564,7 +564,7 @@ impl Index {
                     restricted,
                     header: render(Header {
                         title: Html::text("Company customisations"),
-                        subtitle: self.pages.description(),
+                        subtitle: DESCRIPTION,
                         // The standard History control, scoped to customisation changes (see `panels`).
                         actions: if self.history {
                             render(LivePanelAnchor { id: HISTORY_PANEL })?
@@ -667,35 +667,11 @@ impl LiveState<Scope, Error> for Index {
         })
     }
 }
-impl Pages {
-    /// The line under the page title, shared with `Page::description` so page
-    /// search matches it: the help line and what customisations are, naming
-    /// every registered company section, so a new section is named without a
-    /// change here. Built once; the registered sections are fixed at boot.
-    fn description(&self) -> &'static str {
-        static LINE: OnceLock<String> = OnceLock::new();
-        LINE.get_or_init(|| {
-            let mut kinds: Vec<String> = self
-                .sections
-                .iter()
-                .filter(|section| !section.personal)
-                .map(|section| section.title.to_lowercase())
-                .collect();
-            kinds.sort_unstable();
-            kinds.dedup();
-            let last = kinds.pop();
-            let list = match last {
-                Some(last) if kinds.is_empty() => last,
-                Some(last) => format!("{} and {last}", kinds.join(", ")),
-                None => String::new(),
-            };
-            format!("Undo a change to return it to the standard setting. Customisations are changes your company made to the standard settings: {list}.")
-        })
-    }
-}
+/// The line under the page title, shared with `Page::description` so page search matches it.
+const DESCRIPTION: &str = "Customisations are changes your company made to the standard settings.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then(|| self.description())
+        (operation == "index").then_some(DESCRIPTION)
     }
     fn title(&self, op: &str) -> Option<&'static str> {
         match op {

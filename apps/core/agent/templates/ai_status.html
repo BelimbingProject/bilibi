@@ -18,12 +18,12 @@
 </div>
 <div class="ui-stack ui-inset max-h-[70vh] overflow-y-auto">
 {% if !tenant_ai_enabled %}
-{% call fb::alert(kind=bilibi_ui::StatusKind::Info, id="app-ai-tenant-off") %}An administrator turned AI Connect off in this tenant. Connections keep their switches and permissions and resume when AI Connect is turned back on.{% endcall %}
+{% call fb::alert(kind=bilibi_ui::StatusKind::Info, id="app-ai-tenant-off") %}An administrator turned AI Connect off in this tenant.{% endcall %}
 {% endif %}
 {% if show_connect && local_only %}
-{% call fb::alert(kind=bilibi_ui::StatusKind::Info, id="app-ai-local-only") %}This installation cannot be reached from the internet, so AI websites and bots cannot connect to it. Use an AI program on this computer, such as Claude Code, Codex or Pi.{% endcall %}
+{% call fb::alert(kind=bilibi_ui::StatusKind::Info, id="app-ai-local-only") %}Only AI programs on this computer can connect, such as Claude Code, Codex or Pi.{% endcall %}
 {% endif %}
-<p class="text-ink-muted">Your AI bots stay connected after you sign out. Switch one off to stop it.</p>
+<p class="text-ink-muted">Signing out does not disconnect your AI bots.</p>
 {% if !own_account %}
 <p id="app-ai-own-account" class="text-ink-muted">Connect and view AI bots from your own account.</p>
 {% endif %}

@@ -295,8 +295,7 @@ impl SetupPage {
         can_switch: bool,
     ) -> Result<Html> {
         const ID: &str = "tenant-setup-companies";
-        const ABOUT: &str =
-            "Manage this tenant’s companies. Users can switch to a company as their desk once they’re given access.";
+        const ABOUT: &str = "People can work in a company once you give them a desk there.";
         let listed = self
             .pages
             .contracts
