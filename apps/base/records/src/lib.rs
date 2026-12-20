@@ -87,7 +87,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, PICKER_HITS, provenance!(), 
 /// service factory, not the consumer validator):
 /// - a kind's Grid table exists, claims the kind's key in `record_types` and
 ///   names a `label_field`;
-/// - a kind's search fields are text fields of that table;
+/// - a kind's search fields are text fields of that table, or Grid paths
+///   from it that read text;
 /// - a kind's page path is a contributed GET page route;
 /// - a holder's Grid table exists with both of its fields.
 pub fn validate_installed(catalog: &Catalog) -> bilibi_module_registry::Result<()> {
@@ -134,13 +135,21 @@ pub fn validate_installed(catalog: &Catalog) -> bilibi_module_registry::Result<(
                 kind.table
             ));
         }
+        // A search field is a text field of the table, or a Grid path from it
+        // that reads text (`work.work_email:list`, a contact's work emails).
         if let Some(field) = kind.search_fields.iter().find(|field| {
-            table
+            let direct = table
                 .field(field)
-                .is_none_or(|f| f.ty != bilibi_grid::FieldType::String)
+                .is_some_and(|f| f.ty == bilibi_grid::FieldType::String);
+            let path = || {
+                bilibi_grid::column::resolve(field, table, &|id| installed.table(id)).is_ok_and(
+                    |column| column.ty == bilibi_grid::FieldType::String && column.field.is_some(),
+                )
+            };
+            !direct && !path()
         }) {
             return refuse(format!(
-                "searches {field}, which is no text field of Grid table {}",
+                "searches {field}, which is no text field or text path of Grid table {}",
                 kind.table
             ));
         }
