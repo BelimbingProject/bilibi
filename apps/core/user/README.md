@@ -184,7 +184,7 @@ later slice.
 
 Customer accounts retain their separate portal identity ([ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). A business customer's affiliation and company are still re-proved through their owners, including archival and effective dates. This identity never supplies staff work access. Staff email remains unique platform-wide; customer email is unique within its tenant.
 
-The account binder locks any delegated credentials and browser sessions (`Credentials -> Sessions -> Company -> Person -> User`) and any Person being assigned before it locks the account. A change to the linked Person records an audited mutation and ends the member's sessions and AI connections because their workplace identity has changed. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) for the permissions and [Desks](#desks) for managing desks.
+The account binder locks any delegated credentials and browser sessions (`Credentials -> Sessions -> Company -> Person -> User`) and any Person being assigned before it locks the account. A change to the linked Person records an audited mutation and ends the member's sessions and AI connections because their workplace identity has changed; the one exception is the request that takes [your own first desk](#desks). See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) for the permissions and [Desks](#desks) for managing desks.
 
 ## Company accounts
 
