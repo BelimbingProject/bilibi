@@ -30,6 +30,10 @@
    * required mark on the last word; inset labels add Tailwind's `truncate`
    * utility, which wins in `@layer utilities`. */
   .ui-form-label { display: block; white-space: normal; overflow-wrap: break-word; }
+  .ui-form-label > span[aria-hidden="true"]::before,
+  .ui-multi-heading :is(label, span) > span[aria-hidden="true"]::before {
+    content: "\2060";
+  }
 }
 
 /* Forms select and multi_select share the outline chevron. A single
