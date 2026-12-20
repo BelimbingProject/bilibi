@@ -45,10 +45,7 @@ pub(super) fn register(
             Some(created) => records.kind(created.kind),
             None => records.kind_of_operation(contract.key),
         };
-        let legacy_create = kind.is_some()
-            && contract.key.rsplit('.').next().is_some_and(|verb| {
-                verb == "create" || verb.starts_with("create_") || verb.ends_with("_create")
-            });
+        let legacy_create = kind.is_some() && bilibi_agent_api::create_operation(contract.key);
         let reports_results = results.iter().any(|entry| {
             entry.id == contract.key && entry.provenance.module == operation.provenance.module
         });

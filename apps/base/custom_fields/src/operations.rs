@@ -302,6 +302,15 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/custom_fields"
     }
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        matches!(self, Self::Define).then_some(bilibi_agent_api::CreatedRecord {
+            kind: "custom_field",
+            id_pointer: "/id",
+        })
+    }
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::fixed(crate::web::INDEX))
     }

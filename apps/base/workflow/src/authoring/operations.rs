@@ -355,6 +355,15 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        matches!(self, Self::Copy).then_some(bilibi_agent_api::CreatedRecord {
+            kind: "workflow_definition",
+            id_pointer: "/definition_id",
+        })
+    }
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::record_either(
             "/workflow/definitions/{id}",

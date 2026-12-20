@@ -50,7 +50,7 @@ pub const TENANT_ARGUMENT_HELP: &str = "Platform operator only: run this call on
 pub mod reach;
 mod reference;
 pub mod refusal;
-pub use plan_references::{CreatedRecord, PlanReferences};
+pub use plan_references::{create_operation, CreatedRecord, PlanReferences};
 use plans::PlannedOperation;
 mod privacy;
 pub use privacy::ErasedCompany;
@@ -949,6 +949,24 @@ impl RegisteredDefinitions {
                         if handler.accepts_files() && !handler.prepares() {
                             return Err(contribution_error(format!(
                                 "write operation {} accepts files without preparing them",
+                                op.key
+                            )));
+                        }
+                        // A create-shaped Platform write must say what it made, so an
+                        // agent can chain it in one plan, link to the result and import
+                        // the record type. Domains are checked separately as they
+                        // adopt it; the reason list is in plan_references.
+                        let platform = entry.provenance.module.starts_with("base/")
+                            || entry.provenance.module.starts_with("core/");
+                        if platform
+                            && create_operation(op.key)
+                            && handler.creates().is_none()
+                            && !plan_references::NO_CREATED_RECORD
+                                .iter()
+                                .any(|(key, _)| *key == op.key)
+                        {
+                            return Err(contribution_error(format!(
+                                "create operation {} must declare the record it creates (WriteHandler::creates)",
                                 op.key
                             )));
                         }

@@ -156,6 +156,23 @@ pub(crate) fn collect(
     )?;
     Ok(links)
 }
+/// Whether an operation key names a creation by its last segment:
+/// `create`, `create_*` or `*_create`. The boot check and Bulk Data's import
+/// discovery read the same convention, so it is defined once here.
+pub fn create_operation(key: &str) -> bool {
+    key.rsplit('.').next().is_some_and(|verb| {
+        verb == "create" || verb.starts_with("create_") || verb.ends_with("_create")
+    })
+}
+
+/// Create-shaped operations that deliberately declare no created record,
+/// with the reason. The boot check refuses any other create-shaped Platform
+/// write whose handler answers no [`CreatedRecord`].
+pub(crate) const NO_CREATED_RECORD: &[(&str, &str)] = &[(
+    "core.activity.create_feed_key",
+    "the calendar link is a one-time secret in the result, not a record an agent may link or import",
+)];
+
 fn join(path: &str, key: &str) -> String {
     if path.is_empty() {
         key.into()

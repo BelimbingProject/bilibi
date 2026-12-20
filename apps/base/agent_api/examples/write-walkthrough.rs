@@ -1026,6 +1026,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         json!("Linked Desk Company")
     );
     assert_eq!(linked_desk_result["path"], json!("/contacts/1"));
+    println!("\ntwo creates in one plan: the second links to the first's new record:");
+    let two_creates = [
+        PlannedOperation {
+            key: "core.company.create".into(),
+            input: json!({"name": "Chained Address Company"}),
+        },
+        PlannedOperation {
+            key: "core.address.company.create_and_attach".into(),
+            input: json!({
+                "company_id": {"$ref": "1.id"},
+                "address": {"line1": "12 Example Street", "locality": "Kuala Lumpur", "country_iso": "MY"},
+                "attachment": {"kinds": ["headquarters"]},
+            }),
+        },
+    ];
+    let two_creates_preview = preview(db, &plans, &browser, &two_creates).await?;
+    assert_eq!(two_creates_preview["valid"], true, "{two_creates_preview}");
+    assert_eq!(
+        two_creates_preview["results"][1]["preview"]["result"]["owner_preview"]["owner"],
+        json!({"$ref": "1.id"}),
+        "the address step previews the company reference without guessing its ID: {two_creates_preview}"
+    );
+    let two_creates_commit = plans.commit(db, &admin, &browser, &two_creates).await?;
+    let chained_company = two_creates_commit["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("the company step must report its created id")?;
+    let chained_address = two_creates_commit["results"][1]["result"]["result"]["address"]["id"]
+        .as_i64()
+        .ok_or("the address step must report its created id")?;
+    let chained_owner: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT organisation_id FROM address_attachments WHERE tenant_id=$1 AND address_id=$2",
+            &[&tenant, &chained_address],
+        )
+        .await?
+        .get(0);
+    assert_eq!(
+        chained_owner, chained_company,
+        "the address created in step 2 must belong to the company created in step 1"
+    );
     let sso_preview = preview(
         db,
         &plans,

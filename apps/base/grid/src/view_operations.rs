@@ -307,6 +307,15 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/grid"
     }
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        matches!(self, Self::Save).then_some(bilibi_agent_api::CreatedRecord {
+            kind: "grid_view",
+            id_pointer: "/id",
+        })
+    }
     fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
         match self {
             Self::Save => input["page"]

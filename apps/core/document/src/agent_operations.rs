@@ -971,6 +971,15 @@ impl WriteHandler for AddRevision {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: "document_revision",
+            id_pointer: "/id",
+        })
+    }
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::record_input(
             "/documents/{id}",
