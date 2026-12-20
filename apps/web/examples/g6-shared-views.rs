@@ -954,6 +954,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Nobody types a name: the table names the view, and a second save of
     // the same list counts on.
+    modal_columns
+        .load(
+            db,
+            &admin,
+            &[],
+            &bilibi_base::datetime::DisplayContext::anonymous(),
+        )
+        .await?;
     let name = modal_columns
         .flex_table("modal-test", vec![])
         .sorted(Some("name"), Some(SortDir::Desc))
