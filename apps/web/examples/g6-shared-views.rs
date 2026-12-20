@@ -6,7 +6,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_base::session::session_id;
 use bilibi_grid::{PageColumns, PageViews, View, ViewCaller, PAGE_VIEWS, SHARE_VIEWS};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
-use bilibi_ui::{BuiltinColumn, ListSpec, ListState};
+use bilibi_ui::{BuiltinColumn, ListSpec, ListState, SortDir};
 use serde_json::json;
 use std::collections::HashMap;
 use tokio_postgres::Transaction;
@@ -952,14 +952,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("missing personal link")?;
         assert_eq!(personal_link.audience, "Only me");
     }
-    // Nobody types a name: the address names the view, and a second save of
+    // Nobody types a name: the table names the view, and a second save of
     // the same list counts on.
+    let name = modal_columns
+        .flex_table("modal-test", vec![])
+        .sorted(Some("name"), Some(SortDir::Desc))
+        .filtered(vec!["Bug".into()])
+        .view_name();
     for expected in ["Bug · By Name ↓", "Bug · By Name ↓ 2"] {
         modal_columns
             .handle(
                 db,
                 &admin,
-                &HashMap::from([("op".into(), "save_view".into())]),
+                &HashMap::from([
+                    ("op".into(), "save_view".into()),
+                    ("name".into(), name.clone()),
+                ]),
                 ViewCaller {
                     contracts: &contracts,
                     credential: &token,

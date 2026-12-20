@@ -827,7 +827,7 @@ pub struct FlexTable<'a> {
     pub views: Option<ViewsBar>,
     /// What the list is filtered by, in words, for a saved view's name
     /// ([`Self::filtered`]).
-    pub filters: Option<Vec<String>>,
+    pub filters: Vec<String>,
     /// Total record count shown beside the customization notch; overrides
     /// [`Self::pagination`]'s counts when both are set. For paginated tables,
     /// prefer [`Self::pagination`] so the top count and bottom pager stay in sync.
@@ -956,7 +956,7 @@ impl<'a> FlexTable<'a> {
             empty: None,
             selection: None,
             views: None,
-            filters: None,
+            filters: Vec::new(),
             counts: None,
             pagination: None,
         }
@@ -1021,7 +1021,7 @@ impl<'a> FlexTable<'a> {
     ///
     /// [`FilterToolbar::words`]: crate::FilterToolbar::words
     pub fn filtered(mut self, words: Vec<String>) -> Self {
-        self.filters = Some(words);
+        self.filters = words;
         self
     }
 

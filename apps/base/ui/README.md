@@ -56,7 +56,7 @@ Call `ListColumns::set_defaults(&[...])` to trim optional built-ins from the ini
 
 `ListColumns::apply_to(&mut table)` sets the height, suggestions, order and added cells of a `ListColumns` list; Grid's [`PageColumns::flex_table`](../grid/README.md) does the same for a remembered one. A host of its own keeps a `ColumnOrder`, which holds the place of hidden columns while the page is open.
 
-A saved view has no typed name. Pass the filters in words, `table.filtered(toolbar.words())`, and the server names the view from them and the sort (`FlexTable::view_name`). Without it the name comes from the address.
+A saved view has no typed name. Pass the filters in words, `table.filtered(toolbar.words())`, and the server names the view from them and the sort (`FlexTable::view_name`). Without it the name is the sort alone, or "All records".
 
 ## Column hints
 

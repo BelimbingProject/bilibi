@@ -160,7 +160,7 @@ pub use step_up_code::{
     STEP_UP_METHOD_FIELD,
 };
 pub use step_up_gate::StepUpGate;
-pub use table_tab::{sort_words, view_name, ColumnOrder, TabColumn};
+pub use table_tab::{ColumnOrder, TabColumn};
 pub use upload::{
     ChunkOutcome, ClientEntry, FileInput, ReadyFile, Registration, UploadBudget, UploadEntry,
     UploadError, UploadSpec, UploadedFile, Uploads,

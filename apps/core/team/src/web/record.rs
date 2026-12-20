@@ -385,7 +385,6 @@ fn members(state: &State, record: &Record) -> Result<Html> {
     let mut table = state
         .columns
         .flex_table("team-members", rows)
-        .filtered(Vec::new())
         .pagination(Pagination::new(
             "team-member-pagination",
             counts,

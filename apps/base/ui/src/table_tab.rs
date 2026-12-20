@@ -76,18 +76,32 @@ impl FlexTable<'_> {
             .collect()
     }
 
-    /// What a view saved from this table is called: its filters, then its sort
-    /// ("Bug · By Submitted ↓"). `None` when the page never said how it is
-    /// filtered ([`Self::filtered`]), which leaves the name to the address.
-    pub fn view_name(&self) -> Option<String> {
+    /// What a view saved from this table is called: its filters
+    /// ([`Self::filtered`]), then its sort ("Bug · By Submitted ↓").
+    pub fn view_name(&self) -> String {
         let sort = self.sort_by.and_then(|key| {
             let all = self.columns.iter().chain(&self.suggestions);
             let column = all
                 .filter(|column| !column.linked())
                 .find(|column| column.sort_key.as_deref().unwrap_or(&column.spec) == key)?;
-            Some(sort_words(&column.label, self.sort_dir))
+            let arrow = if self.sort_dir == Some(SortDir::Desc) {
+                '↓'
+            } else {
+                '↑'
+            };
+            Some(format!("By {} {arrow}", column.label))
         });
-        Some(view_name(self.filters.as_deref()?, sort))
+        let words: Vec<&str> = self
+            .filters
+            .iter()
+            .map(String::as_str)
+            .chain(sort.as_deref())
+            .collect();
+        if words.is_empty() {
+            "All records".into()
+        } else {
+            words.join(" · ")
+        }
     }
 
     fn tab_order(&self) -> Vec<&str> {
@@ -116,30 +130,6 @@ impl FlexTable<'_> {
             return String::new();
         }
         serde_json::to_string(&choices).expect("column names are strings")
-    }
-}
-
-/// "By Submitted ↓".
-pub fn sort_words(column: &str, dir: Option<SortDir>) -> String {
-    let arrow = if dir == Some(SortDir::Desc) {
-        '↓'
-    } else {
-        '↑'
-    };
-    format!("By {column} {arrow}")
-}
-
-/// A saved view's name from the words of its filters and its sort.
-pub fn view_name(filters: &[String], sort: Option<String>) -> String {
-    let words: Vec<&str> = filters
-        .iter()
-        .map(String::as_str)
-        .chain(sort.as_deref())
-        .collect();
-    if words.is_empty() {
-        "All records".into()
-    } else {
-        words.join(" · ")
     }
 }
 
