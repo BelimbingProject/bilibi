@@ -136,7 +136,7 @@ impl PrincipalState {
                 "automation-principals",
                 vec![
                     BuiltinColumn::new("principal", "System principal").sortable("principal"),
-                    BuiltinColumn::new("capability", "Declared capability").sortable("capability"),
+                    BuiltinColumn::new("capability", "Capability").sortable("capability"),
                     BuiltinColumn::new("access", "Access").sortable("access"),
                     BuiltinColumn::new("companies", "Named companies").sortable("companies"),
                 ],
@@ -278,7 +278,7 @@ impl State {
             .map_err(backend)?;
         let compact = self.principals.columns.mode() == RowMode::Compact;
         let vocabulary = bilibi_authz::vocabulary()?;
-        let search = self.principals.list.search.to_lowercase();
+        let search = self.principals.list.search.trim().to_lowercase();
         let principal_filter = self
             .principals
             .list
@@ -318,8 +318,8 @@ impl State {
                 company_names.join(", ")
             };
             let current = text(&item["rule"]);
-            let standing = item["standing"] == true;
-            let access = words::access(current, standing);
+            let granted = item["granted"] == true;
+            let access = words::access(current, granted);
             if !principal_filter.is_empty() && principal != principal_filter {
                 continue;
             }
@@ -336,15 +336,17 @@ impl State {
                     continue;
                 }
                 let value = token(principal, capability, rule, current, &company_ids);
+                // Only a change that takes access away is destructive.
+                let revokes = granted && rule != "allow";
                 actions.push(&render(Button {
                     event: "request-principal",
                     name: "change",
                     value: &value,
                     class: "whitespace-nowrap",
-                    variant: if rule == "allow" {
-                        ButtonVariant::Secondary
-                    } else {
+                    variant: if revokes {
                         ButtonVariant::Danger
+                    } else {
+                        ButtonVariant::Secondary
                     },
                     body: Html::text(label),
                     ..Button::default()
@@ -364,7 +366,7 @@ impl State {
                 principal: principal_name,
                 capability_raw: capability.to_owned(),
                 capability: capability_name,
-                access: words::access_word(current, standing),
+                access: words::access_word(current, granted),
                 companies,
                 capability_cell,
                 actions,
@@ -403,7 +405,7 @@ impl State {
         table.actions = true;
         table.zoom = self.principals.columns.zoom;
         table.suggestions = self.principals.columns.flex_suggestions();
-        table.caption = "Installed system principal access";
+        table.caption = "Access by principal";
         table.framed = false;
         if rows.is_empty() {
             table.empty = Some(TableEmpty::Content(Html::text(
@@ -423,7 +425,7 @@ impl State {
                     "search",
                     "Search system principals",
                     &form["search"],
-                    "Search by principal, capability or access",
+                    "Search by name, capability or access",
                 ),
                 ToolbarControl::select(
                     "automation-principal-filter",
@@ -452,18 +454,19 @@ impl State {
         toolbar.event = "principal-filters";
         let mut body = render(SectionHeading {
             id: "automation-principals-heading",
-            title: "Installed principal access",
+            title: "Access by principal",
             description:
                 "A system principal is a built-in account, not a person, that automatic jobs run as. A job can do only what its principal is allowed here.",
             ..SectionHeading::default()
         })?;
         body.push(&render(toolbar)?);
-        body.push(&render(table)?);
-        render(Card {
+        body.push(&render(Card {
             id: "automation-principals-card",
-            body,
+            inner_class: "p-0",
+            body: render(table)?,
             ..Card::default()
-        })
+        })?);
+        Ok(body)
     }
 
     pub(super) async fn principal_dialog(&self) -> Result<Html> {
@@ -473,6 +476,12 @@ impl State {
         let next_rule = text(&review.facts["rule"]);
         let current_rule = text(&review.facts["current_rule"]);
         let standing = review.facts["standing"] == true;
+        let currently_granted = review.facts["currently_granted"] == true;
+        let next_granted = match next_rule {
+            "allow" => true,
+            "deny" => false,
+            _ => standing,
+        };
         let capability = text(&review.facts["capability"]);
         let capability_name = bilibi_authz::vocabulary()?.capability_name(capability);
         let current_companies: Vec<&str> = review.facts["current_company_names"]
@@ -494,7 +503,11 @@ impl State {
                 "Deny system principal access?",
                 "Deny",
                 "Denying…",
-                ButtonVariant::Danger,
+                if currently_granted {
+                    ButtonVariant::Danger
+                } else {
+                    ButtonVariant::Primary
+                },
                 if cleared {
                     "This blocks access for this tenant and clears the named companies listed below."
                 } else {
@@ -505,7 +518,7 @@ impl State {
                 "Use default access?",
                 "Use default",
                 "Using default…",
-                if cleared {
+                if currently_granted {
                     ButtonVariant::Danger
                 } else {
                     ButtonVariant::Primary
@@ -521,7 +534,7 @@ impl State {
                 "Grant",
                 "Granting…",
                 ButtonVariant::Primary,
-                "This grants access for this tenant.",
+                "This lets the principal act for this tenant.",
             ),
         };
         let facts = render(Facts {
@@ -540,10 +553,13 @@ impl State {
                         compact: false,
                     })?,
                 },
-                fact("Access now", words::access_word(current_rule, standing)),
+                fact(
+                    "Access now",
+                    words::access_word(current_rule, currently_granted),
+                ),
                 fact(
                     "Access after this change",
-                    words::access_word(next_rule, standing),
+                    words::access_word(next_rule, next_granted),
                 ),
                 fact("Named companies", &companies_fact),
             ],

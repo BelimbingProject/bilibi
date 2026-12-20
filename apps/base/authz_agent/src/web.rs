@@ -116,7 +116,7 @@ fn posted_filters(value: &Value) -> Result<HashMap<String, String>> {
 
 fn schedule_columns() -> Vec<BuiltinColumn> {
     vec![
-        BuiltinColumn::new("name", "Schedule").sortable("name"),
+        BuiltinColumn::new("name", "Cron job").sortable("name"),
         BuiltinColumn::new("task", "Work").sortable("task"),
         BuiltinColumn::new("owner", "Owner").sortable("owner"),
     ]
@@ -282,19 +282,37 @@ impl State {
                     event: "confirm-consent",
                     contract: SET,
                 };
-                match self.pages.contracts.submit(request.db, &call, json!({"kind":kind,"granted":pending.granted})).await {
+                match self
+                    .pages
+                    .contracts
+                    .submit(
+                        request.db,
+                        &call,
+                        json!({"kind":kind,"granted":pending.granted}),
+                    )
+                    .await
+                {
                     Ok(_) => self.flash(
                         StatusKind::Success,
                         match (pending.kind, pending.granted) {
-                            (Kind::Schedule, true) => "Cron jobs may now run for your organisation.",
-                            (Kind::Schedule, false) => "Cron jobs are refused from their next authorization check.",
-                            (Kind::Events, true) => "Event subscriptions may now act for your organisation.",
-                            (Kind::Events, false) => "Event subscriptions are refused from their next authorization check.",
+                            (Kind::Schedule, true) => "Cron jobs can now run for this tenant.",
+                            (Kind::Schedule, false) => "Cron jobs will stop running.",
+                            (Kind::Events, true) => {
+                                "Event subscriptions can now act for this tenant."
+                            }
+                            (Kind::Events, false) => "Event subscriptions will stop delivering.",
                         },
                     ),
-                    Err(ContractError::Backend(error @ (Error::StepUpRequired { .. } | Error::Unauthorized))) => return Err(error),
-                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => self.flash(StatusKind::Error, DENIED),
-                    Err(_) => self.flash(StatusKind::Error, "Automation access could not be changed. Try again."),
+                    Err(ContractError::Backend(
+                        error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
+                    )) => return Err(error),
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                        self.flash(StatusKind::Error, DENIED)
+                    }
+                    Err(_) => self.flash(
+                        StatusKind::Error,
+                        "Automation access could not be changed. Try again.",
+                    ),
                 }
             }
             _ => return Err(Error::Invalid),
@@ -348,7 +366,7 @@ impl State {
     }
 
     fn schedule_card(&mut self, group: &Value) -> Result<Html> {
-        let search = self.schedules.search.to_lowercase();
+        let search = self.schedules.search.trim().to_lowercase();
         let (sort, dir) = sort_of(&self.schedules, "name");
         let mut rows: Vec<ScheduleRow> = group["items"]
             .as_array()
@@ -400,15 +418,6 @@ impl State {
                 },
             )));
         }
-        let heading = render(SectionHeading {
-            id: "automation-schedules-heading",
-            title: "Cron jobs",
-            count: Some(rows.len()),
-            title_actions: Self::status(group)?,
-            description: "Some jobs also need a permission under System principals.",
-            actions: Self::action(group, Kind::Schedule)?,
-            ..SectionHeading::default()
-        })?;
         let form = self.schedules.filters_form();
         let mut toolbar = FilterToolbar::new(
             "automation-schedule-filters",
@@ -421,18 +430,18 @@ impl State {
             )],
         );
         toolbar.event = "schedule-filters";
-        let mut body = heading;
-        body.push(&render(toolbar)?);
-        body.push(&render(table)?);
-        render(Card {
+        let mut body = render(toolbar)?;
+        body.push(&render(Card {
             id: "automation-schedules-card",
-            body,
+            inner_class: "p-0",
+            body: render(table)?,
             ..Card::default()
-        })
+        })?);
+        Ok(body)
     }
 
     fn events_card(&mut self, group: &Value) -> Result<Html> {
-        let search = self.events.search.to_lowercase();
+        let search = self.events.search.trim().to_lowercase();
         let (sort, dir) = sort_of(&self.events, "subscriber");
         let mut rows: Vec<EventRow> = group["items"]
             .as_array()
@@ -487,14 +496,6 @@ impl State {
                 },
             )));
         }
-        let heading = render(SectionHeading {
-            id: "automation-events-heading",
-            title: "Installed subscriptions",
-            count: Some(rows.len()),
-            title_actions: Self::status(group)?,
-            actions: Self::action(group, Kind::Events)?,
-            ..SectionHeading::default()
-        })?;
         let form = self.events.filters_form();
         let mut toolbar = FilterToolbar::new(
             "automation-events-filters",
@@ -507,14 +508,14 @@ impl State {
             )],
         );
         toolbar.event = "events-filters";
-        let mut body = heading;
-        body.push(&render(toolbar)?);
-        body.push(&render(table)?);
-        render(Card {
+        let mut body = render(toolbar)?;
+        body.push(&render(Card {
             id: "automation-events-card",
-            body,
+            inner_class: "p-0",
+            body: render(table)?,
             ..Card::default()
-        })
+        })?);
+        Ok(body)
     }
 
     fn tabs(&self) -> Result<Html> {
@@ -551,11 +552,24 @@ impl State {
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let facts = self.pages.facts(db, scope).await?;
+        let (status, consent) = match self.tab {
+            "events" => (
+                Self::status(&facts["events"])?,
+                Self::action(&facts["events"], Kind::Events)?,
+            ),
+            "principals" => (Html::EMPTY, Html::EMPTY),
+            _ => (
+                Self::status(&facts["schedule"])?,
+                Self::action(&facts["schedule"], Kind::Schedule)?,
+            ),
+        };
+        let mut actions = consent;
+        actions.push(&render(LivePanelAnchor { id: HISTORY_PANEL })?);
         let header = render(Header {
             title: Html::text("Automation access"),
             subtitle: DESCRIPTION,
-            actions: render(LivePanelAnchor { id: HISTORY_PANEL })?,
-            ..Header::default()
+            title_actions: status,
+            actions,
         })?;
         let tabs = self.tabs()?;
         let card = match self.tab {
@@ -565,10 +579,60 @@ impl State {
         };
         let principal_dialog = self.principal_dialog().await?;
         let dialog = match self.pending {
-            Some(Pending { kind:Kind::Schedule, granted:true }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Allow cron jobs for your organisation?", detail:"Every cron job listed here may run for your organisation. You can withdraw access later.", confirm:"Grant", working:"Granting…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
-            Some(Pending { kind:Kind::Schedule, granted:false }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Withdraw cron job access?", detail:"Waiting and future cron jobs are refused at their next authorization check.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" }.destructive())?,
-            Some(Pending { kind:Kind::Events, granted:true }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Allow event subscriptions for your organisation?", detail:"Every subscription listed here may act on events for your organisation. You can withdraw access later.", confirm:"Grant", working:"Granting…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" })?,
-            Some(Pending { kind:Kind::Events, granted:false }) => render(ConfirmDialog{id:"automation-consent-confirm", consequence:"Withdraw event subscription access?", detail:"Pending and future deliveries are refused and stay waiting until access is granted again.", confirm:"Withdraw", working:"Withdrawing…", confirm_event:"confirm-consent", cancel_event:"cancel-consent" }.destructive())?,
+            Some(Pending {
+                kind: Kind::Schedule,
+                granted: true,
+            }) => render(ConfirmDialog {
+                id: "automation-consent-confirm",
+                consequence: "Allow cron jobs for this tenant?",
+                detail: "Every cron job listed here can run for this tenant.",
+                confirm: "Grant",
+                working: "Granting…",
+                confirm_event: "confirm-consent",
+                cancel_event: "cancel-consent",
+            })?,
+            Some(Pending {
+                kind: Kind::Schedule,
+                granted: false,
+            }) => render(
+                ConfirmDialog {
+                    id: "automation-consent-confirm",
+                    consequence: "Withdraw cron job access?",
+                    detail: "Cron jobs will stop running.",
+                    confirm: "Withdraw",
+                    working: "Withdrawing…",
+                    confirm_event: "confirm-consent",
+                    cancel_event: "cancel-consent",
+                }
+                .destructive(),
+            )?,
+            Some(Pending {
+                kind: Kind::Events,
+                granted: true,
+            }) => render(ConfirmDialog {
+                id: "automation-consent-confirm",
+                consequence: "Allow event subscriptions for this tenant?",
+                detail: "Every subscription listed here can act on events for this tenant.",
+                confirm: "Grant",
+                working: "Granting…",
+                confirm_event: "confirm-consent",
+                cancel_event: "cancel-consent",
+            })?,
+            Some(Pending {
+                kind: Kind::Events,
+                granted: false,
+            }) => render(
+                ConfirmDialog {
+                    id: "automation-consent-confirm",
+                    consequence: "Withdraw event subscription access?",
+                    detail: "Event deliveries will stop until access is granted again.",
+                    confirm: "Withdraw",
+                    working: "Withdrawing…",
+                    confirm_event: "confirm-consent",
+                    cancel_event: "cancel-consent",
+                }
+                .destructive(),
+            )?,
             None => Html::EMPTY,
         };
         let mut flash = NO_FLASH;

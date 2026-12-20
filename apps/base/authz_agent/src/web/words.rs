@@ -95,21 +95,21 @@ pub(super) fn principal(name: &str) -> String {
     phrase(split(name))
 }
 
-/// The Access column and filter value for a stored rule and whether the
-/// capability is granted by default: a saved allow or deny names itself,
-/// otherwise the default says whether it grants.
-pub(super) fn access(rule: &str, standing: bool) -> &'static str {
-    match rule {
-        "allow" => "granted",
-        "deny" => "denied",
-        _ if standing => "granted-default",
-        _ => "not-granted-default",
+/// The Access column and filter value: what the access is, and whether a
+/// saved rule or the default decides it. A saved rule that does not take
+/// effect reads by what a person gets, not by what was saved.
+pub(super) fn access(rule: &str, granted: bool) -> &'static str {
+    match (rule, granted) {
+        ("clear", true) => "granted-default",
+        ("clear", false) => "not-granted-default",
+        (_, true) => "granted",
+        (_, false) => "denied",
     }
 }
 
 /// The Access column and filter words, exactly the four a reader chooses from.
-pub(super) fn access_word(rule: &str, standing: bool) -> &'static str {
-    match access(rule, standing) {
+pub(super) fn access_word(rule: &str, granted: bool) -> &'static str {
+    match access(rule, granted) {
         "granted" => "Granted",
         "denied" => "Denied",
         "granted-default" => "Granted (default)",
