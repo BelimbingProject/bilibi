@@ -207,6 +207,13 @@ impl Panel {
                             Refusal::Fields(fields) => {
                                 let mut other = Vec::new();
                                 for (field, messages) in fields {
+                                    // The contract names the company `company_id`;
+                                    // the form's select is `company`.
+                                    let field = if field == "company_id" {
+                                        "company".to_owned()
+                                    } else {
+                                        field
+                                    };
                                     if ["granted", "captured_on", "evidence", "company"]
                                         .contains(&field.as_str())
                                     {

@@ -139,9 +139,6 @@ pub(crate) fn refusal(
         E::InvalidInput(fields) if fields.contains_key("lifted") => {
             Refusal::Message(WriteError::Lifted.to_string())
         }
-        E::InvalidInput(fields) if fields.contains_key("company_id") => {
-            Refusal::Message(WriteError::CompanyArchived.to_string())
-        }
         E::InvalidInput(fields) => Refusal::Fields(fields),
         _ => Refusal::Message(failed.into()),
     })
