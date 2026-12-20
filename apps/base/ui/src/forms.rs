@@ -1662,6 +1662,8 @@ pub struct MultiSelect {
     /// trigger through `aria-labelledby`.
     pub in_fact: bool,
     pub attrs: Attrs,
+    /// Local options draw their detail smaller, on a second line.
+    pub detail_below: bool,
 }
 
 impl MultiSelect {
@@ -1700,11 +1702,20 @@ impl MultiSelect {
             create_label: String::new(),
             in_fact: false,
             attrs: Attrs::default(),
+            detail_below: false,
         }
     }
 
     pub fn in_form(form: &str, key: &str) -> Self {
         Self::new(format!("{form}_{key}"), format!("{form}[{key}]"))
+    }
+
+    /// Draws each local option's detail smaller, on a second line under the
+    /// name, as [`Combobox::detail_below`] does. Chips keep the name only; the
+    /// detail is still searched.
+    pub fn detail_below(mut self) -> Self {
+        self.detail_below = true;
+        self
     }
 
     /// True when the control delegates searching and selection to server events.

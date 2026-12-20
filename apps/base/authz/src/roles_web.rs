@@ -530,7 +530,8 @@ pub(crate) async fn permission_options(db: &Db, scope: &Scope) -> Result<Vec<Cho
         ),
         None => None,
     };
-    Ok(crate::vocabulary()?
+    let vocabulary = crate::vocabulary()?;
+    Ok(vocabulary
         .capabilities
         .iter()
         .filter(|(key, cap)| {
@@ -541,7 +542,7 @@ pub(crate) async fn permission_options(db: &Db, scope: &Scope) -> Result<Vec<Cho
                     .as_ref()
                     .is_none_or(|held| held.reaches(key, Reach::All))
         })
-        .map(|(key, _)| Choice::new(*key, *key))
+        .map(|(key, _)| Choice::new(vocabulary.capability_name(key), *key).detail(*key))
         .collect())
 }
 
@@ -554,6 +555,7 @@ pub(crate) fn permission_picker(options: Vec<Choice>, values: Vec<String>) -> Mu
         .options(options)
         .values(values)
         .wrap_chips()
+        .detail_below()
 }
 
 /// Filters, sorting and paging stay in the URL for links and Back; column

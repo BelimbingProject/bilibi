@@ -32,12 +32,21 @@ use serde_json::{json, Value};
 
 #[derive(Template)]
 #[template(
-    source = r#"{% if grant_all %}<p id="role-grant-all" class="mt-1 text-xs text-ink-subtle">This role can do everything, including anything added later.</p>{% endif %}{% if !capabilities.is_empty() %}<ul id="role-capabilities" class="mt-2 flex flex-wrap gap-1.5">{% for capability in capabilities %}<li class="rounded-md bg-surface-sunken px-2 py-1 font-mono text-xs text-ink-muted">{{ capability.key }}{% if capability.reach != Reach::All %}<span class="ml-1.5 font-sans text-ink-subtle">· {{ capability.reach.label() }}</span>{% endif %}</li>{% endfor %}</ul>{% elif !grant_all %}<p class="ui-inset mt-2 bg-surface px-4 text-center text-sm text-ink-muted">This role grants no permissions.</p>{% endif %}"#,
+    source = r#"{% if grant_all %}<p id="role-grant-all" class="mt-1 text-xs text-ink-subtle">This role can do everything, including anything added later.</p>{% endif %}{% if !capabilities.is_empty() %}<ul id="role-capabilities" class="mt-2 flex flex-wrap gap-1.5">{% for capability in capabilities %}<li class="min-w-0 max-w-full rounded-md bg-surface-sunken px-2 py-1 text-xs leading-tight"><span class="text-ink">{{ capability.name }}</span>{% if capability.reach != Reach::All %}<span class="ml-1.5 text-ink-subtle">· {{ capability.reach.label() }}</span>{% endif %}<span class="block break-all font-mono text-ink-muted">{{ capability.key }}</span></li>{% endfor %}</ul>{% elif !grant_all %}<p class="ui-inset mt-2 bg-surface px-4 text-center text-sm text-ink-muted">This role grants no permissions.</p>{% endif %}"#,
     ext = "html"
 )]
 struct CapabilityList<'a> {
     grant_all: bool,
-    capabilities: &'a [crate::roles::Granted],
+    capabilities: &'a [Chip<'a>],
+}
+
+/// One granted capability as its chip shows it: the shared plain name
+/// (`Vocabulary::capability_name`, as Automation access and Data Mutations
+/// name it), its reach, and the key beneath for an administrator.
+struct Chip<'a> {
+    name: String,
+    key: &'a str,
+    reach: Reach,
 }
 
 /// The capability chips, then "Change permissions" at the standard gap.
@@ -358,9 +367,19 @@ impl RoleShow {
             "",
             facts,
         )?);
+        let vocabulary = crate::vocabulary()?;
+        let chips: Vec<Chip<'_>> = details
+            .capabilities
+            .iter()
+            .map(|granted| Chip {
+                name: vocabulary.capability_name(&granted.key),
+                key: &granted.key,
+                reach: granted.reach,
+            })
+            .collect();
         let mut capabilities = render(CapabilityList {
             grant_all: role.grant_all,
-            capabilities: &details.capabilities,
+            capabilities: &chips,
         })?;
         if let Some(fold) = permissions {
             capabilities = render(EditableCapabilities {
