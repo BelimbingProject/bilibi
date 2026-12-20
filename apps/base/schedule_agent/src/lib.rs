@@ -113,7 +113,8 @@ impl ScheduleWriter for PageWriter {
             result
                 .map(|outcome| {
                     outcome
-                        .get("changed")
+                        .get("result")
+                        .and_then(|result| result.get("changed"))
                         .and_then(Value::as_bool)
                         .unwrap_or(true)
                 })
