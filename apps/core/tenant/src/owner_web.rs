@@ -20,6 +20,10 @@ pub(crate) struct OwnerDraft {
     pub(crate) choice: String,
     pub(crate) email: String,
     pub(crate) errors: Vec<String>,
+    /// Join as staff, ticked in the Add Tenant form.
+    pub(crate) join: bool,
+    /// The error shown under Join as staff.
+    pub(crate) join_errors: Vec<String>,
 }
 impl OwnerDraft {
     pub(crate) fn new(choice: &str) -> Self {
@@ -27,6 +31,8 @@ impl OwnerDraft {
             choice: choice.into(),
             email: String::new(),
             errors: Vec::new(),
+            join: false,
+            join_errors: Vec::new(),
         }
     }
     /// Takes the posted choice and address, keeping a known choice only.
@@ -40,10 +46,17 @@ impl OwnerDraft {
             self.email = email.chars().take(256).collect();
         }
         self.errors.clear();
+        self.join_errors.clear();
     }
     /// The `owner_email` to submit: `Ok(None)` for nobody, or the error shown
     /// under the address when another person was chosen without one.
     pub(crate) fn input(&mut self, scope: &Scope) -> Option<Option<String>> {
+        // The operation refuses an owner who joins as staff too, so the
+        // form says so before anything is created.
+        if self.join && self.choice == OWNER_SELF {
+            self.join_errors = vec!["You are the owner, so turn off Join as staff.".into()];
+            return None;
+        }
         match self.choice.as_str() {
             OWNER_OTHER if self.email.trim().is_empty() => {
                 self.errors = vec!["Owner email can't be blank.".into()];
@@ -105,6 +118,17 @@ impl OwnerDraft {
         .value(self.email.clone())
         .errors(self.errors.clone());
         html.push(&render(field)?);
+        if let Some(form) = form {
+            html.push(&render(
+                Field::in_form(form, "join_as_staff")
+                    .id("tenant-join-as-staff")
+                    .label(fields::JOIN_AS_STAFF.label)
+                    .kind(InputKind::Switch)
+                    .value(self.join.to_string())
+                    .hint("You get the Staff role and a desk in the primary company, but not ownership.")
+                    .errors(self.join_errors.clone()),
+            )?);
+        }
         Ok(html)
     }
 }

@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Proposed
-**Agents:** claude-code/opus-5.5
+**Agents:** claude-code/opus-5.5, claude-code/opus-5.5 (joining as staff at creation, #1769)
 **Scope:** What the platform operator may change in another tenant without a membership, and how it is recorded
-**Last Updated:** 2026-11-30
+**Last Updated:** 2026-12-21
 
 ## Decision
 
@@ -36,7 +36,7 @@ A marked capability puts the boundary where the knowledge is: the module that de
 
 ## Alternatives
 
-- **A membership for the operator in each tenant.** Rejected: the tenant's roles would govern it, and a role that gives setup capabilities is held in the tenant, so the operator would either depend on the tenant or hold its business data. It also puts the operator in the tenant's member list.
+- **A membership for the operator in each tenant.** Rejected: the tenant's roles would govern it, and a role that gives setup capabilities is held in the tenant, so the operator would either depend on the tenant or hold its business data. It also puts the operator in the tenant's member list. An operator may still choose to join the one tenant they are creating (see Consequences); setup never needs it.
 - **Explicit target-tenant methods on every owner facade** (`invite_member_for(tenant, …)`, the `CreatedTenant` receipt pattern widened). Rejected: each nested owner (settings reads, role grants, mail) would need the same variant, a second code path per action, and each owner would carry its own copy of the boundary.
 - **Cross-tenant grants on the operator's account** ([ADR 21](21-one-sign-in-several-tenant-memberships.md) rejected them). Still rejected: the setup scope grants nothing in the tenant. Authz decides it on the operator's own grants in the operator tenant, and the account is never stored as one of the tenant's accounts (an invitation the operator sends names no inviter; the audit trail names the operator).
 - **A platform capability per setup section** (members, roles, companies, settings). Rejected: the operator owns the installation and onboards each tenant whole; one capability is the decision people actually make, and every section check and forbidden state it added was cost without a use.
@@ -46,8 +46,10 @@ A marked capability puts the boundary where the knowledge is: the module that de
 ## Consequences
 
 - An operator who can invite can create an account in the tenant. The operator console refuses to invite the operator's own sign-in, and every invitation and role the operator gives is visible to the tenant's administrators on Users and in their audit trail; entering the tenant's business data stays the tenant's decision.
+- **An operator may join a tenant as staff only while creating it** (`join_as_staff`). The tenant is empty then, so no existing data is opened, and the customer's own person can own it from the start. The membership holds the Staff role, shows on the tenant's Users and in its audit trail, and is the tenant's to change or remove. The authority is Tenancy's `CreatedTenant` receipt, which no later request can produce.
+- **The operator never raises their own membership from setup.** A setup scope is refused when it gives a role or a direct permission to an account of the operator's own identity, unless that account owns the tenant today (an ownership whose dates have passed does not count). Otherwise joining as staff, or being invited with a narrow role, would be a way to any role.
 - A field the tenant restricts from any role stays closed to the operator, like an unattended principal, so the operator cannot read or edit a tax ID or registration number the tenant has restricted.
-- An operator who names their own sign-in as a tenant's first owner may give that account its first desk from setup, in the primary company, instead of on its first visit. That creates the account's own contact record and nothing about anyone else; every other account without a contact record stays closed to setup, because linking one needs `admin.user.update`.
+- An operator who names their own sign-in as a tenant's first owner, or joined as staff while creating the tenant and still holds the Staff role, may give that account its first desk from setup, in the primary company, instead of on its first visit. That creates the account's own contact record and nothing about anyone else; every other account without a contact record stays closed to setup, because linking one needs `admin.user.update`.
 - A setup scope reaches no desk, so company-scoped work (`authorize_work_target`) refuses it, and a queued job started under it cannot re-prove its person.
 - The audit hash chain covers the actor id, not `actor_tenant_id`; the column is protected by the evidence guard like other non-chained facts.
 - A new setup capability is a review decision: mark it only when it configures the tenant and reads or changes no business record.

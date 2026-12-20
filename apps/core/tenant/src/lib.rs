@@ -94,10 +94,18 @@ fn tenant_json(tenant: &bilibi_tenancy::TenantIdentity) -> Value {
     json!({"id":tenant.id,"parent_id":tenant.parent_id,"name":tenant.name,"name_version":tenant.name_version,"status":tenant.status.as_str(),"is_platform_operator":tenant.is_platform_operator,
         "suspension":tenant.suspension.as_ref().map(|suspension| json!({"at":suspension.at,"reason":suspension.reason}))})
 }
+/// Whether the caller joins the tenant they create as staff.
+fn joins(input: &Value) -> bool {
+    input["join_as_staff"].as_bool().unwrap_or(false)
+}
+/// What joining as staff means for access, for the review.
+const JOIN_EFFECT: &str = "You join with the Staff role, and get a desk in the primary company when you first open the tenant. The tenant's owner can see this and remove you.";
 /// What the owner choice means for access, for the review.
-fn owner_effect(owner: bool) -> &'static str {
+fn owner_effect(owner: bool, staff: bool) -> &'static str {
     if owner {
         "The owner can sign in to the new tenant and invite its people, with a desk in its primary company from their first visit. An invited owner gets access and the desk after accepting the email invitation."
+    } else if staff {
+        "The new tenant has no owner yet. Invite one from its setup page."
     } else {
         "Nobody gets access to the new tenant. Choose its first owner later from the Tenants page."
     }
@@ -227,20 +235,33 @@ impl TenantService {
                 .map(|tenant| tenant_json(&tenant)),
             None => None,
         };
-        let owner = match owner_choice(input)? {
+        let choice = owner_choice(input)?;
+        let owner = match &choice {
             Some(choice) => Some(
                 self.users
-                    .review_first_owner(sql, scope, None, &choice)
+                    .review_first_owner(sql, scope, None, choice)
                     .await
                     .map_err(owner_errors)?
                     .to_json(),
             ),
             None => None,
         };
+        let staff = if joins(input) {
+            let join = self
+                .users
+                .review_operator_join(sql, scope, choice.as_ref())
+                .await
+                .map_err(owner_errors)?;
+            Some(
+                json!({"name":join.name,"email":join.email,"role":bilibi_authz::STAFF_ROLE,"effect":JOIN_EFFECT}),
+            )
+        } else {
+            None
+        };
         Ok(
-            json!({"summary":"Create a tenant and its companies", "tenant":{"name":tenant.name,"status":TenantStatus::Active.as_str(),"parent":parent},
+            json!({"summary":"Create a tenant and its companies","staff":staff, "tenant":{"name":tenant.name,"status":TenantStatus::Active.as_str(),"parent":parent},
             "companies":companies.iter().enumerate().map(|(index,company)| json!({"name":company.name,"code":company.code,"status":company.status,"primary":index==0})).collect::<Vec<_>>(),
-            "owner":owner,"access":owner_effect(owner.is_some()) }),
+            "owner":owner,"access":owner_effect(owner.is_some(), staff.is_some()) }),
         )
     }
     /// What choosing the first owner of an existing tenant would do.
@@ -270,7 +291,7 @@ impl TenantService {
             .await
             .map_err(owner_errors)?;
         Ok(
-            json!({"summary":format!("Choose the first owner of tenant “{}”", tenant.name),"tenant":tenant_json(&tenant),"owner":owner.to_json(),"access":owner_effect(true)}),
+            json!({"summary":format!("Choose the first owner of tenant “{}”", tenant.name),"tenant":tenant_json(&tenant),"owner":owner.to_json(),"access":owner_effect(true, false)}),
         )
     }
     /// Makes the chosen owner the first owner of an existing tenant that has
@@ -323,26 +344,29 @@ impl TenantService {
             .companies
             .provision_new_tenant_in(tx, scope, &receipt, &names)
             .await?;
+        let primary = companies.first().ok_or(Error::Internal)?.id;
         let owner = match &choice {
             Some(choice) => Some(
                 self.users
-                    .prepare_first_owner_in(
-                        tx,
-                        scope,
-                        (
-                            receipt.identity().id,
-                            companies.first().ok_or(Error::Internal)?.id,
-                        ),
-                        choice,
-                    )
+                    .prepare_first_owner_in(tx, scope, (receipt.identity().id, primary), choice)
                     .await
                     .map_err(owner_errors)?
                     .to_json(),
             ),
             None => None,
         };
+        let staff = if joins(input) {
+            Some(
+                self.users
+                    .join_created_tenant_in(tx, scope, &receipt, primary, choice.as_ref())
+                    .await
+                    .map_err(owner_errors)?,
+            )
+        } else {
+            None
+        };
         Ok(
-            json!({"tenant":tenant_json(receipt.identity()), "companies":companies.iter().enumerate().map(|(index,company)| json!({"id":company.id,"tenant_id":company.tenant_id,"name":company.name,"code":company.code,"status":company.status,"primary":index==0})).collect::<Vec<_>>(), "owner":owner }),
+            json!({"staff":staff,"tenant":tenant_json(receipt.identity()), "companies":companies.iter().enumerate().map(|(index,company)| json!({"id":company.id,"tenant_id":company.tenant_id,"name":company.name,"code":company.code,"status":company.status,"primary":index==0})).collect::<Vec<_>>(), "owner":owner }),
         )
     }
 }

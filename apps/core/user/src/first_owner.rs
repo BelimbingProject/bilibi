@@ -29,7 +29,7 @@ const SELF_ADDED: &str = "user.tenant_owner.self_added";
 const INVITED: &str = "user.tenant_owner.invited";
 /// Why an owner choice was refused, on the input field it is about.
 pub const HAS_MEMBERS: &str =
-    "cannot be set: this tenant already has accounts. Invite people from inside the tenant.";
+    "cannot be set: this tenant already has accounts. Invite its owner from the tenant's setup page.";
 
 /// The address that becomes the first owner of a tenant: the operator's own
 /// sign-in email makes that sign-in an owner member; any other address is
@@ -40,6 +40,11 @@ pub struct OwnerChoice {
 }
 
 impl OwnerChoice {
+    /// Whether this choice names `email`.
+    pub(crate) fn is(&self, email: &str) -> bool {
+        self.email.eq_ignore_ascii_case(email)
+    }
+
     /// Reads `owner_email` from an operation input. Absent or blank is the
     /// default: nobody gets access.
     pub fn from_input(
@@ -118,7 +123,7 @@ fn refused(field: &'static str, message: &str) -> FirstOwnerError {
 }
 
 /// The operator's own live staff membership and its identity: id, name, email.
-async fn own_sign_in(
+pub(crate) async fn own_sign_in(
     sql: &(impl GenericClient + Sync),
     scope: &Scope,
     lock: bool,
@@ -418,14 +423,15 @@ impl UserService {
         })
     }
 
-    /// Seats an operator's own owner membership at its first entry: its
-    /// Person, an affiliation with the tenant's primary company and a desk
-    /// there. `tx` belongs to that membership (a sign-in, the browser tenant
+    /// Seats an operator's own membership at its first entry, whether they
+    /// chose themselves as the first owner or joined as staff
+    /// (`join_created_tenant_in`): its Person, an affiliation with the
+    /// tenant's primary company and a desk there. `tx` belongs to that membership (a sign-in, the browser tenant
     /// switch). Anything else, or a membership already seated, writes nothing
     /// and answers `false`.
     /// Call it before the entering session exists: linking the Person ends
     /// the membership's sessions (`save_links`).
-    pub(crate) async fn seat_first_owner_in(
+    pub(crate) async fn seat_first_entry_in(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
@@ -439,7 +445,7 @@ impl UserService {
         {
             return Ok(false);
         }
-        let Some(row) = tx
+        let owner = tx
             .sql()
             .query_opt(
                 "SELECT b.company_id FROM user_tenant_owner_bootstraps b
@@ -450,8 +456,28 @@ impl UserService {
                  FOR UPDATE OF b,u",
                 &[&scope.tenant(), &scope.user()],
             )
-            .await?
-        else {
+            .await?;
+        let row = match owner {
+            Some(row) => Some(row),
+            // Staff the tenant has since taken the Staff role from enter
+            // without a desk: an administrator there decides.
+            None => {
+                tx.sql()
+                    .query_opt(
+                        "SELECT j.company_id FROM user_operator_joins j
+                         JOIN users u ON u.tenant_id=j.tenant_id AND u.id=j.user_id
+                         JOIN companies c ON c.tenant_id=j.tenant_id AND c.id=j.company_id AND c.deleted_at IS NULL
+                         WHERE j.tenant_id=$1 AND j.user_id=$2
+                           AND u.person_id IS NULL AND u.status='active' AND u.deleted_at IS NULL
+                           AND EXISTS (SELECT 1 FROM authz_roles_for(j.tenant_id,j.user_id,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
+                               WHERE r.is_system AND r.code=$3 AND p.company_id IS NULL AND p.via IS NULL)
+                         FOR UPDATE OF j,u",
+                        &[&scope.tenant(), &scope.user(), &bilibi_authz::STAFF_ROLE],
+                    )
+                    .await?
+            }
+        };
+        let Some(row) = row else {
             return Ok(false);
         };
         self.seat_owner_in(tx, scope.tenant(), scope.user(), row.get(0))
@@ -459,19 +485,19 @@ impl UserService {
         Ok(true)
     }
 
-    /// Seats the operator's own owner membership an AI connection works in,
+    /// Seats the operator's own membership an AI connection works in,
     /// at its first request there: the same seating as the browser's first
     /// entry, in a transaction of its own attributed to that membership with
     /// the agent facet. `scope` is the acting scope Core User proved. Answers
     /// whether it wrote, so the caller proves the request again with the
     /// Person and desk. Call it with no other connection or transaction held.
-    pub async fn seat_acting_owner(&self, db: &mut Db, scope: &Scope) -> Result<bool> {
+    pub async fn seat_acting_member(&self, db: &mut Db, scope: &Scope) -> Result<bool> {
         let client = db.get_mut().await?;
         let mut tx = self
             .mutations
-            .begin(client, scope.mutation_context("user.first_owner.seated"))
+            .begin(client, scope.mutation_context("user.first_entry.seated"))
             .await?;
-        if self.seat_first_owner_in(&mut tx, scope).await? {
+        if self.seat_first_entry_in(&mut tx, scope).await? {
             tx.commit().await?;
             Ok(true)
         } else {

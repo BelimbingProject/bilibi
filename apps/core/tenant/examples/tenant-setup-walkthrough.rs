@@ -17,6 +17,8 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 #[path = "tenant-setup/first_owner.rs"]
 mod first_owner;
+#[path = "tenant-setup/operator_join.rs"]
+mod operator_join;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -671,19 +673,16 @@ async fn main() -> Result<(), Error> {
             && desk_kept,
     );
 
-    first_owner::check(
-        db,
-        &mut checks,
-        first_owner::Fixture {
-            plans: &plans,
-            registry: &registry,
-            authentication: &authentication,
-            users: &users,
-            operator: &operator,
-            browser: &browser,
-        },
-    )
-    .await?;
+    let fixture = first_owner::Fixture {
+        plans: &plans,
+        registry: &registry,
+        authentication: &authentication,
+        users: &users,
+        operator: &operator,
+        browser: &browser,
+    };
+    first_owner::check(db, &mut checks, &fixture).await?;
+    operator_join::check(db, &mut checks, &fixture).await?;
 
     println!("== 6. tenant 2's audit trail names the operator and the operator tenant");
     let audit = db

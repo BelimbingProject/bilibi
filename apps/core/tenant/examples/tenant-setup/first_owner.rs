@@ -42,7 +42,7 @@ impl Fixture<'_> {
             .await?;
         Ok(done["results"][0].clone())
     }
-    async fn setup(&self, db: &Db, tenant: i64) -> Result<Scope, Error> {
+    pub(super) async fn setup(&self, db: &Db, tenant: i64) -> Result<Scope, Error> {
         let client = db.get().await?;
         Ok(self
             .authentication
@@ -50,7 +50,7 @@ impl Fixture<'_> {
             .await?)
     }
     /// Commits one desk and answers the refusal's JSON text, if any.
-    async fn desk(
+    pub(super) async fn desk(
         &self,
         db: &mut Db,
         setup: &Scope,
@@ -101,7 +101,7 @@ fn company(step: &Value, index: usize) -> i64 {
 pub(super) async fn check(
     db: &mut Db,
     checks: &mut Checks,
-    fixture: Fixture<'_>,
+    fixture: &Fixture<'_>,
 ) -> Result<(), Error> {
     println!("== 5c. the operator seats their own sign-in as a new tenant's owner");
     let made = fixture
@@ -253,7 +253,7 @@ pub(super) async fn check(
     };
     checks.check(
         "the owner's first visit seats nobody twice",
-        !fixture.users.seat_acting_owner(db, &entered).await?,
+        !fixture.users.seat_acting_member(db, &entered).await?,
     );
 
     println!("== 5d. core.user.desk.list stays in its tenant and filters");

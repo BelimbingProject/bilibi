@@ -2021,7 +2021,7 @@ impl AgentAccess {
             .await;
         if scope.tenant() != claims.tenant
             && scope.actor().person().is_none()
-            && self.users.seat_acting_owner(db, &scope).await?
+            && self.users.seat_acting_member(db, &scope).await?
         {
             return Box::pin(self.seal(db, claims, trace, self_report)).await;
         }

@@ -280,6 +280,7 @@ impl Grants {
                 .await?;
         }
         if assigned {
+            self.refuse_own_setup_grant(client, actor, user).await?;
             let keys: Vec<(String, Reach)> = client
                 .query(
                     "SELECT capability,reach FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2",
@@ -326,6 +327,36 @@ impl Grants {
                     return Err(Error::Forbidden);
                 }
             }
+        }
+        Ok(())
+    }
+    /// The operator on a tenant's setup never gives their own membership there
+    /// another role or permission: what they may open in the tenant is its owner's decision
+    /// (ADR 36). An operator who owns the tenant today already decides that; an
+    /// ownership whose dates have passed or not begun does not count.
+    async fn refuse_own_setup_grant(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        user: i64,
+    ) -> Result<()> {
+        let Some(operator) = actor.setup_operator() else {
+            return Ok(());
+        };
+        let own = client
+            .query_opt(
+                "SELECT 1 FROM users u JOIN users own ON own.identity_id=u.identity_id AND own.tenant_id=$3 AND own.id=$4
+                 WHERE u.tenant_id=$1 AND u.id=$2
+                   AND NOT EXISTS (SELECT 1 FROM authz_roles_for(u.tenant_id,u.id,NULL) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id
+                       WHERE r.is_system AND r.code='tenant_owner' AND p.company_id IS NULL AND p.via IS NULL)",
+                &[&actor.tenant(), &user, &operator.tenant(), &operator.user()],
+            )
+            .await?
+            .is_some();
+        if own {
+            return Err(Error::refused(
+                "This is your own account in that tenant. Ask its Tenant Owner to change what you may do there.",
+            ));
         }
         Ok(())
     }
@@ -541,6 +572,9 @@ impl Grants {
     ) -> Result<()> {
         if let Some(rule) = rule {
             self.staff_key(key, rule == Direct::Deny)?;
+        }
+        if rule != Some(Direct::Deny) {
+            self.refuse_own_setup_grant(client, actor, user).await?;
         }
         let needed = match rule {
             Some(Direct::Deny) => return Ok(()),
@@ -1235,6 +1269,7 @@ impl Grants {
         tenant: i64,
         user: i64,
     ) -> Result<i64> {
+        const OWNER: &str = "tenant_owner";
         let context = tx.context();
         if context.actor.kind != "user"
             || context.tenant != scope.tenant()
@@ -1255,15 +1290,45 @@ impl Grants {
         let held = tx
             .sql()
             .query_opt(
-                "SELECT 1 FROM principal_roles p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND r.code='tenant_owner' AND r.is_system LIMIT 1",
-                &[&tenant],
+                "SELECT 1 FROM principal_roles p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND r.code=$2 AND r.is_system LIMIT 1",
+                &[&tenant, &OWNER],
             )
             .await?
             .is_some();
         if held {
             return Err(Error::Conflict);
         }
-        let (role, role_name): (i64, String) = tx.sql().query_opt("SELECT id,name FROM roles WHERE tenant_id=$1 AND code='tenant_owner' AND is_system AND NOT grant_all", &[&tenant]).await?.map(|row| (row.get(0), row.get(1))).ok_or_else(role_unavailable)?;
+        Self::give_system_role_in(tx, tenant, user, OWNER).await
+    }
+
+    /// The Staff role of an operator who joins the tenant they are creating:
+    /// one audited change attributed to the operator. `receipt` proves the
+    /// tenant was made by this same transaction and actor, so this can never
+    /// give a role in a tenant that already exists.
+    pub async fn grant_operator_staff_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        receipt: &bilibi_tenancy::CreatedTenant,
+        user: i64,
+    ) -> Result<i64> {
+        let tenant = receipt.verify(tx, scope).await?;
+        if scope.impersonator().is_some() {
+            return Err(Error::Forbidden);
+        }
+        crate::authorize_operator(tx.sql(), scope, bilibi_tenancy::CREATE).await?;
+        self.reconcile_tenant_in(tx.sql(), tenant).await?;
+        Self::give_system_role_in(tx, tenant, user, crate::STAFF_ROLE).await
+    }
+
+    /// Writes one system role of `tenant` for `user`; its callers decide who may.
+    async fn give_system_role_in(
+        tx: &mut MutationTransaction<'_>,
+        tenant: i64,
+        user: i64,
+        code: &str,
+    ) -> Result<i64> {
+        let (role, role_name): (i64, String) = tx.sql().query_opt("SELECT id,name FROM roles WHERE tenant_id=$1 AND code=$2 AND is_system AND NOT grant_all", &[&tenant, &code]).await?.map(|row| (row.get(0), row.get(1))).ok_or_else(role_unavailable)?;
         tx.mutate(move |sql| Box::pin(async move {
             sql.execute("INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&tenant, &user, &role]).await?;
             Ok(((), vec![Change { kind: "authz.principal_role".into(), id: role, old: json!({"user_id":user,"role_name":role_name,"tenant":tenant,"assigned":false}), new: json!({"user_id":user,"role_name":role_name,"tenant":tenant,"assigned":true}) }]))
