@@ -375,7 +375,7 @@ Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Tech
 
 - **Default to no subtitle or help text.** Add one only when a person would otherwise make a mistake. One exception: a term only Bilibi uses may take one short sentence saying what it is.
 - **Then one short sentence** a colleague would say aloud, about what the person gets or does next.
-- **No internal words:** principal, capability, scope, effective, bounded. The glossary keeps some of them as labels on administration pages; help text never uses them.
+- **No internal words:** principal, capability, scope, effective, bounded. The glossary keeps some of them as labels on administration pages; help text never uses them. One exception: the sentence saying what a term is may name that term, and no other internal word.
 - **No unasked reassurance** ("Your data stays safe", "You can change this later").
 - **No explaining how the system works** behind the page: how filters relate to the top bar, how reports roll up, which rows are hidden.
 - **No stacked clauses.** One idea, no semicolon chain.
@@ -430,9 +430,9 @@ The rest of the standard:
 
 Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a mouse and once in touch mode (DevTools device emulation, coarse pointer). Every answer must be yes.
 
-1. Is every subtitle and hint needed to prevent a mistake or to say what a term only Bilibi uses is, and is it one short sentence a colleague would say aloud? Remove the rest.
+1. Is every subtitle and hint needed to prevent a mistake or to say what a term only Bilibi uses is, and is it one short sentence a colleague would say aloud? A sentence saying what a term is may name that term, and no other internal word. Remove the rest.
 2. Is every word true for this page and this reader (no "manage" on read-only, no "first" once done)?
-3. Is every text free of internal words, unasked reassurance, stacked clauses, product notes and how the system works behind the page?
+3. Is every text free of internal words (except a term in the sentence saying what it is), unasked reassurance, stacked clauses, product notes and how the system works behind the page?
 4. Does the copy use the glossary word, one instruction or one fact per sentence, in the active voice, with no roundabout description, no doubtful pronoun, no "your developer" and no advice paragraph where one fact does?
 5. Does every page lead forward, with no loop between two pages and no dead end?
 6. Does every "Go to X" land on the exact place to act, and does a finished step land on the next one?
