@@ -40,6 +40,9 @@ bilibi_table_columns::table_columns! { "core/affiliation",
     static AFFILIATIONS = bilibi_table_columns::TableColumns::new("person_affiliations")
         .labels(&[("title", "Role"), ("unlinked_at", "Unlinked")])
         .shown(&[
+            // The party column is one or the other, by the page it is on.
+            ("organisation_id", "organisation"),
+            ("person_id", "person"),
             ("effective_from", "from"),
             ("effective_to", "to"),
         ]);

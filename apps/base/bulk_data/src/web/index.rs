@@ -31,6 +31,8 @@ bilibi_table_columns::table_columns! { "base/bulk_data",
             ("next_row", "Next row"),
             ("undo_next_row", "Next row to undo"),
             ("cleaned_at", "File removed"),
+            // "Updated" is the built-in count of updated records.
+            ("updated_at", "Last updated"),
         ])
         .references(&[("company_id", "companies"), ("started_by", "users")])
         .shown(&[
@@ -58,7 +60,11 @@ bilibi_table_columns::table_columns! { "base/bulk_data",
         ])
         .exclude(&[("erased_for", ERASED), ("artifact", ARTIFACT)]);
     static UPDATES = bilibi_table_columns::TableColumns::new("base_bulk_data_updates")
-        .labels(&[("chosen", "Rows chosen by"), ("next_row", "Next row")])
+        .labels(&[
+            ("chosen", "Rows chosen by"),
+            ("next_row", "Next row"),
+            ("updated_at", "Last updated"),
+        ])
         .references(&[("company_id", "companies"), ("started_by", "users")])
         .shown(&[
             ("record_type", "update"),
