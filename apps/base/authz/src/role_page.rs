@@ -120,6 +120,7 @@ fn render_step_up(prompt: &InlinePrompt, error: &str) -> Result<Html> {
 }
 
 /// The permission picker's ticks while the person changes them.
+#[derive(Clone)]
 struct Draft {
     /// The ticks the form started from. The picker shows only the permissions
     /// it offers this person, and the role can change while the form is open,
@@ -129,19 +130,6 @@ struct Draft {
 }
 
 impl Draft {
-    /// The picker of `stored` permissions as it opens.
-    fn opened(stored: &[String], options: &[Choice]) -> Self {
-        let shown: Vec<String> = stored
-            .iter()
-            .filter(|key| options.iter().any(|option| &option.value == *key))
-            .cloned()
-            .collect();
-        Self {
-            ticked: shown.clone(),
-            shown,
-        }
-    }
-
     /// The ticks a permission form posts.
     fn posted(value: &Value) -> Self {
         let shown = value["shown_permissions"].as_str().unwrap_or_default();
@@ -149,6 +137,19 @@ impl Draft {
             shown: shown.split_whitespace().map(str::to_owned).collect(),
             ticked: posted_keys(value),
         }
+    }
+
+    /// Drops each permission the form showed and the picker no longer offers,
+    /// so it counts as neither ticked nor unticked.
+    fn forget_unoffered(&mut self, options: &[Choice]) {
+        let gone: Vec<String> = self
+            .shown
+            .iter()
+            .filter(|key| options.iter().all(|option| option.value != **key))
+            .cloned()
+            .collect();
+        self.shown.retain(|key| !gone.contains(key));
+        self.ticked.retain(|key| !gone.contains(key));
     }
 
     /// `stored` with the person's own ticks and unticks, and nothing else,
@@ -271,15 +272,15 @@ impl RoleShow {
     /// The "Change permissions" fold of an editable role.
     async fn permissions(&self, db: &Db, scope: &Scope, details: &RoleDetails) -> Result<Html> {
         let options = permission_options(db, scope).await?;
-        let opened;
-        let draft = match &self.draft {
-            Some(draft) => draft,
-            None => {
-                opened = Draft::opened(&keys(details), &options);
-                &opened
+        let mut draft = self.draft.clone().unwrap_or_else(|| {
+            let stored = keys(details);
+            Draft {
+                shown: stored.clone(),
+                ticked: stored,
             }
-        };
-        let picker = permission_picker(options, draft.ticked.clone());
+        });
+        draft.forget_unoffered(&options);
+        let picker = permission_picker(options, draft.ticked);
         let summary = format!("{} selected", picker.selected_count());
         let prompt = self
             .pages
@@ -604,7 +605,8 @@ impl RoleShow {
         credential: &str,
         value: &Value,
     ) -> Result<Option<(StatusKind, String)>> {
-        let draft = Draft::posted(value);
+        let mut draft = Draft::posted(value);
+        draft.forget_unoffered(&permission_options(db, scope).await?);
         let keys = {
             let client = db.get().await?;
             let companies = self

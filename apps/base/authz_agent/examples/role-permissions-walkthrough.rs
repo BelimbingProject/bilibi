@@ -226,6 +226,18 @@ async fn grant(db: &Db, role: i64, key: &str, reach: &str) -> Outcome {
     Ok(())
 }
 
+/// Sets the reach of one of the editor's own allows.
+async fn hold(db: &Db, key: &str, reach: &str) -> Outcome {
+    db.get()
+        .await?
+        .execute(
+            "UPDATE principal_capabilities SET reach=$3 WHERE user_id=$1 AND capability=$2",
+            &[&EDITOR, &key, &reach],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Every account's own allows and denies, which a role save never touches.
 async fn direct(db: &Db) -> Outcome<Vec<(i64, String, bool, String)>> {
     Ok(db
@@ -427,6 +439,35 @@ async fn main() -> Outcome {
         &stored(&db, role).await?,
         &expected,
     );
+
+    println!("== The editor loses a permission while the form is open");
+    arrange(&db, role, &start).await?;
+    let (mut page, mut form) = browser.open(&mut db, role).await?;
+    form.ticked.insert(OFFERED_UNUSED.into());
+    let body = browser
+        .send(&mut db, &mut *page, form.post("role-permissions-change"))
+        .await?;
+    let form = Form::read(&body.html)?;
+    hold(&db, OFFERED_TEAM, "own").await?;
+    let body = browser
+        .send(&mut db, &mut *page, form.post("role-permissions-change"))
+        .await?;
+    let form = Form::read(&body.html)?;
+    checks.check(
+        "the picker stops offering it",
+        !form.offered.contains(OFFERED_TEAM),
+    );
+    browser
+        .send(&mut db, &mut *page, form.post("save-role-permissions"))
+        .await?;
+    let mut expected = start.clone();
+    expected.insert(OFFERED_UNUSED.into(), "all".into());
+    checks.same(
+        "it stays on the role at its reach beside the new tick",
+        &stored(&db, role).await?,
+        &expected,
+    );
+    hold(&db, OFFERED_TEAM, "all").await?;
 
     println!("== A permission the editor may not give");
     arrange(&db, role, &start).await?;
