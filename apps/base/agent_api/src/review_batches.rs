@@ -286,7 +286,11 @@ pub(crate) async fn record_batch(
             crate::schema::scrub_write_only(&registered.input, &mut op.input);
             if let Handler::SafeWrite(owner) = registered.definition.handler {
                 owner.scrub_input(&mut op.input);
-                if let Some(created) = owner.creates() {
+                let company = crate::privacy::is_company_key(&op.key);
+                if let Some(created) = owner
+                    .creates()
+                    .filter(|created| !company || created.kind == "company")
+                {
                     if let Some(id) = entry["result"]["result"]
                         .pointer(created.id_pointer)
                         .and_then(Value::as_i64)
@@ -294,7 +298,7 @@ pub(crate) async fn record_batch(
                     {
                         refs.push(json!({"step": step, "kind": created.kind, "id": id}));
                     }
-                } else if crate::privacy::is_company_key(&op.key) {
+                } else if company {
                     if let Some(id) = op
                         .input
                         .get("company_id")

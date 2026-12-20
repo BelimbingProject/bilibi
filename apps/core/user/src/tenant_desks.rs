@@ -3,10 +3,10 @@
 //! staff in one unified `Staff & Desks` table: seated staff show their company
 //! desk(s), and any genuinely deskless staff show `No desk` with a 1-click
 //! `Add desk` action that auto-links or creates their `Person` behind the
-//! scenes via `core.user.desk.set` (or `set_own_desk` for one's own first desk).
+//! scenes via `core.user.desk.set`, one's own first desk included.
 use crate::{
-    account_agent::ASSIGN_OWN,
     contributions::{DESK_MANAGE, VIEW},
+    desk_list::{self, DeskQuery, Sort, StaffDeskRow, ACCOUNTS},
     desks::{manageable_operating_companies, LIVE_DESKS},
     panels::{escape_like, event, render},
     web::Pages,
@@ -59,42 +59,6 @@ struct StaffTarget {
     email: String,
 }
 
-/// One row of the unified `Staff & Desks` table: either a live desk or a
-/// genuinely deskless staff account (`company == None`).
-struct StaffDeskRow {
-    user: Option<i64>,
-    person: Option<i64>,
-    display_name: String,
-    email: String,
-    company: Option<i64>,
-    company_name: Option<String>,
-    company_archived: bool,
-}
-
-impl StaffDeskRow {
-    fn from_row(row: &tokio_postgres::Row) -> Self {
-        Self {
-            person: row.get(0),
-            display_name: row.get(1),
-            email: row.get::<_, Option<String>>(2).unwrap_or_default(),
-            company: row.get(3),
-            company_name: row.get(4),
-            user: row.get(5),
-            company_archived: row.get(6),
-        }
-    }
-
-    fn key(&self) -> String {
-        match (self.person, self.company, self.user) {
-            (Some(person), Some(company), _) => format!("{person}-{company}"),
-            (_, _, Some(user)) => format!("u-{user}"),
-            (Some(person), None, None) => format!("p-{person}"),
-            (None, None, None) => "0".into(),
-            (None, Some(company), None) => format!("c-{company}"),
-        }
-    }
-}
-
 struct Assign {
     query: String,
     target: Option<StaffTarget>,
@@ -125,12 +89,6 @@ pub(crate) struct TenantDesks {
     pending: Option<PendingRemoval>,
     rows_changed: bool,
 }
-
-const ACCOUNTS: &str = "FROM users u \
-     JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-     LEFT JOIN persons p ON p.tenant_id = u.tenant_id AND p.id = u.person_id AND p.retired_at IS NULL \
-     WHERE u.tenant_id = $1 AND u.kind = 'staff' AND u.deleted_at IS NULL \
-       AND u.status IN ('active', 'disabled')";
 
 fn staff_target_from_row(row: &tokio_postgres::Row) -> StaffTarget {
     StaffTarget {
@@ -268,72 +226,24 @@ impl TenantDesks {
         let (entries, total, desk_total, companies, deskless_total) = if can_read {
             let client = db.get().await?;
             self.list.search = self.list.search.trim().chars().take(200).collect();
-            let pattern = (!self.list.search.is_empty())
-                .then(|| format!("%{}%", escape_like(&self.list.search)));
-            let desc = self.list.sort_dir == Some(SortDir::Desc);
-            let order = match (self.list.sort_by.as_deref(), desc) {
-                (Some("email"), false) => "lower(email) ASC, lower(display_name) ASC, sort_id ASC",
-                (Some("email"), true) => {
-                    "lower(email) DESC, lower(display_name) DESC, sort_id DESC"
-                }
-                (Some("company"), false) => {
-                    "company_name IS NULL ASC, lower(COALESCE(company_name, '')) ASC, lower(display_name) ASC, sort_id ASC"
-                }
-                (Some("company"), true) => {
-                    "company_name IS NULL DESC, lower(COALESCE(company_name, '')) DESC, lower(display_name) DESC, sort_id DESC"
-                }
-                (_, true) => {
-                    "lower(display_name) DESC, lower(COALESCE(company_name, '')) DESC, sort_id DESC"
-                }
-                _ => "lower(display_name) ASC, lower(COALESCE(company_name, '')) ASC, sort_id ASC",
+            let query = |offset| DeskQuery {
+                search: &self.list.search,
+                company: None,
+                sort: match self.list.sort_by.as_deref() {
+                    Some("email") => Sort::Email,
+                    Some("company") => Sort::Company,
+                    _ => Sort::Person,
+                },
+                descending: self.list.sort_dir == Some(SortDir::Desc),
+                limit: self.list.page_size as i64,
+                offset,
             };
-            let limit = self.list.page_size as i64;
-            let offset = self.list.offset() as i64;
-            let sql = format!(
-                "WITH unified AS ( \
-                     SELECT d.person_id AS person_id, d.person_name AS display_name, \
-                            COALESCE(staff.email, '') AS email, d.company_id AS company_id, \
-                            d.company_name AS company_name, staff.user_id AS user_id, \
-                            (c.status = 'archived') AS company_archived, d.id AS sort_id \
-                     FROM {LIVE_DESKS} d \
-                     JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
-                     LEFT JOIN LATERAL ( \
-                         SELECT u.id AS user_id, i.email AS email \
-                         FROM users u \
-                         JOIN user_identities i ON i.id = u.identity_id AND i.deleted_at IS NULL \
-                         WHERE u.tenant_id = d.tenant_id AND u.person_id = d.person_id \
-                           AND u.kind = 'staff' AND u.deleted_at IS NULL \
-                         ORDER BY u.id LIMIT 1 \
-                     ) staff ON true \
-                     WHERE d.tenant_id = $1 \
-                     UNION ALL \
-                     SELECT p.id AS person_id, COALESCE(p.name, u.name) AS display_name, \
-                            i.email AS email, NULL::bigint AS company_id, \
-                            NULL::text AS company_name, u.id AS user_id, \
-                            false AS company_archived, u.id AS sort_id \
-                     {ACCOUNTS} \
-                       AND (u.person_id IS NULL OR NOT EXISTS ( \
-                           SELECT 1 FROM {LIVE_DESKS} d \
-                           WHERE d.tenant_id = u.tenant_id AND d.person_id = u.person_id)) \
-                 ) \
-                 SELECT person_id, display_name, email, company_id, company_name, user_id, \
-                        company_archived, count(*) OVER () AS total \
-                 FROM unified \
-                 WHERE ($4::text IS NULL OR display_name ILIKE $4 OR email ILIKE $4 \
-                        OR COALESCE(company_name, 'No desk') ILIKE $4) \
-                 ORDER BY {order} LIMIT $2 OFFSET $3"
-            );
-            let mut rows = client
-                .query(&sql, &[&tenant, &limit, &offset, &pattern])
-                .await?;
-            if rows.is_empty() && self.list.page > 1 {
+            let (mut entries, mut total) =
+                desk_list::search(&**client, scope, &query(self.list.offset() as i64)).await?;
+            if entries.is_empty() && self.list.page > 1 {
+                (entries, total) = desk_list::search(&**client, scope, &query(0)).await?;
                 self.list.page = 1;
-                rows = client
-                    .query(&sql, &[&tenant, &limit, &0_i64, &pattern])
-                    .await?;
             }
-            let total = rows.first().map_or(0, |row| row.get::<_, i64>(7));
-            let entries: Vec<StaffDeskRow> = rows.iter().map(StaffDeskRow::from_row).collect();
             let counts = client
                 .query_one(
                     &format!(
@@ -545,7 +455,7 @@ impl TenantDesks {
                         let uid_str = user_id.to_string();
                         let (event_name, title) = match sole {
                             Some(company) if user_id == scope.user() => (
-                                ASSIGN_OWN,
+                                "tenant_quick_assign",
                                 format!("Add desk for yourself in {}", company.name),
                             ),
                             Some(company) => (
@@ -783,18 +693,6 @@ impl TenantDesks {
             None => company,
         };
         let company = render(&company)?;
-        let is_own_first = match assign.target.as_ref() {
-            Some(target) if target.user == scope.user() => match target.person {
-                Some(person) => crate::desks::is_own_first(client, scope, person).await?,
-                None => scope.current_company().is_none(),
-            },
-            _ => false,
-        };
-        let event_name = if is_own_first {
-            ASSIGN_OWN
-        } else {
-            "tenant_assign"
-        };
         let mut actions = render(&Button {
             id: &format!("{ANCHOR}-assign-cancel"),
             event: "tenant_close_dialog",
@@ -812,7 +710,7 @@ impl TenantDesks {
         })?);
         body.push(&render(&Form {
             id: &format!("{ANCHOR}-assign-form"),
-            event: event_name,
+            event: "tenant_assign",
             body: company,
             actions,
             ..Form::default()
@@ -1039,59 +937,6 @@ impl LiveState<Scope, Error> for TenantDesks {
                                 )
                                 .await
                                 .map(|_| ());
-                            self.finish_write(written, true).await?;
-                        }
-                        ASSIGN_OWN => 'own: {
-                            let company = match params::positive_id(value["company_id"].as_str()) {
-                                Some(company) => {
-                                    if let Some(assign) = &mut self.assign {
-                                        if assign
-                                            .target
-                                            .as_ref()
-                                            .is_some_and(|t| t.user != request.scope.user())
-                                        {
-                                            return Err(Error::Invalid);
-                                        }
-                                        assign.company = Some(company);
-                                        assign.company_missing = false;
-                                    }
-                                    company
-                                }
-                                None if self.assign.is_none() => {
-                                    // 1-click self-assign in a single-operating-company tenant.
-                                    let companies = {
-                                        let client = request.db.get().await?;
-                                        manageable_operating_companies(&**client, request.scope)
-                                            .await?
-                                    };
-                                    match companies.as_slice() {
-                                        [sole] => sole.id,
-                                        _ => {
-                                            return Err(Error::Refused(
-                                                "Choose a company for the desk.".into(),
-                                            ));
-                                        }
-                                    }
-                                }
-                                None => {
-                                    if let Some(assign) = &mut self.assign {
-                                        assign.company = None;
-                                        assign.company_missing = true;
-                                    }
-                                    break 'own;
-                                }
-                            };
-                            let written = self
-                                .pages
-                                .users
-                                .set_own_desk(
-                                    request.db,
-                                    request.scope,
-                                    request.credential,
-                                    company,
-                                )
-                                .await
-                                .map_err(ContractError::Backend);
                             self.finish_write(written, true).await?;
                         }
                         "tenant_assign" => 'assign: {

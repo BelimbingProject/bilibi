@@ -3,7 +3,6 @@
 //! `core.user.desk.set`.
 use super::desks_dialog::{add_dialog, resolve_pick, AddDialog, PickedItem, PICKER_LIMIT};
 use super::{event, render};
-use crate::account_agent::ADD_OWN;
 use crate::web::Pages;
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -126,27 +125,6 @@ impl Desks {
             picker_query: String::new(),
             selected: Vec::new(),
         })
-    }
-
-    /// The Add dialog's submit: one's own first desk, chosen alone, has its
-    /// own event; everything else is the reviewed write.
-    async fn add_event(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<&'static str> {
-        let person = match self.selected.as_slice() {
-            [picked] if self.company => picked.id,
-            [_] => self.id,
-            _ => return Ok("desk_assign_many"),
-        };
-        Ok(
-            if crate::desks::is_own_first(client, scope, person).await? {
-                ADD_OWN
-            } else {
-                "desk_assign_many"
-            },
-        )
     }
 
     /// Staff dropped on a company's Desks panel: the same Add desks review
@@ -609,7 +587,7 @@ impl Desks {
                     picker_query: &self.picker_query,
                     selected: &self.selected,
                     modal_error: self.modal_error.as_deref(),
-                    event: self.add_event(&**client, scope).await?,
+                    event: "desk_assign_many",
                 },
             )
             .await?
@@ -748,7 +726,7 @@ impl LiveState<Scope, Error> for Desks {
                             .ok_or(Error::Invalid)?;
                             self.selected.retain(|item| item.id != target_id);
                         }
-                        "desk_assign_many" | ADD_OWN => {
+                        "desk_assign_many" => {
                             let mut ids: Vec<i64> =
                                 self.selected.iter().map(|item| item.id).collect();
                             if let Some(posted) = value["selected_ids[]"].as_array() {
@@ -786,8 +764,10 @@ impl LiveState<Scope, Error> for Desks {
                                         }
                                     })
                                     .collect();
+                                // One's own first desk changes who the write
+                                // runs as, so it cannot share a plan.
                                 let mut own_first = false;
-                                {
+                                if pairs.len() > 1 {
                                     let client = request.db.get().await?;
                                     for &(_, person) in &pairs {
                                         own_first |= crate::desks::is_own_first(
@@ -798,34 +778,7 @@ impl LiveState<Scope, Error> for Desks {
                                         .await?;
                                     }
                                 }
-                                let written = if key == ADD_OWN {
-                                    // The self path takes no Person, so it
-                                    // answers only one's own, chosen alone.
-                                    match pairs.as_slice() {
-                                        &[(company, person)]
-                                            if request
-                                                .scope
-                                                .actor()
-                                                .person()
-                                                .map(|own| own.get())
-                                                == Some(person) =>
-                                        {
-                                            self.pages
-                                                .users
-                                                .set_own_desk(
-                                                    request.db,
-                                                    request.scope,
-                                                    request.credential,
-                                                    company,
-                                                )
-                                                .await
-                                                .map_err(bilibi_agent_api::Error::Backend)
-                                        }
-                                        _ => return Err(Error::Invalid),
-                                    }
-                                } else if own_first {
-                                    // The reviewed write cannot include it, and
-                                    // the others would follow under a stale identity.
+                                let written = if own_first {
                                     Err(bilibi_agent_api::Error::Backend(Error::Refused(
                                         "Add your own first desk by itself, then add the rest."
                                             .into(),

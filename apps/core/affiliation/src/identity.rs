@@ -167,6 +167,27 @@ pub async fn create(
     let affiliation = insert(tx, tenant, input).await?;
     Ok(affiliation.redact(&masked))
 }
+/// The Affiliation of an owner the platform operator seats from the tenant's
+/// setup (ADR 36), in the operator's audited transaction, right after Core User
+/// proved the account is the operator's own sign-in and created its Person
+/// there. Any other scope is refused; it needs `admin.user.desk.manage`.
+pub async fn provision_for_setup_desk(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    input: &AffiliationInput,
+) -> Result<Affiliation> {
+    check_context(tx, scope)?;
+    if scope.setup_operator().is_none() {
+        return Err(Error::Forbidden);
+    }
+    authorize_key(tx.sql(), scope, "admin.user.desk.manage").await?;
+    let input = validate(input, None)?;
+    let tenant = scope.tenant();
+    bilibi_company::lock_account_company_in(tx.sql(), tenant, input.organisation_id)
+        .await
+        .map_err(company_error)?;
+    insert(tx, tenant, input).await
+}
 async fn lock_existing(
     tx: &MutationTransaction<'_>,
     scope: &Scope,

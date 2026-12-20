@@ -391,6 +391,14 @@ pub trait WriteHandler: Send + Sync {
         false
     }
 
+    /// Whether this operation may give the caller their own first Person or
+    /// desk, so a plan of this one step still proves the same caller when it
+    /// ends. Only a fact the caller had none of may appear; a changed one is
+    /// refused, as for every write.
+    fn begins_caller_workplace(&self) -> bool {
+        false
+    }
+
     /// An owner whose write sends data outside the installation declares it
     /// here; a tenant script may then select it only under approved terms.
     fn outbound(&self) -> Option<&'static Outbound> {
@@ -437,6 +445,11 @@ pub trait WriteHandler: Send + Sync {
     /// Declare only an actual newly inserted record, never an update or lookup.
     fn creates(&self) -> Option<CreatedRecord> {
         None
+    }
+    /// Whether the [`Self::creates`] declaration makes this write a bulk
+    /// import target. An owner that only reports the new record answers `false`.
+    fn creates_import_target(&self) -> bool {
+        true
     }
     /// Declare the mounted GET staff page (and record when there is one)
     /// where the person sees the result of this write.

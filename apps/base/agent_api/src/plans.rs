@@ -5,7 +5,7 @@ use crate::{
     CONTENT_NOTICE,
 };
 use bilibi_database::{Context, Db, MutationBoundary};
-use bilibi_party_ids::OrganisationId;
+use bilibi_party_ids::{OrganisationId, PersonId};
 pub use bilibi_session::CredentialHold;
 use bilibi_session::Sessions;
 use bilibi_settings::Settings;
@@ -1115,14 +1115,24 @@ impl Plans {
             {
                 return Err(bilibi_database::Error::Conflict.into());
             }
-            if binding
-                != self::binding(&PlanIdentity {
+            let begins_workplace = operations.iter().any(|op| {
+                self.registry
+                    .operations
+                    .get(op.key.as_str())
+                    .is_some_and(|registered| match registered.definition.handler {
+                        Handler::SafeWrite(owner) => owner.begins_caller_workplace(),
+                        _ => false,
+                    })
+            });
+            closing_proof(
+                &identity,
+                &PlanIdentity {
                     scope: final_scope.clone(),
                     credential_binding: final_identity.credential_binding,
-                })?
-            {
-                return Err(bilibi_database::Error::Unauthorized.into());
-            }
+                },
+                begins_workplace,
+                operations.len() > 1,
+            )?;
             let steps: Vec<crate::result_page::CommittedStep<'_>> = operations
                 .iter()
                 .zip(&committed)
@@ -1229,16 +1239,23 @@ impl Plans {
         Ok(identity)
     }
 }
-fn scope_binding(scope: &Scope) -> Value {
-    let company = match scope.channel() {
+/// The company a channel's proof binds: a page works in its session's desk,
+/// every other door names the company per request.
+fn bound_company(scope: &Scope) -> Option<OrganisationId> {
+    match scope.channel() {
         Channel::Web => scope.current_company(),
         Channel::Api | Channel::Mcp | Channel::Job => None,
-    };
+    }
+}
+fn scope_binding(scope: &Scope) -> Value {
+    binding_with(scope, scope.actor().person(), bound_company(scope))
+}
+fn binding_with(scope: &Scope, person: Option<PersonId>, company: Option<OrganisationId>) -> Value {
     json!([
         scope.tenant(),
         "user",
         scope.user(),
-        scope.actor().person(),
+        person,
         company,
         scope.actor().organisation(),
         scope.actor().affiliation()
@@ -1254,6 +1271,48 @@ pub(crate) fn binding(identity: &PlanIdentity) -> Result<String> {
         identity.credential_binding
     ])
     .to_string())
+}
+/// The closing proof of a write: the identity that began it still stands.
+/// `begins_workplace` is an owner's declaration
+/// ([`crate::WriteHandler::begins_caller_workplace`]): then a caller who had
+/// no Person or desk may end with one, and nothing else may differ. `shared`
+/// says other steps ran in the same plan; those were reviewed for a caller
+/// without it, so the first desk must be a plan of its own.
+pub(crate) fn closing_proof(
+    began: &PlanIdentity,
+    ended: &PlanIdentity,
+    begins_workplace: bool,
+    shared: bool,
+) -> Result<()> {
+    let (first, last) = (binding(began)?, binding(ended)?);
+    if first == last {
+        return Ok(());
+    }
+    // A fact the caller began with must still be the same one; a fact the
+    // caller began without is left out of the comparison.
+    let without_new = binding_with(
+        &ended.scope,
+        began
+            .scope
+            .actor()
+            .person()
+            .and(ended.scope.actor().person()),
+        bound_company(&began.scope).and(bound_company(&ended.scope)),
+    );
+    if !begins_workplace
+        || began.credential_binding != ended.credential_binding
+        || scope_binding(&began.scope) != without_new
+    {
+        return Err(bilibi_database::Error::Unauthorized.into());
+    }
+    if shared {
+        return Err(bilibi_database::Error::Refused(
+            "Your own first desk needs a plan of its own. Commit it alone, then plan the rest."
+                .into(),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 use bilibi_module_registry::{Contribution, Provenance};

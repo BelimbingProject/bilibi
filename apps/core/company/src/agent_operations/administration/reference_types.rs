@@ -113,6 +113,15 @@ fn reserve_reference_row(client: &dyn OperationClient, kind: ReferenceKind, id: 
 
 pub(super) struct ReferenceCreate;
 impl WriteHandler for ReferenceCreate {
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: "company_reference_type",
+            id_pointer: "/record/id",
+        })
+    }
     fn audit_as_operation(&self) -> bool {
         true
     }

@@ -393,10 +393,18 @@ impl WriteHandler for Write {
     fn record_name(&self) -> Option<&'static str> {
         matches!(self, Self::CreateRole).then_some("Relationship role")
     }
+    fn creates_import_target(&self) -> bool {
+        !matches!(self, Self::Assign)
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
-        // A catalog role has no Records page. The result id is the role.
-        matches!(self, Self::CreateRole).then_some(bilibi_agent_api::CreatedRecord {
-            kind: "relationship_role",
+        // Neither has a Records page. The result id is the role or the link.
+        let kind = match self {
+            Self::CreateRole => "relationship_role",
+            Self::Assign => "company_relationship",
+            _ => return None,
+        };
+        Some(bilibi_agent_api::CreatedRecord {
+            kind,
             id_pointer: "/id",
         })
     }

@@ -109,6 +109,17 @@ impl AffiliationService {
     ) -> std::result::Result<Affiliation, Error> {
         identity::provision(tx, input).await
     }
+    /// The Affiliation of an owner the platform operator seats from the
+    /// tenant's setup, in the caller's audited transaction. Needs
+    /// `admin.user.desk.manage` and a tenant-setup scope.
+    pub async fn provision_for_setup_desk_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        input: &AffiliationInput,
+    ) -> std::result::Result<Affiliation, Error> {
+        identity::provision_for_setup_desk(tx, scope, input).await
+    }
     pub async fn update(
         &self,
         db: &mut Db,

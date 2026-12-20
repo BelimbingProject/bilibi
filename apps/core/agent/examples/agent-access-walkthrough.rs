@@ -23,6 +23,8 @@ use serde_json::json;
 use std::time::{Duration, Instant, SystemTime};
 use tokio_postgres::{Client, Transaction};
 
+#[path = "agent-access/first_desk.rs"]
+mod first_desk;
 #[path = "agent-access/permission_raise.rs"]
 mod permission_raise;
 
@@ -4082,6 +4084,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     check_deskless_contact_review(db, &services, &authentication, &grants, &registry, &plans)
         .await?;
+
+    first_desk::check(db, &authentication, &grants, &plans).await?;
 
     println!("\n== ended-connection and expired-token refusal reasons ==");
     // 1. Expired access token on a live connection returns AccessTokenExpired (not recorded as a refusal).

@@ -4,7 +4,7 @@ use crate::{
     change,
     confirmations::{self, utc_rfc3339},
     own_connection_access, revoke_rows, AgentAccess, ConnectionSummary, ConnectionWriteOutcome,
-    OAuthError,
+    OAuthError, Revoked,
 };
 use bilibi_agent_api::{
     invalid,
@@ -754,7 +754,8 @@ impl AgentAccess {
             ).await?.ok_or(Error::NotFound)?;
             let (conn_t, conn_u, conn_id, agent_id, label, previous): (i64, i64, Option<i64>, String, String, Option<String>) =
                 (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5));
-            let (changes, cancelled) = revoke_rows(sql, conn_t, conn_u, Some(id), "turned_off").await?;
+            let (changes, cancelled) =
+                revoke_rows(sql, conn_t, conn_u, Revoked::One(id), "turned_off").await?;
             if changes.is_empty() { return Err(Error::NotFound); }
             Ok(((conn_t, conn_u, conn_id, agent_id, label, previous, cancelled), changes))
         })).await;

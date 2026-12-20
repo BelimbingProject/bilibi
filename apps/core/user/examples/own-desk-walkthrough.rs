@@ -1,6 +1,7 @@
 //! A person's own desk, driven through the Tenant page. Their first desk is
-//! written by the narrow self path, while the reviewed write still refuses any
-//! change to the identity that authorized it. Nobody removes their own desk.
+//! the same reviewed write as any other, in a plan of its own: their session
+//! stays, and their account's other sessions end when it also creates their
+//! Person. Nobody removes their own desk.
 //!
 //! BILIBI_OWN_DESK_DEMO=disposable and a migrated disposable DATABASE_URL.
 use bilibi_agent_api::page::{Call, PageContracts};
@@ -76,7 +77,7 @@ fn assign(company: i64) -> Vec<Value> {
     vec![
         json!({"type":"tenant_open_assign_for","id":"1"}),
         // A posted Person or account is not an input of the write.
-        json!({"type":"tenant_assign_own","company_id":company.to_string(),"person_id":"2","user_id":"7"}),
+        json!({"type":"tenant_assign","company_id":company.to_string(),"person_id":"2","user_id":"7"}),
     ]
 }
 
@@ -165,30 +166,35 @@ async fn main() -> Result<(), Error> {
     let deskless = app.security.guard(db, &login.token).await?;
     assert!(deskless.current_company().is_none());
 
-    let reviewed = contracts
-        .submit(
+    // Sharing the plan with another step would run that step as someone with a
+    // workplace its review did not have.
+    let shared = contracts
+        .submit_many(
             db,
             &Call {
                 scope: &deskless,
                 credential: &login.token,
                 service: "core/user.pages",
-                event: "tenant_assign",
+                event: "desk_assign_many",
                 contract: "core.user.desk.set",
             },
-            json!({"company_id":1,"person_id":1,"assigned":true}),
+            vec![
+                json!({"company_id":1,"person_id":1,"assigned":true}),
+                json!({"company_id":1,"person_id":3,"assigned":true}),
+            ],
         )
         .await;
     assert!(
         matches!(
-            reviewed,
+            &shared,
             Err(bilibi_agent_api::Error::Backend(
-                bilibi_database::Error::Unauthorized
-            ))
+                bilibi_database::Error::Refused(reason)
+            )) if reason.contains("a plan of its own")
         ),
-        "a reviewed write changed its own identity: {reviewed:?}"
+        "a first desk shared its plan: {shared:?}"
     );
     assert_eq!(desks(1).await?, Vec::<i64>::new());
-    println!("PASS: the reviewed write still refuses to change the caller's identity");
+    println!("PASS: one's own first desk cannot share a plan, and nothing is written");
 
     // Company 100 belongs to another tenant.
     let html = page(
@@ -223,7 +229,7 @@ async fn main() -> Result<(), Error> {
     assert_eq!(desks(2).await?, [2], "another account's desks changed");
     let audited: bool = sql
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM base_audit_actions WHERE tenant_id=1 AND actor_id=1 AND event='user.desk.set')",
+            "SELECT EXISTS(SELECT 1 FROM base_audit_actions WHERE tenant_id=1 AND actor_id=1 AND event='core.user.desk.set')",
             &[],
         )
         .await?
@@ -266,8 +272,7 @@ async fn main() -> Result<(), Error> {
     )
     .await
     .and_then(|html| {
-        // Picking oneself alone turns the dialog's submit into the self path.
-        if html.contains("desk_add_own") {
+        if html.contains("desk_assign_many") {
             Ok(())
         } else {
             Err("Add desks did not offer one's own first desk".into())
@@ -280,11 +285,61 @@ async fn main() -> Result<(), Error> {
         &deskless,
         &login.token,
         "company_desks",
-        &add("desk_add_own", json!(["1"])),
+        &add("desk_assign_many", json!(["1"])),
     )
     .await?;
     assert_eq!(desks(1).await?, [1]);
     println!("PASS: Add desks takes one's own first desk by itself");
+
+    // With no Person yet, the same write creates one. The session that asked
+    // stays signed in and the account's other sessions end.
+    sql.execute("DELETE FROM user_desks WHERE person_id=1", &[])
+        .await?;
+    sql.execute("UPDATE users SET person_id=NULL WHERE id=1", &[])
+        .await?;
+    let sign_in = async |db: &mut bilibi_database::Db| {
+        users
+            .login(
+                db,
+                "manager@example.test",
+                bilibi_walkthrough_fixture::PASSWORD,
+            )
+            .await
+    };
+    let (asking, other) = (sign_in(db).await?, sign_in(db).await?);
+    let unlinked = app.security.guard(db, &asking.token).await?;
+    assert!(unlinked.actor().person().is_none());
+    let html = page(
+        db,
+        &pages,
+        &contracts,
+        &unlinked,
+        &asking.token,
+        "tenant_desks",
+        &assign(1),
+    )
+    .await?;
+    assert!(
+        html.contains("Desk assigned."),
+        "an unlinked manager's first desk"
+    );
+    let seated = app.security.guard(db, &asking.token).await?;
+    let own = seated
+        .actor()
+        .person()
+        .ok_or("no Person was created")?
+        .get();
+    assert_ne!(own, 1, "an existing contact was claimed");
+    assert_eq!(desks(own).await?, [1]);
+    assert!(
+        app.security.guard(db, &other.token).await.is_err(),
+        "another session outlived the new Person link"
+    );
+    println!("PASS: a first desk creates the missing Person, keeps this session, ends the others");
+    sql.execute("DELETE FROM user_desks WHERE person_id=$1", &[&own])
+        .await?;
+    sql.execute("UPDATE users SET person_id=1 WHERE id=1", &[])
+        .await?;
 
     // Without tenant-wide company management, a deskless desk manager reaches
     // no company.

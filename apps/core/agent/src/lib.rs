@@ -2669,7 +2669,7 @@ impl AgentAccess {
             .mutate(move |sql| {
                 Box::pin(async move {
                     let (changes, cancelled) =
-                        revoke_rows(sql, tenant, user, Some(id), reason).await?;
+                        revoke_rows(sql, tenant, user, Revoked::One(id), reason).await?;
                     Ok((cancelled, changes))
                 })
             })
@@ -2719,19 +2719,31 @@ impl AgentAccess {
     }
 }
 
+/// Which of an account's connections a revocation ends.
+#[derive(Clone, Copy)]
+pub(crate) enum Revoked {
+    One(i64),
+    /// Every connection but the one, when there is one, that makes the change.
+    AllExcept(Option<i64>),
+}
+
 /// The one token-and-connection revocation path, used by owner revocation,
 /// refresh-token replay and account-wide credential reset.
 pub(crate) async fn revoke_rows(
     sql: &Transaction<'_>,
     tenant: i64,
     user: i64,
-    id: Option<i64>,
+    which: Revoked,
     reason: &'static str,
 ) -> Result<(Vec<Change>, Vec<String>)> {
+    let (id, kept) = match which {
+        Revoked::One(id) => (Some(id), None),
+        Revoked::AllExcept(kept) => (None, kept),
+    };
     let rows = sql
         .query(
-            "UPDATE core_agent_connections SET revoked_at=now(),end_reason=$4,enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ($3::bigint IS NULL OR id=$3) AND revoked_at IS NULL RETURNING id",
-            &[&tenant, &user, &id, &reason],
+            "UPDATE core_agent_connections SET revoked_at=now(),end_reason=$4,enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ($3::bigint IS NULL OR id=$3) AND id IS DISTINCT FROM $5::bigint AND revoked_at IS NULL RETURNING id",
+            &[&tenant, &user, &id, &reason, &kept],
         )
         .await?;
     if rows.is_empty() {
@@ -2757,6 +2769,33 @@ pub(crate) async fn revoke_rows(
         )
     }));
     Ok((changes, cancelled))
+}
+
+/// Records the account's Person on the connection that just linked it. A
+/// connection works only while its account is the identity that approved it
+/// (`AgentAccess::live`), and this one made the change itself. It only fills
+/// in a first Person, never replaces one, and leaves a connection of another
+/// membership alone.
+pub(crate) async fn follow_person(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    user: i64,
+    id: i64,
+) -> Result<Option<Change>> {
+    Ok(sql
+        .query_opt(
+            "UPDATE core_agent_connections c SET person_id=u.person_id,updated_at=now() FROM users u WHERE c.id=$3 AND c.tenant_id=$1 AND c.user_id=$2 AND c.revoked_at IS NULL AND c.person_id IS NULL AND u.tenant_id=c.tenant_id AND u.id=c.user_id AND u.person_id IS NOT NULL RETURNING u.person_id",
+            &[&tenant, &user, &id],
+        )
+        .await?
+        .map(|row| {
+            change(
+                "agent_connection",
+                id,
+                json!({"person_id": null}),
+                json!({"person_id": row.get::<_, i64>(0)}),
+            )
+        }))
 }
 
 /// Keep ended access-token digests so later bearer calls from that token's

@@ -351,6 +351,21 @@ impl bilibi_agent_api::PreviewOn for Write {
     }
 }
 impl WriteHandler for Write {
+    fn creates_import_target(&self) -> bool {
+        false
+    }
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        let kind = match self.0 {
+            Action::Create => "work_calendar",
+            Action::CreateSet | Action::CopySet => "holiday_set",
+            _ => return None,
+        };
+        // Both are named by their code everywhere, so the code is the id.
+        Some(bilibi_agent_api::CreatedRecord {
+            kind,
+            id_pointer: "/code",
+        })
+    }
     fn owner(&self) -> &'static str {
         "core/work_calendar"
     }

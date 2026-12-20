@@ -47,6 +47,7 @@ A marked capability puts the boundary where the knowledge is: the module that de
 
 - An operator who can invite can create an account in the tenant. The operator console refuses to invite the operator's own sign-in, and every invitation and role the operator gives is visible to the tenant's administrators on Users and in their audit trail; entering the tenant's business data stays the tenant's decision.
 - A field the tenant restricts from any role stays closed to the operator, like an unattended principal, so the operator cannot read or edit a tax ID or registration number the tenant has restricted.
+- An operator who names their own sign-in as a tenant's first owner may give that account its first desk from setup, in the primary company, instead of on its first visit. That creates the account's own contact record and nothing about anyone else; every other account without a contact record stays closed to setup, because linking one needs `admin.user.update`.
 - A setup scope reaches no desk, so company-scoped work (`authorize_work_target`) refuses it, and a queued job started under it cannot re-prove its person.
 - The audit hash chain covers the actor id, not `actor_tenant_id`; the column is protected by the evidence guard like other non-chained facts.
 - A new setup capability is a review decision: mark it only when it configures the tenant and reads or changes no business record.

@@ -8,9 +8,10 @@
 //! existing empty tenant).
 //!
 //! An operator's own membership is seated (Person, affiliation and a desk in
-//! the primary company) at its first browser entry, on a transaction that
-//! belongs to that membership: the operator's transaction of the other tenant
-//! cannot write that tenant's Person.
+//! the primary company) at its first entry, on a transaction that belongs to
+//! that membership: the operator's transaction of the other tenant cannot
+//! write that tenant's Person. The operator may also seat it earlier from the
+//! tenant's setup, with `core.user.desk.set` (`desks::check_setup_owner`).
 use crate::{
     accounts::{email_taken, field_error, validate_email, FieldError},
     memberships::{digest, token},
@@ -78,16 +79,21 @@ pub struct PreparedOwner {
     pub user: i64,
     pub kind: &'static str,
     pub email: String,
+    /// The tenant's company their first desk is in.
+    pub company: i64,
 }
 
 impl PreparedOwner {
+    /// `desk` says where the owner's first desk is and when they get it: the
+    /// commit that names an owner never seats them.
     pub fn to_json(&self) -> serde_json::Value {
-        let status = if self.kind == "own_sign_in" {
-            "active"
+        let (status, when) = if self.kind == "own_sign_in" {
+            ("active", "when they first open the tenant, or earlier with core.user.desk.set for this company_id and user_id, under this tenant_id")
         } else {
-            "invited"
+            ("invited", "when they accept the invitation")
         };
-        json!({"user_id":self.user,"kind":self.kind,"email":self.email,"status":status})
+        json!({"user_id":self.user,"kind":self.kind,"email":self.email,"status":status,
+            "desk":{"company_id":self.company,"assigned":false,"given":when}})
     }
 }
 
@@ -327,6 +333,7 @@ impl UserService {
             user,
             kind: "own_sign_in",
             email,
+            company,
         })
     }
 
@@ -407,6 +414,7 @@ impl UserService {
             user: invitation.user,
             kind: "invitation",
             email: invitation.email,
+            company,
         })
     }
 

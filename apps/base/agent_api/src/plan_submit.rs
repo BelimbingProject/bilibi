@@ -2,7 +2,7 @@
 //! `Plans::submit_with_files`).
 use crate::{
     plan_prepare::PreviewFacts,
-    plans::{binding, PlanAuthority, PlannedOperation, Plans, PreviewTransaction},
+    plans::{closing_proof, PlanAuthority, PlannedOperation, Plans, PreviewTransaction},
     ContractFileRef, Error, Handler, Result,
 };
 use bilibi_database::Db;
@@ -116,9 +116,12 @@ impl Plans {
                     authority.verify(tx.sql()).await.map_err(Error::from)
                 })
                 .await?;
-            if binding_key != binding(&final_identity)? {
-                return Err(bilibi_database::Error::Unauthorized.into());
-            }
+            closing_proof(
+                &identity,
+                &final_identity,
+                owner.begins_caller_workplace(),
+                false,
+            )?;
             Ok::<_, Error>(result)
         }
         .await

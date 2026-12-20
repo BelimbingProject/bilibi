@@ -265,7 +265,7 @@ async fn main() -> Result<(), Failure> {
     }
     // Grant products.view + products.manage to manager role (role 1) and verify live discovery.
     sql.execute(
-        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'products.view'),(1,1,'products.manage') ON CONFLICT DO NOTHING",
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'products.view'),(1,1,'products.manage'),(1,1,'admin.portal.manage') ON CONFLICT DO NOTHING",
         &[],
     )
     .await?;
@@ -292,6 +292,17 @@ async fn main() -> Result<(), Failure> {
     }
     if keys.contains(&"core.person.create") {
         return Err("explicit core/person.contacts should supersede core.person.create".into());
+    }
+    let portal = "core.portal.invitation.create";
+    registry
+        .describe(&**db.get().await?, &admin.scope, portal)
+        .await
+        .map_err(|error| format!("{portal} must be a write the manager may call: {error}"))?;
+    let by_key = admin
+        .read(db, "base.bulk_data.schema", json!({"record_type": portal}))
+        .await;
+    if keys.contains(&portal) || by_key.is_ok() {
+        return Err(format!("{portal} must not be an import target: {by_key:?}").into());
     }
     // The picker names each record in the glossary's words, plural, not its operation title.
     for (key, label) in [
