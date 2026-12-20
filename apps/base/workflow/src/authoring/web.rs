@@ -34,6 +34,11 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/workflow",
+    static DEFINITIONS = bilibi_table_columns::TableColumns::new("base_workflow_definitions")
+        .labels(&[("owner", "Run by"), ("subject_type", "Record kind")]);
+}
+
 pub const INDEX: &str = "/workflow/definitions";
 pub(crate) const EDITOR: &str = "/workflow/definitions/{id}";
 pub(crate) const PAGES: &str = "base/workflow.definition-pages";
@@ -219,6 +224,7 @@ impl Index {
             pages,
             framed,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: DEFINITIONS
             columns: ListColumns::mount(
                 "workflow-definitions",
                 vec![
@@ -305,7 +311,7 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let display = self.pages.display(db, scope).await?;
         let search = self.state.search.trim().to_lowercase();
         let rows: Vec<DefinitionSummary> = self
@@ -384,6 +390,9 @@ impl Index {
             }
             table_rows.push(table_row);
         }
+        // A built-in default nobody has copied has no record yet.
+        let ids = page.entries.iter().filter_map(|row| row.id);
+        DEFINITIONS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new(
             "workflow-definitions-table",
             self.columns.flex_columns(),
@@ -394,8 +403,7 @@ impl Index {
             counts,
             &PAGE_SIZES,
         ));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Processes";
         table.framed = false;
         table.actions = self.may_copy;

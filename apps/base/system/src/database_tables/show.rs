@@ -3,7 +3,6 @@
 //! live rows across every tenant (only the installation owner gets here),
 //! with search over text columns, sort, paging and followed references;
 //! sensitive columns are never read.
-use super::sensitive::Mask;
 use super::{
     badges, catalog, layout, link, plural, table_path, text, titled, wrap, DatabaseTables, INDEX,
 };
@@ -11,6 +10,7 @@ use crate::render;
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
+use bilibi_table_columns::Mask;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_columns::ColumnsOutcome,
@@ -49,6 +49,7 @@ pub(super) struct Show {
 }
 
 fn columns(id: &str, builtins: &[(&str, &str)]) -> Result<ListColumns> {
+    // no table: the columns, indexes and links of one database table
     ListColumns::mount(
         id,
         builtins
@@ -116,6 +117,7 @@ impl Show {
             None
         } else {
             Some(
+                // no table: the page already shows every column of the table it opens
                 ListColumns::projection(
                     "database-table-data",
                     found
@@ -491,8 +493,7 @@ impl Show {
         flex.caption = "Table data";
         flex.event = "grid";
         flex.framed = true;
-        flex.zoom = data.zoom;
-        flex.suggestions = data.flex_suggestions();
+        data.apply_to(&mut flex);
         flex.empty = Some(TableEmpty::Content(Html::text(
             if self.list.search.is_empty() && filtered.is_none() {
                 "This table is empty."
@@ -801,8 +802,7 @@ fn small_table(
     table.caption = caption;
     table.event = event;
     table.framed = false;
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.empty = Some(TableEmpty::Content(Html::text(empty)));
     render(table)
 }

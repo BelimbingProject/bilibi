@@ -98,6 +98,7 @@ impl PersonPortalAccess {
         let person = params::positive_id(request.path.get("id").map(String::as_str))
             .and_then(|id| PersonId::new(id).ok())
             .ok_or(Error::Invalid)?;
+        // no table: one list of two kinds of record, invitations and accounts; Customer accounts lists each kind with its columns
         let columns = ListColumns::mount(
             "person-portal-access-table",
             vec![
@@ -390,8 +391,7 @@ impl PersonPortalAccess {
             self.columns.flex_columns(),
             flex_rows,
         );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Portal access of this person";
         table.framed = false;
         table.actions = can_manage;

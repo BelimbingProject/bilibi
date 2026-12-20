@@ -28,6 +28,12 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/user",
+    static STAFF = bilibi_table_columns::TableColumns::new("users")
+        .viewed_by(&[VIEW, crate::contributions::LIST])
+        .shown(&[("person_id", "person")]);
+}
+
 /// The menu page of this page, also the fallback landing for a staff member
 /// who signs in without a desk.
 pub(crate) const MENU_ID: &str = "admin.tenancy.own";
@@ -105,6 +111,7 @@ impl TenantDesks {
             pages,
             framed: request.framed,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: STAFF
             columns: ListColumns::mount(
                 "tenant-desks-table",
                 vec![
@@ -194,7 +201,7 @@ impl TenantDesks {
             .map(|row| staff_target_from_row(&row)))
     }
 
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.pages.require(db, scope, bilibi_tenancy::VIEW).await?;
         let tenant = scope.tenant();
         let (tenant_name, can_read, can_manage, can_view_person, may_view_workflows, manageable) = {
@@ -489,6 +496,14 @@ impl TenantDesks {
             let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
             pagination.page_event = "tenant_page";
             pagination.filters_event = "tenant_filters";
+            // A desk whose person has no account has no stored account to read.
+            let accounts: Vec<(String, String)> = entries
+                .iter()
+                .filter_map(|entry| Some((entry.key(), entry.user?.to_string())))
+                .collect();
+            STAFF
+                .load_keyed(db, scope, &mut self.columns, accounts)
+                .await?;
             let mut table = FlexTable::new("tenant-desks-table", self.columns.flex_columns(), rows)
                 .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
                 .pagination(pagination);
@@ -496,8 +511,7 @@ impl TenantDesks {
             table.framed = false;
             table.caption = "Staff & Desks";
             table.event = "tenant_grid";
-            table.zoom = self.columns.zoom;
-            table.suggestions = self.columns.flex_suggestions();
+            self.columns.apply_to(&mut table);
             if entries.is_empty() {
                 table.empty = Some(TableEmpty::State(if self.list.search.is_empty() {
                     EmptyState::missing(

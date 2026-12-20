@@ -96,7 +96,7 @@ A tenant's custom fields (`base/custom_fields`, ADR 21) are data, not declaratio
 
 - The owner selects its `custom_fields` JSON column in the table's source, declares it as a hidden text field and contributes a `bilibi_custom_fields::GridSource` naming the table and that field ([Custom Fields](../custom_fields/README.md#offer-custom-fields-on-a-record-type)).
 - Each active field becomes `cf_<key>` on that table, with the tenant's current label (`Table::field_label`; the `Field` itself carries the id as its label, so read labels through the table or the resolved `Column`). It resolves, projects, filters, groups and sorts like any field of the table, also through links (`work.company.cf_segment:list`), under the table's capability, reach and tenant predicate. An operator may withhold it from roles (Field Restrictions, `cf_<key>`); a scoped catalog then leaves it out for that reader. It is never masked. `Table::custom_watcher_condition` says whether the tenant offered it to Base Watchers conditions, and `custom_tables` reads the tenant's fields whatever the reader's grants, for a caller that pins them (Watchers' approval fingerprint).
-- Its value is SQL over the hidden field that `base/custom_fields` builds from the validated key and no request text. A record field projects only its stored id; `Table::custom_reference` and `Column::reference` carry its Base Records kind. [Reports](../reports/README.md#the-rule) owns permission-aware naming of cells and groups. The column remains available to readers of its root table. Only equals, one_of, empty and not_empty filters are accepted, comparing stored ids. List column pickers, saved list paths and related list paths exclude record fields; owners show their record fields as pills.
+- Its value is SQL over the hidden field that `base/custom_fields` builds from the validated key and no request text. A record field projects only its stored id; `Table::custom_reference` and `Column::reference` carry its Base Records kind. [Reports](../reports/README.md#the-rule) owns permission-aware naming of cells and groups. The column remains available to readers of its root table. Only equals, one_of, empty and not_empty filters are accepted, comparing stored ids. The table tab, saved list paths and related list paths exclude record fields; owners show their record fields as pills.
 - `Table::custom_search_values` gives Base Search the tenant's searchable text fields. `Table::is_custom` tells a page that draws its own `cf_` columns which fields are tenant fields.
 - Keys never change and are never reused, so each distinct `cf_<key>` id is kept once for the process; labels are not.
 
@@ -122,7 +122,7 @@ For example, Contacts calls its email **Personal email** in both places. Work em
 - Keep existing default columns. Fields added to this vocabulary appear in the picker; they do not change the default arrangement. New projected columns are display-only.
 - Exclude long text, files, structured documents and nested collections with `.excluded("reason")`. Short work-contact values may roll up across current affiliations. Existing default columns remain available even when they contain longer text.
 
-**Field metadata never grants access.** Grid checks table access and field restrictions on each load. A revoked column disappears from the table, address and the column picker. A built-in-only owner must apply its own current restrictions before rendering or handling column events.
+**Field metadata never grants access.** Grid checks table access and field restrictions on each load. A revoked column disappears from the table, address and the table tab. A built-in-only owner must apply its own current restrictions before rendering or handling column events.
 
 ## The scoped catalog
 
@@ -340,7 +340,7 @@ BILIBI_GRID_DEMO=disposable DATABASE_URL=... APP_ORIGIN=... BIND_ADDR=... \
 
 It replaces the reference fixture with twelve tenant-1 items and fourteen
 months of movements relative to today, then serves `/g3-lenses`: switch a
-column's lens from its chip, set the change-since date, step the row height and
+column's lens in the table tab, set the change-since date, step the row height and
 flip the timestamp clock; each reply re-projects for the signed-in scope.
 `G3_DUMP=<file>` first writes every cell through every lens it allows, with
 its inputs, as JSON lines.
@@ -350,7 +350,7 @@ its inputs, as JSON lines.
 `PageColumns` is the host a list page composes: the page keeps its own query, filters, sort and
 pagination, declares the columns it draws itself as `BuiltinColumn`s, and
 `PageColumns` adds the walked columns for exactly the rows the page listed.
-Removed default columns appear first in the picker, including related columns.
+A removed default column keeps its place in the table tab, switched off. A host whose rows are records of a database table also offers that table's other columns (`.with_database`, [Table columns](../table_columns/README.md)).
 
 Do not host walked columns through `ListColumns` plus your own projection:
 `PageColumns` owns the catalog pruning, the memory and the URL shape.
@@ -387,8 +387,7 @@ or a spec no catalog knows is pruned from the table, the address and the
 suggestions, and leaves the memory on the next arrangement. A lens named
 for a column that is not shown is dropped rather than carried. A page whose
 table is not in the account's catalog still works: the built-ins render and
-the add box offers only the page's removed built-ins, which it offers first
-by their label beside the catalog's columns. Rollup expansion in place
+the table tab lists only the page's own columns and those of its database table. Rollup expansion in place
 (`expand`/`collapse`) is accepted and ignored until Grid has an expansion
 read; a rollup cell still shows its aggregate through every lens.
 
@@ -410,12 +409,14 @@ later visit without an address shows the same arrangement. Paste the address
 into another account's browser to see the sender's view leave that account's
 memory alone. Reset forgets the page. The restriction switch restricts
 `unit_cost` for the signed-in account's roles and lifts it again, so a walked
-`unit_cost` column disappears from the table, the address and the add box
+`unit_cost` column disappears from the table, the address and the table tab
 while restricted.
 
 ## Saved and shared list views (#686, #1651)
 
-A person saves the list they see as a named view (columns, lenses, row height, change-since date, and the page's own sort, search and filters) for themselves (**Only me**, the default) or — with sharing permission — for everyone or a staff role. The primary table that restores `PageColumns::from_params` gets the strip of views above its table and a compact **Save view** button in the customization bar that opens the Save view modal; do not build a second saved-filters feature.
+A person saves the list they see as a named view (columns, lenses, row height, change-since date, and the page's own sort, search and filters) for themselves (**Only me**, the default) or — with sharing permission — for everyone or a staff role. The primary table that restores `PageColumns::from_params` gets the strip of views above its table and the save form in the table tab's View section: **Visible to**, then **Save view**. Do not build a second saved-filters feature.
+
+- **The system names the view** from the list's filters and then its sort ("Bug · By Submitted ↓"), cut to 80 characters, with 2, 3 … after a name another shared view or the person's own already has. The page passes its filters in words with `table.filtered(toolbar.words())`; without them the name is the sort alone, or "All records". The `base.grid.view.save` contract still takes a `name` from other callers.
 
 - **A view is a link, not access.** It is stored as JSON in `base_grid_shared_views` (+ `base_grid_shared_view_roles`) and opened as `?<query>` on the page's own address (`SharedView::query`), so the page applies the reader's own grants, field restrictions and reach, prunes what they may not see, and leaves their remembered arrangement alone (an address that names the arrangement wins, as for any shared link). The row height is always named so a view with the page's own columns still wins over a reader's memory.
 - **The page's own query** comes from the host's current canonical server state when the queued save is processed (`ViewCaller::query`), so preceding filter and sort events are included even while their response is in flight. `clean_params` omits Grid and pagination keys and rejects unsupported sizes without truncation; the page restores the saved query through its existing params handling.

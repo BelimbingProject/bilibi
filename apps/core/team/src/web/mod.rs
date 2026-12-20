@@ -20,6 +20,15 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/team",
+    static TEAMS = bilibi_table_columns::TableColumns::new("core_teams")
+        .shown(&[("company_id", "company"), ("parent_id", "parent")]);
+    static MEMBERS = bilibi_table_columns::TableColumns::new("core_team_members")
+        .key(&["team_id", "user_id"])
+        .shown(&[("added_at", "added"), ("user_id", "name")])
+        .exclude(&[("team_id", "Every row is of the team this page shows")]);
+}
+
 /// The drop target of the add-members review (`lib.rs`).
 pub(crate) const ADD_TARGET: &str = "team.add_members";
 const SIZES: [u64; 3] = [25, 50, 100];
@@ -100,13 +109,20 @@ impl Pages {
             id,
             framed: r.framed,
             list: ListState::parse(r.query, spec).map_err(|_| Error::Invalid)?,
+            // columns: MEMBERS, TEAMS
             columns: PageColumns::mount(self.views.clone(), table, builtins)
+                .map(|columns| match id {
+                    Some(id) => columns.with_database(&MEMBERS).under(&[&id]),
+                    None => columns.with_database(&TEAMS),
+                })
                 .map_err(|_| Error::Internal)?,
+            // columns: TEAMS
             sub_columns: PageColumns::mount(
                 self.views.clone(),
                 "team-subteams",
                 list::columns(false),
             )
+            .map(|columns| columns.with_database(&TEAMS))
             .map_err(|_| Error::Internal)?,
             rows: Vec::new(),
             total: 0,
@@ -735,7 +751,10 @@ fn agent_columns<'a>(
     views: Arc<bilibi_grid::PageViews>,
 ) -> bilibi_grid::PageColumnsFuture<'a> {
     Box::pin(async move {
-        PageColumns::mount(views, "teams", list::columns(true)).map_err(|_| Error::Internal)
+        // columns: TEAMS
+        PageColumns::mount(views, "teams", list::columns(true))
+            .map(|columns| columns.with_database(&TEAMS))
+            .map_err(|_| Error::Internal)
     })
 }
 
@@ -757,7 +776,9 @@ fn agent_member_columns<'a>(
     views: Arc<bilibi_grid::PageViews>,
 ) -> bilibi_grid::PageColumnsFuture<'a> {
     Box::pin(async move {
+        // columns: MEMBERS
         PageColumns::mount(views, "team-members", record::member_columns())
+            .map(|columns| columns.with_database(&MEMBERS))
             .map_err(|_| Error::Internal)
     })
 }

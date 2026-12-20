@@ -587,12 +587,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .update(request(db, &one, &token1, LiveInput::Refresh))
         .await?
         .html;
-    let choices = refreshed
-        .split_once("customisations-table-add-column")
-        .and_then(|(_, picker)| picker.split_once('>'))
-        .ok_or("missing column picker after removing Changed by")?
+    // Switched off, the column stays in the table tab to be shown again.
+    let switch = refreshed
+        .split_once("id=\"customisations-table-show-actor\"")
+        .and_then(|(_, switch)| switch.split_once('>'))
+        .ok_or("missing the switch of Changed by after hiding it")?
         .0;
-    assert!(choices.contains("actor") && choices.contains("Changed by"));
+    assert!(switch.contains("data-op=\"add\"") && switch.contains("Show Changed by"));
     let labels = contracts
         .read(db, &one, "base.labels.list", &json!({}))
         .await?;

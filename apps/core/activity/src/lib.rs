@@ -997,7 +997,7 @@ inventory::submit! { Contribution::new(SEEDS, "core/activity.picklists.locked", 
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/authz", "base/bulk_data", "base/dashboard", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/menu", "base/notifications", "base/party_ids", "base/picklists", "base/principal_directory", "base/public", "base/queue", "base/records", "base/watchers", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/company", "core/person", "core/user", "core/work_calendar"],
+    dependencies: &["base/table_columns", "base/agent_api", "base/authz", "base/bulk_data", "base/dashboard", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/menu", "base/notifications", "base/party_ids", "base/picklists", "base/principal_directory", "base/public", "base/queue", "base/records", "base/watchers", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/company", "core/person", "core/user", "core/work_calendar"],
     migrations: &[
         ("core-activity-001-activities", include_str!("../migrations/001-activities.sql")),
         ("core-activity-002-invitations", include_str!("../migrations/002-invitations.sql")),
@@ -1091,3 +1091,27 @@ inventory::submit! { Module {
             }))))
     }}],
 } }
+
+bilibi_table_columns::owned_table! { "core/activity",
+    bilibi_table_columns::OwnedTable::new("core_activities")
+        .labels(&[
+            ("assignee_user_id", "Assigned to"),
+            ("call_outcome", "Call outcome"),
+            ("closed_at", "Closed"),
+            ("created_by", "Created by"),
+            ("due_at", "Due"),
+            ("ends_at", "Ends"),
+            ("internal_notes", "Internal notes"),
+            ("join_url", "Meeting link"),
+            ("reminded_at", "Reminder sent"),
+            ("reminder_email", "Reminder by email"),
+            ("series_id", "Repeats as"),
+            ("start_at", "Start work"),
+            ("starts_at", "Starts"),
+        ])
+        .exclude(&[
+            ("deleted_at", "Every row listed is kept"),
+            ("followup_watcher_key", "An internal key of the program"),
+            ("series_index", "The place in the series, which the program counts"),
+        ])
+}

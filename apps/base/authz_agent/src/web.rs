@@ -190,8 +190,10 @@ impl State {
             schedules: ListState::parse(query, SCHEDULE_SPEC.clone())
                 .map_err(|_| Error::Internal)?,
             events: ListState::parse(query, EVENT_SPEC.clone()).map_err(|_| Error::Internal)?,
+            // no table: the schedules the installed modules declare in code
             schedule_columns: ListColumns::mount("automation-schedules", schedule_columns())
                 .map_err(|_| Error::Internal)?,
+            // no table: the event subscriptions the installed modules declare in code
             event_columns: ListColumns::mount("automation-events", event_columns())
                 .map_err(|_| Error::Internal)?,
             pending: None,
@@ -402,8 +404,7 @@ impl State {
         )
         .sorted(self.schedules.sort_by.as_deref(), self.schedules.sort_dir);
         table.event = "schedule-grid";
-        table.zoom = self.schedule_columns.zoom;
-        table.suggestions = self.schedule_columns.flex_suggestions();
+        self.schedule_columns.apply_to(&mut table);
         table.caption = "Cron jobs";
         table.framed = false;
         if rows.is_empty() {
@@ -479,8 +480,7 @@ impl State {
             FlexTable::new("automation-events", self.event_columns.flex_columns(), flex)
                 .sorted(self.events.sort_by.as_deref(), self.events.sort_dir);
         table.event = "events-grid";
-        table.zoom = self.event_columns.zoom;
-        table.suggestions = self.event_columns.flex_suggestions();
+        self.event_columns.apply_to(&mut table);
         table.caption = "Event subscriptions";
         table.framed = false;
         if rows.is_empty() {

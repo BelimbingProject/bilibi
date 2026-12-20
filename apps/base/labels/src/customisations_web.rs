@@ -132,6 +132,7 @@ impl Index {
     fn new(pages: Pages, mode: Mode, query: &HashMap<String, String>) -> Result<Self> {
         // A person's own changes are theirs: no "Changed by" column.
         let columns = match mode {
+            // no table: each row is another module's own customisation, from its own table
             Mode::Company => ListColumns::mount(
                 "customisations",
                 vec![
@@ -141,6 +142,7 @@ impl Index {
                     BuiltinColumn::new("when", "Changed"),
                 ],
             ),
+            // no table: as the company list above
             Mode::Personal => ListColumns::mount(
                 "my-customisations",
                 vec![
@@ -468,8 +470,7 @@ impl Index {
             FlexTable::new("customisations-table", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("customisations-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = match self.mode {
             Mode::Company => "Company customisations",
             Mode::Personal => "My customisations",

@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+bilibi-table-columns.workspace = true
 bilibi-authz = { path = "../authz" }
 bilibi-database.workspace = true
 # The recorder's writer opens one unit of work per batch (ADR 38).

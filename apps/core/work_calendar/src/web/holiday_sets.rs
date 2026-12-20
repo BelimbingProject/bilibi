@@ -12,6 +12,17 @@ use bilibi_ui::{
 use serde_json::json;
 use std::sync::LazyLock;
 
+bilibi_table_columns::table_columns! { "core/work_calendar",
+    static SETS = bilibi_table_columns::TableColumns::new("core_work_calendar_holiday_sets")
+        .key(&["code"])
+        .shared_when("installation")
+        .shown(&[
+            ("country_iso", "country"),
+            ("admin1_code", "division"),
+            ("installation", "scope"),
+        ]);
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str =
     "A holiday set is a list of public holidays for work calendars.";
@@ -102,6 +113,7 @@ impl Sets {
         Ok(Self {
             pages,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: SETS
             columns: ListColumns::mount("holiday-sets", columns()).map_err(|_| Error::Internal)?,
             rows_changed: true,
             entries: Vec::new(),
@@ -361,7 +373,7 @@ impl Sets {
         })
     }
 
-    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let (can_view, can_manage) = {
             let client = db.get().await?;
             let held = effective_capabilities(&**client, scope).await?;
@@ -435,6 +447,13 @@ impl Sets {
             rows.push(row);
         }
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
+        SETS.load(
+            db,
+            scope,
+            &mut self.columns,
+            self.entries.iter().map(|set| set.code.clone()),
+        )
+        .await?;
         let mut table = FlexTable::new("holiday-sets", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new(
@@ -442,8 +461,7 @@ impl Sets {
                 counts,
                 &PAGE_SIZES,
             ));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Holiday sets";
         table.framed = false;
         if self.entries.is_empty() {

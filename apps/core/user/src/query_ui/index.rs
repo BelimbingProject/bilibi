@@ -7,6 +7,20 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::sync::LazyLock;
 
+bilibi_table_columns::table_columns! { "core/user",
+    static QUERIES = bilibi_table_columns::TableColumns::new("user_database_queries")
+        .labels(&[
+            ("slug", "Address name"),
+            ("sql_query", "SQL query"),
+            ("sql_saved_at", "SQL saved"),
+            ("sql_saved_by", "SQL saved by"),
+            ("sql_saved_client", "SQL saved from"),
+            ("sql_saved_via_ai", "SQL saved by AI"),
+        ])
+        .references(&[("sql_saved_by", "users")])
+        .exclude(&[("user_id", "Every row is the reader's own")]);
+}
+
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: ["name", "description", "created_at", "updated_at"]
@@ -45,6 +59,7 @@ impl Index {
         Ok(Self {
             pages,
             list: parse(query, SPEC.clone())?,
+            // columns: QUERIES
             columns: ListColumns::mount(
                 "database-queries-table",
                 [
@@ -220,6 +235,10 @@ impl LiveState<Scope, Error> for Index {
                     .await
                     .map_err(database_error)?;
             }
+            let ids = found.entries.iter().map(|query| query.id);
+            QUERIES
+                .load(request.db, request.scope, &mut self.columns, ids)
+                .await?;
             let html = view::index(
                 request.db,
                 &self.pages,

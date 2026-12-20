@@ -421,6 +421,22 @@ impl<'a> FilterToolbar<'a> {
             .filter_map(ToolbarControl::chip)
             .collect()
     }
+
+    /// The search and the filters that are set, as words: what a saved view of
+    /// the list is named after ([`FlexTable::filtered`](crate::FlexTable::filtered)).
+    pub fn words(&self) -> Vec<String> {
+        self.controls
+            .iter()
+            .filter_map(|control| {
+                let search = control.field.value.trim();
+                if control.is_search() {
+                    (!search.is_empty()).then(|| format!("“{search}”"))
+                } else {
+                    control.chip().map(|chip| chip.value)
+                }
+            })
+            .collect()
+    }
 }
 
 /// A table column; `sort` is the key the heading raises.

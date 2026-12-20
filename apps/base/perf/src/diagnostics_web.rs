@@ -19,6 +19,14 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc};
 
+bilibi_table_columns::table_columns! { "base/perf",
+    static DIAGNOSTICS = bilibi_table_columns::TableColumns::new("base_perf_diagnostics")
+        .unscoped("The installation's own errors; the page is for its operator")
+        .key(&["severity", "source", "kind"])
+        .labels(&[("kind", "Error code"), ("first_seen", "First seen")])
+        .shown(&[("last_seen", "last")]);
+}
+
 pub const DIAGNOSTICS_PATH: &str = "/system/diagnostics";
 pub const DIAGNOSTICS_CLEAR: &str = "base.system_agent.diagnostics.clear";
 const CLEAR_DENIED: &str = "You do not have permission to clear server diagnostics.";
@@ -256,6 +264,7 @@ struct State {
 
 impl State {
     fn new(pages: DiagnosticsPages, panel: bool) -> Result<Self> {
+        // columns: DIAGNOSTICS
         let columns = ListColumns::mount(
             "diagnostics-table",
             vec![
@@ -290,7 +299,7 @@ impl State {
         map
     }
 
-    async fn body(&self, db: &mut Db, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         self.pages.authorize(db, scope).await?;
         let (display, can_manage, has_recorded) = {
             let client = db.get().await?;
@@ -396,13 +405,25 @@ impl State {
                 Ok(flex_row)
             })
             .collect::<Result<Vec<_>>>()?;
+        // A live check's row is not stored, so it has no kind and no more columns.
+        let keys = rows
+            .iter()
+            .take(ROW_LIMIT)
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let kind = row.kind.as_ref()?;
+                let stored = bilibi_table_columns::composite(&[&row.severity, &row.source, kind]);
+                Some((i.to_string(), stored))
+            });
+        DIAGNOSTICS
+            .load_keyed(db, scope, &mut self.columns, keys)
+            .await?;
         let mut table = FlexTable::new("diagnostics-table", self.columns.flex_columns(), entries);
         table.event = "diagnostics_grid";
         table.caption = "Diagnostics";
         table.framed = false;
         table.actions = can_manage && has_recorded;
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.empty = Some(TableEmpty::Content(Html::text(if unavailable {
             "No results are available."
         } else {
@@ -459,7 +480,7 @@ impl Page<Scope, Error> for DiagnosticsPages {
                 "status" => true,
                 _ => return Err(Error::NotFound),
             };
-            let state = State::new(self.clone(), panel)?;
+            let mut state = State::new(self.clone(), panel)?;
             Ok(PageBody {
                 html: state
                     .body(db, req.scope.ok_or(Error::Unauthorized)?)

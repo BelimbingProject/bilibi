@@ -44,11 +44,19 @@ event.files = vec![FileLink {
 
 For record mutations, use `History::records` with `RecordEvent` and the shared `history_panel.html` disclosure. Pass rendered, authorized diff values such as zone-aware times and restricted markers. Set a creation's summary and fold its fields behind **Show all**. The panel draws the same list and filters in a full-screen sheet on a phone. The owner bounds the trail and applies the filters and field permissions.
 
-## Column picker
+## Table tab
 
-The customization bar offers **Add a column…** only when the reader has more columns to choose from. Use `ListColumns::flex_suggestions()` for built-ins or [Grid’s `PageColumns::flex_table`](../grid/README.md) for a scoped catalog. Both supply all remaining choices, including columns removed from the page defaults. Call `ListColumns::set_defaults(&[...])` to trim optional built-ins from the initial view while keeping them in **Add a column…** and preserving reader customizations.
+The "Customize table" notch opens one tab with three sections ([`DESIGN.md`, Flexible columns](../../../DESIGN.md#flexible-columns)). The page supplies the columns; the component draws the tab.
 
-Focus or click the box to browse. Follow a link to see its fields and rollups. Back or Backspace in an empty box returns one level. Typing searches labels and keys across all levels. Arrow keys move the highlight, Enter chooses it and Escape closes the picker. After the last choice, focus returns to Customize table. The browser sends only the chosen spec through the table’s existing `add` operation.
+Call `ListColumns::set_defaults(&[...])` to trim optional built-ins from the initial view while keeping them in the tab and preserving reader customizations.
+
+- **Columns** lists the shown columns and every other column of the record in `FlexTable::suggestions`, in the order of `FlexTable::order`. A switch raises the table's event with `op: add` or `remove`, a drag with `op: move`.
+- **Add linked columns** lists the suggestions whose spec walks to another record (`company.name`, `orders:count`; `FlexColumn::links`). The browser gets names and keys only and draws a level when it opens.
+- **View** holds the row height, the change-since date, the saved-view form and Reset.
+
+`ListColumns::apply_to(&mut table)` sets the height, suggestions, order and added cells of a `ListColumns` list; Grid's [`PageColumns::flex_table`](../grid/README.md) does the same for a remembered one. A host of its own keeps a `ColumnOrder`, which holds the place of hidden columns while the page is open.
+
+A saved view has no typed name. Pass the filters in words, `table.filtered(toolbar.words())`, and the server names the view from them and the sort (`FlexTable::view_name`). Without it the name is the sort alone, or "All records".
 
 ## Column hints
 
@@ -62,7 +70,7 @@ Construct items with `StatItem::number`, `StatItem::text` or `StatItem::link` an
 
 Header action labels and row-link touch targets follow [DESIGN.md’s record-page](../../../DESIGN.md#record-pages) and [list rules](../../../DESIGN.md#lists).
 
-Declare a list’s phone card with `.phone_columns(&["name", "status", "code"])` on `FlexTable::new(...)`, using the visible columns’ `spec` or `id`. Below 640 px of the list’s own width, each row is a card: the first declared column is the primary name, a later status, result or badge column is the status chip, and up to four further declared columns are key fields with their headings. Missing specs are ignored. An empty declaration picks the column that links to the record (or the first column), a status column, and up to two further columns. Tapping the card follows that record link. Compact icon-only row actions (one or two icon buttons without `.ui-named-action` or `.ui-button`) sit on row 1 beside the status; text buttons (`.ui-button`), named actions, and three or more actions sit in the full-width bottom row and wrap cleanly without horizontal overflow. The desktop table, its column arrangement and saved views stay as they are. A list adds a record from a `CreateButton` ("+ Noun") in the header; the form is a `CreateDialog` rendered only while it is open.
+Declare a list’s phone card with `.phone_columns(&["name", "status", "code"])` on `FlexTable::new(...)`, using the visible columns’ `spec` or `id`. Below 640 px of the list’s own width, each row is a card: the first declared column is the primary name, a later status, result or badge column is the status chip, and up to four further declared columns are key fields with their headings. A column the person added (`FlexColumn::added`) is one more field. Missing specs are ignored. An empty declaration picks the column that links to the record (or the first column), a status column, and up to two further columns. Tapping the card follows that record link. Compact icon-only row actions (one or two icon buttons without `.ui-named-action` or `.ui-button`) sit on row 1 beside the status; text buttons (`.ui-button`), named actions, and three or more actions sit in the full-width bottom row and wrap cleanly without horizontal overflow. The desktop table, its column arrangement and saved views stay as they are. A list adds a record from a `CreateButton` ("+ Noun") in the header; the form is a `CreateDialog` rendered only while it is open.
 
 ## Card title level
 

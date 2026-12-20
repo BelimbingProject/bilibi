@@ -12,6 +12,12 @@ use bilibi_ui::{
     StatusKind, TableEmpty,
 };
 
+bilibi_table_columns::table_columns! { "core/agent",
+    pub(crate) static ROLES = bilibi_table_columns::TableColumns::new("roles")
+        .key(&["code"])
+        .shown(&[("name", "role"), ("is_system", "scope")]);
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PendingRoleCap {
     pub code: String,
@@ -38,6 +44,7 @@ pub(crate) enum SaveRoleCapOutcome {
 }
 
 pub(crate) fn columns() -> Result<ListColumns> {
+    // columns: ROLES
     ListColumns::mount(
         "agent-role-caps",
         vec![
@@ -92,8 +99,7 @@ pub(crate) fn render_section(columns: &ListColumns, entries: &[RoleCapEntry]) ->
     let flex_columns = columns.flex_columns();
     let mut table = FlexTable::new("agent-role-caps", flex_columns, rows);
     table.event = "role_caps_grid";
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.actions = true;
     table.empty = Some(TableEmpty::State(
         EmptyState::missing("No roles found", "").id("role-caps-empty"),

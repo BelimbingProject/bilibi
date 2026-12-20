@@ -6,7 +6,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_base::session::session_id;
 use bilibi_grid::{PageColumns, PageViews, View, ViewCaller, PAGE_VIEWS, SHARE_VIEWS};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
-use bilibi_ui::{BuiltinColumn, ListSpec, ListState};
+use bilibi_ui::{BuiltinColumn, ListSpec, ListState, SortDir};
 use serde_json::json;
 use std::collections::HashMap;
 use tokio_postgres::Transaction;
@@ -891,7 +891,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("missing views bar after blank role")?;
         assert_eq!(bar.save_seq, before_seq);
         assert_eq!(bar.save_error.as_deref(), Some("Choose a role."));
-        assert_eq!(bar.save_draft.name, "Draft name");
         assert_eq!(bar.save_draft.audience, "role");
         assert_eq!(bar.save_draft.role_id, "");
     }
@@ -952,6 +951,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .find(|link| link.name == "Only me page view")
             .ok_or("missing personal link")?;
         assert_eq!(personal_link.audience, "Only me");
+    }
+    // Nobody types a name: the table names the view, and a second save of
+    // the same list counts on.
+    modal_columns
+        .load(
+            db,
+            &admin,
+            &[],
+            &bilibi_base::datetime::DisplayContext::anonymous(),
+        )
+        .await?;
+    let name = modal_columns
+        .flex_table("modal-test", vec![])
+        .sorted(Some("name"), Some(SortDir::Desc))
+        .filtered(vec!["Bug".into()])
+        .view_name();
+    for expected in ["Bug · By Name ↓", "Bug · By Name ↓ 2"] {
+        modal_columns
+            .handle(
+                db,
+                &admin,
+                &HashMap::from([
+                    ("op".into(), "save_view".into()),
+                    ("name".into(), name.clone()),
+                ]),
+                ViewCaller {
+                    contracts: &contracts,
+                    credential: &token,
+                    service: "core/company.pages",
+                    event: "grid",
+                    query: HashMap::from([
+                        ("kind".into(), "bug".into()),
+                        ("page_size".into(), "25".into()),
+                        ("sort_by".into(), "name".into()),
+                        ("sort_dir".into(), "desc".into()),
+                    ]),
+                },
+            )
+            .await?;
+        assert!(views
+            .shared(db, &admin, "reference_items")
+            .await?
+            .iter()
+            .any(|view| view.name == expected));
     }
     // Clean up test views so subsequent sections see a clean slate.
     for view in views.shared(db, &admin, "reference_items").await? {

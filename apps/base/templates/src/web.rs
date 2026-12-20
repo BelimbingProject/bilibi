@@ -253,6 +253,7 @@ impl Index {
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // no table: the templates the installed modules declare in code
             columns: ListColumns::mount(
                 "templates",
                 vec![
@@ -508,8 +509,7 @@ impl Index {
         }
         let mut table = FlexTable::new("templates-table", self.columns.flex_columns(), table_rows)
             .pagination(Pagination::new("templates-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Templates";
         table.framed = false;
         table.actions = true;

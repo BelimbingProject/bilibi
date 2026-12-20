@@ -216,7 +216,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 - **Filter boxes:** empty filters read “All <things>” consistently, including multi-selects; selected multi-selects show a short summary.
 - **Toolbar:** search sits first, with filter boxes to its right, above the table in the open. A list a person reads whole (exchange rates) has no search box. Leave 12 px between the page header and the toolbar. On a phone (below `sm`) only search stays in the row, beside one "Filters" button that says how many filters are set ("Filters (2)"); it opens the filters as a sheet along the bottom, and each set filter shows under search as a chip whose × clears it (as Gmail, Linear and Shopify Admin do). Filters apply as they change, so the sheet stays open until Done, Close, Escape or a tap outside. Desktop is unchanged. No second card.
 - **Date ranges:** a date range is one period filter (`bilibi_datetime::Period` and `PeriodFilter`) in the filter toolbar, never a From/To date pair or custom date inputs. Mount `BrowserTimeZone` on the filter region so local-mode calendar days follow the viewer's time zone, and keep `period`, `from` and `to` in the address.
-- **Phone cards:** Below 640 px a list is one card per row: the primary name, the status when the list has one, and up to two key fields by default (or up to four when the list declares them explicitly with `phone_columns`). When undeclared, the card uses the record link (or the first column), a status column, and the next two. Tapping the card opens the record. One or two compact icon-only row actions sit beside the status on row 1; text buttons, named actions, and three or more actions sit in a wrapping full-width bottom row. The table, its columns and saved views are unchanged on a wide screen. Contract: [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
+- **Phone cards:** Below 640 px a list is one card per row: the primary name, the status when the list has one, and up to two key fields by default (or up to four when the list declares them explicitly with `phone_columns`). When undeclared, the card uses the record link (or the first column), a status column, and the next two. A column the person switched on beside the page's own is one more field. Tapping the card opens the record. One or two compact icon-only row actions sit beside the status on row 1; text buttons, named actions, and three or more actions sit in a wrapping full-width bottom row. The table, its columns and saved views are unchanged on a wide screen. Contract: [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
 - **Create:** "+ Noun" in the header (`CreateButton`) opens the form in a `CreateDialog`. The dialog is rendered only while it is open. A form does not stay on the page above the list. On a phone the dialog fills the screen and scrolls.
 - **Row links:** Below `sm` (640 px) or on a coarse pointer, every row link has a real tap target at least 44 × 44 px; targets never overlap.
 - **Rows:** `py-0.5`, `px-2`. Headers `py-1`, sunken background, `text-xs font-semibold`.
@@ -236,15 +236,18 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 
 ### Flexible columns
 
-- A small "Customize table" notch on the table edge opens the column bar. Leave at least 8 px between the notch and preceding content.
-- **Add a column…** opens on focus. Show the remaining fields of this record first, then linked records one level at a time, with a path and Back. Search matches field names and keys across all levels. Hide the box when the reader has nothing left to add.
-- People add, remove and reorder columns, and pick a lens: value, bar, colour band, trend, change since a date.
+- A small "Customize table" notch on the table edge opens the **table tab**. Leave at least 8 px between the notch and preceding content.
+- **The database table is the source of truth.** A list offers every column of its record's table. One is left out only for a reason its code states ([Table columns](apps/base/table_columns/README.md)).
+- **Three sections, side by side** on a wide list and stacked on a narrow one (below 672 px of the list's own width). No search box, counts, sample values or help text:
+  1. **Columns:** every column of the record, shown or not, each with a switch. Drag a row to reorder: with the mouse at once, with a finger after a short hold. A hidden column keeps its place while the page is open. The last shown column cannot be switched off. A column with more than one lens (value, bar, colour band, trend, change since a date) has its lens menu beside the switch.
+  2. **Add linked columns:** the records this one refers to, as a tree that opens a level at a time. Pressing a column adds it to Columns. The section is absent when nothing is linked.
+  3. **View:** row height on three lines (Normal, Compact, then − px + for the heights between), the date of a change-since lens while one is on, whom a saved view is for, then Reset and Save view.
 - Many-links become rollup cells that expand in place.
-- Row height has two named zooms: Compact and Normal. A compact row is one line.
+- A compact row is one line. A phone card has no row height, so the tab leaves it out there.
 - The arrangement is remembered per account and page (`PageColumns`). An address that carries it wins. "Reset to default columns" forgets it.
-- Every scalar detail field is available in the column picker under its detail label; shared `RecordField` definitions keep them together. Existing defaults stay unchanged. Long text, files and nested collections stay on the detail page. Restrictions apply to the picker and cells as they do to the record.
+- Every scalar detail field is available in the table tab under its detail label; shared `RecordField` definitions keep them together. Existing defaults stay unchanged. Long text, files and nested collections stay on the detail page. Restrictions apply to the tab and cells as they do to the record.
 - Catalog and field contract: `apps/base/grid/README.md`.
-- Named list views use the shared strip and notch save form; see [Grid's shared list views contract](apps/base/grid/README.md#shared-list-views-686).
+- **Saved views are named by the system**, from the filters then the sort ("Bug · By Submitted ↓"), with 2, 3 … after a name that is taken. Nobody types a name. See [Grid's shared list views contract](apps/base/grid/README.md#shared-list-views-686).
 
 ## Record pages
 

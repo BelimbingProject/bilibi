@@ -22,6 +22,13 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/user",
+    static PEOPLE = bilibi_table_columns::TableColumns::new("persons")
+        .viewed_by(&[bilibi_person::VIEW]);
+    static COMPANIES = bilibi_table_columns::TableColumns::new("companies")
+        .viewed_by(&[bilibi_company::VIEW, bilibi_company::LIST]);
+}
+
 /// The drop target of the company Desks panel: staff dropped on it open the
 /// same Add desks review as its button.
 pub(crate) const COMPANY_DESKS_TARGET: &str = "user.company_desks";
@@ -115,6 +122,7 @@ impl Desks {
                 .ok_or(Error::Invalid)?,
             company,
             framed: request.framed,
+            // columns: COMPANIES, PEOPLE
             columns: ListColumns::mount(&table_id, builtins).map_err(|_| Error::Internal)?,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
             notice: None,
@@ -222,7 +230,7 @@ impl Desks {
         Ok(())
     }
 
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         self.pages.require(db, scope, bilibi_company::VIEW).await?;
         if !self.company {
             let person = bilibi_party_ids::PersonId::new(self.id).map_err(|_| Error::Invalid)?;
@@ -512,6 +520,10 @@ impl Desks {
         pagination.page_event = "desk_page";
         pagination.filters_event = "desk_filters";
         pagination.target = &self.anchor;
+        let table = if self.company { &PEOPLE } else { &COMPANIES };
+        let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+        table.load(db, scope, &mut self.columns, ids).await?;
+        let client = db.get().await?;
         let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(pagination);
@@ -551,8 +563,7 @@ impl Desks {
         table.caption = "Desks";
         table.target = &self.anchor;
         table.event = "desk_grid";
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         card_body.push(&render(&table)?);
 
         let card = render(&Card {

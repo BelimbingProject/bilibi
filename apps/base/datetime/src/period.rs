@@ -144,6 +144,21 @@ pub const INVALID_DATES: &str = "Choose a valid start and end date.";
 pub const UNRESOLVABLE: &str = "The date range cannot be resolved in this time zone.";
 
 impl Period {
+    /// The period in words: its name ("Last 30 days"), or a custom one's dates.
+    pub fn label(&self) -> String {
+        let named = Preset::ALL
+            .iter()
+            .find(|(_, preset)| *preset == self.preset);
+        match named {
+            Some((label, preset)) if *preset != Preset::Custom => (*label).to_owned(),
+            _ => format!(
+                "{} – {}",
+                self.from.strftime(crate::DATE),
+                self.to.strftime(crate::DATE)
+            ),
+        }
+    }
+
     /// Reads `period`, `from` and `to`. An unknown preset is the default;
     /// unparseable custom dates fall back to the default window's ends.
     pub fn parse(param: impl Fn(&str) -> Option<String>, today: Date) -> Self {

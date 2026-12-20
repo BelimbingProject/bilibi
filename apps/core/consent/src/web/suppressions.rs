@@ -20,6 +20,24 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "core/consent",
+    static SUPPRESSIONS = bilibi_table_columns::TableColumns::new("core_consent_suppressions")
+        .labels(&[
+            ("erased_at", "Details erased"),
+            ("lift_reason", "Why it was lifted"),
+            ("lifted_by", "Lifted by"),
+            ("lifted_principal", "Lifted by program"),
+        ])
+        .references(&[("person_id", "persons")])
+        .shown(&[
+            ("address", "subject"),
+            ("person_id", "subject"),
+            ("company_id", "company"),
+            ("suppressed_at", "suppressed"),
+            ("lifted_at", "lifted"),
+        ]);
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str =
     "Addresses and people not contacted on a channel after a hard bounce, a complaint or an unsubscribe.";
@@ -52,6 +70,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 });
 
 fn columns() -> Result<ListColumns> {
+    // columns: SUPPRESSIONS
     ListColumns::mount(
         "consent-suppressions",
         vec![
@@ -404,13 +423,14 @@ impl Index {
             ],
         ))?);
         let counts = PageCounts::new(self.list.page, self.list.page_size, total);
+        let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+        SUPPRESSIONS.load(db, scope, &mut self.columns, ids).await?;
         let mut table =
             FlexTable::new("consent-suppressions", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("consent-suppressions-pagination", counts, &SIZES),
             );
         table.event = "grid";
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Suppressions";
         table.actions = true;
         table.framed = false;

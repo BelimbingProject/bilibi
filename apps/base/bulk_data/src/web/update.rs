@@ -23,6 +23,13 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/bulk_data",
+    static ROWS = bilibi_table_columns::TableColumns::new("base_bulk_data_update_rows")
+        .key(&["update_id", "row_number"])
+        .shown(&[("row_number", "row"), ("record_id", "record")])
+        .exclude(&[("update_id", "Every row is of the update this page shows")]);
+}
+
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -115,6 +122,7 @@ impl UpdatePage {
             pages,
             id,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: ROWS
             columns: ListColumns::mount("bulk-update-rows", builtins())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -296,7 +304,10 @@ impl UpdatePage {
                 ..Card::default()
             })?);
         }
-        parts.push(self.results(&run, &results, &names, total)?);
+        parts.push(
+            self.results(db, scope, &run, &results, &names, total)
+                .await?,
+        );
         if self.confirm && run.state.working() {
             parts.push(render(Confirmation {
                 id: "bulk-update-cancel-confirm",
@@ -314,8 +325,10 @@ impl UpdatePage {
         view("bulk-update-detail", &self.flash, parts)
     }
 
-    fn results(
+    async fn results(
         &mut self,
+        db: &mut Db,
+        scope: &Scope,
         run: &UpdateRun,
         results: &[crate::UpdateRow],
         names: &HashMap<String, Resolved>,
@@ -408,12 +421,16 @@ impl UpdatePage {
             rows.push(row);
         }
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let keys = results.iter().map(|result| {
+            let stored = bilibi_table_columns::composite(&[&run.id, &result.row]);
+            (result.row.to_string(), stored)
+        });
+        ROWS.load_keyed(db, scope, &mut self.columns, keys).await?;
         let mut table =
             FlexTable::new("bulk-update-rows", self.columns.flex_columns(), rows).pagination(
                 Pagination::new("bulk-update-rows-pagination", counts, &PAGE_SIZES),
             );
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Record results";
         table.framed = false;
         if total == 0 {

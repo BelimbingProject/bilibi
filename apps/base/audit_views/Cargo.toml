@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+bilibi-table-columns.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-settings.workspace = true
 askama.workspace = true

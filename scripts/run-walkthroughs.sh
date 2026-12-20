@@ -307,6 +307,8 @@ WALKTHROUGHS=(
   'web|optional-capabilities|apps/web|optional-capabilities|seed|BILIBI_OPTIONAL_PROOF=disposable|--catalogs;-'
   'web|events-retention|apps/web|events-retention|seed|BILIBI_DISPOSABLE_EVENTS_DEMO=yes|-'
   'web|events-default-delivery-upgrade|apps/web|events-default-delivery-upgrade|none|BILIBI_DISPOSABLE_EVENTS_DEMO=yes|-'
+  'web|list-columns|apps/web|list-columns|migrate||-'
+  'web|list-columns-access|apps/web|list-columns-access-walkthrough|none|BILIBI_LIST_COLUMNS_DEMO=disposable|-'
   'web|grid-catalog|apps/web|g1-grid|seed|BILIBI_GRID_DEMO=disposable|-'
   'web|grid-company-bulk|apps/web|import-results-walkthrough|none|BILIBI_BULK_DATA_DEMO=disposable|--company-scope'
   'web|grid-projection|apps/web|g2-grid|seed|BILIBI_GRID_DEMO=disposable|-'

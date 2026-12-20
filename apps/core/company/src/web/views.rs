@@ -13,6 +13,11 @@ use std::{
 };
 use tokio_postgres::GenericClient;
 
+bilibi_table_columns::table_columns! { "core/company",
+    static COMPANIES = bilibi_table_columns::TableColumns::new("companies")
+        .shown(&[("parent_id", "parent_name")]);
+}
+
 pub(crate) fn render(value: &impl Template) -> Result<Html> {
     Html::render(value).map_err(|_| Error::Internal)
 }
@@ -51,7 +56,7 @@ pub(super) fn columns(
     })
     .collect();
     // The page's own columns are the defaults; a tenant's custom fields are
-    // there to add from the column picker, and sort by their own key (not
+    // there to add in the table tab, and sort by their own key (not
     // several choices or a record, which have no order to sort by).
     let defaults: Vec<String> = columns.iter().map(|column| column.id.clone()).collect();
     for field in custom.iter().take(crate::list_fields::MAX_CUSTOM_COLUMNS) {
@@ -69,10 +74,12 @@ pub(super) fn columns(
         .map(|(_, field)| (field.grid_column.into(), field.id.into()))
         .collect();
     let defaults: Vec<&str> = defaults.iter().map(String::as_str).collect();
+    // columns: COMPANIES
     PageColumns::mount(views, "companies", columns)
         .map(|columns| columns.with_defaults(&defaults))
         .and_then(|columns| columns.with_record_slots(&record_fields))
         .map(|columns| columns.with_scalar_sorts(scalar_sorts))
+        .map(|columns| columns.with_database(&COMPANIES))
         .map_err(|_| Error::Internal)
 }
 
@@ -240,7 +247,7 @@ pub(super) async fn list(
     } else {
         "Search by name, code, legal name, email, or jurisdiction…"
     };
-    let mut toolbar = render(&FilterToolbar::new(
+    let filters = FilterToolbar::new(
         "companies-filters",
         vec![
             ToolbarControl::search(
@@ -265,7 +272,18 @@ pub(super) async fn list(
             )
             .grid_field("companies.status"),
         ],
-    ))?;
+    );
+    let mut words = filters.words();
+    words.extend(extension_fields.filters.iter().filter_map(|filter| {
+        let mut fields = extension_fields.available.iter();
+        let field = fields.find(|field| field.id == filter.field)?;
+        Some(
+            format!("{} {}", field.label, filter.value)
+                .trim()
+                .to_owned(),
+        )
+    }));
+    let mut toolbar = render(&filters)?;
     toolbar.push(&field_filter_controls(&extension_fields, data)?);
     let ids: Vec<i64> = data.rows.iter().map(|row| row.id).collect();
     let choice_labels = extension_choice_labels(client, scope, &extension_fields).await?;
@@ -479,6 +497,7 @@ pub(super) async fn list(
                 SortDir::Asc
             }),
         )
+        .filtered(words)
         .pagination(Pagination::new(
             "companies-pagination",
             counts,

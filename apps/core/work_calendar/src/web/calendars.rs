@@ -13,6 +13,12 @@ use bilibi_ui::{
 use serde_json::json;
 use std::sync::LazyLock;
 
+bilibi_table_columns::table_columns! { "core/work_calendar",
+    static CALENDARS = bilibi_table_columns::TableColumns::new("core_work_calendars")
+        .viewed_by(&[crate::VIEW, crate::LIST])
+        .key(&["code"]);
+}
+
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         sortable: [
@@ -82,6 +88,7 @@ impl Calendars {
         Ok(Self {
             pages,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: CALENDARS
             columns: ListColumns::mount("work-calendars", columns())
                 .map_err(|_| Error::Internal)?,
             framed: request.framed,
@@ -351,7 +358,7 @@ impl Calendars {
         })
     }
 
-    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "work_calendars").await?;
 
@@ -421,6 +428,14 @@ impl Calendars {
             rows.push(row);
         }
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
+        CALENDARS
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                self.entries.iter().map(|calendar| calendar.code.clone()),
+            )
+            .await?;
         let mut table = FlexTable::new("work-calendars", self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination::new(
@@ -428,8 +443,7 @@ impl Calendars {
                 counts,
                 &PAGE_SIZES,
             ));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Work calendars";
         table.framed = false;
         if self.entries.is_empty() {

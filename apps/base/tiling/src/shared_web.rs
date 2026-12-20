@@ -349,8 +349,7 @@ impl SharedPage {
             rows.push(row);
         }
         let mut table = FlexTable::new("shared-workspaces", self.columns.flex_columns(), rows);
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Shared workspaces";
         table.actions = true;
         table.framed = false;
@@ -484,8 +483,7 @@ pub(crate) fn layouts_dialog(
         columns.flex_columns(),
         shared_rows,
     );
-    shared.zoom = columns.zoom;
-    shared.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut shared);
     shared.event = "shared_grid";
     shared.caption = "Shared with you";
     shared.actions = true;

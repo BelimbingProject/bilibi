@@ -22,6 +22,12 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/picklists",
+    static LISTS = bilibi_table_columns::TableColumns::new("base_picklist_lists")
+        .key(&["key"])
+        .shown(&[("label", "list")]);
+}
+
 static LISTS_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),
@@ -69,6 +75,7 @@ impl Index {
         Ok(Self {
             pages,
             state: ListState::parse(query, LISTS_SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: LISTS
             columns: ListColumns::mount("picklists", index_columns())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -152,7 +159,7 @@ impl Index {
         }
         Ok(None)
     }
-    pub(super) async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
         let client = db.get().await?;
         let standing = Standing::load(&**client, scope).await?;
@@ -263,10 +270,11 @@ impl Index {
             row.dom_id = Some(format!("picklist-{}", dom(&list.key)));
             rows.push(row);
         }
+        let keys = entries.iter().map(|summary| summary.list.key.clone());
+        LISTS.load(db, scope, &mut self.columns, keys).await?;
         let mut table = FlexTable::new("picklists", self.columns.flex_columns(), rows)
             .pagination(Pagination::new("picklists-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Pick-lists";
         table.framed = false;
         if counts.total_entries == 0 {

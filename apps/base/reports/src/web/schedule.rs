@@ -212,7 +212,8 @@ pub(crate) fn tab(
         rows.push(row);
     }
     let mut table = FlexTable::new("report-schedules", host.flex_columns(), rows);
-    table.zoom = host.zoom;
+    host.apply_to(&mut table);
+    table.event = "schedules_grid";
     table.caption = "Your schedules of this report";
     table.framed = false;
     table.actions = true;

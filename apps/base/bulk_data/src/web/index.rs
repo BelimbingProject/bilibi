@@ -20,6 +20,59 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+const ARTIFACT: &str = "Where the server keeps the file";
+const ERASED: &str = "People whose data was erased from the file";
+bilibi_table_columns::table_columns! { "base/bulk_data",
+    static IMPORTS = bilibi_table_columns::TableColumns::new("base_bulk_data_runs")
+        .labels(&[
+            ("format", "File format"),
+            ("pass", "Step"),
+            ("row_count", "Rows in the file"),
+            ("next_row", "Next row"),
+            ("undo_next_row", "Next row to undo"),
+            ("cleaned_at", "File removed"),
+            // "Updated" is the built-in count of updated records.
+            ("updated_at", "Last updated"),
+        ])
+        .references(&[("company_id", "companies"), ("started_by", "users")])
+        .shown(&[
+            ("file_name", "file"),
+            ("record_type", "type"),
+            ("company_id", "company"),
+            ("created_at", "started"),
+        ])
+        .exclude(&[
+            ("erased_for", ERASED),
+            ("source_artifact", ARTIFACT),
+        ]);
+    static EXPORTS = bilibi_table_columns::TableColumns::new("base_bulk_data_exports")
+        .labels(&[
+            ("access", "Permission used"),
+            ("cleaned_at", "File removed"),
+            ("expires_at", "File kept until"),
+        ])
+        .references(&[("company_id", "companies"), ("started_by", "users")])
+        .shown(&[
+            ("record_type", "export"),
+            ("company_id", "company"),
+            ("row_count", "rows"),
+            ("created_at", "started"),
+        ])
+        .exclude(&[("erased_for", ERASED), ("artifact", ARTIFACT)]);
+    static UPDATES = bilibi_table_columns::TableColumns::new("base_bulk_data_updates")
+        .labels(&[
+            ("chosen", "Rows chosen by"),
+            ("next_row", "Next row"),
+            ("updated_at", "Last updated"),
+        ])
+        .references(&[("company_id", "companies"), ("started_by", "users")])
+        .shown(&[
+            ("record_type", "update"),
+            ("field", "sets"),
+            ("created_at", "started"),
+        ]);
+}
+
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -188,6 +241,7 @@ impl Index {
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // columns: EXPORTS, IMPORTS, UPDATES
             columns: ListColumns::mount(history.id(), history.columns(actions, company_scoped))
                 .map_err(|_| Error::Internal)?,
             history,
@@ -337,7 +391,7 @@ impl Index {
         let object = db.get_mut().await?;
         let client: &tokio_postgres::Client = object;
         if self.history != History::Imports {
-            return self.render_history(object, scope).await;
+            return self.render_history(db, scope).await;
         }
         let display = pages.display(client, scope).await?;
         let may_create = effective_capabilities(client, scope)
@@ -441,10 +495,11 @@ impl Index {
             rows.push(row);
         }
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let ids = runs.iter().map(|run| run.id);
+        IMPORTS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("imports", self.columns.flex_columns(), rows)
             .pagination(Pagination::new("imports-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Imports";
         table.framed = false;
         table.actions = may_create;
@@ -512,11 +567,8 @@ impl Index {
         self.state.clamp_to_last_page(pages, true)
     }
 
-    async fn render_history(
-        &mut self,
-        client: &mut tokio_postgres::Client,
-        scope: &Scope,
-    ) -> Result<String> {
+    async fn render_history(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let client = db.get_mut().await?;
         let display = self.pages.display(client, scope).await?;
         let limit = self.state.page_size as i64;
         let (rows, total, empty) = match self.history {
@@ -534,15 +586,18 @@ impl Index {
                         .await?
                         .0;
                 }
+                let reader: &tokio_postgres::Client = client;
                 let companies = self
                     .pages
                     .bulk
-                    .export_run_companies(client, scope, &runs)
+                    .export_run_companies(reader, scope, &runs)
                     .await?;
                 if self.rows_changed {
                     self.columns
                         .load(&runs, |run: &ExportRun| run.id.to_string());
                 }
+                let ids = runs.iter().map(|run| run.id);
+                EXPORTS.load(db, scope, &mut self.columns, ids).await?;
                 (
                     self.exports(&runs, &companies, &display)?,
                     total,
@@ -550,6 +605,7 @@ impl Index {
                 )
             }
             History::Updates => {
+                let client: &tokio_postgres::Client = client;
                 let (mut runs, total) = self
                     .pages
                     .bulk
@@ -567,6 +623,8 @@ impl Index {
                     self.columns
                         .load(&runs, |run: &UpdateRun| run.id.to_string());
                 }
+                let ids = runs.iter().map(|run| run.id);
+                UPDATES.load(db, scope, &mut self.columns, ids).await?;
                 (
                     self.updates(&runs, &display)?,
                     total,
@@ -580,8 +638,7 @@ impl Index {
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
         let mut table = FlexTable::new(id, self.columns.flex_columns(), rows)
             .pagination(Pagination::new(&pagination_id, counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = self.history.title();
         table.framed = false;
         if total == 0 {

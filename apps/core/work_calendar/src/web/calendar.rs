@@ -18,6 +18,28 @@ use bilibi_ui::{
 };
 use serde_json::json;
 
+bilibi_table_columns::table_columns! { "core/work_calendar",
+    static RULES = bilibi_table_columns::TableColumns::new("core_work_calendar_rules")
+        .key(&["calendar_id", "effective_from"])
+        .shown(&[("effective_from", "from")])
+        .exclude(&[("calendar_id", "Every row is of the calendar this page shows"), ("week", "Each weekday has its own column")]);
+    static SETS = bilibi_table_columns::TableColumns::new("core_work_calendar_holiday_sets")
+        .key(&["code"])
+        .shared_when("installation")
+        .labels(&[
+            ("admin1_code", "Division"),
+            ("country_iso", "Country"),
+            ("installation", "Installation-wide"),
+        ]);
+    static EXCEPTIONS = bilibi_table_columns::TableColumns::new("core_work_calendar_exceptions")
+        .shown(&[
+            ("starts_on", "dates"),
+            ("ends_on", "dates"),
+            ("day_type", "type"),
+        ])
+        .exclude(&[("calendar_id", "Every row is of the calendar this page shows"), ("periods", "The Hours column shows them")]);
+}
+
 const NOUN: &str = "calendar";
 /// Exceptions a page: every live update draws the page whole, and 400 rows
 /// made each one about a megabyte.
@@ -104,6 +126,7 @@ pub(super) struct Record {
 }
 impl Record {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
+        // columns: RULES, SETS, EXCEPTIONS
         let mount = |id, columns| ListColumns::mount(id, columns).map_err(|_| Error::Internal);
         Ok(Self {
             pages,
@@ -804,8 +827,7 @@ impl Record {
         }
         let mut table = FlexTable::new("work-calendar-rules", self.rules.flex_columns(), rows);
         table.event = "rules_grid";
-        table.zoom = self.rules.zoom;
-        table.suggestions = self.rules.flex_suggestions();
+        self.rules.apply_to(&mut table);
         table.caption = "Weekly hours";
         table.framed = false;
         let actions = if manage {
@@ -874,8 +896,7 @@ impl Record {
         }
         let mut table = FlexTable::new("work-calendar-sets", self.included.flex_columns(), rows);
         table.event = "sets_grid";
-        table.zoom = self.included.zoom;
-        table.suggestions = self.included.flex_suggestions();
+        self.included.apply_to(&mut table);
         table.caption = "Holiday sets";
         table.framed = false;
         table.actions = manage;
@@ -965,8 +986,7 @@ impl Record {
             rows,
         );
         table.event = "exceptions_grid";
-        table.zoom = self.exceptions.zoom;
-        table.suggestions = self.exceptions.flex_suggestions();
+        self.exceptions.apply_to(&mut table);
         table.caption = "Exceptions";
         table.framed = false;
         table.actions = manage;
@@ -1225,7 +1245,30 @@ impl Record {
         }
     }
 
-    async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
+    /// The columns a person added to the page's three lists.
+    async fn load_columns(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let calendar = self.calendar()?;
+        let id = crate::store::calendar_id(&**db.get().await?, scope, &calendar.code).await?;
+        let rules: Vec<(String, String)> = calendar
+            .rules
+            .rows
+            .iter()
+            .map(|rule| {
+                let stored = bilibi_table_columns::composite(&[&id, &rule.effective_from]);
+                (rule.effective_from.to_string(), stored)
+            })
+            .collect();
+        let sets = calendar.holiday_sets.rows.clone();
+        let exceptions: Vec<i64> = calendar.exceptions.rows.iter().map(|e| e.id).collect();
+        RULES.load_keyed(db, scope, &mut self.rules, rules).await?;
+        SETS.load(db, scope, &mut self.included, sets).await?;
+        EXCEPTIONS
+            .load(db, scope, &mut self.exceptions, exceptions)
+            .await
+    }
+
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
+        self.load_columns(db, scope).await?;
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "work_calendars").await?;
 

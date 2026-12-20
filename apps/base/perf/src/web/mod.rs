@@ -26,6 +26,26 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+bilibi_table_columns::table_columns! { "base/perf",
+    static SAMPLES = bilibi_table_columns::TableColumns::new("base_perf_samples")
+        .unscoped("The installation's own timings; the page is for its operator")
+        .labels(&[
+            ("alive_tasks", "Running tasks"),
+            ("cpu_ms", "CPU time (ms)"),
+            ("memory_bytes", "Memory (bytes)"),
+            ("open_fds", "Open files"),
+            ("pool_in_use", "Database connections in use"),
+            ("pool_waiting", "Waiting for a connection"),
+            ("response_size_class", "Response size"),
+            ("run_queue", "Waiting tasks"),
+        ])
+        .shown(&[
+            ("duration_ms", "duration"),
+            ("db_count", "database"),
+            ("db_duration_ms", "database"),
+        ]);
+}
+
 const PATH: &str = "/system/performance";
 /// The page's views. The first is the default and leaves `tab` out of the address.
 const TABS: [(&str, &str); 2] = [("slowdowns", "Slowdowns"), ("samples", "All samples")];
@@ -95,6 +115,7 @@ impl Index {
             pages: pages.clone(),
             list: parse(query)?,
             tab: tab_id(query),
+            // no table: an average over many samples
             regressions: ListColumns::mount(
                 "performance-regression-table",
                 vec![
@@ -105,6 +126,7 @@ impl Index {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            // no table: an average over many samples
             slowest: ListColumns::mount(
                 "performance-slowest-table",
                 vec![
@@ -115,6 +137,7 @@ impl Index {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            // columns: SAMPLES
             samples: ListColumns::mount(
                 "performance-sample-table",
                 vec![
@@ -320,6 +343,16 @@ impl LiveState<Scope, Error> for Index {
             }
             if reload || self.data.is_none() {
                 self.load(db, request.scope).await?;
+            }
+            if let Some(view::Data {
+                views: view::Views::Samples(Ok(page)),
+                ..
+            }) = &self.data
+            {
+                let ids = page.entries.iter().map(|recorded| recorded.id);
+                SAMPLES
+                    .load(db, request.scope, &mut self.samples, ids)
+                    .await?;
             }
             Ok(LiveBody {
                 html: self.body()?,

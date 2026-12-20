@@ -31,6 +31,16 @@ use std::{
     time::SystemTime,
 };
 
+bilibi_table_columns::table_columns! { "core/user",
+    static NOTIFICATIONS = bilibi_table_columns::TableColumns::new("notifications")
+        .labels(&[("url", "Link"), ("read_at", "Read at")])
+        .shown(&[
+            ("title", "notification"),
+            ("created_at", "created"),
+        ])
+        .exclude(&[("user_id", "Every row is the reader's own")]);
+}
+
 const STAFF_PATH: &str = "/notifications";
 /// The customer's own notifications on the portal, mounted by Core Portal.
 pub const PORTAL_PATH: &str = "/portal/notifications";
@@ -265,6 +275,7 @@ fn instant(display: &DisplayContext, at: SystemTime) -> Result<bilibi_ui::flex_t
 }
 
 fn inbox_columns() -> Result<ListColumns> {
+    // columns: NOTIFICATIONS
     ListColumns::mount(
         "notifications-list",
         vec![
@@ -288,12 +299,12 @@ struct InboxView<'a> {
 /// The list at `base`: `/notifications` for staff, [`PORTAL_PATH`] for a
 /// customer. Both read only the sealed account's own rows.
 async fn render_inbox(
-    db: &Db,
+    db: &mut Db,
     users: &UserService,
     scope: &Scope,
     base: &str,
     list: &mut ListState,
-    columns: &ListColumns,
+    columns: &mut ListColumns,
     flash: FlashMap<'_>,
 ) -> Result<String> {
     let client = db.get().await?;
@@ -416,6 +427,8 @@ async fn render_inbox(
         };
         tabs.tabs.push(tab);
     }
+    let ids: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+    NOTIFICATIONS.load(db, scope, columns, ids).await?;
     let mut views = columns.flex_columns();
     if let Some(created) = views.iter_mut().find(|column| column.id == "created") {
         created.kind = bilibi_ui::flex_table::ColumnKind::Field;
@@ -425,8 +438,7 @@ async fn render_inbox(
         counts,
         &PAGE_SIZES,
     ));
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.actions = true;
     table.empty = Some(TableEmpty::State(
         EmptyState::missing("No notifications", "").id("notifications-empty"),
@@ -446,7 +458,7 @@ fn parse(query: &HashMap<String, String>) -> Result<ListState> {
 }
 
 pub(crate) async fn render_page(
-    db: &Db,
+    db: &mut Db,
     pages: &Pages,
     scope: &Scope,
     query: &HashMap<String, String>,
@@ -459,7 +471,7 @@ pub(crate) async fn render_page(
             scope,
             STAFF_PATH,
             &mut list,
-            &inbox_columns()?,
+            &mut inbox_columns()?,
             FlashMap::default(),
         )
         .await?,
@@ -641,7 +653,7 @@ impl LiveState<Scope, Error> for Inbox {
                     Door::Portal => PORTAL_PATH,
                 },
                 &mut self.list,
-                &self.columns,
+                &mut self.columns,
                 flash,
             )
             .await?;

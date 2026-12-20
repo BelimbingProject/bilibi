@@ -297,8 +297,7 @@ impl View<'_> {
             let columns = &self.state.confirm_columns;
             let mut table = FlexTable::new(id, columns.flex_columns(), vec![]);
             table.event = "confirm-columns";
-            table.zoom = columns.zoom;
-            table.suggestions = columns.flex_suggestions();
+            columns.apply_to(&mut table);
             table.framed = false;
             table.actions = true;
             table.caption = "Example legal entity types";
@@ -378,8 +377,7 @@ impl View<'_> {
         } else {
             "pattern-columns"
         };
-        table.zoom = columns.zoom;
-        table.suggestions = columns.flex_suggestions();
+        columns.apply_to(&mut table);
         table.framed = false;
         table.caption = "Example companies";
         if id == "sample-table" {

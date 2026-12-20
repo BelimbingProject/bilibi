@@ -56,6 +56,7 @@ impl Index {
         Ok(Self {
             tables,
             list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // no table: each row is a database table, not a record
             columns: ListColumns::mount(
                 "database-tables",
                 vec![
@@ -217,8 +218,7 @@ impl Index {
         table.caption = "Database tables";
         table.event = "grid";
         table.framed = true;
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.empty = Some(TableEmpty::Content(Html::text(
             if self.list.search.is_empty() {
                 "No tables found."

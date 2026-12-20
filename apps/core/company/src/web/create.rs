@@ -13,6 +13,11 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 use tokio_postgres::GenericClient;
 
+bilibi_table_columns::table_columns! { "core/company",
+    pub(super) static DUPLICATES = bilibi_table_columns::TableColumns::new("companies")
+        .viewed_by(&[crate::VIEW, crate::LIST]);
+}
+
 #[derive(Template)]
 #[template(path = "create.html")]
 struct CreateBody {
@@ -506,8 +511,7 @@ pub(super) async fn create(
             .collect::<Result<Vec<_>>>()?;
         let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
         table.event = "duplicate_grid";
-        table.zoom = columns.zoom;
-        table.suggestions = columns.flex_suggestions();
+        columns.apply_to(&mut table);
         table.actions = true;
         table.caption = "Possible duplicate companies";
         candidate_body.push(&render(&table)?);

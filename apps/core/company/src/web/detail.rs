@@ -144,7 +144,7 @@ pub(super) struct DetailState<'a> {
     pub notice: Option<&'a (StatusKind, String)>,
     pub pending_activity: Option<&'a (String, i64)>,
     pub departments_columns: &'a mut ListColumns,
-    pub children_columns: &'a ListColumns,
+    pub children_columns: &'a mut ListColumns,
     pub workspace: bool,
     pub display: &'a bilibi_datetime::DisplayContext,
     pub zone: ZonePicker<'a>,
@@ -393,11 +393,9 @@ pub(super) async fn detail(
             .await?;
         }
         "structure" => {
-            let connection = db.get().await?;
-            let client = &**connection;
             sections.push(
                 subsidiaries_card(
-                    client,
+                    db,
                     scope,
                     &company,
                     &masked,
@@ -407,7 +405,7 @@ pub(super) async fn detail(
                 )
                 .await?,
             );
-            sections.push(departments_card(client, scope, id, departments_columns).await?);
+            sections.push(departments_card(db, scope, id, departments_columns).await?);
             let rel = relationships_spec(id);
             sections.push(render(&LivePanelAnchor { id: &rel.id })?);
             mounted_panels.push(rel);

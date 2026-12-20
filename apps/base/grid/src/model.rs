@@ -324,6 +324,12 @@ impl Link {
     pub fn to(&self) -> &'static str {
         self.decl.to
     }
+    /// Whether the link reads this field of the table it starts at and
+    /// leads to one record, so its columns already say what the field holds.
+    pub(crate) fn starts_at(&self, field: &str) -> bool {
+        self.decl.kind == LinkKind::One
+            && matches!(self.decl.join, Join::On { from_field, .. } if from_field == field)
+    }
 }
 
 /// A validated table. A scoped catalog holds copies with restricted fields removed.

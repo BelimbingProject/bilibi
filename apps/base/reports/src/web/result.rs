@@ -171,7 +171,7 @@ pub(crate) fn rows(host: &ListColumns, list: &RowsPage<'_>, sizes: &[u64]) -> Re
     );
     let mut table = FlexTable::new("report-rows", host.flex_columns(), flex)
         .pagination(Pagination::new("report-pagination", counts, sizes));
-    table.zoom = host.zoom;
+    host.apply_to(&mut table);
     table.caption = "Report rows";
     table.framed = false;
     if list.total == 0 {
@@ -341,7 +341,7 @@ pub(crate) fn summary(
     last.dom_id = Some("report-line-total".into());
     flex.push(last);
     let mut table = FlexTable::new("report-summary", host.flex_columns(), flex);
-    table.zoom = host.zoom;
+    host.apply_to(&mut table);
     table.caption = "Report summary";
     table.framed = false;
     out.push(&render(table)?);
@@ -558,7 +558,7 @@ pub(crate) fn matrix(
     last.dom_id = Some("report-line-total".into());
     flex.push(last);
     let mut table = FlexTable::new("report-matrix", host.flex_columns(), flex);
-    table.zoom = host.zoom;
+    host.apply_to(&mut table);
     table.caption = "Report matrix";
     table.framed = false;
     out.push(&render(table)?);

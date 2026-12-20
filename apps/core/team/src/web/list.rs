@@ -107,7 +107,7 @@ pub(super) fn view(state: &State) -> Result<(Html, Vec<Html>, PageVariant)> {
             .iter()
             .map(|(id, name)| Choice::new(name, id.to_string())),
     );
-    let mut sections = vec![render(FilterToolbar::new(
+    let toolbar = FilterToolbar::new(
         "team-filters",
         vec![
             ToolbarControl::search(
@@ -127,9 +127,12 @@ pub(super) fn view(state: &State) -> Result<(Html, Vec<Html>, PageVariant)> {
                 parents,
             ),
         ],
-    ))?];
+    );
+    let words = toolbar.words();
+    let mut sections = vec![render(toolbar)?];
     let counts = PageCounts::new(state.list.page, state.list.page_size, state.total);
     let mut table = table(state, &state.columns, "teams", &state.rows)?
+        .filtered(words)
         .pagination(Pagination::new("team-pagination", counts, &super::SIZES));
     table.sort_by = state.list.sort_by.as_deref();
     table.sort_dir = state.list.sort_dir;

@@ -78,6 +78,7 @@ mod statusbar;
 mod step_list;
 mod step_up_code;
 mod step_up_gate;
+mod table_tab;
 mod wordmark;
 pub use accent::AccentPicker;
 pub use brand::{Accent, Brand, PRODUCT};
@@ -159,6 +160,7 @@ pub use step_up_code::{
     STEP_UP_METHOD_FIELD,
 };
 pub use step_up_gate::StepUpGate;
+pub use table_tab::{ColumnOrder, TabColumn};
 pub use upload::{
     ChunkOutcome, ClientEntry, FileInput, ReadyFile, Registration, UploadBudget, UploadEntry,
     UploadError, UploadSpec, UploadedFile, Uploads,

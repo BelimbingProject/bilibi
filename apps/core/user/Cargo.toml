@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+bilibi-table-columns.workspace = true
 jsonwebtoken.workspace = true
 url.workspace = true
 bilibi-integration.workspace = true

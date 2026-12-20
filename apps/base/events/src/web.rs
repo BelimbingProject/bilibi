@@ -38,6 +38,12 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/events",
+    static SUBSCRIBERS = bilibi_table_columns::TableColumns::new("base_events_watermarks")
+        .key(&["subscriber"])
+        .labels(&[("event_id", "Last event read")]);
+}
+
 pub const PATH: &str = "/system/events";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "You do not have permission to replay events.";
@@ -166,6 +172,7 @@ impl Index {
         Ok(Self {
             pages,
             state: parse(query)?,
+            // columns: SUBSCRIBERS
             columns: ListColumns::mount("event-subscribers", builtins())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -472,10 +479,13 @@ impl Index {
             row.actions = actions;
             rows.push(row);
         }
+        let names = self.rows.iter().map(|state| state.subscriber.clone());
+        SUBSCRIBERS
+            .load(db, scope, &mut self.columns, names)
+            .await?;
         let mut table = FlexTable::new("event-subscribers", self.columns.flex_columns(), rows)
             .pagination(Pagination::new("events-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Event subscribers";
         table.framed = false;
         table.actions = can_replay;

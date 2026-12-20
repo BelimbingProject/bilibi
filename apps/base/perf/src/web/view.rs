@@ -272,8 +272,7 @@ fn table<'a>(
     table.event = event;
     table.caption = caption;
     table.framed = false;
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.empty = Some(TableEmpty::Content(Html::text(empty)));
     table
 }

@@ -206,8 +206,7 @@ fn body(state: &mut ListState, columns: &ListColumns) -> Result<String> {
         .sorted(state.sort_by.as_deref(), state.sort_dir);
     table.event = "vendor-columns";
     table.sort_event = "sort";
-    table.zoom = columns.zoom;
-    table.suggestions = columns.flex_suggestions();
+    columns.apply_to(&mut table);
     table.caption = "Vendors";
     table.framed = false;
     for vendor in page.entries {

@@ -5,9 +5,10 @@
 pub use crate::flex_table::{
     normalize_zoom, row_class, row_mode, step_zoom, ColumnType, RowMode, DEFAULT_ZOOM, ZOOM_STEPS,
 };
-use crate::flex_table::{ColumnKind, FlexColumn};
+use crate::flex_table::{Cell, ColumnKind, FlexColumn, FlexTable};
 use crate::list_state::SpecError;
-use std::collections::HashMap;
+use crate::table_tab::ColumnOrder;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BuiltinColumn {
@@ -64,11 +65,17 @@ pub struct BuiltinRow<'a, T> {
     pub key: String,
     pub record: &'a T,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ListColumns {
     pub id: String,
     builtins: Vec<BuiltinColumn>,
+    /// Columns of the list's database table and its linked records, refreshed
+    /// on every render for the current reader (`set_offers`).
+    offers: Vec<FlexColumn>,
+    /// The offered columns' cells for the rows of this render, by row key.
+    cells: HashMap<String, BTreeMap<String, Cell>>,
     columns: Vec<String>,
+    order: ColumnOrder,
     defaults: Vec<String>,
     unavailable: Vec<String>,
     pub zoom: u16,
@@ -122,8 +129,11 @@ impl ListColumns {
             id: id.into(),
             defaults: builtins.iter().map(|column| column.id.clone()).collect(),
             unavailable: Vec::new(),
+            offers: Vec::new(),
+            cells: HashMap::new(),
             builtins,
             columns: vec![],
+            order: ColumnOrder::default(),
             zoom: DEFAULT_ZOOM,
         })
     }
@@ -163,7 +173,7 @@ impl ListColumns {
     }
     /// Update the default visible columns to a valid subset of built-in column
     /// IDs without replacing reader customizations. Omitted built-ins stay in
-    /// the Add-a-column picker, and an empty valid subset keeps the current
+    /// the table tab, and an empty valid subset keeps the current
     /// defaults.
     pub fn set_defaults(&mut self, ids: &[&str]) {
         let mut defaults = Vec::with_capacity(ids.len());
@@ -176,6 +186,35 @@ impl ListColumns {
         }
         if !defaults.is_empty() {
             self.defaults = defaults;
+        }
+    }
+    /// What the table tab offers beside the built-ins, for this reader and
+    /// this render. `bilibi_table_columns::TableColumns::load` calls it; a
+    /// column no longer offered leaves the table.
+    pub fn set_offers(&mut self, offers: Vec<FlexColumn>) {
+        self.offers = offers;
+        self.cells.clear();
+        let known = |id: &String| {
+            self.builtins.iter().any(|column| &column.id == id)
+                || self.offers.iter().any(|column| &column.spec == id)
+        };
+        self.columns.retain(known);
+    }
+    /// The shown offers' cells, by the key of the `FlexRow` they belong to.
+    pub fn set_cells(&mut self, cells: HashMap<String, BTreeMap<String, Cell>>) {
+        self.cells = cells;
+    }
+    /// Finish a table built over `flex_columns()`: its row height, what the
+    /// table tab lists and offers, and the added columns' cells.
+    pub fn apply_to(&self, table: &mut FlexTable<'_>) {
+        table.zoom = self.zoom;
+        table.suggestions = self.flex_suggestions();
+        table.order = self.tab_order();
+        for row in &mut table.rows {
+            if let Some(cells) = self.cells.get(&row.key) {
+                row.cells
+                    .extend(cells.iter().map(|(id, cell)| (id.clone(), cell.clone())));
+            }
         }
     }
     pub fn builtins(&self) -> &[BuiltinColumn] {
@@ -192,20 +231,45 @@ impl ListColumns {
             .map(String::as_str)
             .collect()
     }
-    /// All are slot/value columns, removable, with no alternative lenses. U7's
-    /// presenter can map these descriptors without querying a Grid catalog.
+    /// The visible built-ins: slot/value columns, removable, with no
+    /// alternative lenses.
     pub fn column_views(&self) -> Vec<&BuiltinColumn> {
         self.visible_ids()
             .iter()
             .filter_map(|id| self.builtins.iter().find(|c| &c.id == id))
             .collect()
     }
-    /// The visible columns as `FlexTable` takes them: each is drawn by the
-    /// list's own fragment of the same id (`FlexRow::slot`).
+    /// The visible columns as `FlexTable` takes them: a built-in is drawn by
+    /// the list's own fragment of the same id (`FlexRow::slot`), an offered
+    /// one by the cell loaded with it.
     pub fn flex_columns(&self) -> Vec<FlexColumn> {
-        self.column_views().into_iter().map(flex_column).collect()
+        self.visible_ids()
+            .iter()
+            .filter_map(|id| {
+                let builtin = self.builtins.iter().find(|column| &column.id == id);
+                let mut column = builtin.map(flex_column).or_else(|| {
+                    let offer = self.offers.iter().find(|column| &column.spec == id);
+                    offer.cloned().map(FlexColumn::unsortable)
+                })?;
+                column.added = !self.defaults.iter().any(|default| default == id);
+                Some(column)
+            })
+            .collect()
     }
-    /// The add box's offers as `FlexTable` takes them.
+    /// The table tab's columns in order, hidden ones included.
+    fn tab_order(&self) -> Vec<String> {
+        let offered = self.offers.iter().filter(|column| !column.linked());
+        let own: Vec<String> = self
+            .builtins
+            .iter()
+            .map(|column| &column.id)
+            .chain(offered.map(|column| &column.spec))
+            .cloned()
+            .collect();
+        let shown: Vec<String> = self.visible_ids().into_iter().map(str::to_owned).collect();
+        self.order.specs(&self.defaults, &own, &shown)
+    }
+    /// The columns not shown, as `FlexTable` takes them.
     pub fn flex_suggestions(&self) -> Vec<FlexColumn> {
         let shown = self.visible_ids();
         self.builtins
@@ -214,6 +278,12 @@ impl ListColumns {
                 !self.unavailable.contains(&column.id) && !shown.contains(&column.id.as_str())
             })
             .map(flex_column)
+            .chain(
+                self.offers
+                    .iter()
+                    .filter(|column| !shown.contains(&column.spec.as_str()))
+                    .cloned(),
+            )
             .collect()
     }
     pub fn mode(&self) -> RowMode {
@@ -246,25 +316,20 @@ impl ListColumns {
                     .and_then(|c| c.sort.clone())
                     .map_or(ColumnsOutcome::Noop, ColumnsOutcome::Sort)
             }
-            "add"
-                if self
+            op @ ("add" | "remove" | "move") => {
+                let known = self
                     .builtins
                     .iter()
                     .any(|c| c.id == spec && !self.unavailable.contains(&c.id))
-                    && !visible.iter().any(|id| id == spec) =>
-            {
-                visible.push(spec.into())
-            }
-            "remove" if visible.len() > 1 && visible.iter().any(|id| id == spec) => {
-                visible.retain(|id| id != spec)
-            }
-            "move" if visible.iter().any(|id| id == spec) && spec != get("before") => {
-                visible.retain(|id| id != spec);
-                let index = visible
-                    .iter()
-                    .position(|id| id == get("before"))
-                    .unwrap_or(visible.len());
-                visible.insert(index, spec.into());
+                    || self.offers.iter().any(|c| c.spec == spec);
+                let order = self.tab_order();
+                if !known
+                    || !self
+                        .order
+                        .apply(order, &mut visible, op, spec, get("before"))
+                {
+                    return ColumnsOutcome::Noop;
+                }
             }
             "zoom" if matches!(get("dir"), "in" | "out") => {
                 self.zoom = step_zoom(self.zoom, get("dir") == "in");
@@ -276,6 +341,7 @@ impl ListColumns {
             }
             "reset" => {
                 self.columns.clear();
+                self.order.clear();
                 self.zoom = DEFAULT_ZOOM;
                 return ColumnsOutcome::Update;
             }

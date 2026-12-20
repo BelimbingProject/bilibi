@@ -48,6 +48,7 @@ pub(crate) fn columns() -> ListColumns {
             column
         }
     };
+    // no table: the protected actions the installed modules declare in code
     ListColumns::mount(
         "step-up-operations",
         vec![
@@ -641,8 +642,7 @@ impl StepUpPolicy {
                 page.counts,
                 &PAGE_SIZES,
             ));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = true;
         table.caption = "Actions that can require 2FA";

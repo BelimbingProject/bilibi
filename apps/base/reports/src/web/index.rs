@@ -26,6 +26,15 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+bilibi_table_columns::table_columns! { "base/reports",
+    static REPORTS = bilibi_table_columns::TableColumns::new("base_reports")
+        .references(&[("owner_id", "users")])
+        .shown(&[
+            ("shared_with_everyone", "sharing"),
+            ("updated_at", "updated"),
+        ]);
+}
+
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str =
     "People who run a report see only the records they already have access to.";
@@ -122,6 +131,7 @@ impl Index {
         Ok(Self {
             pages,
             state: parse(query)?,
+            // columns: REPORTS
             columns: ListColumns::mount("reports", builtins()).map_err(|_| Error::Internal)?,
             rows_changed: true,
             rows: Vec::new(),
@@ -518,11 +528,14 @@ impl Index {
             row.dom_id = Some(format!("report-{id}"));
             rows.push(row);
         }
+        // A built-in report is declared in code and has no record.
+        let stored = self.rows.iter().filter(|report| report.builtin.is_none());
+        let ids = stored.map(|report| report.id);
+        REPORTS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("reports", self.columns.flex_columns(), rows)
             .sorted(self.state.sort_by.as_deref(), self.state.sort_dir)
             .pagination(Pagination::new("reports-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Reports";
         table.framed = false;
         if counts.total_entries == 0 {

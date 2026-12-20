@@ -7,7 +7,7 @@
 //! spelling. Build it again wherever the page refreshes its own capabilities.
 mod source_description;
 
-use self::source_description::describe_source;
+pub(crate) use self::source_description::describe_source;
 use crate::column::{self, Agg, Column, ColumnError, MAX_SPEC};
 use crate::{Field, FieldType, Installed, Join, LinkKind, Table};
 use bilibi_database::Error;
@@ -65,6 +65,13 @@ impl From<CatalogError> for Error {
     }
 }
 
+/// One table's restricted fields for one reader: withheld, and masked by kind.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TableRestrictions {
+    pub withheld: BTreeSet<&'static str>,
+    pub masked: BTreeMap<String, &'static str>,
+}
+
 /// What one account may read: the visible tables with restricted fields removed.
 #[derive(Clone, Debug)]
 pub struct Catalog {
@@ -75,10 +82,20 @@ pub struct Catalog {
     tables: BTreeMap<&'static str, Table>,
     /// Fields this account sees masked (ADR 05), by table, with their kinds.
     masks: BTreeMap<&'static str, BTreeMap<String, &'static str>>,
+    /// Every restriction that binds this reader, also on tables it may not
+    /// list: another page may read the same stored columns.
+    restrictions: BTreeMap<&'static str, TableRestrictions>,
+    /// The capabilities this reader holds, read once with the tables.
+    held: BTreeSet<&'static str>,
     /// The tenant's own words for fields (`base/labels`), by table and field ID.
     names: Arc<bilibi_labels::FieldLabels>,
 }
 impl Catalog {
+    /// Whether this reader holds any of these capabilities.
+    pub(crate) fn holds_any(&self, keys: &[&str]) -> bool {
+        keys.iter().any(|key| self.held.contains(key))
+    }
+
     pub async fn for_report(
         client: &(impl GenericClient + Sync),
         scope: &Scope,
@@ -240,9 +257,31 @@ impl Catalog {
                 break;
             }
         }
+        let mut restrictions: BTreeMap<&'static str, TableRestrictions> = BTreeMap::new();
+        for (id, withheld) in effective_hidden.iter().filter(|(_, f)| !f.is_empty()) {
+            restrictions
+                .entry(id)
+                .or_default()
+                .withheld
+                .clone_from(withheld);
+        }
+        for (id, masked) in effective_masks.iter().filter(|(_, f)| !f.is_empty()) {
+            restrictions
+                .entry(id)
+                .or_default()
+                .masked
+                .clone_from(masked);
+        }
         let mut tables = BTreeMap::new();
         let mut masks = BTreeMap::new();
         for (id, table) in installed.map() {
+            // A source reads every row of its table. A tenant-setup scope
+            // (ADR 36) holds the list capabilities of accounts and companies
+            // for setup facts only, which their owners read row by row and
+            // field by field, so it reads no table here.
+            if scope.setup_operator().is_some() {
+                continue;
+            }
             if table.source().company_scoped && scope.current_company().is_none() {
                 continue;
             }
@@ -291,6 +330,8 @@ impl Catalog {
             company: scope.current_company().map(|company| company.get()),
             tables,
             masks,
+            restrictions,
+            held: grants.allowed,
             names: Arc::new(bilibi_labels::field_labels(client, scope).await?),
         };
         catalog.verify_sources(client).await?;
@@ -460,6 +501,9 @@ impl Catalog {
         Ok(())
     }
 
+    pub(crate) fn restrictions(&self) -> impl Iterator<Item = (&'static str, &TableRestrictions)> {
+        self.restrictions.iter().map(|(id, fields)| (*id, fields))
+    }
     pub fn tenant(&self) -> i64 {
         self.tenant
     }

@@ -51,7 +51,7 @@ macro_rules! provenance {
 pub(crate) use provenance;
 inventory::submit! {Module{
     id:"core/team",layer:Layer::Core,
-    dependencies:&["base/agent_api","base/authz","base/database","base/datetime","base/grid","base/locale","base/menu","base/module_registry","base/picklists","base/ports","base/records","base/search","base/tenancy","base/ui","core/company","core/user"],
+    dependencies:&["base/table_columns", "base/agent_api","base/authz","base/database","base/datetime","base/grid","base/locale","base/menu","base/module_registry","base/picklists","base/ports","base/records","base/search","base/tenancy","base/ui","core/company","core/user"],
     migrations:&[
         ("core-team-001-teams",include_str!("../migrations/001-teams.sql")),
         ("core-team-002-search",include_str!("../migrations/002-search.sql")),

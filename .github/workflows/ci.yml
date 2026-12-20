@@ -54,6 +54,8 @@ jobs:
         run: python3 scripts/shared-helpers.py --check
       - name: The Base capability map matches the module READMEs
         run: python3 scripts/base-capabilities.py --check
+      - name: Every list names the database table its columns come from
+        run: python3 scripts/list-columns.py --check
       - run: rustup show active-toolchain || rustup toolchain install
         if: steps.decide.outputs.affected == 'true'
       # main saves the build (Clippy and the release build) that pull

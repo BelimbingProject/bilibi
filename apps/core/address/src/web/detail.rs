@@ -25,6 +25,13 @@ use bilibi_ui::{
     ListColumns, Restricted, SectionHeading, SortDir, TableEmpty,
 };
 
+bilibi_table_columns::table_columns! { "core/address",
+    static LINKED = bilibi_table_columns::TableColumns::new("address_attachments")
+        .viewed_by(&[crate::contributions::VIEW, crate::contributions::LIST])
+        .shown(&[("kinds", "kind"), ("organisation_id", "name"), ("person_id", "name")])
+        .exclude(&[("address_id", "Every row is of the address this page shows")]);
+}
+
 const FORBIDDEN: &str = "You do not have permission to update addresses.";
 const IDS: Ids = Ids {
     prefix: "address-location",
@@ -140,6 +147,7 @@ impl Detail {
             query: HashMap::new(),
             sort_by: "type".into(),
             sort_dir: SortDir::Asc,
+            // columns: LINKED
             columns: ListColumns::mount("address-linked-entities-table", linked_columns())
                 .map_err(|_| Error::Internal)?,
             statuses: CommitStates::default(),
@@ -719,7 +727,7 @@ impl Detail {
             ..Card::default()
         })
     }
-    fn linked(&mut self, record: &Record) -> Result<Html> {
+    async fn linked(&mut self, db: &mut Db, scope: &Scope, record: &Record) -> Result<Html> {
         let mut owners: Vec<&LinkedOwner> = record.owners.iter().collect();
         sort_owners(&mut owners, &self.sort_by, self.sort_dir);
         let dash = || "<span class=\"text-ink-muted\">—</span>".to_owned();
@@ -773,14 +781,21 @@ impl Detail {
             );
         }
         let empty = rows.is_empty();
+        LINKED
+            .load(
+                db,
+                scope,
+                &mut self.columns,
+                record.owners.iter().map(|owner| owner.attachment.id),
+            )
+            .await?;
         let mut table = FlexTable::new(
             "address-linked-entities-table",
             self.columns.flex_columns(),
             rows,
         )
         .sorted(Some(&self.sort_by), Some(self.sort_dir));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.framed = false;
         table.caption = "Linked entities";
         if empty {
@@ -804,7 +819,7 @@ impl Detail {
             ..Card::default()
         })
     }
-    async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "addresses").await?;
         let record = self.pages.addresses.detail(db, scope, self.id).await?;
@@ -850,7 +865,7 @@ impl Detail {
             })?,
             ..Header::default()
         })?;
-        let linked = self.linked(&record)?;
+        let linked = self.linked(db, scope, &record).await?;
         let html = View {
             flash: self.flash.map(),
             address_id: self.id.to_string(),

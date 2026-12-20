@@ -28,6 +28,23 @@ use std::{
     time::SystemTime,
 };
 
+bilibi_table_columns::table_columns! { "base/residents",
+    static READINGS = bilibi_table_columns::TableColumns::new("base_resident_readings")
+        .unscoped("The operator's list across tenants")
+        .labels(&[
+            ("inserted_at", "Created"),
+            ("kept", "Kept running"),
+            ("reader_module", "Module"),
+            ("available_at", "Next start"),
+        ])
+        .shown(&[
+            ("reader_id", "reader"),
+            ("tenant_id", "tenant"),
+            ("state", "status"),
+            ("last_error_at", "last_error"),
+        ]);
+}
+
 pub const PATH: &str = "/system/readers";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -145,6 +162,7 @@ impl Index {
         Ok(Self {
             pages,
             state: parse(query)?,
+            // columns: READINGS
             columns: ListColumns::mount("resident-readers", builtins())
                 .map_err(|_| Error::Internal)?,
             rows_changed: true,
@@ -172,7 +190,7 @@ impl Index {
         Ok(())
     }
 
-    async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
         let filter = Filter {
             search: self.state.search.clone(),
@@ -254,11 +272,12 @@ impl Index {
             self.state.page_size,
             found.total.max(0) as u64,
         );
+        let ids = found.entries.iter().map(|status| status.id);
+        READINGS.load(db, scope, &mut self.columns, ids).await?;
         let mut table = FlexTable::new("resident-readers", self.columns.flex_columns(), rows)
             .phone_columns(&["key", "status", "last_error"])
             .pagination(Pagination::new("readers-pagination", counts, &PAGE_SIZES));
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
+        self.columns.apply_to(&mut table);
         table.caption = "Resident readers";
         table.framed = false;
         if found.total == 0 {

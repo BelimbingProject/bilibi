@@ -80,7 +80,7 @@ impl AvailableField {
 }
 
 /// Whether the list sorts by a tenant's custom field of this kind (the
-/// column picker and the sort state ask before the list is read).
+/// table tab and the sort state ask before the list is read).
 pub(crate) fn custom_sortable(kind: bilibi_custom_fields::Kind) -> bool {
     !matches!(
         kind,

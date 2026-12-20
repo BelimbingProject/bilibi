@@ -10,9 +10,25 @@ use tokio_postgres::{types::Type, GenericClient};
 
 /// Static source descriptions contain selected keys and arity, never scope data.
 #[derive(Debug)]
-pub(super) struct SourceDescription {
+pub(crate) struct SourceDescription {
     pub(super) keys: Vec<String>,
+    /// For each key, the database table and column it reads unchanged, or
+    /// `None` for a computed value.
+    origins: Vec<Option<(String, String)>>,
     pub(super) parameters: usize,
+}
+impl SourceDescription {
+    /// The database table and column one selected key reads unchanged.
+    pub(crate) fn origin(&self, key: &str) -> Option<(&str, &str)> {
+        let index = self.keys.iter().position(|name| name == key)?;
+        self.origins[index]
+            .as_ref()
+            .map(|(table, column)| (table.as_str(), column.as_str()))
+    }
+    /// Whether any key reads this database table.
+    pub(crate) fn reads(&self, table: &str) -> bool {
+        self.origins.iter().flatten().any(|(name, _)| name == table)
+    }
 }
 type Description = Arc<SourceDescription>;
 type Descriptions = HashMap<(&'static str, bool, bool), Description>;
@@ -23,7 +39,7 @@ fn descriptions() -> &'static Mutex<Descriptions> {
 
 /// A static statement's shape, read from the server's description of it
 /// (nothing runs) and kept for the process: static SQL has a fixed shape. Every placeholder must be a bigint the grid can bind.
-pub(super) async fn describe_source(
+pub(crate) async fn describe_source(
     client: &impl GenericClient,
     what: &str,
     source: &Source,
@@ -53,7 +69,27 @@ pub(super) async fn describe_source(
             "{what}: a tenant source takes bigint $1 (tenant) and optionally $2 (user), a company source takes $1 (tenant), $2 (user) and $3 (company), and a global source takes none"
         )));
     }
+    let relations: Vec<u32> = statement
+        .columns()
+        .iter()
+        .filter_map(|column| column.table_oid())
+        .collect();
+    let stored = client
+        .query(
+            "SELECT c.oid, a.attnum, c.relname::text, a.attname::text FROM pg_attribute a \
+             JOIN pg_class c ON c.oid = a.attrelid WHERE c.oid = ANY($1) AND a.attnum > 0",
+            &[&relations],
+        )
+        .await?;
+    let origin = |column: &tokio_postgres::Column| {
+        let at = (column.table_oid()?, column.column_id()?);
+        stored
+            .iter()
+            .find(|row| (row.get::<_, u32>(0), row.get::<_, i16>(1)) == at)
+            .map(|row| (row.get(2), row.get(3)))
+    };
     let keys = Arc::new(SourceDescription {
+        origins: statement.columns().iter().map(origin).collect(),
         keys: statement
             .columns()
             .iter()

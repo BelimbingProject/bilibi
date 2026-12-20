@@ -282,7 +282,7 @@ One facade call runs one PostgreSQL statement. The CTE pipeline filters users, c
 
 The page uses Grid `PageColumns` and keeps its state in the URL with `search`, `roleIds`, `membership`, `page`, `perPage`, `sortBy` and `sortDir`. The page sizes normalize to 25, 50, 100 or 300, with 25 as the fallback. An empty search and the PHP-falsey value `0` disable search. Changing search, roles, page size or sorting resets the page to 1. Created starts descending; Name, Email and Desks start ascending.
 
-The built-in columns are Name, Email, Desks, Roles and Created. Normal-height rows show initials beside the name, and `admin.user.view` makes the name a record link. The column picker also offers walked columns from the `users` Grid table and scalar facts from the account page.
+The built-in columns are Name, Email, Desks, Roles and Created. Normal-height rows show initials beside the name, and `admin.user.view` makes the name a record link. The table tab also offers walked columns from the `users` Grid table and scalar facts from the account page.
 
 The toolbar contains search, Membership and the first 100 roles by name. Invite (`admin.user.invite`) opens `/users/invite`; there is no administrator-create action. The pin control pins `nav-admin-user`.
 

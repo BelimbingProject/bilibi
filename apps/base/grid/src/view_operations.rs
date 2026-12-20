@@ -84,7 +84,9 @@ async fn page_columns(
     metadata: &PageMetadata,
 ) -> bilibi_database::Result<crate::PageColumns> {
     let views = BOUND.get().cloned().ok_or(Error::Internal)?;
-    (metadata.columns)(client, scope, views).await
+    let mut columns = (metadata.columns)(client, scope, views).await?;
+    columns.refresh_offers(client, scope).await?;
+    Ok(columns)
 }
 
 async fn authorized_page(

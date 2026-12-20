@@ -66,6 +66,7 @@ pub(crate) fn columns() -> ListColumns {
             column
         },
     ];
+    // columns: ROLES
     ListColumns::mount("roles", builtins)
         .expect("roles columns")
         .with_record_fields(fields::ALL.iter().copied())
@@ -74,6 +75,7 @@ pub(crate) fn columns() -> ListColumns {
 pub(crate) fn principal_columns() -> ListColumns {
     let mut company = BuiltinColumn::new("company_id", "Company");
     company.kind = ColumnType::Integer;
+    // columns: HOLDERS
     ListColumns::mount(
         "role-principals",
         vec![
@@ -238,10 +240,10 @@ pub(crate) fn owner_name(role: &RoleSummary, owner: Option<&NamedOrganisation>) 
 impl Pages {
     pub(crate) async fn roles_view(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         state: &mut ListState,
-        columns: &ListColumns,
+        columns: &mut ListColumns,
     ) -> Result<String> {
         let client = db.get().await?;
         let can_create = crate::decide(&**client, scope, roles::CREATE)
@@ -306,14 +308,15 @@ impl Pages {
                 .and_then(Option::as_ref);
             rows.push(role_row(role, columns.mode(), owner)?);
         }
+        let ids = page.entries.iter().map(|role| role.id);
+        crate::web::ROLES.load(db, scope, columns, ids).await?;
         let counts = PageCounts::new(state.page, state.page_size, page.total_entries);
         let mut pagination = Pagination::new("roles-pagination", counts, &PAGE_SIZES);
         pagination.filters_event = "search";
         let mut table = FlexTable::new("roles", columns.flex_columns(), rows)
             .sorted(state.sort_by.as_deref(), state.sort_dir)
             .pagination(pagination);
-        table.zoom = columns.zoom;
-        table.suggestions = columns.flex_suggestions();
+        columns.apply_to(&mut table);
         table.caption = "Roles";
         table.framed = false;
         if page.total_entries == 0 {
@@ -607,7 +610,7 @@ impl LiveState<Scope, Error> for Roles {
             }
             let html = self
                 .pages
-                .roles_view(db, request.scope, &mut self.state, &self.columns)
+                .roles_view(db, request.scope, &mut self.state, &mut self.columns)
                 .await?;
             Ok(LiveBody {
                 html,
