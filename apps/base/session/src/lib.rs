@@ -312,6 +312,7 @@ pub struct RevocationAccount {
     tenant: i64,
     user: i64,
     reason: CredentialRevocationReason,
+    kept: Option<i64>,
 }
 impl RevocationAccount {
     pub fn tenant(self) -> i64 {
@@ -322,6 +323,11 @@ impl RevocationAccount {
     }
     pub fn reason(self) -> CredentialRevocationReason {
         self.reason
+    }
+    /// The delegated credential that makes this change itself, which stays
+    /// ([`Sessions::revoke_others`]). Every other one ends.
+    pub fn kept(self) -> Option<i64> {
+        self.kept
     }
 }
 
@@ -529,7 +535,39 @@ impl Sessions {
         if keep.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
-        let except = keep.map(session_id);
+        self.revoke_except(tx, user, keep.map(session_id), None)
+            .await
+    }
+    /// [`Self::revoke`] for an account changing its own standing: the
+    /// credential that proves `scope` stays, which is its browser session, or
+    /// its AI connection with the browser session that enabled it.
+    pub async fn revoke_others(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+    ) -> Result<Vec<(i64, String)>> {
+        if scope.tenant() != tx.context().tenant
+            || scope.impersonator().is_some()
+            || scope.principal().is_some()
+            || scope.setup_operator().is_some()
+        {
+            return Err(Error::Forbidden);
+        }
+        let session = self
+            .current_id(tx.sql(), scope)
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        let connection = scope.agent().map(|agent| agent.connection());
+        self.revoke_except(tx, scope.user(), Some(session), connection)
+            .await
+    }
+    async fn revoke_except(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        user: i64,
+        except: Option<String>,
+        kept: Option<i64>,
+    ) -> Result<Vec<(i64, String)>> {
         self.factors
             .as_ref()
             .ok_or(Error::Internal)?
@@ -539,6 +577,7 @@ impl Sessions {
             tenant: tx.context().tenant,
             user,
             reason: ended::revocation_reason(tx),
+            kept,
         };
         let revokers = self.credential_revokers()?;
         tx.mutate(move |sql| {

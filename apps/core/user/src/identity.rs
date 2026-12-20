@@ -574,16 +574,16 @@ pub(crate) async fn list_accounts_on(
 }
 
 /// Writes the Person link, audited as the account, and ends the account's
-/// sessions (except `keep`, when supplied for an initial self-link) when that
-/// Person changes: its identity and desk reach would otherwise be stale until
-/// their next check. Announced only after the commit.
+/// sessions (except the credential of `own`, when the account links its own
+/// first Person) when that Person changes: its identity and desk reach would
+/// otherwise be stale until their next check. Announced only after the commit.
 pub(crate) async fn save_links_keeping(
     service: &UserService,
     tx: &mut MutationTransaction<'_>,
     id: i64,
     before: AccountLinks,
     links: AccountLinks,
-    keep: Option<&str>,
+    own: Option<&Scope>,
 ) -> Result<AccountLinks> {
     let tenant = tx.context().tenant;
     tx
@@ -612,7 +612,11 @@ pub(crate) async fn save_links_keeping(
         })
         .await?;
     let ended = if before.person != links.person {
-        service.sessions.revoke(tx, id, keep).await?
+        match own {
+            Some(scope) if scope.user() == id => service.sessions.revoke_others(tx, scope).await?,
+            Some(_) => return Err(Error::Invalid),
+            None => service.sessions.revoke(tx, id, None).await?,
+        }
     } else {
         Vec::new()
     };

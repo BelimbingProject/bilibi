@@ -15,6 +15,9 @@ use tokio_postgres::Transaction;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
+#[path = "tenant-setup/first_owner.rs"]
+mod first_owner;
+
 type Error = Box<dyn std::error::Error>;
 
 /// The operator's browser session as a plan's credential.
@@ -667,6 +670,20 @@ async fn main() -> Result<(), Error> {
             && matches!(staff_assign, Err(bilibi_database::Error::Forbidden))
             && desk_kept,
     );
+
+    first_owner::check(
+        db,
+        &mut checks,
+        first_owner::Fixture {
+            plans: &plans,
+            registry: &registry,
+            authentication: &authentication,
+            users: &users,
+            operator: &operator,
+            browser: &browser,
+        },
+    )
+    .await?;
 
     println!("== 6. tenant 2's audit trail names the operator and the operator tenant");
     let audit = db

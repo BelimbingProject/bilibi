@@ -473,7 +473,9 @@ pub async fn provision(
 /// assignment in the acting administrator's audited transaction. Requires both
 /// `admin.user.desk.manage` and `admin.user.update` in `scope`, so standard
 /// Tenant Admins can seat an unlinked staff account without holding
-/// `admin.person.create`, while unauthorized callers still fail closed.
+/// `admin.person.create`, while unauthorized callers still fail closed. The
+/// platform operator's tenant-setup scope (ADR 36) holds no account update in
+/// the tenant; Core User admits it only for the operator's own sign-in there.
 pub async fn provision_for_staff_desk(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -481,7 +483,9 @@ pub async fn provision_for_staff_desk(
 ) -> std::result::Result<Person, WriteError> {
     check_context(tx, scope)?;
     bilibi_authz::authorize_proof(tx.sql(), scope, "admin.user.desk.manage").await?;
-    bilibi_authz::authorize_proof(tx.sql(), scope, "admin.user.update").await?;
+    if scope.setup_operator().is_none() {
+        bilibi_authz::authorize_proof(tx.sql(), scope, "admin.user.update").await?;
+    }
     lock_code_allocation(tx.sql(), scope.tenant()).await?;
     let input = validate(input).map_err(WriteError::Validation)?;
     Ok(insert(tx, scope.tenant(), input, None, None, Custom::new()).await?)

@@ -283,6 +283,12 @@ async fn review(
 }
 
 impl WriteHandler for Write {
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        matches!(self, Self::Create).then_some(bilibi_agent_api::CreatedRecord {
+            kind: "invitation",
+            id_pointer: "/invitation_id",
+        })
+    }
     fn owner(&self) -> &'static str {
         "core/user"
     }

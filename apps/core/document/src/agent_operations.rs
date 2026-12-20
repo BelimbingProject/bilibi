@@ -1305,6 +1305,12 @@ fn staged_copy(stored: Option<&Value>) -> bilibi_agent_api::Result<Option<&str>>
 
 struct Copy;
 impl WriteHandler for Copy {
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: crate::RECORD,
+            id_pointer: "/id",
+        })
+    }
     fn owner(&self) -> &'static str {
         crate::MODULE
     }

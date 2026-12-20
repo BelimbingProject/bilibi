@@ -1,5 +1,5 @@
 //! Desk operation contract.
-use crate::{desks, UserService};
+use crate::{desk_list, desks, UserService};
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
     DEFINITIONS,
@@ -95,6 +95,16 @@ impl Set {
             }
             Err(error) => return Err(error.into()),
         }
+        if let Target::User(user_id) = target {
+            if scope.user() == user_id
+                && scope.setup_operator().is_none()
+                && scope.actor().person().is_none()
+            {
+                // Linking one's own first Person ends the account's other
+                // credentials, so commit locks them before anything else.
+                plan.reserve_account_credentials(scope.tenant(), user_id);
+            }
+        }
         if assigned {
             bilibi_company::preview_writable_company(plan, company, "company_id")?;
         }
@@ -138,6 +148,10 @@ impl WriteHandler for Set {
             self.page()
         }
     }
+    /// One's own first desk, and the Person it creates when there is none.
+    fn begins_caller_workplace(&self) -> bool {
+        true
+    }
     fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
         &[("company_id", "company")]
     }
@@ -179,7 +193,7 @@ impl WriteHandler for Set {
                     })
                 }
                 Target::User(user_id) => {
-                    desks::check_staff_account(sql, scope, user_id).await?;
+                    desks::check_staff_account(sql, scope, user_id, None).await?;
                     json!({
                         "summary": "Give this staff member a desk in the new company",
                         "user_id": user_id,
@@ -256,7 +270,7 @@ fn schema() -> Value {
         "properties": {
             "company_id": {"type": "integer", "minimum": 1, "description": "Company to manage the desk in. Omit to use your current working company."},
             "person_id": crate::record_fields::PERSON_ID.input(json!({"minimum": 1})),
-            "user_id": {"type": "integer", "minimum": 1, "description": "Staff account ID when assigning a desk without a pre-linked Person; provisions a fresh Person automatically."},
+            "user_id": {"type": "integer", "minimum": 1, "description": "Staff account ID when assigning a desk without a pre-linked Person; provisions a fresh Person automatically. With tenant_id, an account without a Person can only be the owner account of your person's own sign-in, in the tenant's primary company."},
             "assigned": {"type": "boolean"}
         }
     })
@@ -266,5 +280,7 @@ fn output() -> Value {
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.desks",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions {
-    operations:&[Operation {key:"core.user.desk.set",title:"Assign or remove a desk",summary:"Give a staff member a desk in an operating company (provisioning a fresh Person when user_id is supplied without one) or remove a desk. Needs permission to manage desks and reach the company; such a person may assign themselves.",keywords:&["desk","work","company","access"],capability:crate::DESK_MANAGE,input:schema,output,handler:Handler::SafeWrite(&Set),channels:Channels::Every,step_up:&[]}],guides:&[],
+    operations:&[
+        Operation {key:"core.user.desk.list",title:"List staff and their desks",summary:"See who has a desk in which company, and which staff have none, for the tenant or one company. Check it before assigning a desk.",keywords:&["desk","desks","staff","company","access","who"],capability:crate::contributions::VIEW,input:desk_list::list_schema,output:desk_list::list_output,handler:Handler::Read(&desk_list::List),channels:Channels::Every,step_up:&[]},
+        Operation {key:"core.user.desk.set",title:"Assign or remove a desk",summary:"Give a staff member a desk in an operating company (provisioning a fresh Person when user_id is supplied without one) or remove a desk. Needs permission to manage desks and reach the company; such a person may assign themselves, their first desk included, in a plan of its own.",keywords:&["desk","work","company","access"],capability:crate::DESK_MANAGE,input:schema,output,handler:Handler::SafeWrite(&Set),channels:Channels::Every,step_up:&[]}],guides:&[],
 }) }

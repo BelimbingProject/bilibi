@@ -1040,6 +1040,12 @@ fn guest_of(input: &Value) -> bilibi_agent_api::Result<Guest> {
     })
 }
 impl WriteHandler for AddGuest {
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: "guest",
+            id_pointer: "/id",
+        })
+    }
     fn owner(&self) -> &'static str {
         crate::MODULE
     }

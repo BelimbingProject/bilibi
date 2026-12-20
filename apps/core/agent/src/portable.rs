@@ -5,8 +5,8 @@
 //! and follows that person across their live staff memberships while keeping
 //! tenant-SSO sessions and `company-provider` grants strictly tenant-bound.
 use crate::{
-    change, confirmations, own_connection_access, permission_from_code, revoke_rows, self_service,
-    AgentAccess, AgentClaims, ConnectionSummary, OAuthError,
+    change, confirmations, follow_person, own_connection_access, permission_from_code, revoke_rows,
+    self_service, AgentAccess, AgentClaims, ConnectionSummary, OAuthError, Revoked,
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_session::{
@@ -941,8 +941,18 @@ impl CredentialRevoker for AgentAccess {
                     )
                 })
                 .collect::<Vec<_>>();
-            let (revoked, _) = revoke_rows(sql, tenant, user, None, reason).await?;
+            let (revoked, _) = revoke_rows(
+                sql,
+                tenant,
+                user,
+                Revoked::AllExcept(account.kept()),
+                reason,
+            )
+            .await?;
             changes.extend(revoked);
+            if let Some(kept) = account.kept() {
+                changes.extend(follow_person(sql, tenant, user, kept).await?);
+            }
             Ok(changes)
         })
     }

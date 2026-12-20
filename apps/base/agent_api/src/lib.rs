@@ -391,6 +391,14 @@ pub trait WriteHandler: Send + Sync {
         false
     }
 
+    /// Whether this operation may give the caller their own first Person or
+    /// desk, so a plan of this one step still proves the same caller when it
+    /// ends. Only a fact the caller had none of may appear; a changed one is
+    /// refused, as for every write.
+    fn begins_caller_workplace(&self) -> bool {
+        false
+    }
+
     /// An owner whose write sends data outside the installation declares it
     /// here; a tenant script may then select it only under approved terms.
     fn outbound(&self) -> Option<&'static Outbound> {

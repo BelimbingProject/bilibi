@@ -23,10 +23,6 @@ pub(crate) const UPDATE_ACCOUNT: &str = "core.user.account.update";
 pub(crate) const REMOVE_MEMBERSHIP: &str = "core.user.membership.remove";
 pub(crate) const LINK_SELF: &str = "link_self";
 pub(crate) const UNLINK_SELF: &str = "unlink_self";
-/// Page events that write one's own first desk ([`crate::UserService::set_own_desk`]):
-/// `/tenant`'s dialog, and an Access panel's Add dialog.
-pub(crate) const ASSIGN_OWN: &str = "tenant_assign_own";
-pub(crate) const ADD_OWN: &str = "desk_add_own";
 const ACCOUNT_TARGET_RESERVED: &str = "core/user.account_target";
 
 static USERS: OnceLock<Arc<UserService>> = OnceLock::new();

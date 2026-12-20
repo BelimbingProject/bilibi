@@ -97,7 +97,7 @@ fn tenant_json(tenant: &bilibi_tenancy::TenantIdentity) -> Value {
 /// What the owner choice means for access, for the review.
 fn owner_effect(owner: bool) -> &'static str {
     if owner {
-        "The owner can sign in to the new tenant and invite its people. An invited owner gets access after accepting the email invitation."
+        "The owner can sign in to the new tenant and invite its people, with a desk in its primary company from their first visit. An invited owner gets access and the desk after accepting the email invitation."
     } else {
         "Nobody gets access to the new tenant. Choose its first owner later from the Tenants page."
     }
