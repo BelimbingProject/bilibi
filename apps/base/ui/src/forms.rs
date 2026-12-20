@@ -1794,6 +1794,9 @@ impl MultiSelect {
         self
     }
 
+    /// The ticked values. One that no option offers is neither shown nor
+    /// posted, so an owner whose options are filtered for the reader keeps it
+    /// when it saves (a role's permissions: `base/authz` `role_page.rs`).
     pub fn values(mut self, values: Vec<String>) -> Self {
         self.values = values;
         self

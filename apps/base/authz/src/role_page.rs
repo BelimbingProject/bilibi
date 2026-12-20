@@ -23,12 +23,13 @@ use bilibi_step_up::InlinePrompt;
 use bilibi_tenancy::{NamedOrganisation, Scope};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, CommitStates, CommitStatus,
+    BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Choice, CommitStates, CommitStatus,
     ConfirmDialog, Fact, Facts, FlexRow, FlexTable, Fold, Header, Html, IconButton, InlineEdit,
     InlineField, InlineLongText, ListColumns, PageVariant, ProofMethod, SectionHeading, StatusKind,
     StepUpCode, StepUpSlot, TableEmpty,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 #[derive(Template)]
 #[template(
@@ -63,10 +64,12 @@ struct EditableCapabilities {
 /// The permission picker of an editable role, under "Change permissions".
 #[derive(Template)]
 #[template(
-    source = r#"<form id="role-permissions-form" data-event="role-permissions-change" data-change data-submit-event="save-role-permissions" class="ui-form">{{ permissions }}{{ step_up }}<div class="flex items-center justify-end gap-3">{{ save }}</div></form>"#,
+    source = r#"<form id="role-permissions-form" data-event="role-permissions-change" data-change data-submit-event="save-role-permissions" class="ui-form"><input type="hidden" name="shown_permissions" value="{{ shown }}">{{ permissions }}{{ step_up }}<div class="flex items-center justify-end gap-3">{{ save }}</div></form>"#,
     ext = "html"
 )]
 struct PermissionsForm {
+    /// [`Draft::shown`], posted back with the ticks.
+    shown: String,
     permissions: Html,
     step_up: Html,
     save: Html,
@@ -116,6 +119,53 @@ fn render_step_up(prompt: &InlinePrompt, error: &str) -> Result<Html> {
         .map_err(|_| Error::Internal)
 }
 
+/// The permission picker's ticks while the person changes them.
+struct Draft {
+    /// The ticks the form started from. The picker shows only the permissions
+    /// it offers this person, and the role can change while the form is open,
+    /// so a save compares the ticks with these, never with the stored set.
+    shown: Vec<String>,
+    ticked: Vec<String>,
+}
+
+impl Draft {
+    /// The picker of `stored` permissions as it opens.
+    fn opened(stored: &[String], options: &[Choice]) -> Self {
+        let shown: Vec<String> = stored
+            .iter()
+            .filter(|key| options.iter().any(|option| &option.value == *key))
+            .cloned()
+            .collect();
+        Self {
+            ticked: shown.clone(),
+            shown,
+        }
+    }
+
+    /// The ticks a permission form posts.
+    fn posted(value: &Value) -> Self {
+        let shown = value["shown_permissions"].as_str().unwrap_or_default();
+        Self {
+            shown: shown.split_whitespace().map(str::to_owned).collect(),
+            ticked: posted_keys(value),
+        }
+    }
+
+    /// `stored` with the person's own ticks and unticks, and nothing else,
+    /// applied.
+    fn applied_to(&self, stored: Vec<String>) -> Vec<String> {
+        let mut keys: BTreeSet<String> = stored.into_iter().collect();
+        keys.retain(|key| !self.shown.contains(key) || self.ticked.contains(key));
+        keys.extend(
+            self.ticked
+                .iter()
+                .filter(|key| !self.shown.contains(key))
+                .cloned(),
+        );
+        keys.into_iter().collect()
+    }
+}
+
 /// What the reader may do to the role on this render.
 struct Allowed {
     copy: bool,
@@ -124,14 +174,13 @@ struct Allowed {
 }
 
 /// Mounted detail state; a refresh re-reads the role, so a grant change made
-/// elsewhere shows on the next update. The permission draft is the picker's
-/// ticks while the person changes them, and the stored set otherwise.
+/// elsewhere shows on the next update.
 pub(crate) struct RoleShow {
     pub(crate) pages: Pages,
     pub(crate) id: i64,
     pub(crate) columns: ListColumns,
     statuses: CommitStates,
-    draft: Option<Vec<String>>,
+    draft: Option<Draft>,
     step_up_error: String,
     confirming_delete: bool,
 }
@@ -221,14 +270,17 @@ impl RoleShow {
 
     /// The "Change permissions" fold of an editable role.
     async fn permissions(&self, db: &Db, scope: &Scope, details: &RoleDetails) -> Result<Html> {
-        let stored = details
-            .capabilities
-            .iter()
-            .map(|granted| granted.key.clone())
-            .collect::<Vec<_>>();
-        let selected = self.draft.as_ref().unwrap_or(&stored);
         let options = permission_options(db, scope).await?;
-        let picker = permission_picker(options, selected.clone());
+        let opened;
+        let draft = match &self.draft {
+            Some(draft) => draft,
+            None => {
+                opened = Draft::opened(&keys(details), &options);
+                &opened
+            }
+        };
+        let picker = permission_picker(options, draft.ticked.clone());
+        let summary = format!("{} selected", picker.selected_count());
         let prompt = self
             .pages
             .step_up
@@ -244,6 +296,7 @@ impl RoleShow {
             &self.step_up_error
         };
         let form = render(PermissionsForm {
+            shown: draft.shown.join(" "),
             permissions: render(picker)?,
             step_up: render_step_up(&prompt, step_up_error)?,
             save: render(Button {
@@ -255,7 +308,6 @@ impl RoleShow {
                 ..Button::default()
             })?,
         })?;
-        let summary = format!("{} selected", selected.len());
         render(Fold {
             id: "role-permissions-fold",
             title: "Change permissions",
@@ -543,7 +595,8 @@ impl RoleShow {
         Ok(())
     }
 
-    /// Save the picker's ticks as the role's capabilities. Returns the notice.
+    /// Save the person's ticks and unticks on the role's capabilities as
+    /// they are stored now. Returns the notice.
     async fn save_permissions(
         &mut self,
         db: &mut Db,
@@ -551,8 +604,20 @@ impl RoleShow {
         credential: &str,
         value: &Value,
     ) -> Result<Option<(StatusKind, String)>> {
-        let keys = posted_keys(value);
-        self.draft = Some(keys.clone());
+        let draft = Draft::posted(value);
+        let keys = {
+            let client = db.get().await?;
+            let companies = self
+                .pages
+                .grants
+                .visible_companies(&**client, scope)
+                .await?;
+            let details = roles::get(&**client, scope, &companies, self.id)
+                .await?
+                .ok_or(Error::NotFound)?;
+            draft.applied_to(keys(&details))
+        };
+        self.draft = Some(draft);
         let post = StepUpCode::posted(value);
         let presented = bilibi_step_up::present_inline(scope, post.code, post.method);
         let input = json!({"role_id": self.id, "capabilities": keys});
@@ -635,6 +700,15 @@ impl RoleShow {
     }
 }
 
+/// The capability keys a role grants.
+fn keys(details: &RoleDetails) -> Vec<String> {
+    details
+        .capabilities
+        .iter()
+        .map(|granted| granted.key.clone())
+        .collect()
+}
+
 /// The ticked capability keys a permission form posts, sorted, once each.
 fn posted_keys(value: &Value) -> Vec<String> {
     let mut keys = match &value["capability_keys[]"] {
@@ -677,7 +751,7 @@ impl LiveState<Scope, Error> for RoleShow {
                             .await?;
                     }
                     Some("role-permissions-change") => {
-                        self.draft = Some(posted_keys(value));
+                        self.draft = Some(Draft::posted(value));
                     }
                     Some("save-role-permissions") => {
                         notice = self

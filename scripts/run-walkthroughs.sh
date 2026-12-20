@@ -118,6 +118,7 @@ WALKTHROUGHS=(
   'base|artifacts-queued-pdf|apps/base/artifacts|queued-pdf-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_DEMO_OUT=@/out BILIBI_PDF_CHROMIUM=@chromium BILIBI_PDF_QPDF=@qpdf BILIBI_PDF_DEMO_PORT=@port|-'
   'base|artifacts-retention|apps/base/artifacts|retention-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts|-;report'
   'base|authz-administration-parity|apps/base/authz_agent|administration-parity|migrate|BILIBI_DISPOSABLE_AUTHZ_PARITY=yes|-'
+  'base|authz-role-permissions|apps/base/authz_agent|role-permissions-walkthrough|migrate|BILIBI_DISPOSABLE_ROLE_PERMISSIONS=yes|-'
   'base|audit-actions|apps/base/audit_views|actions-fixture|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-agent-parity|apps/base/audit_views|agent-parity|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-partition-retention|apps/base/audit_views|partition-retention|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'

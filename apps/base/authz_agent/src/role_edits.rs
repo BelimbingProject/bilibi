@@ -8,8 +8,13 @@ use bilibi_database::{Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
-/// The capability keys an edit lists, each a staff capability.
-fn listed_capabilities(grants: &Grants, input: &Value) -> bilibi_agent_api::Result<Vec<String>> {
+/// The capability keys an edit lists, each a staff capability or one the role
+/// already grants: a kept key needs no installed module.
+fn listed_capabilities(
+    grants: &Grants,
+    details: &roles::RoleDetails,
+    input: &Value,
+) -> bilibi_agent_api::Result<Vec<String>> {
     let mut keys = std::collections::BTreeSet::new();
     for (at, key) in input["capabilities"]
         .as_array()
@@ -20,7 +25,7 @@ fn listed_capabilities(grants: &Grants, input: &Value) -> bilibi_agent_api::Resu
         .enumerate()
     {
         let key = key.as_str().unwrap_or_default();
-        if !staff(grants, key) {
+        if !staff(grants, key) && !details.capabilities.iter().any(|held| held.key == key) {
             return Err(bilibi_agent_api::invalid(
                 &format!("capabilities[{at}]"),
                 "is not a staff capability; list them with base.authz_agent.capability.list",
@@ -85,7 +90,7 @@ pub(super) async fn review_update(
     let changes = match input.get("capabilities") {
         None | Some(Value::Null) => Default::default(),
         Some(_) => {
-            let keys = listed_capabilities(&bound.grants, input)?;
+            let keys = listed_capabilities(&bound.grants, &details, input)?;
             bound
                 .grants
                 .check_role_capabilities(client, scope, details.role.id, &keys)
@@ -167,7 +172,8 @@ pub(super) async fn commit_update(
         .get("capabilities")
         .is_some_and(|value| !value.is_null())
     {
-        let keys = listed_capabilities(grants, input)?;
+        let details = custom_role(tx.sql(), scope, input).await?;
+        let keys = listed_capabilities(grants, &details, input)?;
         grants
             .set_role_capabilities_in(tx, scope, role, &keys)
             .await?;
