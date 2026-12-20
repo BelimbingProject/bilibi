@@ -385,6 +385,31 @@ impl Editor {
                 self.dialog = Dialog::Version(version.ok_or(Error::Invalid)?);
                 return Ok(());
             }
+            // Back with unsaved changes asks first; the changes live only on
+            // this page, so leaving drops them. Leaving needs no permission and
+            // works when the process is gone.
+            "leave_open" => {
+                let to = get("href")
+                    .filter(|href| back_to_index(href))
+                    .unwrap_or(INDEX)
+                    .to_owned();
+                // With the process gone or the permission withdrawn there is
+                // no working copy left to lose.
+                if self.dirty && self.working.is_some() {
+                    self.dialog = Dialog::Leave(to);
+                } else {
+                    self.leaving = Some(to);
+                }
+                return Ok(());
+            }
+            "leave" => {
+                let to = match std::mem::replace(&mut self.dialog, Dialog::Closed) {
+                    Dialog::Leave(to) => to,
+                    _ => INDEX.to_owned(),
+                };
+                self.leaving = Some(to);
+                return Ok(());
+            }
             _ => {}
         }
         let Some(definition) = self.definition.clone() else {
@@ -566,26 +591,6 @@ impl Editor {
                 }
             }
             "discard_open" => self.dialog = Dialog::Discard,
-            // Back with unsaved changes asks first; the changes live only on
-            // this page, so leaving drops them.
-            "leave_open" => {
-                let to = get("href")
-                    .filter(|href| back_to_index(href))
-                    .unwrap_or(INDEX)
-                    .to_owned();
-                if self.dirty {
-                    self.dialog = Dialog::Leave(to);
-                } else {
-                    self.leaving = Some(to);
-                }
-            }
-            "leave" => {
-                let to = match std::mem::replace(&mut self.dialog, Dialog::Closed) {
-                    Dialog::Leave(to) => to,
-                    _ => INDEX.to_owned(),
-                };
-                self.leaving = Some(to);
-            }
             "discard" => {
                 self.dialog = Dialog::Closed;
                 let input = json!({"definition_id": self.id, "draft_version": self.fence});
