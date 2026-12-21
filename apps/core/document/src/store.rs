@@ -416,6 +416,27 @@ pub(crate) async fn latest_revisions(
         .collect()
 }
 
+pub(crate) async fn company_names(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    ids: &[i64],
+) -> Result<std::collections::HashMap<i64, String>> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    authorize_proof(client, scope, VIEW).await?;
+    let rows = client
+        .query(
+            "SELECT id, CASE WHEN btrim(name) = '' THEN COALESCE(NULLIF(btrim(legal_name), ''), name) ELSE name END FROM companies WHERE tenant_id=$1 AND id = ANY($2)",
+            &[&scope.tenant(), &ids],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get::<_, i64>(0), row.get::<_, String>(1)))
+        .collect())
+}
+
 pub(crate) async fn links(client: &dyn ReadClient, scope: &Scope, id: i64) -> Result<Vec<Link>> {
     client
         .query(

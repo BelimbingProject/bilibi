@@ -2020,6 +2020,7 @@ impl Detail {
         let region = render(Region {
             id: "document-region",
             target: false,
+            timezone_request: None,
             body,
         })?;
         let id = self.id.to_string();

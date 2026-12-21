@@ -480,6 +480,7 @@ impl Panel {
         render(Region {
             id: anchor,
             target: true,
+            timezone_request: None,
             body: card,
         })
     }

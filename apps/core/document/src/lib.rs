@@ -965,6 +965,25 @@ impl Documents {
         let ids: Vec<i64> = documents.iter().map(|d| d.id).collect();
         store::latest_revisions(&**client, &scope, &ids).await
     }
+    /// The filing company names for `documents`, by company id, in one
+    /// tenant-scoped read, for the CSV export. The documents are ones `list`
+    /// already returned to this reader.
+    pub(crate) async fn company_names(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        documents: &[Document],
+    ) -> Result<std::collections::HashMap<i64, String>> {
+        let mut ids: Vec<i64> = documents.iter().map(|d| d.company_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        store::company_names(&**client, &scope, &ids).await
+    }
     /// Which of `ids` the reader holds `permission` (`"manage"` or
     /// `"download"`) on, in one read, for the pages that draw a control per row.
     pub(crate) async fn granted(
@@ -1744,7 +1763,7 @@ inventory::submit! { Module {
     }}, Service { id: web::SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(s)?))))
     }}, Service { id: web::FILES, factory: |s| {
-        Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(web::Files(s.get(SERVICE)?)))))
+        Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(web::Files::new(s)?))))
     }}, Service { id: web::PORTAL, factory: |s| {
         Ok(Arc::new(bilibi_ui::page::PageService::<PortalScope, Error>(Arc::new(web::PortalPages(s.get(SERVICE)?)))))
     }}, Service { id: web::PORTAL_FILES, factory: |s| {

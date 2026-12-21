@@ -8,27 +8,27 @@
 //! `cx/activities` and Core Person's list and record pages.
 mod customers;
 mod dialog;
+mod export;
 mod list;
 mod panel;
 mod portal;
 mod record;
 
+pub use export::Files;
 pub use portal::{PortalFiles, PortalPages, PORTAL, PORTAL_FILES};
 
-use crate::{Document, Documents, Filter, Sort};
+use crate::{Documents, Filter};
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_datetime::{DisplayContext, Format, Mode, Precision};
 use bilibi_module_registry::Services;
 use bilibi_picklists::PickLists;
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_records::Records;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    download::{Download, DownloadFuture, DownloadRequest, FileBody},
-    page::*,
-    ActionLink, Alert, Button, ButtonVariant, Choice, EmptyState, Html, StatusKind,
+    page::*, ActionLink, Alert, Button, ButtonVariant, Choice, EmptyState, Html, StatusKind,
 };
 use jiff::{civil::Date, Timestamp};
 use serde_json::Value;
@@ -38,12 +38,6 @@ pub const SERVICE: &str = "core/document.pages";
 pub const FILES: &str = "core/document.files";
 /// The list's path.
 pub const INDEX: &str = "/documents";
-/// The most rows one CSV export writes. A longer list ends with a line that
-/// says so and is saved under a name that says so.
-const EXPORT_ROWS: usize = 5_000;
-/// The rows the export asks `Documents::list` for at a time: the largest
-/// page it returns.
-const EXPORT_PAGE: i64 = 300;
 
 /// A document's record page.
 pub fn path(id: i64) -> String {
@@ -215,6 +209,18 @@ impl Pages {
 /// How the reader sees dates and instants.
 pub(crate) struct Clock(DisplayContext);
 impl Clock {
+    pub fn mode(&self) -> Mode {
+        self.0.mode
+    }
+    /// Uses a validated browser zone when the display mode is `Local`.
+    pub fn with_browser_zone(mut self, zone: Option<&str>) -> Self {
+        if self.0.mode == Mode::Local {
+            if let Some(zone) = zone.filter(|zone| bilibi_datetime::valid_timezone(zone)) {
+                self.0.timezone = zone.to_owned();
+            }
+        }
+        self
+    }
     /// Today in the reader's company zone.
     pub fn today(&self) -> Date {
         Timestamp::now().in_tz(&self.0.timezone).map_or_else(
@@ -224,6 +230,9 @@ impl Clock {
     }
     pub fn date(&self, date: Date) -> String {
         self.0.render_date(date)
+    }
+    pub fn timestamp(&self, at: Timestamp) -> String {
+        self.0.render(at, Format::DateTime, Precision::Minute).text
     }
     pub fn html(&self, id: &str, at: Timestamp) -> Result<Html> {
         render(bilibi_ui::flex_table::InstantView {
@@ -235,6 +244,37 @@ impl Clock {
     pub fn instant(&self, at: Timestamp) -> bilibi_ui::flex_table::Instant {
         let r = self.0.render(at, Format::DateTime, Precision::Minute);
         bilibi_ui::flex_table::Instant::new(&r.iso, &r.text, &r.company, &r.utc, r.mode.as_str())
+    }
+}
+
+/// The zone the list page asks the browser for, once per mount, so local-mode
+/// CSV exports follow the time zone shown in the top bar.
+#[derive(Clone, Default)]
+pub(crate) struct BrowserZone {
+    pub zone: Option<String>,
+    request: String,
+}
+impl BrowserZone {
+    pub fn new() -> Self {
+        Self {
+            zone: None,
+            request: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+    /// The `browser_timezone` event's zone, when valid.
+    pub fn accept(&mut self, value: &Value) {
+        self.zone = value["timezone"]
+            .as_str()
+            .filter(|zone| bilibi_datetime::valid_timezone(zone))
+            .map(str::to_owned);
+    }
+    /// The request id the hook reports for, empty once it has.
+    pub fn request(&self) -> &str {
+        if self.zone.is_none() {
+            &self.request
+        } else {
+            ""
+        }
     }
 }
 
@@ -256,6 +296,7 @@ pub(crate) fn size(bytes: i64) -> String {
 pub(crate) struct Region<'a> {
     pub id: &'a str,
     pub target: bool,
+    pub timezone_request: Option<&'a str>,
     pub body: Html,
 }
 
@@ -492,198 +533,4 @@ pub(crate) fn related_of(query: &HashMap<String, String>) -> Option<crate::Refer
     let (kind, id) = query.get("related")?.split_once(':')?;
     (!kind.is_empty() && !id.is_empty() && kind.len() <= 100 && id.len() <= 64)
         .then(|| crate::Reference::new(kind, id))
-}
-
-/// A CSV cell: quoted when needed, and a leading `=`, `+`, `-`, `@`, tab or
-/// carriage return made inert so a spreadsheet never runs it.
-fn csv_cell(value: &str) -> String {
-    let value = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{value}")
-    } else {
-        value.to_owned()
-    };
-    if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value
-    }
-}
-fn csv_row(cells: &[String]) -> String {
-    let mut line = cells
-        .iter()
-        .map(|c| csv_cell(c))
-        .collect::<Vec<_>>()
-        .join(",");
-    line.push_str("\r\n");
-    line
-}
-
-/// The downloads: a revision's file (`/documents/{id}/revisions/{revision}/file`)
-/// read through `base/artifacts` every time, the same file shown in place when
-/// its type is one a browser shows safely (`.../preview`, the same read and
-/// the same authority, not a second path to the bytes), and the list's
-/// metadata as CSV (`/documents/export.csv`), never a file's content.
-pub struct Files(pub Arc<Documents>);
-impl Files {
-    async fn export(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        query: &HashMap<String, String>,
-    ) -> Result<FileBody> {
-        // `list` returns one bounded page, so the export reads page after
-        // page until it holds every match or `EXPORT_ROWS` of them.
-        let mut entries: Vec<Document> = Vec::new();
-        let mut latest: HashMap<i64, crate::Revision> = HashMap::new();
-        let mut due: HashMap<i64, std::time::SystemTime> = HashMap::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut total = 0;
-        for number in 1.. {
-            let filter = Filter {
-                sort: Sort::Name,
-                descending: false,
-                page: number,
-                page_size: EXPORT_PAGE,
-                ..filter_of(query)
-            };
-            let mut page = self.0.list(db, scope, &filter).await?;
-            total = usize::try_from(page.total).unwrap_or(0);
-            if page.entries.is_empty() {
-                break;
-            }
-            // A document filed between two reads can shift a row onto the
-            // next page: keep its first appearance only.
-            page.entries.retain(|d| seen.insert(d.id));
-            page.entries
-                .truncate(EXPORT_ROWS.saturating_sub(entries.len()));
-            latest.extend(self.0.latest_revisions(db, scope, &page.entries).await?);
-            due.extend(page.retention_due_at);
-            entries.extend(page.entries);
-            if entries.len() >= EXPORT_ROWS.min(total) {
-                break;
-            }
-        }
-        let mut csv = csv_row(
-            &[
-                "id",
-                "name",
-                "publish_date",
-                "source",
-                "external_url",
-                "category",
-                "sub_category",
-                "type",
-                "status",
-                "sync_id",
-                "related_document_id",
-                "related_revision_id",
-                "relation",
-                "revision",
-                "latest_scan_status",
-                "last_revision_at",
-                "retention_due_at",
-                "filing_company_id",
-                "created_at",
-            ]
-            .map(String::from),
-        );
-        let text = |v: &Option<String>| v.clone().unwrap_or_default();
-        for d in &entries {
-            csv.push_str(&csv_row(&row(d, text, latest.get(&d.id), due.get(&d.id))));
-        }
-        let partial = total > entries.len();
-        self.0
-            .exported(db, scope, &filter_of(query), entries.len(), total)
-            .await?;
-        if partial {
-            csv.push_str(&csv_row(&[format!(
-                "Not complete: the first {} of {total} documents. Narrow the filters and export again for the rest.",
-                entries.len()
-            )]));
-        }
-        Ok(FileBody::attachment(
-            csv.into_bytes(),
-            "text/csv",
-            if partial {
-                "documents-not-complete.csv"
-            } else {
-                "documents.csv"
-            },
-        ))
-    }
-}
-fn row(
-    d: &Document,
-    text: impl Fn(&Option<String>) -> String,
-    latest: Option<&crate::Revision>,
-    due: Option<&std::time::SystemTime>,
-) -> Vec<String> {
-    vec![
-        d.id.to_string(),
-        d.name.clone(),
-        d.publish_date.to_string(),
-        d.source.code().into(),
-        text(&d.external_url),
-        text(&d.category),
-        text(&d.sub_category),
-        text(&d.document_type),
-        d.status.clone(),
-        text(&d.sync_id),
-        d.related_document_id
-            .map(|id| id.to_string())
-            .unwrap_or_default(),
-        d.related_revision_id
-            .map(|id| id.to_string())
-            .unwrap_or_default(),
-        text(&d.relation),
-        d.revision.to_string(),
-        latest
-            .map(|r| r.scan_status.code().to_owned())
-            .unwrap_or_default(),
-        d.last_revision_at.to_string(),
-        due.and_then(|at| jiff::Timestamp::try_from(*at).ok())
-            .map(|at| at.to_string())
-            .unwrap_or_default(),
-        d.company_id.to_string(),
-        d.created_at.to_string(),
-    ]
-}
-impl Download<Scope, Error> for Files {
-    fn serve<'a>(&'a self, request: DownloadRequest<'a, Scope>) -> DownloadFuture<'a, Error> {
-        Box::pin(async move {
-            if request.operation == "export" {
-                return self.export(request.db, request.scope, request.query).await;
-            }
-            let number = |key: &str| {
-                request
-                    .path
-                    .get(key)
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .filter(|v| *v > 0)
-                    .ok_or(Error::NotFound)
-            };
-            let id = number("id")?;
-            let revision = i32::try_from(number("revision")?).map_err(|_| Error::NotFound)?;
-            match self
-                .0
-                .read_file(request.db, request.scope, id, revision)
-                .await
-            {
-                Ok(file) if request.operation == "preview" => {
-                    FileBody::preview(file.bytes, &file.content_type, &file.file_name)
-                        .ok_or(Error::NotFound)
-                }
-                Ok(file) => Ok(FileBody::attachment(
-                    file.bytes,
-                    &file.content_type,
-                    &file.file_name,
-                )),
-                Err(crate::WriteError::Access(error)) => Err(error),
-                Err(crate::WriteError::Forbidden | crate::WriteError::Quarantined) => {
-                    Err(Error::Forbidden)
-                }
-                Err(_) => Err(Error::NotFound),
-            }
-        })
-    }
 }
