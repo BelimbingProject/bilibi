@@ -151,11 +151,11 @@ legend { font-size:11px; color:var(--ink-muted); }
 @media(pointer:coarse) { input,select { min-height:40px; } button { min-height:40px; } }
 </style></head><body>
 <div id="replaced" role="alert" hidden></div>
-<main><div class="row"><div class="grow"><h1 id="title">Review entries</h1><p class="muted" id="subtitle">Edit values to check them before approving.</p></div><button id="fullscreen" hidden>Expand grid</button></div>
+<main><div class="row"><div class="grow"><h1 id="title">Review entries</h1><p class="muted" id="subtitle">Each edit is checked automatically, and Approve saves exactly what was checked.</p></div><button id="fullscreen" hidden>Expand grid</button></div>
 <div id="status" class="status" role="status" aria-live="polite">Connecting to Bilibi…</div>
 <div id="browser-edit" hidden></div>
 <div id="editor" class="card"></div>
-<div class="row" id="row-actions"><button id="add">+ Add entry</button><span class="muted" id="paste-hint">Paste cells, move with Tab or Alt + arrows, and check the preview before approving.</span></div>
+<div class="row" id="row-actions"><button id="add">+ Add entry</button><span class="muted" id="paste-hint">Paste cells (blank cells can clear values in some columns or be skipped), move with Tab or Alt + arrows, and check the preview before approving.</span></div>
 <section id="reviews" class="card preview" aria-label="Review of changes" hidden></section>
 <div id="stepup" class="card preview" hidden></div>
 <div id="actions" class="row"><button id="approve" class="primary" aria-disabled="true" aria-describedby="approve-reason">Approve</button><span id="approve-reason" aria-live="polite" data-tone="blocked">Connecting to Bilibi…</span><button id="update" hidden>Check again</button><button id="stop" hidden>Stop</button><button id="cancel" class="danger">Cancel</button><span id="progress-label" class="muted" aria-live="polite"></span></div>

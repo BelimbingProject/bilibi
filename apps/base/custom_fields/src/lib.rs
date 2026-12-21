@@ -102,7 +102,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, MAX_TEXT_LE
     editor: Some(bilibi_settings::Editor {
         group: "Custom fields",
         label: "Custom text field length",
-        help: "Maximum characters per custom text field without changing saved values.",
+        help: "Maximum characters per custom text field (a lower limit leaves saved values as written).",
         capability: Some(MANAGE),
         reveal_duration_ms: 5_000,
     }),
@@ -302,7 +302,7 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/custom_fie
     title: "Custom fields",
     personal: false,
     audit_kinds: &[bilibi_labels::AuditKind::every("custom_field", &["record_type", "key"])],
-    undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.archive", event: "customisation.fields", label: "Archive", detail: "Hides the field while keeping saved values (linked watchers may need reapproval)." }), rows: customisation_rows }),
+    undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.archive", event: "customisation.fields", label: "Archive", detail: "Hides the field while keeping saved values (approved watchers using it may stop and need reapproval)." }), rows: customisation_rows }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Add your own typed fields to a kind of record, rename them, and archive or bring back the ones you no longer use.",
         limits: "A field's key and type never change and a key is never reused. Each kind of record takes a limited number of active fields (the base.custom_fields.max_fields setting). Archive a field to remove it; records keep their saved values.",
@@ -320,7 +320,7 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/custom_fie
     title: "Archived custom fields",
     personal: false,
     audit_kinds: &[],
-    undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.restore", event: "customisation.fields_restore", label: "Restore", detail: "Restores the field and saved values (reviewed watchers still need reapproval)." }), rows: archived_customisation_rows }),
+    undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.restore", event: "customisation.fields_restore", label: "Restore", detail: "Restores the field and saved values (watchers marked for review still need reapproval)." }), rows: archived_customisation_rows }),
     changes: None,
 }) }
 inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.custom_fields.restore", provenance!(), &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.fields_restore", contract: "base.custom_fields.restore" }) }

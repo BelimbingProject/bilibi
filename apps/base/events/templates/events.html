@@ -7,8 +7,8 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="events-index") %}
 {{ header|safe }}
-{% if !delivery_allowed %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning, id="events-delivery-paused") %}Events wait until an administrator enables subscriptions{% if can_manage_automation %} on <a href="/authz/automation" class="underline underline-offset-2 hover:no-underline">Automation access</a>{% endif %}.{% endcall %}{% endif %}
-{% if replay_note %}{% call feedback::alert(id="events-replay-forbidden") %}Ask an administrator to replay waiting events.{% endcall %}{% endif %}
+{% if !delivery_allowed %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning, id="events-delivery-paused") %}Event delivery is paused, so events wait until an administrator enables subscriptions{% if can_manage_automation %} on <a href="/authz/automation" class="underline underline-offset-2 hover:no-underline">Automation access</a>{% endif %} and replays them.{% endcall %}{% endif %}
+{% if replay_note %}{% call feedback::alert(id="events-replay-forbidden") %}Ask an administrator to replay waiting or missed events.{% endcall %}{% endif %}
 {{ toolbar|safe }}
 {{ card|safe }}
 {{ dialog|safe }}

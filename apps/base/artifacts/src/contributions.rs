@@ -170,7 +170,7 @@ setting!(
         message: "must be empty or an http(s) origin with a host name or IPv4 address, no path"
     }),
     "PDF render origin",
-    "Origin reachable from Chromium for signed PDF render requests."
+    "Origin reachable from Chromium so signed render requests reach the issuing node."
 );
 setting!(
     "pdf.signed_url_ttl_seconds",

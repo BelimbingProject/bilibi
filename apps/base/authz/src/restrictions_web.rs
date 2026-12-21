@@ -307,7 +307,7 @@ impl Screen {
             .value(self.mode().as_str());
         field = if maskable {
             field.hint(
-                "Shows a partial value (revealing the full value needs privacy.field.reveal).",
+                "Shows a partial value, like a•••@example.com or •••• 1234 (full reveal needs privacy.field.reveal and is recorded).",
             )
         } else {
             field

@@ -852,7 +852,7 @@ impl Index {
                         .collect(),
                 )
                 .value(value("kind"))
-                .hint("Fixed once created, keeping numbers as written.")
+                .hint("Fixed once created, keeping numbers exactly as written.")
                 .errors(errors("kind"))
                 .required(),
         )?);
@@ -946,7 +946,7 @@ impl Index {
                 } else {
                     "false"
                 })
-                .hint("Offer this text, number, date, pick-list or yes/no field to watchers.")
+                .hint("Offer this text, number, date, pick-list or yes/no field to watchers (otherwise watchers cannot read it).")
                 .errors(errors("watcher_condition")),
         )?);
         let mut actions = render(Button {

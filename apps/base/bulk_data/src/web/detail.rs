@@ -1234,7 +1234,7 @@ impl Detail {
                             ("Not imported", ""),
                         ]))
                         .value("keep")
-                        .hint("Field unavailable, so pick Not imported or restore access.")
+                        .hint("Field unavailable, so pick Not imported to remove the mapping or restore access before importing.")
                         .errors(errors(&format!("fields.{}", entry.field))),
                 )?,
             ));
@@ -1375,7 +1375,7 @@ impl Detail {
                 bilibi_ui::Field::in_form("save", "name")
                     .id("import-save-name")
                     .label("Save this mapping as")
-                    .hint("Shared for matching column headers (reusing a name replaces it).")
+                    .hint("Shared with everyone in the tenant for matching columns (reusing a name replaces it).")
                     .errors(self.errors.get("name").cloned().unwrap_or_default()),
             )?,
             actions: render(Button {

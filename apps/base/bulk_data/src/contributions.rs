@@ -37,12 +37,12 @@ inventory::submit! { Contribution::new(DEFINITIONS, MAX_ROWS, provenance!(), &Se
 inventory::submit! { Contribution::new(DEFINITIONS, EXPORT_MAX_ROWS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(10_000), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(100_000.0), validator: None,
-    editor: Some(Editor { group: "Bulk data", label: "Rows per export", help: "Maximum records in one CSV export.", capability: None, reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Bulk data", label: "Rows per export", help: "Maximum records in one CSV export (longer lists are refused).", capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, UPDATE_MAX_RECORDS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(1_000), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(10_000.0), validator: None,
-    editor: Some(Editor { group: "Bulk data", label: "Records per bulk update", help: "Maximum records changed by one bulk update.", capability: None, reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Bulk data", label: "Records per bulk update", help: "Maximum records changed by one bulk update (larger selections are refused).", capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, FILE_DAYS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(30), nullable: false, encrypted: false,

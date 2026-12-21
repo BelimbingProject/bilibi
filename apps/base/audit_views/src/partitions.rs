@@ -180,7 +180,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, RETENTION_D
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(null), nullable: true, encrypted: false,
     minimum: Some(1.0), maximum: Some(365_000.0), validator: None,
     editor: Some(Editor { group: "Audit", label: "Keep audit rows for at least this many days (server owner only)",
-        help: "Applies to every workspace (leave empty to stop removal).", capability: Some(REMOVE), reveal_duration_ms: 5_000 }),
+        help: "Applies to every workspace (leave empty to prevent removal).", capability: Some(REMOVE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, "base/audit_views.partitions", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[

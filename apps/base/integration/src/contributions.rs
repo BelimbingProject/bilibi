@@ -54,7 +54,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, EXCHANGE_RETENTION_DAYS, pro
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(EXCHANGE_RETENTION_DEFAULT), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(RETENTION_MAX as f64), validator: None,
     editor: Some(Editor { group: "Integration", label: "API exchange retention (days)",
-        help: "Days to keep API call records (legal holds stay).", capability: Some(DELETE), reveal_duration_ms: 5_000 }),
+        help: "Days to keep API call records (calls under legal hold stay).", capability: Some(DELETE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::CONNECTOR_DESTINATIONS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Global], default: || json!([]), nullable: false, encrypted: false,
@@ -83,16 +83,16 @@ inventory::submit! { Contribution::new(DEFINITIONS, CONNECTOR_PRIVATE_NETWORKS, 
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Global], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "Connectors", label: "Connectors may reach private networks",
-        help: "Allow connectors on private ranges (link-local and metadata addresses remain refused).",
+        help: "Allow mail servers and phone systems on private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Loopback and local addresses still need Connector destinations allowed, and link-local or cloud metadata remain refused.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, CONNECTOR_ALLOWED_DESTINATIONS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Global], default: || json!([]), nullable: false, encrypted: false,
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: crate::destination::valid_allowed,
-        message: "Give up to 200 hosts, host:port entries, IP addresses or CIDR blocks." }),
+        message: "Give a JSON array of up to 200 entries: \"host\", \"host:port\", \"10.0.0.0/8\", \"10.0.0.5:5039\" or \"[fd00::5]:993\"." }),
     editor: Some(Editor { group: "Connectors", label: "Connector destinations allowed",
-        help: "JSON array of allowed private hosts or CIDR blocks (link-local and metadata remain refused).",
+        help: "JSON array of private or local connector hosts or CIDR blocks, such as [\"pbx.internal:5039\", \"10.20.0.0/16\"]. Hostnames allow all resolved addresses, entries without a port allow any port, and link-local or cloud metadata remain refused.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 
