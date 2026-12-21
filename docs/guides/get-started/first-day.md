@@ -37,10 +37,12 @@ A Dev copy skips most 2FA checks. Staging and Production ask for 2FA as the tena
 ## 3. Check your company
 
 1. Open **Core → Companies** and check the name, code and address of your company.
-2. Choose your company in the top bar. Bilibi shows and saves records for that company.
-3. Add each other company that your business trades as on the same list.
+2. If your business trades as more than one company, add each company on the same list.
+3. If you have desks in more than one company, choose one in the top bar. A new record takes that company by default.
 
-If your company is not in the top bar, ask an administrator for a desk there.
+Lists show every company in the tenant, whatever the top bar shows. With one desk, the top bar shows only the company name.
+
+To work in another company by default, ask an administrator for a desk there.
 
 ## 4. Add business areas
 
@@ -58,7 +60,7 @@ Commerce adds quotations, sales orders and delivery orders. Finance adds books, 
 1. Open **Users** in Administration and choose **+ User**.
 2. Enter the name and email of the person.
 3. Choose roles. **Staff** gives everyday work, without the Administration menu.
-4. Give the person a desk in each company where they work.
+4. If the tenant has more than one company, give the person a desk in each company where they work. With one company, Bilibi gives the desk in that company.
 5. Send the invitation. The person chooses a password from the email.
 
 For a narrower role, copy **Staff** and remove the permissions the person does not need. [People and roles](../onboard/people.md) has the steps.
@@ -72,9 +74,9 @@ Your AI bot can do the next steps with you: check the setup, prepare records and
 ## At the end of the first day
 
 - You can sign in with your password and 2FA.
-- Your company is correct and chosen in the top bar.
+- The details of your company are correct.
 - The Domains you need are added.
-- Your people have accounts, roles and desks.
+- Your people have accounts and roles.
 - Your AI bot answers `hello`.
 
 Next: [set up selling and invoicing](../onboard/README.md).
