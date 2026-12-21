@@ -2,10 +2,10 @@
 {%- import "feedback.html" as fb -%}
 {% call ui::card(id="component-alert", title="Alert", inner_class="p-4") %}
 <div class="grid gap-2 lg:grid-cols-2">
-{% call fb::alert(kind=bilibi_ui::StatusKind::Info) %}This change affects future records.{% endcall %}
-{% call fb::alert(kind=bilibi_ui::StatusKind::Success) %}The company was created.{% endcall %}
-{% call fb::alert(kind=bilibi_ui::StatusKind::Warning) %}Review the missing address before continuing.{% endcall %}
-{% call fb::alert(kind=bilibi_ui::StatusKind::Error) %}The record could not be saved.{% endcall %}
+{% call fb::alert(kind=bilibi_ui::StatusKind::Info) %}This change affects future records. {% call ui::action_link(id="specimen-alert-info-link", icon="", href="#component-alert", title="Review settings") %}Review settings{% endcall %}{% endcall %}
+{% call fb::alert(kind=bilibi_ui::StatusKind::Success) %}The company was created. {% call ui::action_link(id="specimen-alert-success-link", icon="", href="#component-alert", title="Open company") %}Open company{% endcall %}{% endcall %}
+{% call fb::alert(kind=bilibi_ui::StatusKind::Warning) %}Review the missing address before continuing. {% call ui::action_link(id="specimen-alert-warning-link", icon="", href="#component-alert", title="Add address") %}Add address{% endcall %}{% endcall %}
+{% call fb::alert(kind=bilibi_ui::StatusKind::Error) %}The record could not be saved. {% call ui::action_link(id="specimen-alert-error-link", icon="", href="#component-alert", title="Check details") %}Check details{% endcall %}{% endcall %}
 </div>
 {% endcall %}
 

@@ -45,7 +45,7 @@
 
 {#- An inline status alert. -#}
 {% macro alert(kind=bilibi_ui::StatusKind::Info, id="", class="") %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} role="{{ kind.role() }}" aria-live="{{ kind.live() }}" class="flex items-start gap-2 rounded-lg border px-panel py-feedback text-sm {{ kind.surface_class() }}{% if !class.is_empty() %} {{ class }}{% endif %}">{% call c::icon(name=kind.icon(), class="mt-0.5 size-4 shrink-0") %}{% endcall %}<div class="min-w-0">{{ caller() }}</div></div>
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-alert role="{{ kind.role() }}" aria-live="{{ kind.live() }}" class="flex items-start gap-2 rounded-lg border px-panel py-feedback text-sm {{ kind.surface_class() }}{% if !class.is_empty() %} {{ class }}{% endif %}">{% call c::icon(name=kind.icon(), class="mt-0.5 size-4 shrink-0") %}{% endcall %}<div class="min-w-0">{{ caller() }}</div></div>
 {% endmacro %}
 
 {#- A panel's outcome notice: what the last action on a panel did, above its
