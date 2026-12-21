@@ -24,7 +24,7 @@
     renders one of its own. -#}
 {% macro connection_banners(id, revealed=false) %}
 {% call flash(kind=bilibi_ui::StatusKind::Error, id="{}-client-error"|format(id), title="Connection interrupted", message="Reconnecting…", hidden=!revealed, connection=!revealed) %}{% endcall %}
-{% call flash(kind=bilibi_ui::StatusKind::Info, id="{}-updating"|format(id), title="Bilibi is updating", message="This page reconnects by itself when Bilibi is back.", hidden=!revealed, updating=!revealed) %}{% endcall %}
+{% call flash(kind=bilibi_ui::StatusKind::Info, id="{}-updating"|format(id), title="Bilibi is updating", message="Reconnects automatically once back online.", hidden=!revealed, updating=!revealed) %}{% endcall %}
 {% endmacro %}
 
 {#- The layout's flash outlet: a permanent polite live region in the fixed
