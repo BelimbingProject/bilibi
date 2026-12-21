@@ -52,7 +52,7 @@
 {%- endif -%}
 <div class="min-w-0 flex-1">
 {%- if too_many -%}
-<div id="{{ id }}-too-many" role="status" class="rounded-md border border-warning-line bg-warning-surface px-3 py-2 text-sm text-warning-ink">Too many to show; narrow the filter.</div>
+<div id="{{ id }}-too-many" role="status" class="rounded-md border border-warning-line bg-warning-surface px-3 py-2 text-sm text-warning-ink">Too many to show, so narrow the filter.</div>
 {%- else if shared_empty -%}
 <div id="{{ id }}-no-lanes" class="rounded-md border border-line bg-surface px-3 py-6 text-center text-sm text-ink-muted">No people or resources to show side by side.</div>
 {%- else -%}
