@@ -1250,7 +1250,7 @@ impl Show {
                 let (html, drillable) = match matrix {
                     Some(builtins) => {
                         let host = self.host("matrix", &builtins)?;
-                        result::matrix(&report.name, host, summary)?
+                        result::matrix(&report.name, host, summary, &run.timezone, &run.mode)?
                     }
                     None => {
                         let builtins = result::summary_columns(summary);
@@ -1261,6 +1261,8 @@ impl Show {
                             summary,
                             !report.definition.oversight,
                             report.definition.min_count.is_some(),
+                            &run.timezone,
+                            &run.mode,
                         )?
                     }
                 };

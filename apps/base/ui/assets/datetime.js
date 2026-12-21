@@ -1,10 +1,11 @@
 // The browser halves of timestamp display. Served inside /assets/hooks.js after ui.js.
 //
-// DateTime (every `<time data-hook="DateTime">` the shared templates render)
-// keeps a rendered instant on the saved display mode. The server decides the
-// `company` and `utc` texts and writes both onto the element, so those two
-// modes are a copy, never a re-format; `local` is the one mode the server
-// cannot decide, so it is formatted here in the reader's own locale. The shell
+// DateTime (every `<time data-hook="DateTime">` the shared templates render,
+// and a chart axis `<text>` that carries `data-iso`) keeps a rendered instant
+// on the saved display mode. The server decides the `company` and `utc` texts
+// and writes both onto the element, so those two modes are a copy, never a
+// re-format; `local` is the one mode the server cannot decide, so it is
+// formatted here in the reader's own locale. The shell
 // publishes the live mode on #app-shell (`data-display-mode`), and one
 // observer repaints every mounted instant when it changes.
 //
@@ -95,7 +96,8 @@
       this.render()
     },
     render() {
-      const value = new Date(this.el.dateTime)
+      const raw = (typeof this.el.dateTime === "string" && this.el.dateTime) || this.el.dataset.iso || this.el.getAttribute("datetime") || ""
+      const value = new Date(raw)
       if (Number.isNaN(value.getTime())) return
       // An instant given an explicit display context follows that context,
       // not the shell: the caller has already decided what it is showing.

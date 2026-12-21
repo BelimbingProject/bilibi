@@ -13,31 +13,62 @@
 //!   small to see and for a chart refused below.
 //! - A chart that would need more series, categories or slices than it can
 //!   draw honestly shows a note and the table instead. It never drops values.
+//!   A bar or line chart grows wider, up to 3,200 px, and thins date
+//!   labels that would collide. A short run of dates turns instead, when the
+//!   turned figure fits on one desktop (1,280 px). Past the widest chart it
+//!   says to filter or use fewer groups. The first and last date labels stay
+//!   inside the figure. [`MAX_CATEGORIES`] is the one-series bar cap; the real
+//!   cap depends on the kind and how many series share each category.
+//! - A category that is `YYYY-MM-DD`, `Week of YYYY-MM-DD` or `Sep 2025` is
+//!   written `6 Nov 2026`. An RFC3339 instant follows the viewer's mode
+//!   (`Chart::with_clock`): `utc` writes `6 Nov 2026, 16:00 UTC`, and
+//!   `company` or `local` writes the company zone. When the axis is dates,
+//!   its text and the Data fold carry the DateTime hook, so the top bar can
+//!   switch. A mix of an instant and another word stays shortened and does
+//!   not take the hook. A calendar day is not moved into another zone.
 use askama::Template;
+use jiff::{civil::Date, tz::TimeZone, Timestamp};
 
 /// Series one chart draws; one data colour each.
 pub const MAX_SERIES: usize = 8;
-/// Categories along a bar or line chart's axis.
-pub const MAX_CATEGORIES: usize = 60;
+/// Categories one series of bars can draw. A line fits more and grouped bars
+/// fit fewer; see `category_cap`.
+pub const MAX_CATEGORIES: usize = ((MAX_WIDTH - LEFT - RIGHT) / MIN_BAND) as usize;
 /// Slices of a pie or donut; past this a bar chart reads better.
 pub const MAX_SLICES: usize = 8;
 
 const WIDTH: f64 = 640.0;
+/// The widest a bar or line chart grows. Past this the reader filters.
+const MAX_WIDTH: f64 = 3200.0;
+/// The narrowest category on a bar chart, in user units (one unit is one px).
+const MIN_BAND: f64 = 6.0;
+/// The narrowest category on a line chart. Lines share the band.
+const MIN_LINE: f64 = 4.0;
 const HEIGHT: f64 = 240.0;
 /// The narrowest value-axis margin; it widens to fit the longest tick label.
 const LEFT: f64 = 56.0;
 const RIGHT: f64 = 12.0;
 const TOP: f64 = 12.0;
-const BOTTOM: f64 = 36.0;
+const BOTTOM: f64 = 44.0;
 /// Category labels shown along the axis at most; the rest are in each mark's
 /// title and the table.
 const AXIS_LABELS: usize = 12;
 const LABEL_CHARS: usize = 14;
-/// The width of one character of label text (12 units), near enough to lay
-/// out by.
-const CHAR_W: f64 = 7.2;
+/// The width of one character of `text-base` (14px) label text, near enough
+/// to lay out by. The figure is not stretched, so one user unit is one px.
+const CHAR_W: f64 = 8.4;
+/// The line box of that same label, used as the pitch between turned labels.
+const LINE_H: f64 = 18.0;
 /// Category labels that do not fit their spacing turn by this many degrees.
 const TURN: f64 = 40.0;
+/// A turned date run stays on one desktop. A wider run stays flat and thinned.
+/// About 31 week labels is the longest run that still fits here.
+const DESKTOP: f64 = 1280.0;
+/// Longest `timeZoneName: "short"` en-GB writes (`GMT+13:45`). Local can be
+/// that long after the figure is drawn, whichever mode the server used.
+const LOCAL_ZONE_CHARS: usize = 9;
+/// Clearance between a flat label and the edge of the figure.
+const LABEL_PAD: f64 = 4.0;
 /// Ticks on a value axis at most; a round step gives four to ten.
 const MAX_TICKS: f64 = 20.0;
 const TOO_LARGE: &str = "These values are beyond the scale a chart can draw. The data is below.";
@@ -129,6 +160,10 @@ pub struct Chart {
     kpi_label: String,
     /// The SVG's height: taller when category labels turn.
     height: String,
+    /// The SVG's width. A crowded bar or line chart grows, up to [`MAX_WIDTH`].
+    width: String,
+    /// Where the value-axis gridlines end.
+    axis_x: String,
     /// Where the plot starts, and where tick labels end, on the x axis.
     left: String,
     tick_x: String,
@@ -144,7 +179,7 @@ pub struct Chart {
     centre: String,
     legend: Vec<Legend>,
     headers: Vec<String>,
-    rows: Vec<(String, Vec<String>)>,
+    rows: Vec<DataRow>,
     /// The event a bar or slice raises once [`Chart::drill`] names one.
     drill_event: &'static str,
 }
@@ -158,6 +193,21 @@ struct AxisLabel {
     text: String,
     /// The label's `transform` when labels turn, else empty.
     turn: String,
+    /// Set for an RFC3339 instant, so the DateTime hook can follow the top bar.
+    iso: String,
+    company: String,
+    utc: String,
+    mode: String,
+    precision: String,
+}
+struct DataRow {
+    text: String,
+    iso: String,
+    company: String,
+    utc: String,
+    mode: String,
+    precision: String,
+    cells: Vec<String>,
 }
 /// A bar (`x`, `y`, `w`, `h`) or a slice (`d`), with its colour and title.
 struct Mark {
@@ -207,6 +257,8 @@ impl Chart {
         self
     }
     /// Builds the figure. `id` prefixes every element id; `title` names it.
+    /// Instants are written in UTC. Pass the company zone and the viewer's
+    /// mode to [`Chart::with_clock`].
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -214,12 +266,52 @@ impl Chart {
         categories: Vec<String>,
         series: Vec<Series>,
     ) -> Self {
-        Self::new_with_display_values(id, title, kind, categories, series, Vec::new())
+        Self::with_clock(id, title, kind, categories, series, "utc", "UTC")
+    }
+
+    /// [`Chart::new`] with instants written in `zone` (an IANA name; an unknown
+    /// name is UTC), as the company mode. A `YYYY-MM-DD` category keeps that
+    /// calendar day.
+    pub fn with_zone(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        kind: ChartKind,
+        categories: Vec<String>,
+        series: Vec<Series>,
+        zone: &str,
+    ) -> Self {
+        Self::with_clock(id, title, kind, categories, series, "company", zone)
+    }
+
+    /// [`Chart::with_zone`] that follows the top-bar mode: `utc` writes UTC,
+    /// and `company` or `local` writes `zone`. `local` is replaced in the
+    /// browser from the company and UTC texts on each instant. A calendar
+    /// day is not moved.
+    pub fn with_clock(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        kind: ChartKind,
+        categories: Vec<String>,
+        series: Vec<Series>,
+        mode: &str,
+        zone: &str,
+    ) -> Self {
+        Self::build(
+            id,
+            title,
+            kind,
+            categories,
+            series,
+            Vec::new(),
+            Clock { mode, zone },
+        )
     }
 
     /// Builds a chart with owner-formatted values, indexed by series then category.
     /// Missing display values fall back to the geometry value; missing numeric
     /// values remain gaps. Supply the stored decimal scale in each display value.
+    /// Instants are written in UTC. Pass a mode and zone to
+    /// [`Chart::with_display_values`].
     pub fn new_with_display_values(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -228,6 +320,57 @@ impl Chart {
         series: Vec<Series>,
         display_values: Vec<Vec<Option<String>>>,
     ) -> Self {
+        Self::with_display_values(
+            id,
+            title,
+            kind,
+            categories,
+            series,
+            display_values,
+            "utc",
+            "UTC",
+        )
+    }
+
+    /// [`Chart::new_with_display_values`] with the viewer's mode and company zone.
+    pub fn with_display_values(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        kind: ChartKind,
+        categories: Vec<String>,
+        series: Vec<Series>,
+        display_values: Vec<Vec<Option<String>>>,
+        mode: &str,
+        zone: &str,
+    ) -> Self {
+        Self::build(
+            id,
+            title,
+            kind,
+            categories,
+            series,
+            display_values,
+            Clock { mode, zone },
+        )
+    }
+
+    fn build(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        kind: ChartKind,
+        categories: Vec<String>,
+        series: Vec<Series>,
+        display_values: Vec<Vec<Option<String>>>,
+        clock: Clock<'_>,
+    ) -> Self {
+        let zone = TimeZone::get(clock.zone).unwrap_or(TimeZone::UTC);
+        let mode = clock_mode(clock.mode);
+        let precision = instant_precision(&categories);
+        let read: Vec<Read> = categories
+            .iter()
+            .map(|text| read_category(text, &zone, mode, precision))
+            .collect();
+        let categories: Vec<String> = read.iter().map(|item| item.text.clone()).collect();
         let display = |si: usize, i: usize, v: f64| {
             display_values
                 .get(si)
@@ -245,9 +388,11 @@ impl Chart {
             kpi: String::new(),
             kpi_label: String::new(),
             height: num(HEIGHT),
+            width: num(WIDTH),
+            axis_x: num(WIDTH - RIGHT),
             left: num(LEFT),
             tick_x: num(LEFT - 6.0),
-            label_y: num(HEIGHT - 18.0),
+            label_y: num(HEIGHT - 14.0),
             turned: false,
             ticks: Vec::new(),
             labels: Vec::new(),
@@ -260,10 +405,10 @@ impl Chart {
             headers: std::iter::once(String::new())
                 .chain(series.iter().map(|s| s.name.clone()))
                 .collect(),
-            rows: categories
+            rows: read
                 .iter()
                 .enumerate()
-                .map(|(i, category)| {
+                .map(|(i, item)| {
                     let cells = series
                         .iter()
                         .enumerate()
@@ -276,7 +421,22 @@ impl Chart {
                                 .map_or("—".into(), |v| display(si, i, v))
                         })
                         .collect();
-                    (category.clone(), cells)
+                    let instant = item.instant.as_ref();
+                    DataRow {
+                        text: item.text.clone(),
+                        iso: instant.map(|label| label.iso.clone()).unwrap_or_default(),
+                        company: instant
+                            .map(|label| label.company.clone())
+                            .unwrap_or_default(),
+                        utc: instant.map(|label| label.utc.clone()).unwrap_or_default(),
+                        mode: instant
+                            .map(|label| label.mode.to_owned())
+                            .unwrap_or_default(),
+                        precision: instant
+                            .map(|label| label.precision.to_owned())
+                            .unwrap_or_default(),
+                        cells,
+                    }
                 })
                 .collect(),
         };
@@ -316,8 +476,12 @@ impl Chart {
                 );
             }
             _ => {
-                if categories.len() > MAX_CATEGORIES {
-                    chart.note = format!("Too many values to chart ({}, at most {MAX_CATEGORIES}). The data is below.", categories.len());
+                let cap = category_cap(kind, series.len());
+                if categories.len() > cap {
+                    chart.note = format!(
+                        "Filter this or use fewer groups: a chart fits {cap} values and this has {}.",
+                        categories.len()
+                    );
                     return chart;
                 }
                 chart.legend = series
@@ -328,7 +492,7 @@ impl Chart {
                         label: s.name.clone(),
                     })
                     .collect();
-                chart.axes(kind, &categories, &series, value, &display);
+                chart.axes(kind, &categories, &series, &read, value, &display);
             }
         }
         chart
@@ -340,10 +504,13 @@ impl Chart {
         kind: ChartKind,
         categories: &[String],
         series: &[Series],
+        read: &[Read],
         value: impl Fn(&Series, usize) -> Option<f64>,
         display: &impl Fn(usize, usize, f64) -> String,
     ) {
         let n = categories.len();
+        let date_axis =
+            read.iter().any(|item| !item.blank) && read.iter().all(|item| item.blank || item.date);
         let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
         for i in 0..n {
             if kind == ChartKind::StackedBar {
@@ -399,34 +566,96 @@ impl Chart {
             .map(|(_, l)| l.chars().count())
             .max()
             .unwrap_or(0);
-        let every = n.div_ceil(AXIS_LABELS);
-        let shown: Vec<(usize, String)> = categories
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| i % every == 0)
-            .map(|(i, text)| (i, short(text)))
-            .collect();
-        // Labels lie flat while the longest fits the room between two of
-        // them; otherwise they all turn, the figure grows to hold them and
-        // the margin widens so the first does not run off the left edge.
-        let longest = shown
-            .iter()
-            .map(|(_, t)| t.chars().count())
-            .max()
-            .unwrap_or(0);
         let mut left = LEFT.max(widest as f64 * CHAR_W + 12.0);
-        let band = (WIDTH - left - RIGHT) / n as f64;
-        self.turned = longest as f64 * CHAR_W > band * every as f64 - 4.0;
-        if self.turned {
-            let first = shown.first().map_or(0, |(_, t)| t.chars().count());
-            let reach = first as f64 * CHAR_W * TURN.to_radians().cos();
-            left = left.max(reach - band / 2.0 + 4.0);
-        }
-        let plot_w = WIDTH - left - RIGHT;
+        let mut right = RIGHT;
+        let each = pitch(kind, series.len());
+        // Dates stay whole. A long run is thinned until flat labels fit, and
+        // the first and last stay inside the figure even when it is already
+        // at its widest. A short run turns at the pitch of one line when that
+        // wider figure fits on one desktop, so a run of weeks or hours keeps
+        // each label. Instant labels leave room for the browser's Local zone
+        // name. Other labels still turn when they do not fit. Margins are
+        // capped so the plot cannot fold backwards.
+        let (shown, longest, width) = if date_axis {
+            let longest = read.iter().map(layout_chars).max().unwrap_or(0);
+            let half = longest as f64 * CHAR_W / 2.0;
+            let mut width;
+            for _ in 0..2 {
+                width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
+                let (fit_left, fit_right) = fit_plot(left, right, width, n as f64 * each);
+                let band = (width - fit_left - fit_right) / n as f64;
+                left = left.max(half - band / 2.0 + LABEL_PAD);
+                right = right.max(half - band / 2.0 + LABEL_PAD);
+            }
+            width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
+            let (fit_left, fit_right) = fit_plot(left, right, width, n as f64 * each);
+            let band = (width - fit_left - fit_right) / n as f64;
+            let first_x = fit_left + band / 2.0;
+            let last_x = width - fit_right - band / 2.0;
+            let min_x = LABEL_PAD + half;
+            let max_x = width - LABEL_PAD - half;
+            let inset = if max_x >= min_x {
+                (min_x - first_x).max(0.0).max((last_x - max_x).max(0.0))
+            } else {
+                0.0
+            };
+            let step = ((longest as f64 * CHAR_W + 8.0 + inset) / band.max(1.0))
+                .ceil()
+                .max(1.0) as usize;
+            // The gap between turned labels is one line measured along the
+            // diagonal, not the label's full horizontal reach.
+            let reach = longest as f64 * CHAR_W * TURN.to_radians().cos();
+            let turned_band = (LINE_H / TURN.to_radians().sin() + LABEL_PAD).max(each);
+            let turned_left = left.max(reach - turned_band / 2.0 + LABEL_PAD);
+            let natural = turned_left + RIGHT + n as f64 * turned_band;
+            if step > 1 && natural <= DESKTOP {
+                self.turned = true;
+                right = RIGHT;
+                left = turned_left;
+                let shown = categories.iter().cloned().enumerate().collect();
+                (shown, longest, WIDTH.max(natural))
+            } else {
+                self.turned = false;
+                left = fit_left;
+                right = fit_right;
+                let shown = indexes(n, step)
+                    .into_iter()
+                    .filter_map(|i| categories.get(i).map(|text| (i, text.clone())))
+                    .collect();
+                (shown, longest, width)
+            }
+        } else {
+            let every = n.div_ceil(AXIS_LABELS);
+            let shown: Vec<(usize, String)> = categories
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i % every == 0)
+                .map(|(i, text)| (i, short(text)))
+                .collect();
+            let longest = shown
+                .iter()
+                .map(|(_, text)| text.chars().count())
+                .max()
+                .unwrap_or(0);
+            let mut width = WIDTH.max(left + RIGHT + n as f64 * each).min(MAX_WIDTH);
+            let band = (width - left - RIGHT) / n as f64;
+            self.turned = longest as f64 * CHAR_W > band * every as f64 - 4.0;
+            if self.turned {
+                let first = shown.first().map_or(0, |(_, text)| text.chars().count());
+                let reach = first as f64 * CHAR_W * TURN.to_radians().cos();
+                left = left.max(reach - band / 2.0 + 4.0);
+                width = WIDTH.max(left + RIGHT + n as f64 * each).min(MAX_WIDTH);
+            }
+            (shown, longest, width)
+        };
+        let (left, right) = fit_plot(left, right, width, n as f64 * each);
+        let plot_w = width - left - right;
         let plot_h = HEIGHT - TOP - BOTTOM;
         let y = |v: f64| TOP + (hi - v) / (hi - lo) * plot_h;
         self.left = num(left);
         self.tick_x = num(left - 6.0);
+        self.width = num(width);
+        self.axis_x = num(width - right);
         self.ticks = ticks
             .into_iter()
             .map(|(v, label)| Tick {
@@ -444,13 +673,47 @@ impl Chart {
         self.labels = shown
             .into_iter()
             .map(|(i, text)| {
-                let x = num(left + (i as f64 + 0.5) * band);
+                let mut x = left + (i as f64 + 0.5) * band;
+                // Flat date labels move inward when the cap has already spent
+                // the margin. The reserved width includes a Local zone name.
+                if date_axis && !self.turned {
+                    let chars = read.get(i).map(layout_chars).unwrap_or(0);
+                    let half = chars as f64 * CHAR_W / 2.0;
+                    let min_x = LABEL_PAD + half;
+                    let max_x = width - LABEL_PAD - half;
+                    if max_x >= min_x {
+                        x = x.clamp(min_x, max_x);
+                    }
+                }
+                let x = num(x);
                 let turn = if self.turned {
                     format!("rotate(-{TURN} {x} {})", self.label_y)
                 } else {
                     String::new()
                 };
-                AxisLabel { x, text, turn }
+                // A mixed axis is shortened with `short`. The hook would
+                // replace that with the full instant as soon as it mounts.
+                let instant = if date_axis {
+                    read.get(i).and_then(|item| item.instant.as_ref())
+                } else {
+                    None
+                };
+                AxisLabel {
+                    x,
+                    text,
+                    turn,
+                    iso: instant.map(|label| label.iso.clone()).unwrap_or_default(),
+                    company: instant
+                        .map(|label| label.company.clone())
+                        .unwrap_or_default(),
+                    utc: instant.map(|label| label.utc.clone()).unwrap_or_default(),
+                    mode: instant
+                        .map(|label| label.mode.to_owned())
+                        .unwrap_or_default(),
+                    precision: instant
+                        .map(|label| label.precision.to_owned())
+                        .unwrap_or_default(),
+                }
             })
             .collect();
         let title = |category: &str, s: &Series, si: usize, i: usize, v: f64| {
@@ -709,6 +972,242 @@ fn names(series: &[Series]) -> String {
         .map(|s| s.name.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// How wide one category must be so its mark stays pointable.
+fn pitch(kind: ChartKind, series: usize) -> f64 {
+    match kind {
+        ChartKind::Line => MIN_LINE,
+        ChartKind::Bar => MIN_BAND * series.max(1) as f64,
+        _ => MIN_BAND,
+    }
+}
+
+/// Categories this kind can draw before the figure would pass [`MAX_WIDTH`].
+fn category_cap(kind: ChartKind, series: usize) -> usize {
+    ((MAX_WIDTH - LEFT - RIGHT) / pitch(kind, series)).floor() as usize
+}
+
+/// The viewer's top-bar mode and the company zone an instant is written in.
+struct Clock<'a> {
+    mode: &'a str,
+    zone: &'a str,
+}
+
+/// One category after it has been read.
+struct Read {
+    text: String,
+    instant: Option<InstantLabel>,
+    /// A calendar day, a week, a month-year or an instant.
+    date: bool,
+    /// An empty bucket or `(none)`, ignored when deciding the axis is dates.
+    blank: bool,
+}
+
+/// An RFC3339 instant, with both texts the DateTime hook copies.
+struct InstantLabel {
+    iso: String,
+    company: String,
+    utc: String,
+    text: String,
+    precision: &'static str,
+    mode: &'static str,
+}
+
+/// Characters the axis reserves. An instant also reserves the Local text
+/// the browser writes (`GMT+13:45` is the longest short zone name), because
+/// the top bar can switch after the figure is drawn.
+fn layout_chars(item: &Read) -> usize {
+    let shown = item.text.chars().count();
+    let Some(label) = item.instant.as_ref() else {
+        return shown;
+    };
+    let zone_len = label
+        .company
+        .rsplit_once(' ')
+        .map(|(_, zone)| zone.chars().count())
+        .unwrap_or(0);
+    let stem = label.company.chars().count().saturating_sub(zone_len);
+    let local = stem + LOCAL_ZONE_CHARS;
+    shown
+        .max(label.company.chars().count())
+        .max(label.utc.chars().count())
+        .max(local)
+}
+
+/// `company`, `local` or `utc`. Anything else is the company mode.
+fn clock_mode(mode: &str) -> &'static str {
+    match mode {
+        "utc" => "utc",
+        "local" => "local",
+        _ => "company",
+    }
+}
+
+/// `second` when any instant has a non-zero second, so two times in one minute stay distinct.
+fn instant_precision(categories: &[String]) -> &'static str {
+    let seconds = categories.iter().any(|text| {
+        text.parse::<Timestamp>().ok().is_some_and(|instant| {
+            let zoned = instant.to_zoned(TimeZone::UTC);
+            zoned.second() != 0 || zoned.subsec_nanosecond() != 0
+        })
+    });
+    if seconds {
+        "second"
+    } else {
+        "minute"
+    }
+}
+
+fn is_blank(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty() || text == "(none)"
+}
+
+/// `Sep 2025`: a month word and a year, and nothing else.
+fn month_year(text: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let Some((month, year)) = text.split_once(' ') else {
+        return false;
+    };
+    year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && MONTHS.contains(&month)
+}
+
+/// `YYYY-MM-DD` as `6 Nov 2026`. The day is the calendar day, not a zone shift.
+fn date_text(day: Date) -> String {
+    day.strftime("%-d %b %Y").to_string()
+}
+
+fn calendar_date(text: &str) -> Option<Date> {
+    if text.len() != 10 {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn read_category(text: &str, zone: &TimeZone, mode: &'static str, precision: &'static str) -> Read {
+    if is_blank(text) {
+        return Read {
+            text: text.trim().to_owned(),
+            instant: None,
+            date: false,
+            blank: true,
+        };
+    }
+    if let Some(rest) = text.strip_prefix("Week of ") {
+        if let Some(day) = calendar_date(rest) {
+            return Read {
+                text: format!("Week of {}", date_text(day)),
+                instant: None,
+                date: true,
+                blank: false,
+            };
+        }
+    }
+    if let Some(day) = calendar_date(text) {
+        return Read {
+            text: date_text(day),
+            instant: None,
+            date: true,
+            blank: false,
+        };
+    }
+    if month_year(text) {
+        return Read {
+            text: text.to_owned(),
+            instant: None,
+            date: true,
+            blank: false,
+        };
+    }
+    if let Ok(instant) = text.parse::<Timestamp>() {
+        let label = instant_label(instant, zone, mode, precision);
+        let text = label.text.clone();
+        return Read {
+            text,
+            instant: Some(label),
+            date: true,
+            blank: false,
+        };
+    }
+    Read {
+        text: text.to_owned(),
+        instant: None,
+        date: false,
+        blank: false,
+    }
+}
+
+fn instant_label(
+    instant: Timestamp,
+    zone: &TimeZone,
+    mode: &'static str,
+    precision: &'static str,
+) -> InstantLabel {
+    let pattern = if precision == "second" {
+        "%-d %b %Y, %H:%M:%S"
+    } else {
+        "%-d %b %Y, %H:%M"
+    };
+    let utc = format!("{} UTC", instant.strftime(pattern));
+    let zoned = instant.to_zoned(zone.clone());
+    let company = format!("{} {}", zoned.strftime(pattern), zoned.strftime("%Z"));
+    let text = if mode == "utc" {
+        utc.clone()
+    } else {
+        company.clone()
+    };
+    InstantLabel {
+        iso: instant.to_string(),
+        company,
+        utc,
+        text,
+        precision,
+        mode,
+    }
+}
+
+/// Keeps `left + right` from eating the plot. `floor` is the width the marks need.
+fn fit_plot(mut left: f64, mut right: f64, width: f64, floor: f64) -> (f64, f64) {
+    let floor = floor.min((width - 1.0).max(1.0));
+    let spare = (width - floor).max(0.0);
+    let used = left + right;
+    if used <= spare {
+        return (left, right);
+    }
+    let overflow = used - spare;
+    let from_right = overflow.min(right.max(0.0));
+    right -= from_right;
+    left = (left - (overflow - from_right)).max(0.0);
+    (left, right)
+}
+
+/// Indexes to label, `step` apart, keeping the first and the last when the
+/// gap between them is at least one step. A step that cannot separate the
+/// ends keeps the last point only.
+fn indexes(n: usize, step: usize) -> Vec<usize> {
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![0];
+    }
+    let step = step.max(1);
+    if n - 1 < step {
+        return vec![n - 1];
+    }
+    let mut out = vec![0];
+    let mut i = step;
+    while i < n - 1 {
+        if n - 1 - i >= step {
+            out.push(i);
+        }
+        i += step;
+    }
+    out.push(n - 1);
+    out
 }
 
 /// An axis label, shortened; the full text is in the table and each title.

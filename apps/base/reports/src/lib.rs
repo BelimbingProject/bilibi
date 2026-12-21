@@ -222,6 +222,10 @@ pub struct Run {
     pub left_out: Vec<String>,
     /// The reader's time zone the dates were read in.
     pub timezone: String,
+    /// The viewer's top-bar mode (`company`, `local` or `utc`). Not part of
+    /// the agent payload: the chart uses it, the buckets do not.
+    #[serde(skip)]
+    pub mode: String,
     #[serde(flatten)]
     pub result: RunResult,
 }
@@ -1146,11 +1150,9 @@ impl Reports {
         }
         let bounds = self.bounds(db, scope, input.background).await?;
         let client = db.get().await.map_err(Error::from)?;
-        let timezone = self
-            .display
-            .display(&**client, scope, None, "en")
-            .await?
-            .timezone;
+        let shown = self.display.display(&**client, scope, None, "en").await?;
+        let mode = shown.mode.as_str().to_owned();
+        let timezone = shown.timezone;
         let catalog = Catalog::for_report(&**client, scope)
             .await
             .map_err(|e| ReportError::Database(e.into()))?;
@@ -1396,6 +1398,7 @@ impl Reports {
             oversight: Vec::new(),
             left_out,
             timezone,
+            mode,
             result,
         };
         Ok(run)

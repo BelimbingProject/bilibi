@@ -108,7 +108,16 @@ impl Panel {
                             .and_then(ChartKind::from_key)
                             .unwrap_or(ChartKind::Kpi);
                         result::figure(
-                            &chart_id, &name, kind, groupings, measures, lines, total, false,
+                            &chart_id,
+                            &name,
+                            kind,
+                            groupings,
+                            measures,
+                            lines,
+                            total,
+                            false,
+                            &run.timezone,
+                            &run.mode,
                         )
                     }
                     RunResult::Rows { total, .. } => Chart::new(
