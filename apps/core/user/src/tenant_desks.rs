@@ -479,7 +479,7 @@ impl TenantDesks {
                             event: event_name,
                             name: "id",
                             value: &uid_str,
-                            title: &title,
+                            aria_label: &title,
                             class: "ui-named-action",
                             ..IconButton::new("building-office-2", "Add desk")
                         })?;

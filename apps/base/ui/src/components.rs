@@ -676,12 +676,18 @@ pub struct Toggle<'a> {
 /// A compact icon-only action with an accessible label.
 #[derive(Template, Debug)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::icon_button(icon=icon, label=label, context=context, kind=kind, chrome=chrome, busy=busy, disabled=disabled, class=class, id=id, href=href, title=title, button_type=button_type, event=event, name=name, value=value, draggable=draggable, data_role=data_role, method=method) %}{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::icon_button(icon=icon, label=label, aria_label=aria_label, context=context, kind=kind, chrome=chrome, busy=busy, disabled=disabled, class=class, id=id, href=href, title=title, button_type=button_type, event=event, name=name, value=value, draggable=draggable, data_role=data_role, method=method) %}{% endcall %}"#,
     ext = "html"
 )]
 pub struct IconButton<'a> {
     pub icon: &'a str,
+    /// The action's name: the phone text of a `ui-named-action`, and the
+    /// accessible name and tooltip unless `aria_label` or `title` is set.
     pub label: &'a str,
+    /// The accessible name, and the tooltip unless `title` is set, when it
+    /// must say more than `label`: an action repeated on every row names its
+    /// record ("Open queue work for Support"). Empty uses `label`.
+    pub aria_label: &'a str,
     pub context: IconContext,
     pub kind: IconKind,
     pub chrome: Chrome,
@@ -709,6 +715,7 @@ impl<'a> IconButton<'a> {
         Self {
             icon,
             label,
+            aria_label: "",
             context: IconContext::Table,
             kind: IconKind::Neutral,
             chrome: Chrome::Utilities,
