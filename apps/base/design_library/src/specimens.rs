@@ -3,8 +3,8 @@
 use crate::state::Company;
 use crate::view::{render, View};
 use bilibi_ui::{
-    BadgeKind, Button, ButtonVariant, CreateDialog, Field, FlexColumn, FlexRow, FlexTable, Form,
-    Html, ModalWidth, RecordLink,
+    BadgeKind, Button, ButtonVariant, ColumnType, CreateDialog, Field, FlexColumn, FlexRow,
+    FlexTable, Form, Html, ModalWidth, RecordLink,
 };
 
 impl View<'_> {
@@ -42,6 +42,81 @@ impl View<'_> {
             .phone_columns(&["name", "status", "code"]);
         table.framed = true;
         table.event = "phone-list";
+        render(table)
+    }
+
+    pub(crate) fn metric_badge_list(&self) -> askama::Result<Html> {
+        let columns = vec![
+            FlexColumn::new("name", "name", "Item").unsortable(),
+            FlexColumn::new("overdue", "overdue", "Overdue").unsortable(),
+            FlexColumn::new("rate", "rate", "On time").unsortable(),
+            FlexColumn::new("open", "open", "Open")
+                .typed(ColumnType::Integer)
+                .unsortable(),
+            FlexColumn::new("standing", "standing", "Standing").unsortable(),
+        ];
+        let items = [
+            (
+                "1",
+                "North desk",
+                BadgeKind::Danger,
+                "2",
+                BadgeKind::Warning,
+                "94%",
+                BadgeKind::Neutral,
+                "4",
+                BadgeKind::Warning,
+                "At risk",
+            ),
+            (
+                "2",
+                "South desk",
+                BadgeKind::Neutral,
+                "0",
+                BadgeKind::Success,
+                "100%",
+                BadgeKind::Neutral,
+                "1",
+                BadgeKind::Success,
+                "On track",
+            ),
+            (
+                "3",
+                "East desk",
+                BadgeKind::Danger,
+                "5",
+                BadgeKind::Danger,
+                "82%",
+                BadgeKind::Neutral,
+                "7",
+                BadgeKind::Danger,
+                "Late",
+            ),
+        ];
+        let mut rows = Vec::new();
+        for (id, name, okind, overdue, rkind, rate, open_kind, open, skind, standing) in items {
+            let href = format!("#metric-badge-{id}");
+            let link = render(RecordLink {
+                workspace: false,
+                kind: "example/queue",
+                record_id: id,
+                href: &href,
+                class: "font-medium text-ink-strong hover:underline",
+                body: Html::text(name),
+            })?;
+            rows.push(
+                FlexRow::new(id)
+                    .slot("name", link)
+                    .slot("overdue", bilibi_ui::status_badge(okind, overdue))
+                    .slot("rate", bilibi_ui::status_badge(rkind, rate))
+                    .slot("open", bilibi_ui::status_badge(open_kind, open))
+                    .slot("standing", bilibi_ui::status_badge(skind, standing)),
+            );
+        }
+        let mut table = FlexTable::new("design-library-metric-badges", columns, rows)
+            .phone_columns(&["name", "overdue", "rate", "open", "standing"]);
+        table.framed = true;
+        table.event = "metric-badges";
         render(table)
     }
 

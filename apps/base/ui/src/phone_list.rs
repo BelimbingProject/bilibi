@@ -7,7 +7,7 @@
 //! An empty declaration picks the column that links to the record (or
 //! the first column), a status column, then up to two further columns.
 
-use crate::flex_table::{FlexColumn, FlexRow, FlexTable};
+use crate::flex_table::{ColumnType, FlexColumn, FlexRow, FlexTable};
 
 /// Where a column sits on the phone card.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,8 +92,134 @@ fn opens_record(rows: &[FlexRow], column: &FlexColumn) -> bool {
     slot_has(rows, column, "data-record-link") || slot_has(rows, column, "data-record-select")
 }
 
-fn has_badge(rows: &[FlexRow], column: &FlexColumn) -> bool {
-    slot_has(rows, column, "data-badge")
+/// Whether a column holds a self-describing status badge rather than a bare
+/// figure.
+///
+/// Status pills ("Open", "Overdue", "Active") stand on their own in the phone
+/// card's top-right corner. A badge holding only digits or punctuation ("0",
+/// "2", "12%") needs the column label beside it ("SLA breached 2"), so it
+/// stays a labelled field on phone instead of being promoted to an unlabelled
+/// status.
+fn has_status_badge(rows: &[FlexRow], column: &FlexColumn) -> bool {
+    if matches!(
+        column.ty,
+        ColumnType::Integer | ColumnType::Float | ColumnType::Decimal
+    ) {
+        return false;
+    }
+    rows.iter().any(|row| {
+        row.slots
+            .get(&column.id)
+            .is_some_and(|html| html_has_word_badge(html.as_str()))
+    })
+}
+
+fn html_has_word_badge(html: &str) -> bool {
+    let bytes = html.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = html[pos..].find("data-badge") {
+        let start = pos + rel;
+        let end = start + "data-badge".len();
+        pos = end;
+        // Require a standalone attribute inside an opening HTML tag so plain
+        // text or attributes like `data-badge-count` are ignored.
+        let before_ok = start > 0 && bytes[start - 1].is_ascii_whitespace();
+        let after_ok = bytes
+            .get(end)
+            .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'>' | b'/'));
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let Some(tag_start) = html[..start].rfind('<') else {
+            continue;
+        };
+        let between = &html[tag_start + 1..start];
+        if between.contains('>') || between.starts_with(['/', '!', '?']) {
+            continue;
+        }
+        let tag_end = between
+            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .map(|offset| tag_start + 1 + offset)
+            .unwrap_or(start);
+        let tag = &html[tag_start + 1..tag_end];
+        if tag.is_empty() {
+            continue;
+        }
+        let Some(open_end) = find_tag_end(html, end) else {
+            break;
+        };
+        if html[end..open_end].trim_end().ends_with('/') {
+            continue;
+        }
+        if element_has_letter(&html[open_end + 1..], tag) {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_tag_end(html: &str, from: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut quote = 0u8;
+    for (i, &b) in bytes.iter().enumerate().skip(from) {
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn tag_matches(html: &str, pos: usize, tag: &str) -> bool {
+    let rest = &html[pos..];
+    if rest.len() < tag.len() || !rest[..tag.len()].eq_ignore_ascii_case(tag) {
+        return false;
+    }
+    rest.as_bytes()
+        .get(tag.len())
+        .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
+}
+
+fn element_has_letter(rest: &str, tag: &str) -> bool {
+    let bytes = rest.as_bytes();
+    let mut depth = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() && depth > 0 {
+        if bytes[i] == b'<' {
+            if bytes.get(i + 1) == Some(&b'/') && tag_matches(rest, i + 2, tag) {
+                depth -= 1;
+            } else if tag_matches(rest, i + 1, tag) {
+                depth += 1;
+            }
+            let Some(end) = find_tag_end(rest, i + 1) else {
+                break;
+            };
+            i = end + 1;
+            continue;
+        }
+        if bytes[i] == b'&' {
+            if let Some(semi) = rest[i..].find(';') {
+                if semi <= 12 {
+                    i += semi + 1;
+                    continue;
+                }
+            }
+        }
+        if let Some(ch) = rest[i..].chars().next() {
+            if ch.is_alphabetic() {
+                return true;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        i += 1;
+    }
+    false
 }
 
 fn find_column(columns: &[FlexColumn], spec: &str) -> Option<usize> {
@@ -123,7 +249,8 @@ fn layout(table: &FlexTable<'_>) -> Option<Layout> {
             continue;
         }
         if status.is_none()
-            && (is_status(&table.columns[index]) || has_badge(&table.rows, &table.columns[index]))
+            && (is_status(&table.columns[index])
+                || has_status_badge(&table.rows, &table.columns[index]))
         {
             status = Some(index);
             continue;
@@ -156,7 +283,7 @@ fn default_layout(table: &FlexTable<'_>) -> Layout {
         .find(|(index, column)| *index != name && !column.added && is_status(column))
         .or_else(|| {
             table.columns.iter().enumerate().find(|(index, column)| {
-                *index != name && !column.added && has_badge(&table.rows, column)
+                *index != name && !column.added && has_status_badge(&table.rows, column)
             })
         })
         .map(|(index, _)| index);

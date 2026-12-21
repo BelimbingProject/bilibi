@@ -990,8 +990,8 @@ impl<'a> FlexTable<'a> {
     }
 
     /// Columns on the phone card, in order. The first is the primary name.
-    /// A later status, result or badge column is the status chip. Up to four
-    /// of the rest are the key fields, and a column the person added is one
+    /// A status, result, state or word-badge column is the chip; figures stay fields.
+    /// Up to four of the rest are the key fields, and a column the person added is one
     /// more. Missing specs are ignored. Desktop columns and saved views stay
     /// as they are. An empty list picks a name,
     /// a status and two key fields from the visible columns.
