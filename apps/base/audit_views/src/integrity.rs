@@ -371,7 +371,7 @@ impl LiveState<Scope, Error> for Integrity {
 }
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str =
-    "Approved erasures and removals preserve this check; changes to saved values are not detected.";
+    "Checks chain integrity across erasures, without detecting edits to saved values.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, _operation: &str) -> Option<&'static str> {
         Some(DESCRIPTION)

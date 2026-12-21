@@ -48,13 +48,13 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(RETENTION_DEFAULT), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(RETENTION_MAX as f64), validator: None,
     editor: Some(Editor { group: "Integration", label: "API exchange payload retention (days)",
-        help: "Days to keep the saved content of API calls; the call summary stays.", capability: Some(DELETE), reveal_duration_ms: 5_000 }),
+        help: "Days to keep API call payloads (summaries stay).", capability: Some(DELETE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, EXCHANGE_RETENTION_DAYS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(EXCHANGE_RETENTION_DEFAULT), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(RETENTION_MAX as f64), validator: None,
     editor: Some(Editor { group: "Integration", label: "API exchange retention (days)",
-        help: "Days to keep the record of an API call. Older calls are deleted, except those under a legal hold.", capability: Some(DELETE), reveal_duration_ms: 5_000 }),
+        help: "Days to keep API call records (legal holds stay).", capability: Some(DELETE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::CONNECTOR_DESTINATIONS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Global], default: || json!([]), nullable: false, encrypted: false,
@@ -83,16 +83,16 @@ inventory::submit! { Contribution::new(DEFINITIONS, CONNECTOR_PRIVATE_NETWORKS, 
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Global], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "Connectors", label: "Connectors may reach private networks",
-        help: "Yes lets the mail servers and phone systems that tenants set up be on private addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Loopback and other local addresses still need an entry in the allowed destinations; link-local and cloud metadata addresses are always refused.",
+        help: "Allow connectors on private ranges (link-local and metadata addresses remain refused).",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, CONNECTOR_ALLOWED_DESTINATIONS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Global], default: || json!([]), nullable: false, encrypted: false,
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: crate::destination::valid_allowed,
-        message: "Give a JSON array of at most 200 entries: \"host\", \"host:port\", an address or block such as \"10.0.0.0/8\" or \"10.0.0.5:5039\", or \"[fd00::5]:993\"" }),
+        message: "Give up to 200 hosts, host:port entries, IP addresses or CIDR blocks." }),
     editor: Some(Editor { group: "Connectors", label: "Connector destinations allowed",
-        help: "A JSON array of mail servers and phone systems that tenants' connectors may reach even on a private or local address, such as [\"pbx.internal:5039\", \"10.20.0.0/16\"]. A host name allows every address it resolves to; an entry without a port allows any port. Link-local and cloud metadata addresses are always refused.",
+        help: "JSON array of allowed private hosts or CIDR blocks (link-local and metadata remain refused).",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 

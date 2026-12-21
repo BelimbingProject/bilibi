@@ -71,7 +71,7 @@ const REFERENCES: [&str; 5] = [
     "user_id",
 ];
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Review each AI call a module made. No text is kept here.";
+const DESCRIPTION: &str = "Review AI calls made by modules (no text stored).";
 pub const INDEX_PATH: &str = "/system/ai-interactions";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 const OUTCOMES: [&str; 3] = ["", "generated", "unavailable"];

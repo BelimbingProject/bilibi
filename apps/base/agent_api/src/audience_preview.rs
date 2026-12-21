@@ -44,7 +44,7 @@ impl AudiencePreview {
         json!({
             "audience": self.0,
             "visible_to_current_reader": visible_to_current_reader,
-            "notice": "This preview uses your access. Each recipient sees what their own permissions allow.",
+            "notice": "Preview uses your access, while each recipient sees allowed data only.",
         })
     }
 }

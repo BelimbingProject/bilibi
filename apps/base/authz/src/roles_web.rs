@@ -457,11 +457,16 @@ fn render_create(
         created,
         company: render(company)?,
         name: render(
-            field("name", "Label", &role.name, &errors.name).hint("Example: Sales Manager").attr("data-debounce", "300"),
+            field("name", "Label", &role.name, &errors.name)
+                .hint("Example: Sales Manager")
+                .attr("data-debounce", "300"),
         )?,
-        code: render(field("code", "Code", &role.code, &errors.code).attr("data-debounce", "300").attr("data-edited-marker", "code_edited").hint(
-            "Lowercase letters, digits and underscores; must be unique; example: sales_manager",
-        ))?,
+        code: render(
+            field("code", "Code", &role.code, &errors.code)
+                .attr("data-debounce", "300")
+                .attr("data-edited-marker", "code_edited")
+                .hint("Unique lowercase letters, digits and underscores, like sales_manager."),
+        )?,
         description: render(
             field(
                 "description",
@@ -472,7 +477,10 @@ fn render_create(
             .kind(InputKind::Textarea)
             .hint("Describe who should get this role."),
         )?,
-        permissions_heading: render(SectionHeading { title: "Permissions", ..SectionHeading::default() })?,
+        permissions_heading: render(SectionHeading {
+            title: "Permissions",
+            ..SectionHeading::default()
+        })?,
         permissions: render(permissions)?,
         save: render(Button {
             variant: ButtonVariant::Primary,

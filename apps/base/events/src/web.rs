@@ -594,7 +594,7 @@ impl LiveState<Scope, Error> for Index {
 }
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Check that each part of the system has received its events.";
+const DESCRIPTION: &str = "Check event delivery across subscribers.";
 impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)
