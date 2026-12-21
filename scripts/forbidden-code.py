@@ -7,8 +7,7 @@ Domain or Extension runs the Platform's copy over its own checkout):
 - `#[test]`, `#[cfg(test)]` and `#[tokio::test]` in Rust: Bilibi has no unit tests.
 - `window.confirm` in Rust, templates and scripts: use `ConfirmDialog`.
 - `TODO(copy)` in Rust, templates and scripts, outside a comment: a marker left for
-  missing wording must not be rendered. Existing hits are named in `COPY_ALLOW`,
-  `path:line`, and stay until the Owner replaces them. A new hit fails.
+  missing wording must not be rendered.
 
 Comment lines are skipped. Usage: forbidden-code.py
 """
@@ -32,18 +31,10 @@ RULES = [
     (
         re.compile(r"TODO\(copy\)"),
         (".rs", ".html", ".js", ".mjs", ".ts"),
-        "Replace TODO(copy) with the sentence the page shows. A marker in a string or template is rendered. "
-        "An existing one is listed in COPY_ALLOW in scripts/forbidden-code.py; do not add a new line there.",
+        "Replace TODO(copy) with the sentence the page shows. A marker in a string or template is rendered.",
     ),
 ]
 COMMENT = ("//", "/*", "*")
-# Rendered placeholders the Owner still has to replace. New ones are not added here.
-COPY_ALLOW = {
-    "apps/base/design_library/src/sections.rs:55",
-    "apps/base/design_library/src/sections.rs:219",
-    "apps/base/design_library/templates/design_library/component_data_display.html:29",
-    "apps/base/design_library/templates/design_library/component_overlays.html:12",
-}
 
 
 def main():
@@ -62,8 +53,6 @@ def main():
                 continue
             for pattern, _, message in wanted:
                 if pattern.search(line):
-                    if pattern.pattern == r"TODO\(copy\)" and f"{path}:{number}" in COPY_ALLOW:
-                        continue
                     print(f"::error file={path},line={number}::{message}")
                     failures += 1
     print(f"forbidden-code: {failures} forbidden use(s).")
