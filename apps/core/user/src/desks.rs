@@ -642,8 +642,8 @@ impl crate::UserService {
                 AccountLinks {
                     person: Some(person),
                 },
-                // Taking one's own first desk does not end the session or AI
-                // connection that takes it.
+                // Taking one's own first desk ends no AI connection, nor the
+                // session that takes it.
                 (!setup && live.user() == user_id).then_some(scope),
             )
             .await?;

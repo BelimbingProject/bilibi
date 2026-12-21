@@ -312,7 +312,6 @@ pub struct RevocationAccount {
     tenant: i64,
     user: i64,
     reason: CredentialRevocationReason,
-    kept: Option<i64>,
 }
 impl RevocationAccount {
     pub fn tenant(self) -> i64 {
@@ -323,11 +322,6 @@ impl RevocationAccount {
     }
     pub fn reason(self) -> CredentialRevocationReason {
         self.reason
-    }
-    /// The delegated credential that makes this change itself, which stays
-    /// ([`Sessions::revoke_others`]). Every other one ends.
-    pub fn kept(self) -> Option<i64> {
-        self.kept
     }
 }
 
@@ -363,6 +357,23 @@ pub trait CredentialRevoker: Send + Sync {
         sql: &'a tokio_postgres::Transaction<'_>,
         account: RevocationAccount,
     ) -> RevocationFuture<'a>;
+    /// The account's holder just gave it its first Person
+    /// ([`Sessions::revoke_other_sessions`]). Every delegated credential stays
+    /// live, so one that records the identity it was approved for takes the
+    /// account's new one here.
+    fn follow_account<'a>(
+        &'a self,
+        sql: &'a tokio_postgres::Transaction<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> RevocationFuture<'a>;
+}
+
+/// What a change to an account's standing does to its delegated credentials.
+#[derive(Clone, Copy)]
+enum Delegated {
+    End,
+    Follow,
 }
 
 pub struct Sessions {
@@ -535,14 +546,15 @@ impl Sessions {
         if keep.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
-        self.revoke_except(tx, user, keep.map(session_id), None)
+        self.revoke_except(tx, user, keep.map(session_id), Delegated::End)
             .await
     }
-    /// [`Self::revoke`] for an account changing its own standing: the
-    /// credential that proves `scope` stays, which is its browser session, or
-    /// its AI connection with the browser session that enabled it, if that
-    /// session has not ended.
-    pub async fn revoke_others(
+    /// [`Self::revoke`] for a holder giving their own account its first Person:
+    /// every delegated credential stays and takes the new identity
+    /// ([`CredentialRevoker::follow_account`]), and so does the browser session
+    /// that proves `scope`, or the one that enabled the AI connection that
+    /// proves it, if that session has not ended. The other sessions end.
+    pub async fn revoke_other_sessions(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
@@ -554,15 +566,15 @@ impl Sessions {
         {
             return Err(Error::Forbidden);
         }
-        let connection = scope.agent().map(|agent| agent.connection());
+        let agent = scope.agent().is_some();
         let session = match self.current_id(tx.sql(), scope).await {
-            Err(Error::Unauthorized) if connection.is_some() => None,
+            Err(Error::Unauthorized) if agent => None,
             current => current?,
         };
-        if session.is_none() && connection.is_none() {
+        if session.is_none() && !agent {
             return Err(Error::Unauthorized);
         }
-        self.revoke_except(tx, scope.user(), session, connection)
+        self.revoke_except(tx, scope.user(), session, Delegated::Follow)
             .await
     }
     async fn revoke_except(
@@ -570,7 +582,7 @@ impl Sessions {
         tx: &mut MutationTransaction<'_>,
         user: i64,
         except: Option<String>,
-        kept: Option<i64>,
+        delegated: Delegated,
     ) -> Result<Vec<(i64, String)>> {
         self.factors
             .as_ref()
@@ -581,14 +593,20 @@ impl Sessions {
             tenant: tx.context().tenant,
             user,
             reason: ended::revocation_reason(tx),
-            kept,
         };
         let revokers = self.credential_revokers()?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let mut changes = Vec::new();
                 for revoker in revokers {
-                    changes.extend(revoker.revoke(sql, account).await?);
+                    changes.extend(match delegated {
+                        Delegated::End => revoker.revoke(sql, account).await?,
+                        Delegated::Follow => {
+                            revoker
+                                .follow_account(sql, account.tenant, account.user)
+                                .await?
+                        }
+                    });
                 }
                 changes.push(Change {
                     kind: "credential_revocation".into(),
