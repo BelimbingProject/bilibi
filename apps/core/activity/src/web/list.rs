@@ -665,6 +665,7 @@ impl Index {
         {
             row.actions.push(&render(IconButton {
                 id: &format!("activities-close-{id}"),
+                aria_label: &format!("Mark done for {}", activity.title),
                 event: "request_close",
                 name: "id",
                 value: &id,
