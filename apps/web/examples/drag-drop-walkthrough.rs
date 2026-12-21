@@ -380,7 +380,6 @@ async fn check_drop(
     width: u32,
     cards: bool,
     user: i64,
-    person: i64,
 ) -> Result<()> {
     let shape = if cards { "cards" } else { "a table" };
     open_workspace(browser, host, width).await?;
@@ -410,7 +409,7 @@ async fn check_drop(
     );
     let chosen = format!(
         "(() => {{ const d = document.querySelectorAll('#app-content iframe')[0].contentDocument; \
-         return [...d.querySelectorAll('#{PANEL} [data-selected-chip]')].some((chip) => chip.dataset.selectedChip === '{person}'); }})()"
+         return [...d.querySelectorAll('#{PANEL} [data-selected-chip]')].some((chip) => chip.dataset.selectedChip === '{user}'); }})()"
     );
     let opened = browser
         .until("Add desks open with the person chosen", &chosen)
@@ -439,7 +438,6 @@ async fn drive(
     host: &str,
     pool: &bilibi_database_pool::Pool,
     user: i64,
-    person: i64,
 ) -> Result<()> {
     browser.open_page().await?;
     println!("== the operator signs in");
@@ -468,9 +466,9 @@ async fn drive(
         )
         .await?;
     println!("== a user card is dragged onto the Access panel");
-    check_drop(browser, run, pool, host, 1100, true, user, person).await?;
+    check_drop(browser, run, pool, host, 1100, true, user).await?;
     println!("== a user row is dragged onto the Access panel");
-    check_drop(browser, run, pool, host, 1900, false, user, person).await
+    check_drop(browser, run, pool, host, 1900, false, user).await
 }
 
 #[tokio::main]
@@ -512,7 +510,6 @@ async fn main() -> Result<()> {
             Error::Internal
         })?;
     let user: i64 = chosen.get(0);
-    let person: i64 = chosen.get(1);
     db.release();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -530,7 +527,7 @@ async fn main() -> Result<()> {
 
     let mut run = Run { failures: 0 };
     let mut browser = Browser::launch(&chromium).await?;
-    let driven = drive(&mut browser, &mut run, &host, &pool, user, person).await;
+    let driven = drive(&mut browser, &mut run, &host, &pool, user).await;
     let left = browser.close().await;
     run.expect(
         "no browser process is left behind",

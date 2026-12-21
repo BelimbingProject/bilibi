@@ -1,7 +1,10 @@
 //! Desks panels (`user.company-desks` on Company records,
 //! `user.person-desks` on Person/User records): every write calls
 //! `core.user.desk.set`.
-use super::desks_dialog::{add_dialog, resolve_pick, AddDialog, PickedItem, PICKER_LIMIT};
+use super::desks_dialog::{
+    add_dialog, is_own_first_staff, resolve_dropped_staff, resolve_pick, write_refusal, AddDialog,
+    PickedItem, PICKER_LIMIT,
+};
 use super::{event, render};
 use crate::web::Pages;
 use askama::Template;
@@ -180,36 +183,18 @@ impl Desks {
                     refusal = Some("That drop did not name a person.".to_owned());
                     continue;
                 };
-                let Some(row) = client
-                    .query_opt(
-                        "SELECT u.person_id, i.email FROM users u JOIN user_identities i ON i.id = u.identity_id \
-                         WHERE u.tenant_id = $1 AND u.id = $2 AND u.kind = 'staff' AND u.deleted_at IS NULL AND u.person_id IS NOT NULL",
-                        &[&scope.tenant(), &user_id],
-                    )
-                    .await?
-                else {
-                    refusal = Some("That person has no staff account in this workspace.".to_owned());
-                    continue;
-                };
-                let person_id: i64 = row.get(0);
-                let email: String = row.get(1);
-                let name = record.label.unwrap_or_else(|| email.clone());
-                let already = client
-                    .query_opt(
-                        "SELECT 1 FROM user_desks WHERE tenant_id = $1 AND company_id = $2 AND person_id = $3",
-                        &[&scope.tenant(), &self.id, &person_id],
-                    )
-                    .await?
-                    .is_some();
-                if already {
-                    refusal = Some(format!("{name} already has a desk in this company."));
-                    continue;
+                match resolve_dropped_staff(
+                    &**client,
+                    scope,
+                    self.id,
+                    user_id,
+                    record.label.as_deref(),
+                )
+                .await?
+                {
+                    Ok(item) => picked.push(item),
+                    Err(message) => refusal = Some(message),
                 }
-                picked.push(PickedItem {
-                    id: person_id,
-                    label: name,
-                    detail: email,
-                });
             }
             (picked, refusal)
         };
@@ -769,26 +754,25 @@ impl LiveState<Scope, Error> for Desks {
                                     event: key,
                                     contract: "core.user.desk.set",
                                 };
-                                let pairs: Vec<(i64, i64)> = ids
-                                    .iter()
-                                    .map(|target| {
-                                        if self.company {
-                                            (self.id, *target)
-                                        } else {
-                                            (*target, self.id)
-                                        }
-                                    })
-                                    .collect();
                                 // One's own first desk changes who the write
                                 // runs as, so it cannot share a plan.
                                 let mut own_first = false;
-                                if pairs.len() > 1 {
+                                if ids.len() > 1 {
                                     let client = request.db.get().await?;
-                                    for &(_, person) in &pairs {
-                                        own_first |= crate::desks::is_own_first(
+                                    if self.company {
+                                        for &user_id in &ids {
+                                            own_first |= is_own_first_staff(
+                                                &**client,
+                                                request.scope,
+                                                user_id,
+                                            )
+                                            .await?;
+                                        }
+                                    } else {
+                                        own_first = crate::desks::is_own_first(
                                             &**client,
                                             request.scope,
-                                            person,
+                                            self.id,
                                         )
                                         .await?;
                                     }
@@ -799,10 +783,14 @@ impl LiveState<Scope, Error> for Desks {
                                             .into(),
                                     )))
                                 } else {
-                                    let inputs = pairs
+                                    let inputs = ids
                                         .iter()
-                                        .map(|(company, person)| {
-                                            json!({"company_id": company, "person_id": person, "assigned": true})
+                                        .map(|&target| {
+                                            if self.company {
+                                                json!({"company_id": self.id, "user_id": target, "assigned": true})
+                                            } else {
+                                                json!({"company_id": target, "person_id": self.id, "assigned": true})
+                                            }
                                         })
                                         .collect();
                                     self.pages
@@ -831,7 +819,7 @@ impl LiveState<Scope, Error> for Desks {
                                         error
                                         @ (Error::Unauthorized | Error::StepUpRequired { .. }),
                                     )) => return Err(error),
-                                    Err(error) => self.modal_error = Some(error.to_string()),
+                                    Err(error) => self.modal_error = Some(write_refusal(error)),
                                 }
                             }
                         }
