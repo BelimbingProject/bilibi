@@ -2319,6 +2319,19 @@ dialog .ui-form > [data-form-actions] {
 [data-framed="true"] :is([data-connection], [data-updating]) {
   display: none;
 }
+/* Inline links inside status alerts and panel notices inherit the banner's own
+ * status ink and stay underlined so ActionLink (text-link, un-underlined) reads
+ * clearly as a link and clears WCAG AA on every status surface in both themes. */
+:is([data-alert], [data-panel-notice]) a:not(.ui-button, .ui-icon-button) {
+  color: inherit;
+  font-weight: 500;
+  text-decoration-line: underline;
+  text-underline-offset: 2px;
+}
+:is([data-alert], [data-panel-notice]) a:not(.ui-button, .ui-icon-button):hover {
+  color: inherit;
+  text-decoration-line: none;
+}
 /* Give grids inside cards a dedicated recessed surface token (`surface-grid`)
  * and drop redundant outer frame borders so tables inside a Card never double-box
  * even when a caller leaves `framed: true`. */

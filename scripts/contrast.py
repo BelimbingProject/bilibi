@@ -252,24 +252,26 @@ def main():
     for role in TEXT:
         for surface, background in light_surfaces.items():
             check(f"{role} on {surface}", light(f"color-{role}"), background, TEXT_MIN, failures)
-    check(
-        "danger-ink on danger-surface",
-        light("color-danger-ink"),
-        light("color-danger-surface"),
-        TEXT_MIN,
-        failures,
-    )
+    for status in ("info", "success", "warning", "danger"):
+        check(
+            f"{status}-ink on {status}-surface",
+            light(f"color-{status}-ink"),
+            light(f"color-{status}-surface"),
+            TEXT_MIN,
+            failures,
+        )
     print("Dark text")
     for role in TEXT:
         for surface, background in dark_surfaces.items():
             check(f"dark {role} on {surface}", dark(f"color-{role}"), background, TEXT_MIN, failures)
-    check(
-        "dark danger-ink on danger-surface",
-        dark("color-danger-ink"),
-        dark("color-danger-surface"),
-        TEXT_MIN,
-        failures,
-    )
+    for status in ("info", "success", "warning", "danger"):
+        check(
+            f"dark {status}-ink on {status}-surface",
+            dark(f"color-{status}-ink"),
+            dark(f"color-{status}-surface"),
+            TEXT_MIN,
+            failures,
+        )
 
     print("Focus")
     for theme, resolver, surfaces in (
