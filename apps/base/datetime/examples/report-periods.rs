@@ -1,6 +1,8 @@
 //! Executable report-period contract, using worked Gregorian dates as the oracle.
-use bilibi_datetime::{Clock, DisplayContext, FinancialYears, Period, PeriodFilter, Preset};
-use jiff::civil::Date;
+use bilibi_datetime::{
+    Clock, DisplayContext, FinancialYears, Format, Period, PeriodFilter, Precision, Preset,
+};
+use jiff::{civil::Date, Timestamp};
 use serde_json::json;
 
 fn date(value: &str) -> Date {
@@ -171,5 +173,66 @@ fn main() {
         display.locale = locale;
         assert_eq!(display.month_label(date("2026-11-16")), expected);
     }
-    println!("Report periods: calendar edges, variable financial years, URL/event round trips and localized month headings passed.");
+    // Audit all 12 months across every shipped locale, verifying that every
+    // English locale's month heading shares the exact month abbreviation of
+    // render_date and DateTime (notably "Sep 2026" alongside "22 Sep 2026"),
+    // and that every non-English locale produces 12 distinct Gregorian labels.
+    let expected_en = [
+        "Jan 2026", "Feb 2026", "Mar 2026", "Apr 2026", "May 2026", "Jun 2026", "Jul 2026",
+        "Aug 2026", "Sep 2026", "Oct 2026", "Nov 2026", "Dec 2026",
+    ];
+    for entry in bilibi_locale::SUPPORTED {
+        display.locale = entry.code;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut labels = Vec::with_capacity(12);
+        for month in 1..=12_i8 {
+            let day = Date::new(2026, month, 22).expect("worked Gregorian date");
+            let label = display.month_label(day);
+            assert!(
+                !label.is_empty(),
+                "empty month_label for {} month {month}",
+                entry.code
+            );
+            assert!(
+                seen.insert(label.clone()),
+                "duplicate month_label {label:?} for {}",
+                entry.code
+            );
+            if entry.language == "en" {
+                let expected = expected_en[(month - 1) as usize];
+                assert_eq!(label, expected, "{} month {month}", entry.code);
+                let rendered_date = display.render_date(day);
+                assert_eq!(
+                    rendered_date,
+                    format!("22 {label}"),
+                    "{} month {month} render_date vs month_label",
+                    entry.code
+                );
+                let instant: Timestamp = format!("2026-{month:02}-22T09:13:00Z")
+                    .parse()
+                    .expect("worked instant");
+                let rendered_dt = display.render(instant, Format::DateTime, Precision::Minute);
+                assert_eq!(
+                    rendered_dt.utc,
+                    format!("22 {label}, 09:13 UTC"),
+                    "{} month {month} DateTime vs month_label",
+                    entry.code
+                );
+            }
+            labels.push(label);
+        }
+        let sep_date = display.render_date(date("2026-09-22"));
+        println!(
+            "  {:5} ({}) sep_month={:<14} sep_date={}  all=[{}]",
+            entry.code,
+            entry.language,
+            labels[8],
+            sep_date,
+            labels.join(", ")
+        );
+    }
+    display.locale = "xx-YY";
+    assert_eq!(display.month_label(date("2026-09-22")), "Sep 2026");
+    assert_eq!(display.render_date(date("2026-09-22")), "22 Sep 2026");
+    println!("Report periods: calendar edges, variable financial years, URL/event round trips and localized month headings across all {} locales passed.", bilibi_locale::SUPPORTED.len());
 }

@@ -379,7 +379,7 @@ impl View<'_> {
                         };
                         value.parse().ok()
                     }
-                    _ => Some("2026-08-17T14:30:00Z".parse().expect("sample instant")),
+                    _ => Some("2026-09-22T14:30:00Z".parse().expect("sample instant")),
                 };
                 Ok(at
                     .map(|at| self.datetime(&f.id, at, format, precision))

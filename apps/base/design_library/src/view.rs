@@ -292,6 +292,11 @@ impl View<'_> {
             Html::text(&value.text)
         ))
     }
+    pub(crate) fn month_label(&self) -> String {
+        self.state
+            .display
+            .month_label(jiff::civil::date(2026, 9, 22))
+    }
     fn table(&self, id: &str) -> askama::Result<Html> {
         if id == "design-library-confirm-rows" {
             let columns = &self.state.confirm_columns;
