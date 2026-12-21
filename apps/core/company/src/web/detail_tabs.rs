@@ -342,7 +342,7 @@ pub(super) async fn administration_tab(
     field.save_event = "save_structured_field".into();
     field.editable = editable;
     if editable {
-        field.hint = "JSON object. Click outside to save, or press Escape to cancel.".into();
+        field.hint = "JSON object (leave the field to save, Escape to cancel).".into();
     }
     field.class = "font-mono text-xs".into();
     field.input_class = "font-mono text-xs".into();
@@ -481,7 +481,7 @@ pub(super) fn detail_modal(
     let mut reason = Field::named("reason")
         .id("company-lifecycle-reason")
         .label("Reason")
-        .hint("Optional. Recorded with this change in the audit trail.")
+        .hint("Optional note recorded in the audit trail.")
         .kind(InputKind::Textarea)
         .value(&pending.reason)
         .errors(if pending.error.is_empty() {

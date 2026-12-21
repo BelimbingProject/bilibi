@@ -328,7 +328,7 @@ impl State {
             uploads
                 .input(UPLOAD, format!("{prefix}-file"))
                 .label("File")
-                .hint("PDF, Office, OpenDocument, image, text or CSV. Upload it, then save."),
+                .hint("PDF, Office, OpenDocument, image, text or CSV."),
         )?);
         if let Some(errors) = self.errors.get("file") {
             body.push(&Html::text(
@@ -1054,7 +1054,7 @@ impl NewRevision {
                 .kind(InputKind::Number)
                 .attr("min", &(self.latest.saturating_add(1)).to_string())
                 .hint(format!(
-                    "Above {}, the latest. A number once saved never changes.",
+                    "Latest is {}, and a saved number never changes.",
                     self.latest
                 )),
         )?);

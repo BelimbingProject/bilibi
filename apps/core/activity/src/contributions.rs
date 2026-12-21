@@ -67,7 +67,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, REMINDER_MINUTES, provenance
     editor: Some(Editor {
         group: "Activities",
         label: "Remind before (minutes)",
-        help: "How long before a task is due, or a call or meeting starts, the assignee gets a reminder in the bell, and by email too when email reminders are on. 0 reminds when it is due.",
+        help: "Minutes before due or start to send a reminder (0 reminds on time).",
         capability: None,
         reveal_duration_ms: 5_000,
     }),
@@ -78,7 +78,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, REMINDER_EMAIL, provenance!(
     editor: Some(Editor {
         group: "Activities",
         label: "Email reminders",
-        help: "Also email each reminder to the assignee. The email names the activity and links to it; its notes stay in Bilibi.",
+        help: "Email reminders include the activity name and a link, keeping notes in Bilibi.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),

@@ -282,7 +282,13 @@ impl State {
                     ],
                 })?);
                 if let Some(token) = &self.scim_token {
-                    parts.push(render(&SecretInput::new("scim-new-token", "scim_new_token", "SCIM token").label("New SCIM token").value(token).readonly().hint("Copy and store this token now. It will not be shown again after leaving this page."))?);
+                    parts.push(render(
+                        &SecretInput::new("scim-new-token", "scim_new_token", "SCIM token")
+                            .label("New SCIM token")
+                            .value(token)
+                            .readonly()
+                            .hint("Copy and store this token now, as it is shown once."),
+                    )?);
                 }
                 parts.push(button(
                     if active {
@@ -576,7 +582,7 @@ impl State {
                     ..Default::default()
                 })?);
                 if self.unlink.is_some() {
-                    parts.push(render(&bilibi_ui::ConfirmDialog{id:"sso-unlink-confirm",consequence:"Unlink this account and sign it out?",detail:"This removes the provider's role grants. Roles assigned by an administrator remain.",confirm:"Unlink account",working:"Unlinking…",confirm_event:"unlink",cancel_event:"cancel-unlink"})?);
+                    parts.push(render(&bilibi_ui::ConfirmDialog{id:"sso-unlink-confirm",consequence:"Unlink this account and sign it out?",detail:"Removes provider role grants while keeping roles assigned by an administrator.",confirm:"Unlink account",working:"Unlinking…",confirm_event:"unlink",cancel_event:"cancel-unlink"})?);
                 }
             }
         } else {
@@ -671,7 +677,7 @@ impl State {
                     )
                     .await?;
                 self.rotate_scim = false;
-                self.notice = "SCIM token created. Copy and store it now.".into();
+                self.notice = "SCIM token created, so copy and store it now.".into();
             }
             "scim-ask-revoke" => self.revoke_scim = true,
             "scim-cancel-revoke" => self.revoke_scim = false,
@@ -683,7 +689,7 @@ impl State {
                     .rotate_scim_token(r.db, r.scope, company, self.id.ok_or(Error::Invalid)?, true)
                     .await?;
                 self.revoke_scim = false;
-                self.notice = "SCIM token revoked. Automatic provisioning is off.".into();
+                self.notice = "SCIM token revoked and automatic provisioning stopped.".into();
             }
             "edit" => self.editing = true,
             "select" => {
@@ -875,7 +881,7 @@ impl LiveState<Scope, Error> for State {
                     }
                     Err(e @ Error::StepUpRequired { .. }) => return Err(e),
                     Err(e) if e.is_conflict() || matches!(e, Error::Invalid | Error::NotFound) => {
-                        self.notice = self.refused.take().unwrap_or_else(|| "Could not save company sign-in. Check the fields, permissions and emergency administrator.".into());
+                        self.notice = self.refused.take().unwrap_or_else(|| "Could not save company sign-in, so check fields, permissions and emergency administrator.".into());
                         self.error = true;
                     }
                     Err(e) => return Err(e),

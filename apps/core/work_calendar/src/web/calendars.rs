@@ -290,7 +290,7 @@ impl Calendars {
             Vec::new()
         };
         let mut code = field("code", "Code")
-            .hint("Lowercase letters, digits, _ and -; it cannot change later.")
+            .hint("Lowercase letters, digits, _ and -, fixed once created.")
             .attr("maxlength", "64")
             .required();
         code.attrs.autofocus = true;
@@ -348,8 +348,7 @@ impl Calendars {
         render(Modal {
             id: "work-calendar-new-dialog",
             title: "New work calendar",
-            description:
-                "Its working days and hours, from a date. Add holidays and exceptions after.",
+            description: "Working days and hours from a start date.",
             cancel_event: "close_new",
             width: ModalWidth::Wide,
             flash: Some(self.flash.map()),

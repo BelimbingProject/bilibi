@@ -39,7 +39,7 @@
 <section id="app-ai-activity" aria-labelledby="app-ai-activity-heading">
 {% call ui::section_heading(id="app-ai-activity-heading", title="Recent activity", actions=all_activity_link) %}{% endcall %}
 {% if activity.is_empty() %}
-<p id="app-ai-activity-empty" class="text-ink-subtle">Nothing yet. What your AI reads and changes shows here.</p>
+<p id="app-ai-activity-empty" class="text-ink-subtle">Activity from connected AI appears here.</p>
 {% else %}
 <ol class="divide-y divide-line" aria-label="What your AI did, newest first">
 {% for item in activity %}

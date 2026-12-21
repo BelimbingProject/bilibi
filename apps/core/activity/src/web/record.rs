@@ -1950,7 +1950,7 @@ impl Detail {
                 ),
                 Confirm::SendInvites => (
                     format!("Every guest but you will be invited to “{}”.", a.title),
-                    "Colleagues are told in the bell. The others are emailed the time, place, join link and description, never the internal notes.",
+                    "Colleagues get a bell alert, and external guests get an email without internal notes.",
                     "Send invites",
                     "Sending…",
                     "send_invites",
@@ -2119,7 +2119,8 @@ fn series_dialog(a: &Activity, form: &SeriesForm) -> Result<Html> {
         title: "Change the series",
         cancel_event: "cancel_series",
         width: ModalWidth::Wide,
-        description: "Only the values you change are copied. A new time moves each open occurrence by the same amount; held and completed ones keep theirs. Status changes one occurrence at a time.",
+        description:
+            "New times shift open occurrences only, while status changes one occurrence at a time.",
         body: form,
         ..Modal::default()
     })

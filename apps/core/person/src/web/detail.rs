@@ -380,7 +380,7 @@ impl Detail {
             let field = Field::in_form("reveal", "reason")
                 .id("person-reveal-reason")
                 .label("Why you need the full value")
-                .hint("A case or ticket reference. The reveal is recorded with it.")
+                .hint("Case or ticket reference recorded with this reveal.")
                 .value(reveal.reason.clone())
                 .errors(reveal.errors.clone())
                 .required();
@@ -396,7 +396,7 @@ impl Detail {
                 id: "person-reveal-modal",
                 title: &title,
                 cancel_event: "close_reveal",
-                description: "You see this contact masked. Revealing it shows the full value in this view only.",
+                description: "Revealing shows the full masked contact temporarily here.",
                 body: render(bilibi_ui::Form {
                     id: "person-reveal-form",
                     event: "reveal",
@@ -525,7 +525,7 @@ impl Detail {
             Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) if record => {
                 CommitStatus::Error(bilibi_ui::error_sentence(
                     label,
-                    "has changed since this edit began; reload before trying again",
+                    "changed since editing began, so reload before trying again",
                 ))
             }
             Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {

@@ -62,7 +62,8 @@ pub(super) fn dialog(dialog: &PersonDialog) -> Result<Html> {
         title: "Create a person",
         cancel_event: "cancel_person",
         width: ModalWidth::Wide,
-        description: "Adds them to People and puts them on this guest list in place of the address. Their answer and invitation stay.",
+        description:
+            "Adds this address to People and replaces the guest entry while keeping the reply.",
         body: form,
         ..Modal::default()
     })

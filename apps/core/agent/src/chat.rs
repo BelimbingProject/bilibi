@@ -892,7 +892,7 @@ impl AgentAccess {
                 None => {
                     return Err(ChatError::Invalid {
                         field: "message".into(),
-                        message: "The app that last replied is no longer switched on in this tenant. Address an AI bot with @handle.".into(),
+                        message: "The last app is off in this tenant, so mention another bot with @handle.".into(),
                     });
                 }
             }
@@ -1024,7 +1024,7 @@ impl AgentAccess {
             return Err(ChatError::Invalid {
                 field: "message".into(),
                 message: format!(
-                    "You have reached the limit of {limit} conversations. Open one you already have and send your message there, or ask an administrator to raise \"AI chat conversations per person\"."
+                    "Limit of {limit} conversations reached, so use an existing one or ask an administrator."
                 ),
             });
         }

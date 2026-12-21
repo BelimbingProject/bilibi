@@ -2379,23 +2379,26 @@ impl Store<'_> {
                 "needs a start time for a call or meeting, or a due date for a task",
             ))
         })?;
-        let work_calendar = if repeat.working_days_only {
-            let company = scope
-                .current_company()
-                .or(scope.actor().organisation())
-                .ok_or(Error::Internal)?;
-            match self.calendars.default_for_on(client, scope, company).await? {
-                Some(code) => Some(code),
-                None => {
-                    return Err(invalid(FieldError::new(
+        let work_calendar =
+            if repeat.working_days_only {
+                let company = scope
+                    .current_company()
+                    .or(scope.actor().organisation())
+                    .ok_or(Error::Internal)?;
+                match self
+                    .calendars
+                    .default_for_on(client, scope, company)
+                    .await?
+                {
+                    Some(code) => Some(code),
+                    None => return Err(invalid(FieldError::new(
                         "repeat.working_days_only",
-                        "needs a default work calendar for your company; ask an administrator to set one",
-                    )))
+                        "needs a default company work calendar, so ask an administrator to set one",
+                    ))),
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let dates = match &work_calendar {
             Some(code) => {
                 let last = repeat.working_window(first);

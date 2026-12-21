@@ -194,7 +194,7 @@ impl Panel {
                             owner_contract(self.owner,"core.address.company.detach","core.address.person.detach"),
                             owner_input(self.owner,serde_json::json!({"attachment_id":listed.attachment.id,"version":listed.attachment.version}))).await? {
                                 Ok(())=>listed.attachment.id,
-                                Err(error)=> {let message=self.refusal(&error,"The address was not unlinked. Try again.");self.notice(NoticeKind::Error,message);return Ok(());}
+                                Err(error)=> {let message=self.refusal(&error,"Could not unlink the address, so try again.");self.notice(NoticeKind::Error,message);return Ok(());}
                             },
                         version: listed.attachment.version,
                         label: listed.address.address.label.clone(),
@@ -446,7 +446,7 @@ impl Panel {
                 self.forbidden();
             }
             Err(error) => {
-                let message = self.refusal(&error, "Failed to create address. Try again.");
+                let message = self.refusal(&error, "Could not create the address, so try again.");
                 self.notice(NoticeKind::Error, message);
             }
         }

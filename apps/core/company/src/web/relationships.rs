@@ -856,7 +856,7 @@ impl RolesPage {
             .id("relationship-role-code")
             .label("Code")
             .placeholder("e.g. vendor, reseller")
-            .hint("Lowercase letters, digits, '_', '-' and '.'; fixed once created.")
+            .hint("Lowercase letters, digits, '_', '-' and '.', fixed once created.")
             .errors(errors_for(&modal.errors, "code"))
             .required();
         code = match &modal.editing {

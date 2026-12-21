@@ -223,13 +223,13 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/portal", provenance!(),
 inventory::submit! { Contribution::new(DEFINITIONS, INVITATION_DAYS_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Tenant], default: || json!(7), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(60.0), validator: None,
-    editor: Some(Editor { group: "Customer portal", label: "Invitation link lifetime (days)", help: "How long the link in a customer invitation works. A new invitation to the same address replaces the old link.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Customer portal", label: "Invitation link lifetime (days)", help: "Days an invitation link works (a new invitation replaces the old link).", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, REGISTRATION_DAYS_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(3), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(30.0), validator: None,
-    editor: Some(Editor { group: "Customer portal", label: "Account request confirmation (days)", help: "How long the link that confirms a request for a customer account works. An unconfirmed request is dropped after that.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Customer portal", label: "Account request confirmation (days)", help: "Days a confirmation link works before an unconfirmed request drops.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 macro_rules! registration_limit {

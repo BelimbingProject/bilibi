@@ -24,7 +24,7 @@ pub(crate) const PAGES: &str = "core/product.pages";
 /// What a product code may hold, shown under the Code box and in the agent
 /// contract; `facade::code_allowed` is the rule.
 pub(crate) const CODE_HINT: &str =
-    "Letters, digits and - _ . / with no spaces. Leave empty to generate a code.";
+    "Letters, digits, '-', '_', '.' or '/' with no spaces (blank generates one).";
 macro_rules! provenance {
     () => {
         Provenance {

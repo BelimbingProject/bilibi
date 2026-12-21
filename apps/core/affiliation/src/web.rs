@@ -675,9 +675,7 @@ impl Panel {
                     Ok(date) => self.pages.display(db, scope).await?.render_date(date),
                     Err(_) => today.to_owned(),
                 };
-                field = field.hint(format!(
-                    "The affiliation starts on this day. Today is {today}."
-                ));
+                field = field.hint(format!("Start day of this affiliation (today is {today})."));
             }
             controls.push(render(field)?);
         }
@@ -970,7 +968,7 @@ impl Panel {
                 .label("Last day")
                 .kind(InputKind::Date)
                 .value(&pending.date)
-                .hint("The affiliation ends after this day; its history is kept.")
+                .hint("End day of this affiliation while keeping history.")
                 .required()
                 .errors(
                     pending

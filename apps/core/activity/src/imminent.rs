@@ -23,7 +23,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, IMMINENT_HOURS, Provenance {
     editor: Some(Editor {
         group: "Activities",
         label: "Due soon window (hours)",
-        help: "An open call, meeting or task that starts or falls due within this many hours is marked Due soon on the Activities list, calendar and status tiles. Once the time has passed it is marked Overdue.",
+        help: "Hours before start or due to mark an open activity Due soon.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),

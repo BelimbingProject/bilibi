@@ -1016,7 +1016,7 @@ impl State {
             sections.push(render(SectionHeading {
                 title: "Selling prices",
                 description:
-                    "Prices are per company and base unit. Earlier prices stay in the history.",
+                    "Prices are per company and base unit, keeping earlier ones in history.",
                 ..SectionHeading::default()
             })?);
             if self.company.is_some() {

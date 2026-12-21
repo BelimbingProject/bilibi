@@ -159,15 +159,15 @@ fn listed(value: &Value, contacts: bool) -> bool {
 inventory::submit! { Contribution::new(DEFINITIONS, PORTAL_EDITABLE_KEY, Provenance { module: "core/person", source: file!(), line: line!() }, &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Tenant], default: || json!([]), nullable: false, encrypted: false,
     minimum: None, maximum: None,
-    validator: Some(Validator { accepts: editable_valid, message: "must list name, phone or cf_ and a custom field key, each once, such as [\"name\", \"phone\", \"cf_segment\"]; email is never one of them" }),
-    editor: Some(Editor { group: "Contacts", label: "What customers may change on the portal", help: "The contact facts a signed-in customer may change: name, phone, or cf_ and a custom field's key, for example [\"name\", \"phone\", \"cf_segment\"]. Email is never one of them: it is the address they sign in with. Empty: none.", capability: Some(crate::UPDATE), reveal_duration_ms: 5_000 }),
+    validator: Some(Validator { accepts: editable_valid, message: "must list unique name, phone or cf_ custom field keys (never email)" }),
+    editor: Some(Editor { group: "Contacts", label: "What customers may change on the portal", help: "Contact fields customers may edit (for example [\"name\", \"phone\", \"cf_segment\"], never email).", capability: Some(crate::UPDATE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, PORTAL_VISIBLE_KEY, Provenance { module: "core/person", source: file!(), line: line!() }, &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Tenant], default: || json!([]), nullable: false, encrypted: false,
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: visible_valid, message: "must list cf_ and a custom field key, each once, such as [\"cf_segment\"]" }),
-    editor: Some(Editor { group: "Contacts", label: "Custom fields customers see on the portal", help: "The contact custom fields a signed-in customer sees, as cf_ and the field's key, for example [\"cf_segment\"]. A field customers may change is always shown. Empty: only those.", capability: Some(crate::UPDATE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Contacts", label: "Custom fields customers see on the portal", help: "Custom fields shown to customers as cf_ keys (editable ones always show).", capability: Some(crate::UPDATE), reveal_duration_ms: 5_000 }),
 })) }
 
 /// What the tenant shows customers and lets them change.

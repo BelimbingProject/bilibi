@@ -120,7 +120,7 @@ impl DisplayCurrencyPanel {
                 .options(self.currencies.iter().map(Currency::choice).collect())
                 .value(&self.stored_code)
                 .placeholder("Choose a currency")
-                .hint("Show live-rate amounts in this currency beside each record's own currency. Leave empty to follow each record.")
+                .hint("Show converted amounts beside each record currency, or leave empty.")
                 .wrapper_class("mb-0"),
         )?;
         body.push(&render(Form {

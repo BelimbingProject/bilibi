@@ -240,9 +240,7 @@ struct PortalPage {
 /// An approval's name and address are the request's own: shown, not edited.
 fn approval(field: Field, draft: &InviteDraft) -> Field {
     if draft.registration.is_some() {
-        field
-            .disabled()
-            .hint("From the request; the invitation goes to this confirmed address.")
+        field.disabled().hint("Confirmed address from the request.")
     } else {
         field
     }
@@ -631,9 +629,7 @@ impl PortalPage {
         table.actions = can_manage || !reset_requests.is_empty();
         table.caption = "Customer accounts";
         if rows.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No customer accounts yet. An account is made when a customer accepts an invitation.",
-            )));
+            table.empty = Some(TableEmpty::Content(Html::text("No customer accounts yet.")));
         }
         render(table)
     }
@@ -728,9 +724,7 @@ impl PortalPage {
         table.actions = can_manage;
         table.caption = "Requests for an account";
         if rows.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No requests. When the portal takes them, people ask for an account on its sign-in page.",
-            )));
+            table.empty = Some(TableEmpty::Content(Html::text("No requests yet.")));
         }
         render(table)
     }
@@ -742,7 +736,11 @@ impl PortalPage {
                 "customer-options-errors",
                 &draft.errors,
                 &[
-                    ("registration", "customer-options-registration", fields::REGISTRATION.label),
+                    (
+                        "registration",
+                        "customer-options-registration",
+                        fields::REGISTRATION.label,
+                    ),
                     ("site", "customer-options-registration", "Public site"),
                     ("version", "customer-options-registration", "Portal"),
                 ],
@@ -752,7 +750,7 @@ impl PortalPage {
                 .kind(InputKind::Switch)
                 .label(fields::REGISTRATION.label)
                 .value(if draft.registration { "true" } else { "false" })
-                .hint("People may ask for an account from the sign-in page. Each request is confirmed by email and waits for your approval."),
+                .hint("Visitors confirm by email, then wait for your approval."),
         })
     }
     async fn site_facts(
@@ -952,8 +950,13 @@ impl PortalPage {
         }
         Ok(field
             .options(options)
-            .value(draft.affiliation.map(|id| id.get().to_string()).unwrap_or_default())
-            .hint("For a business customer, the company it signs in for. Leave empty for a private customer."))
+            .value(
+                draft
+                    .affiliation
+                    .map(|id| id.get().to_string())
+                    .unwrap_or_default(),
+            )
+            .hint("Company for business customers (leave empty for private customers)."))
     }
 
     async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {

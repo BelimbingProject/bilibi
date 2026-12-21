@@ -47,7 +47,7 @@
 {% call ui::fact(title="App", id="device-completed-agent") %}{{ done.agent_id }}{% endcall %}
 {% call ui::fact(title="AI access") %}On in this browser{% endcall %}
 {% endcall %}
-<p class="mt-2 text-sm text-ink-muted">Return to {{ done.agent_id }}. It connects within a few seconds.</p>
+<p class="mt-2 text-sm text-ink-muted">Return to {{ done.agent_id }} to finish connecting.</p>
 {% else %}
 {% call ui::facts(id="device-completed-state") %}
 {% call ui::fact(title="App", id="device-completed-agent") %}{{ done.agent_id }}{% endcall %}
