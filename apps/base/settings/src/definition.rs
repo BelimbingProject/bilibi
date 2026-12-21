@@ -79,9 +79,11 @@ impl Definition {
     /// Set the capability checked when a named system principal reads a stored
     /// encrypted value through Settings.
     pub const fn principal_read(self, capability: &'static str) -> Setting {
-        Setting::PrincipalReadable {
+        Setting::Configured {
             definition: self,
-            capability,
+            principal_read: Some(capability),
+            manage_capability: None,
+            install_seeded: false,
         }
     }
 
@@ -89,10 +91,22 @@ impl Definition {
     /// who hold `capability` for the target company, without requiring
     /// `base.settings.global.manage`.
     pub const fn manage_capability(self, capability: &'static str) -> Setting {
-        Setting::Delegated {
+        Setting::Configured {
             definition: self,
             principal_read: None,
-            manage_capability: capability,
+            manage_capability: Some(capability),
+            install_seeded: false,
+        }
+    }
+
+    /// Mark this global setting as seeded during installation so Global
+    /// Restore Defaults keeps its stored value.
+    pub const fn install_seeded(self) -> Setting {
+        Setting::Configured {
+            definition: self,
+            principal_read: None,
+            manage_capability: None,
+            install_seeded: true,
         }
     }
 
@@ -140,16 +154,13 @@ pub struct Constraint {
 /// encryption. Use a Definition for secrets or user-editable configuration.
 pub enum Setting {
     Definition(Definition),
-    /// Construct through [`Definition::principal_read`].
-    PrincipalReadable {
-        definition: Definition,
-        capability: &'static str,
-    },
-    /// Construct through [`Definition::manage_capability`] or [`Setting::with_manage_capability`].
-    Delegated {
+    /// Construct through [`Definition::principal_read`], [`Definition::manage_capability`],
+    /// [`Definition::install_seeded`], or the [`Setting`] builder methods.
+    Configured {
         definition: Definition,
         principal_read: Option<&'static str>,
-        manage_capability: &'static str,
+        manage_capability: Option<&'static str>,
+        install_seeded: bool,
     },
     RuntimeClaim,
 }
@@ -158,20 +169,22 @@ impl Setting {
     /// encrypted value through Settings.
     pub const fn principal_read(self, capability: &'static str) -> Self {
         match self {
-            Self::Definition(definition) | Self::PrincipalReadable { definition, .. } => {
-                Self::PrincipalReadable {
-                    definition,
-                    capability,
-                }
-            }
-            Self::Delegated {
+            Self::Definition(definition) => Self::Configured {
+                definition,
+                principal_read: Some(capability),
+                manage_capability: None,
+                install_seeded: false,
+            },
+            Self::Configured {
                 definition,
                 manage_capability,
+                install_seeded,
                 ..
-            } => Self::Delegated {
+            } => Self::Configured {
                 definition,
                 principal_read: Some(capability),
                 manage_capability,
+                install_seeded,
             },
             Self::RuntimeClaim => panic!("RuntimeClaim has no definition"),
         }
@@ -181,27 +194,47 @@ impl Setting {
     /// who hold `capability` for the target company.
     pub const fn with_manage_capability(self, capability: &'static str) -> Self {
         match self {
-            Self::Definition(definition) => Self::Delegated {
+            Self::Definition(definition) => Self::Configured {
                 definition,
                 principal_read: None,
-                manage_capability: capability,
+                manage_capability: Some(capability),
+                install_seeded: false,
             },
-            Self::PrincipalReadable {
-                definition,
-                capability: principal_read,
-            } => Self::Delegated {
-                definition,
-                principal_read: Some(principal_read),
-                manage_capability: capability,
-            },
-            Self::Delegated {
+            Self::Configured {
                 definition,
                 principal_read,
+                install_seeded,
                 ..
-            } => Self::Delegated {
+            } => Self::Configured {
                 definition,
                 principal_read,
-                manage_capability: capability,
+                manage_capability: Some(capability),
+                install_seeded,
+            },
+            Self::RuntimeClaim => panic!("RuntimeClaim has no definition"),
+        }
+    }
+
+    /// Mark this global setting as seeded during installation so Global
+    /// Restore Defaults keeps its stored value.
+    pub const fn with_install_seeded(self) -> Self {
+        match self {
+            Self::Definition(definition) => Self::Configured {
+                definition,
+                principal_read: None,
+                manage_capability: None,
+                install_seeded: true,
+            },
+            Self::Configured {
+                definition,
+                principal_read,
+                manage_capability,
+                ..
+            } => Self::Configured {
+                definition,
+                principal_read,
+                manage_capability,
+                install_seeded: true,
             },
             Self::RuntimeClaim => panic!("RuntimeClaim has no definition"),
         }
@@ -210,9 +243,7 @@ impl Setting {
     /// The declared definition, when this is not a runtime claim.
     pub fn definition(&self) -> Option<&Definition> {
         match self {
-            Self::Definition(definition)
-            | Self::PrincipalReadable { definition, .. }
-            | Self::Delegated { definition, .. } => Some(definition),
+            Self::Definition(definition) | Self::Configured { definition, .. } => Some(definition),
             Self::RuntimeClaim => None,
         }
     }
@@ -221,10 +252,19 @@ impl Setting {
     /// company they can work in, without `base.settings.global.manage`.
     pub const fn manage_capability(&self) -> Option<&'static str> {
         match self {
-            Self::Delegated {
+            Self::Configured {
                 manage_capability, ..
-            } => Some(manage_capability),
-            Self::Definition(_) | Self::PrincipalReadable { .. } | Self::RuntimeClaim => None,
+            } => *manage_capability,
+            Self::Definition(_) | Self::RuntimeClaim => None,
+        }
+    }
+
+    /// Whether this global setting is seeded during installation and kept by
+    /// Global Restore Defaults.
+    pub const fn is_install_seeded(&self) -> bool {
+        match self {
+            Self::Configured { install_seeded, .. } => *install_seeded,
+            Self::Definition(_) | Self::RuntimeClaim => false,
         }
     }
 
@@ -233,13 +273,12 @@ impl Setting {
     /// capability rule for compatibility.
     pub fn principal_read_capability(&self) -> Option<&'static str> {
         match self {
-            Self::PrincipalReadable { capability, .. }
-            | Self::Delegated {
+            Self::Configured {
                 principal_read: Some(capability),
                 ..
             } => Some(capability),
             Self::Definition(definition)
-            | Self::Delegated {
+            | Self::Configured {
                 definition,
                 principal_read: None,
                 ..
@@ -395,15 +434,21 @@ impl Definitions {
                 }
                 if matches!(
                     setting,
-                    Setting::PrincipalReadable { capability, .. }
-                        | Setting::Delegated {
-                            principal_read: Some(capability),
-                            ..
-                        }
+                    Setting::Configured {
+                        principal_read: Some(capability),
+                        ..
+                    }
                         if !d.encrypted || capability.is_empty()
                 ) {
                     return Err(fail(
                         "principal read capability must be nonempty and belongs only on an encrypted definition",
+                    ));
+                }
+                if setting.is_install_seeded()
+                    && (entry.id.contains('*') || !d.scopes.contains(&ScopeKind::Global))
+                {
+                    return Err(fail(
+                        "install_seeded belongs only on an exact, global-scoped definition",
                     ));
                 }
                 if let Some(capability) = setting.manage_capability() {
@@ -442,6 +487,12 @@ impl Definitions {
     }
     pub fn is_tenant_admin(&self, key: &str) -> bool {
         self.tenant_admin.contains(key)
+    }
+    /// Whether `key` is an exact global setting seeded during installation.
+    pub fn is_install_seeded(&self, key: &str) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|owned| owned.setting.is_install_seeded())
     }
     /// Exact company-scoped settings their owners delegated through `manage_capability`.
     pub fn company_delegated(&self) -> impl Iterator<Item = &OwnedSetting> {

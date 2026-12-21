@@ -29,6 +29,7 @@ pub struct Field {
     pub manage_capability: Option<&'static str>,
     pub value: Value,
     pub overridden: bool,
+    pub install_seeded: bool,
     pub stored_secret: bool,
     /// Where an inherited value comes from; `None` is the declared default.
     pub source: Option<ScopeKind>,
@@ -48,6 +49,12 @@ impl Field {
     /// (not `NEVER_REVEALED`).
     pub fn revealable(&self) -> bool {
         self.encrypted() && self.stored_secret && self.editor.revealable()
+    }
+    /// Whether restoring defaults or clearing at `target` may remove this row.
+    /// Install-seeded global settings are kept so Restore Defaults never wipes
+    /// installation paths or identity.
+    pub fn restorable(&self, target: Target) -> bool {
+        self.overridden && !(matches!(target, Target::Global) && self.install_seeded)
     }
 }
 pub fn dom(key: &str) -> String {
@@ -183,6 +190,7 @@ pub async fn plan(
                     resolved.value
                 },
                 overridden: resolved.overridden,
+                install_seeded: settings.definitions().is_install_seeded(key),
                 source: resolved.source.map(|source| source.kind),
                 choices: choices.get(key).copied(),
                 resolved: None,
@@ -427,9 +435,13 @@ pub fn saved_message(written: usize, cleared: usize) -> String {
 
 /// "Shown", not "every setting": restore reaches only the fields this account
 /// may see, and a withheld field may still hold an override.
-pub fn restored_message(cleared: usize) -> String {
+pub fn restored_message(cleared: usize, kept: usize) -> String {
     match count(cleared, "override") {
+        None if kept > 0 => "Nothing to restore because installation settings are kept.".into(),
         None => "Nothing to restore; every setting shown is already inherited.".into(),
+        Some(phrase) if kept > 0 => {
+            format!("{phrase} cleared, while installation settings are kept.")
+        }
         Some(phrase) => format!("{phrase} cleared. Values now come from what they inherit."),
     }
 }

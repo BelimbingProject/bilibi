@@ -59,7 +59,9 @@ value (that reproves the operator).
 
 To give a scheduled job access to a stored secret, contribute the encrypted definition with `definition.principal_read("your.capability")` and grant that capability to the named system principal in its tenant. The capability must be nonempty and registered in the Authz vocabulary. Settings checks the grant through Tenancy's `Authorization::authorize_scope` on the same connection before decrypting. If you leave out `principal_read`, Settings checks the editor capability for the principal. A missing capability or grant returns `Forbidden` when the read resolves to a stored encrypted value. The Settings Editor still applies its [human access and reveal rules](../settings_editor/README.md).
 
-Use `Setting::definition()` when reading a contribution's metadata. It accepts `Setting::Definition` and the builder variants returned by `principal_read` and `manage_capability`.
+An owning module marks an exact, global-scoped definition seeded during installation (such as storage paths or `instance.role`) by calling `definition.install_seeded()` (or `.with_install_seeded()` on an existing `Setting`). Boot refuses `install_seeded` on wildcard patterns or definitions without `ScopeKind::Global`. Settings Editor preserves install-seeded global settings during Global Restore Defaults and refuses clearing them to an empty default, while still allowing operators to set a new value directly.
+
+Use `Setting::definition()` when reading a contribution's metadata. It accepts `Setting::Definition` and the builder variants returned by `principal_read`, `manage_capability` and `install_seeded`.
 
 `Settings::new` leaves that decision unbound, so a principal is refused until `with_authorization` binds Tenancy's decision (the module factory does). Each company read,
 write, and delete calls `base/tenancy.parties` on the same DB connection. A missing

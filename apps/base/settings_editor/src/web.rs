@@ -751,19 +751,25 @@ impl Editor {
             }
             "request_restore" => {
                 let plan = self.plan(db, scope).await?;
-                let overridden: Vec<String> = plan
+                let target = self.target();
+                let restorable: Vec<String> = plan
                     .fields
                     .iter()
-                    .filter(|field| field.overridden)
+                    .filter(|field| field.restorable(target))
                     .map(|field| field.key.to_owned())
                     .collect();
-                if overridden.is_empty() {
-                    self.flash(StatusKind::Info, form::restored_message(0));
+                let kept = plan
+                    .fields
+                    .iter()
+                    .filter(|field| field.overridden && !field.restorable(target))
+                    .count();
+                if restorable.is_empty() {
+                    self.flash(StatusKind::Info, form::restored_message(0, kept));
                 } else {
                     self.flash = None;
                     self.step_up_error.clear();
                     self.step_up_where = "";
-                    self.pending_restore = Some(overridden);
+                    self.pending_restore = Some(restorable);
                 }
             }
             "cancel_restore" => {
@@ -1027,7 +1033,17 @@ impl Editor {
                 } else {
                     StatusKind::Success
                 };
-                self.flash(kind, form::restored_message(count));
+                let kept = if matches!(self.picked, Picked::Global) {
+                    let plan = self.plan(db, scope).await?;
+                    let target = self.target();
+                    plan.fields
+                        .iter()
+                        .filter(|field| field.overridden && !field.restorable(target))
+                        .count()
+                } else {
+                    0
+                };
+                self.flash(kind, form::restored_message(count, kept));
                 Ok(())
             }
             Err(error @ (Error::StepUpRequired { .. } | Error::Unauthorized)) => {
@@ -1049,10 +1065,11 @@ impl Editor {
         held: &[String],
     ) -> Result<usize> {
         let plan = self.plan(db, scope).await?;
+        let target = self.target();
         let inputs: Vec<Value> = plan
             .fields
             .iter()
-            .filter(|field| field.overridden && held.iter().any(|key| key == field.key))
+            .filter(|field| field.restorable(target) && held.iter().any(|key| key == field.key))
             .map(|field| self.setting_call(field, true, "").1)
             .collect();
         if inputs.is_empty() {
@@ -1252,13 +1269,19 @@ impl Editor {
             }
         });
         // Restore covers all visible settings, even while a search hides rows.
+        let target = self.target();
+        let mut kept = 0usize;
         let mut restore_keys = Vec::new();
         for field in &plan.fields {
-            if !self.operator && field.encrypted() && field.overridden && !enrolled {
+            let restorable = field.restorable(target);
+            if field.overridden && !restorable {
+                kept += 1;
+            }
+            if !self.operator && field.encrypted() && restorable && !enrolled {
                 protected_override = true;
             }
             if let Some(guard) = self.core.step_up.guarding_setting(field.key) {
-                protected_override |= field.overridden
+                protected_override |= restorable
                     && !enrolled
                     && self
                         .core
@@ -1345,6 +1368,7 @@ impl Editor {
                     &self.uploads,
                     RowArgs {
                         field,
+                        is_global: !inherits,
                         editing,
                         compact,
                         image: self.core.images.get(field.key).copied(),
@@ -1414,6 +1438,7 @@ impl Editor {
         let dialog = restore_dialog(
             &self.picked,
             self.pending_restore.as_deref(),
+            kept,
             restore_step_up,
             scope.csrf.as_str(),
         )?;

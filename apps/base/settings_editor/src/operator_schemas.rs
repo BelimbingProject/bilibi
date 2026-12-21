@@ -168,6 +168,7 @@ pub(crate) fn setting_json(bound: &Bound, field: &Field) -> Value {
         "write_via": write_via,
         "value": if field.encrypted() { Value::Null } else { field.value.clone() },
         "overridden": field.overridden,
+        "install_seeded": field.install_seeded,
         "source": source_label(field.source),
         "step_up_operation": bound.step_up.guarding_setting(field.key).map(|guard| guard.operation.key),
     })
@@ -426,7 +427,7 @@ pub(crate) fn restore_schema() -> Value {
         json!({
             "type": "array",
             "items": { "type": "string", "maxLength": 160 },
-            "description": "Optional list of overridden keys to restore (up to 500); omit to restore all overridden settings in this scope."
+            "description": "Optional list of overridden keys to restore (up to 500); omit to restore all overridden settings in this scope. Install-seeded global settings are preserved."
         }),
     );
     json!({ "type": "object", "properties": props, "additionalProperties": false })

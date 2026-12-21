@@ -166,11 +166,13 @@ async fn main() -> Result<()> {
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
     let mut unit = pool.open();
     let db = &mut unit;
-    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    let modules = bilibi_web::modules()?;
+    bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
 
     let app = bilibi_web::App::new(&pool, "http://localhost:35584")?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.services
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
@@ -446,6 +448,226 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     assert_eq!(leaked_audit, 0, "plaintext secret leaked into audit trail");
+
+    println!("== 6. Preserve install-seeded global settings on Restore Defaults and Clear");
+    let settings_store = app
+        .services
+        .get::<bilibi_base::settings::Settings>("base/settings.store")?;
+    let seeded_disks = settings_store
+        .get_global(&**db.get().await?, "media.disks")
+        .await?;
+    let seeded_artifacts = settings_store
+        .get_global(&**db.get().await?, "artifacts.storage_root")
+        .await?;
+    let seeded_role = settings_store
+        .get_global(&**db.get().await?, "instance.role")
+        .await?;
+    assert!(
+        seeded_disks.as_object().is_some_and(|m| !m.is_empty()),
+        "expected seeded media.disks, got {seeded_disks}"
+    );
+    assert!(
+        seeded_artifacts.as_str().is_some_and(|s| !s.is_empty()),
+        "expected seeded artifacts.storage_root, got {seeded_artifacts}"
+    );
+    assert_eq!(seeded_role, json!("development"));
+
+    let listed_after_seed = ai
+        .read(db, bilibi_settings_editor::SETTING_LIST, json!({}))
+        .await?;
+    let listed_items = listed_after_seed["settings"]
+        .as_array()
+        .ok_or("settings list missing")?;
+    let media_disks_item = listed_items
+        .iter()
+        .find(|item| item["key"] == "media.disks")
+        .ok_or("media.disks missing from setting.list")?;
+    let artifacts_root_item = listed_items
+        .iter()
+        .find(|item| item["key"] == "artifacts.storage_root")
+        .ok_or("artifacts.storage_root missing from setting.list")?;
+    let rpm_item = listed_items
+        .iter()
+        .find(|item| item["key"] == "agent_api.mcp_requests_per_minute")
+        .ok_or("agent_api.mcp_requests_per_minute missing from setting.list")?;
+    assert_eq!(media_disks_item["install_seeded"], true);
+    assert_eq!(artifacts_root_item["install_seeded"], true);
+    assert_eq!(rpm_item["install_seeded"], false);
+
+    // Filter to install-seeded rows and verify "Set by installation" hint.
+    let seeded_view = state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Params(&HashMap::from([(
+                "keys".into(),
+                "media.disks,artifacts.storage_root".into(),
+            )])),
+            db,
+        })
+        .await?;
+    assert!(
+        seeded_view.html.contains("Set by installation"),
+        "expected 'Set by installation' hint on install-seeded global rows"
+    );
+
+    // Fresh seeded global scope: browser request_restore shows info flash, no dialog.
+    let fresh_restore = state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "request_restore" })),
+            db,
+        })
+        .await?;
+    assert!(
+        !fresh_restore.html.contains("restore-defaults-confirm"),
+        "fresh seeded global scope must not open confirm dialog"
+    );
+    assert_eq!(
+        fresh_restore.notice,
+        Some((
+            bilibi_ui::StatusKind::Info,
+            "Nothing to restore because installation settings are kept.".into()
+        ))
+    );
+
+    // MCP settings.restore with omitted keys returns restored=0 and lists both in preserved.
+    let mcp_fresh_restore = ai
+        .write(db, bilibi_settings_editor::SETTINGS_RESTORE, json!({}))
+        .await?;
+    let mcp_fresh_result = &mcp_fresh_restore["results"][0]["result"]["result"];
+    assert_eq!(mcp_fresh_result["restored"], 0);
+    assert_eq!(mcp_fresh_result["keys"], json!([]));
+    assert_eq!(
+        mcp_fresh_result["preserved"],
+        json!(["artifacts.storage_root", "media.disks"])
+    );
+
+    // Add 1 manual global override, then verify browser confirm dialog & restore.
+    ai.write(
+        db,
+        bilibi_settings_editor::SETTING_SET,
+        json!({ "key": "agent_api.mcp_requests_per_minute", "value": "77" }),
+    )
+    .await?;
+    let confirm_body = state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "request_restore" })),
+            db,
+        })
+        .await?;
+    assert!(
+        confirm_body.html.contains("restore-defaults-confirm"),
+        "expected restore confirm dialog with 1 manual override"
+    );
+    assert!(
+        confirm_body.html.contains("1 changed setting"),
+        "confirm dialog must count only the 1 manual override"
+    );
+    assert!(
+        confirm_body
+            .html
+            .contains("Changed settings return to defaults while installation settings are kept."),
+        "confirm dialog must state installation settings are kept"
+    );
+    let restored_body = state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "restore_defaults" })),
+            db,
+        })
+        .await?;
+    assert_eq!(
+        restored_body.notice,
+        Some((
+            bilibi_ui::StatusKind::Success,
+            "1 override cleared, while installation settings are kept.".into()
+        ))
+    );
+    assert_eq!(
+        settings_store
+            .get_global(&**db.get().await?, "media.disks")
+            .await?,
+        seeded_disks
+    );
+    assert_eq!(
+        settings_store
+            .get_global(&**db.get().await?, "artifacts.storage_root")
+            .await?,
+        seeded_artifacts
+    );
+    assert_eq!(
+        settings_store
+            .get_global(&**db.get().await?, "instance.role")
+            .await?,
+        seeded_role
+    );
+
+    // Explicit MCP settings.restore naming install-seeded keys keeps both.
+    let explicit_restore = ai
+        .write(
+            db,
+            bilibi_settings_editor::SETTINGS_RESTORE,
+            json!({ "keys": ["media.disks", "artifacts.storage_root"] }),
+        )
+        .await?;
+    let explicit_result = &explicit_restore["results"][0]["result"]["result"];
+    assert_eq!(explicit_result["restored"], 0);
+    assert_eq!(explicit_result["keys"], json!([]));
+    assert_eq!(
+        explicit_result["preserved"],
+        json!(["artifacts.storage_root", "media.disks"])
+    );
+
+    // Explicit MCP setting.clear and empty-string setting.set refuse on install-seeded keys.
+    let clear_refused = ai
+        .plan(
+            db,
+            &json!([{
+                "key": bilibi_settings_editor::SETTING_CLEAR,
+                "input": { "key": "media.disks" }
+            }]),
+        )
+        .await?;
+    assert_eq!(clear_refused["valid"], false);
+    let empty_set_refused = ai
+        .plan(
+            db,
+            &json!([{
+                "key": bilibi_settings_editor::SETTING_SET,
+                "input": { "key": "artifacts.storage_root", "value": "" }
+            }]),
+        )
+        .await?;
+    assert_eq!(empty_set_refused["valid"], false);
+
+    // Live post-restore upload proof: raster upload succeeds and artifacts root still resolves.
+    let post_restore_asset = media
+        .put_public_raster_image(
+            db,
+            &ai_scope,
+            "branding",
+            bilibi_base::media::Upload {
+                filename: "post-restore-logo.png".into(),
+                bytes: TINY_PNG.to_vec(),
+            },
+            1024 * 1024,
+        )
+        .await?;
+    assert!(
+        post_restore_asset.id > 0,
+        "post-restore media upload must succeed"
+    );
+    assert_eq!(
+        settings_store
+            .get_global(&**db.get().await?, "artifacts.storage_root")
+            .await?,
+        seeded_artifacts
+    );
 
     println!("operator-settings-walkthrough ok");
     Ok(())

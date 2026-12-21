@@ -60,11 +60,11 @@ const ALLOWED: [&str; 11] = [
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 ];
 
-inventory::submit! { Contribution::new(DEFINITIONS, "media.disks", provenance!(), &Setting::Definition(Definition {
+inventory::submit! { Contribution::new(DEFINITIONS, "media.disks", provenance!(), &Definition {
     value_type: ValueType::Array, scopes: GLOBAL, default: || json!({}), nullable: false, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: |value| value.as_object().is_some_and(|disks| disks.len() <= 64 && disks.iter().all(|(name, root)| !name.is_empty() && name.len() <= 255 && name != "external" && root.as_str().is_some_and(|root| root.starts_with('/') && root.len() <= 1024))), message: "Map each disk name (not \"external\") to an absolute directory path" }),
     editor: Some(Editor { group: "Media", label: "Media storage disks", help: "JSON object mapping disk names to private 0700 folder paths that must not move while holding files.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
-})) }
+}.install_seeded()) }
 inventory::submit! { Contribution::new(DEFINITIONS, "media.attachment_disk", provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: GLOBAL, default: || json!("local"), nullable: false, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: |value| value.as_str().is_some_and(|disk| !disk.is_empty() && disk.len() <= 255 && disk != "external"), message: "Name a configured disk" }),

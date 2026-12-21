@@ -36,6 +36,9 @@ pub const SETTINGS_RESTORE: &str = "base.settings_editor.settings.restore";
 pub const IMAGE_SET: &str = "base.settings_editor.image.set";
 pub const IMAGE_REMOVE: &str = "base.settings_editor.image.remove";
 
+const INSTALL_SEEDED_CLEAR_REFUSED: &str =
+    "Installation settings cannot be cleared, so set a new value directly instead.";
+
 static BOUND: OnceLock<Bound> = OnceLock::new();
 
 pub(crate) fn bind(
@@ -285,6 +288,12 @@ async fn preview(
                 ));
             }
             let (action, step) = parse_decision(field, input)?;
+            if matches!(step, Step::Clear)
+                && matches!(target, Target::Global)
+                && field.install_seeded
+            {
+                return Err(invalid("value", INSTALL_SEEDED_CLEAR_REFUSED));
+            }
             let after = match step {
                 Step::Skip => field.value.clone(),
                 Step::Clear => inherited_value(bound, client, scope, target, field).await?,
@@ -309,6 +318,9 @@ async fn preview(
                 &key,
                 "Use base.settings_editor.image.remove for image settings.",
             )?;
+            if matches!(target, Target::Global) && field.install_seeded {
+                return Err(invalid("key", INSTALL_SEEDED_CLEAR_REFUSED));
+            }
             Ok(json!({
                 "key": field.key,
                 "scope": scope_name,
@@ -323,15 +335,23 @@ async fn preview(
         Write::Restore => {
             let plan = plan_for_target(bound, client, scope, target).await?;
             let filter = parse_restore_keys(input)?;
+            let matches_filter = |field: &&Field| {
+                filter
+                    .as_ref()
+                    .is_none_or(|wanted| wanted.iter().any(|k| k == field.key))
+            };
             let keys: Vec<&str> = plan
                 .fields
                 .iter()
-                .filter(|field| field.overridden)
-                .filter(|field| {
-                    filter
-                        .as_ref()
-                        .is_none_or(|wanted| wanted.iter().any(|k| k == field.key))
-                })
+                .filter(|field| field.restorable(target))
+                .filter(matches_filter)
+                .map(|field| field.key)
+                .collect();
+            let preserved: Vec<&str> = plan
+                .fields
+                .iter()
+                .filter(|field| field.overridden && !field.restorable(target))
+                .filter(matches_filter)
                 .map(|field| field.key)
                 .collect();
             Ok(json!({
@@ -339,6 +359,7 @@ async fn preview(
                 "company_id": company_id,
                 "count": keys.len(),
                 "keys": keys,
+                "preserved": preserved,
                 "requires_step_up": keys.iter().any(|key| bound.step_up.guarding_setting(key).is_some()),
             }))
         }
@@ -421,6 +442,12 @@ async fn commit(
                 ));
             }
             let (step_name, step) = parse_decision(&field, input)?;
+            if matches!(step, Step::Clear)
+                && matches!(target, Target::Global)
+                && field.install_seeded
+            {
+                return Err(invalid("value", INSTALL_SEEDED_CLEAR_REFUSED));
+            }
             match step {
                 Step::Skip => {}
                 Step::Clear => {
@@ -453,6 +480,9 @@ async fn commit(
                 "Use base.settings_editor.image.remove for image settings.",
             )?
             .clone();
+            if matches!(target, Target::Global) && field.install_seeded {
+                return Err(invalid("key", INSTALL_SEEDED_CLEAR_REFUSED));
+            }
             if !field.overridden {
                 return Ok(json!({
                     "key": field.key,
@@ -477,16 +507,23 @@ async fn commit(
             // already have cleared one, and a revoked field is no longer shown.
             let plan = plan_for_target(bound, tx.sql(), scope, target).await?;
             let filter = parse_restore_keys(input)?;
-            let fields: Vec<Field> = plan
-                .fields
-                .into_iter()
-                .filter(|field| field.overridden)
-                .filter(|field| {
-                    filter
-                        .as_ref()
-                        .is_none_or(|wanted| wanted.iter().any(|k| k == field.key))
-                })
-                .collect();
+            let matches_filter = |field: &Field| {
+                filter
+                    .as_ref()
+                    .is_none_or(|wanted| wanted.iter().any(|k| k == field.key))
+            };
+            let mut fields = Vec::new();
+            let mut preserved = Vec::new();
+            for field in plan.fields {
+                if !field.overridden || !matches_filter(&field) {
+                    continue;
+                }
+                if field.restorable(target) {
+                    fields.push(field);
+                } else {
+                    preserved.push(field.key);
+                }
+            }
             for field in &fields {
                 require_setting_step_up(bound, scope, field.key).await?;
             }
@@ -505,6 +542,7 @@ async fn commit(
                 "company_id": company_id,
                 "restored": restored.len(),
                 "keys": restored,
+                "preserved": preserved,
             }))
         }
         Write::ImageSet => {
@@ -617,7 +655,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/settings_editor.operat
         Operation {
             key: SETTINGS_RESTORE,
             title: "Restore operator settings to defaults",
-            summary: "Remove overridden settings at the chosen scope so they inherit again.",
+            summary: "Restore changed settings to defaults while keeping installation settings.",
             keywords: &["settings", "restore", "defaults", "reset", "operator"],
             capability: GLOBAL_MANAGE,
             input: restore_schema,
