@@ -294,9 +294,9 @@ pub(crate) fn refusal(error: bilibi_agent_api::Error, failed: &str) -> Result<Re
         E::Forbidden | E::Backend(Error::Forbidden) => {
             Refusal::Message("You do not have permission to change this document.".into())
         }
-        E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_) => Refusal::Message(
-            "The document changed since this page loaded. Reload before trying again.".into(),
-        ),
+        E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_) => {
+            Refusal::Message("The document changed, so reload before trying again.".into())
+        }
         E::NotFound => Refusal::Message("The document could not be found.".into()),
         E::InvalidInput(fields) => Refusal::Fields(fields),
         _ => Refusal::Message(failed.into()),

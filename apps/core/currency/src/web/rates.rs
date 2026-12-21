@@ -905,7 +905,7 @@ impl Rates {
                 .label("Source")
                 .value(value("source_note"))
                 .attr("maxlength", &NOTE_MAX.to_string())
-                .hint("Optional. Where the rate came from, such as a bank.")
+                .hint("Optional source, such as a bank.")
                 .errors(errors("source_note")),
         )?);
         let mut actions = render(Button {

@@ -278,7 +278,7 @@ impl Draft {
                 Ok(None)
             }
             Err(_) => {
-                self.notice = "The contact was not created. Try again.".into();
+                self.notice = "Could not create the contact, so try again.".into();
                 Ok(None)
             }
         }

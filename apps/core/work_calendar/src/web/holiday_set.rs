@@ -685,7 +685,7 @@ impl Record {
                 id: "holiday-set-holidays-heading",
                 title: &format!("Holidays in {year}"),
                 count: Some(set.holidays.total as usize),
-                description: "Whole days. Calendars that include this set close on them.",
+                description: "Whole days when calendars including this set close.",
                 actions,
                 ..SectionHeading::default()
             },
@@ -825,15 +825,31 @@ impl Record {
         render(Modal {
             id: "holiday-set-copy-dialog",
             title: "Copy holiday set",
-            description: "Create a local set that no longer follows the original. Calendars keep using the original until you change their included sets.",
+            description:
+                "Copies this into a separate local set without changing existing calendars.",
             cancel_event: "close_copy",
             flash: Some(self.flash.map()),
             body: render(DialogForm {
                 id: "holiday-set-copy-form",
                 event: "copy_holiday_set",
                 rows: vec![
-                    vec![render(code)?, render(field("name", "Label").hint("Example: Malaysia holidays").attr("maxlength", "120").required())?],
-                    vec![render(field("from", "From").kind(InputKind::Date))?, render(field("to", "To").kind(InputKind::Date).hint("Optional dates. Copy at most 400 holidays; narrow the dates for a larger set."))?],
+                    vec![
+                        render(code)?,
+                        render(
+                            field("name", "Label")
+                                .hint("Example: Malaysia holidays")
+                                .attr("maxlength", "120")
+                                .required(),
+                        )?,
+                    ],
+                    vec![
+                        render(field("from", "From").kind(InputKind::Date))?,
+                        render(
+                            field("to", "To")
+                                .kind(InputKind::Date)
+                                .hint("Optional dates (maximum 400 holidays per copy)."),
+                        )?,
+                    ],
                 ],
                 actions: dialog_actions("Copy set", "Copying…", "close_copy")?,
                 ..DialogForm::default()

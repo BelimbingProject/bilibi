@@ -205,7 +205,7 @@ impl PersonPortalAccess {
                         .map(|id| id.get().to_string())
                         .unwrap_or_default(),
                 )
-                .hint("For a business customer, the company it signs in for. Leave as an individual for a private customer."),
+                .hint("Company for business customers (leave as individual for private customers)."),
         };
         let mut summary = ErrorSummary::new("portal-access-invite-errors");
         for (key, target, label) in [

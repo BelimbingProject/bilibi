@@ -308,11 +308,11 @@ impl Index {
                 let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
                 if !clock.ready {
                     self.notice = Some(CalendarNotice::Error(
-                        "The browser time zone is not available yet. Try again.".into(),
+                        "Browser time zone is not ready yet, so try again.".into(),
                     ));
                 } else if value["timezone"].as_str() != Some(clock.zone.as_str()) {
                     self.notice = Some(CalendarNotice::Error(
-                        "The calendar time zone changed. Choose the slot again.".into(),
+                        "Calendar time zone changed, so pick the slot again.".into(),
                     ));
                 } else if !self.pages.activities.may_create(db, scope).await? {
                     self.notice = Some(CalendarNotice::Error(
@@ -449,7 +449,7 @@ impl Index {
                     calendar::item_id(value).map(|id| (id.to_owned(), clock.zone))
                 } else {
                     self.notice = Some(CalendarNotice::Error(
-                        "The browser time zone is not available yet. Try again.".into(),
+                        "Browser time zone is not ready yet, so try again.".into(),
                     ));
                     None
                 };

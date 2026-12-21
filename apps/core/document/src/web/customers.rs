@@ -194,7 +194,7 @@ impl Sharing {
         let mut body = render(SectionHeading {
             id: "document-customer-sharing-heading",
             title: "Customer sharing",
-            description: "Customers see a shared document on the portal and download its latest file once it is scanned clean. Choose a contact for one customer, or a company for all its customer accounts.",
+            description: "Share with a contact or an entire company once scanned clean.",
             ..SectionHeading::default()
         })?;
         let mut items: Vec<(&'static str, String, Html)> = Vec::with_capacity(shares.len());
@@ -247,7 +247,9 @@ impl Sharing {
                 .label("Available until")
                 .kind(InputKind::Date)
                 .value(&self.until)
-                .hint("The last day (UTC) the customer sees it. Leave empty for no end; set it before you choose the customer."),
+                .hint(
+                    "Optional last day (UTC) before access ends, set before choosing the customer.",
+                ),
         )?);
         body.push(&render(Form {
             id: "document-customer-form",

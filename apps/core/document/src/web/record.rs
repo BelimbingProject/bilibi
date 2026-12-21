@@ -1581,7 +1581,7 @@ impl Detail {
         let mut body = render(SectionHeading {
             id: "document-revisions-heading",
             title: "Revisions",
-            description: "Newest first. Every revision keeps its own file.",
+            description: "Newest first, with one file per revision.",
             actions,
             ..SectionHeading::default()
         })?;
@@ -1784,7 +1784,7 @@ impl Detail {
                 .id("document-share-until")
                 .label("Access until")
                 .kind(InputKind::Date)
-                .hint("The last day (UTC) it works. Leave empty for no end."),
+                .hint("Optional last day (UTC) before access ends."),
         )?);
         for (key, label, checked) in [
             ("download", "Allow downloads", true),

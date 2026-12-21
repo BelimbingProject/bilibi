@@ -106,7 +106,7 @@ pub(super) static DEPARTMENT_TYPES: Spec = Spec {
     updated: "Department type updated.",
     deleted: "Department type deleted.",
     confirm_noun: "Department type",
-    confirm_detail: "It can no longer be chosen for a department. This cannot be undone.",
+    confirm_detail: "Departments cannot choose this again, and this cannot be undone.",
     in_use: " was not deleted: one or more company departments still use it. Change those departments' type first.",
     dom_page: "department-types-index",
     dom_back: "department-types-back",
@@ -139,7 +139,7 @@ pub(super) static LEGAL_ENTITY_TYPES: Spec = Spec {
     updated: "Legal entity type updated.",
     deleted: "Legal entity type deleted.",
     confirm_noun: "Legal entity type",
-    confirm_detail: "It can no longer be chosen for a company. This cannot be undone.",
+    confirm_detail: "Companies cannot choose this again, and this cannot be undone.",
     in_use: " was not deleted: one or more companies still use it. Change those companies' legal entity type first.",
     dom_page: "legal-entity-types-index",
     dom_back: "legal-entity-types-back",
@@ -736,7 +736,7 @@ impl ReferenceTypes {
         } else {
             let mut code = field("code", "Code")
                 .placeholder(spec.code_placeholder)
-                .hint("Letters, digits, '_', '-' and '.'; fixed once created.")
+                .hint("Letters, digits, '_', '-' and '.', fixed once created.")
                 .required();
             if let ModalAction::Edit { code: loaded, .. } = &draft.action {
                 code = code.value(loaded.clone()).disabled();

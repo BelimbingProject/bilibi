@@ -26,7 +26,7 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-pub(super) const DESCRIPTION: &str = "Choose or create the company that runs this platform.";
+pub(super) const DESCRIPTION: &str = "Set the primary operator company.";
 /// The create form's fields as (name, label, kind, maxlength), in
 /// order: two identity columns, then three contact columns.
 const FIELDS: [(&str, &str, InputKind, &str); 7] = [

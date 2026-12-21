@@ -323,7 +323,7 @@ impl Sets {
                 self.countries.clone(),
                 "Choose a country",
             )
-            .hint("Optional. Countries come from the imported place names."),
+            .hint("Optional country from imported place names."),
         )?];
         if !country.is_empty() {
             place.push(render(
@@ -337,7 +337,7 @@ impl Sets {
             )?);
         }
         let mut code = field("code", "Code")
-            .hint("Lowercase letters, digits, _ and -; it cannot change later.")
+            .hint("Lowercase letters, digits, _ and -, fixed once created.")
             .attr("maxlength", "64")
             .required();
         code.attrs.autofocus = true;
@@ -365,7 +365,7 @@ impl Sets {
         render(Modal {
             id: "holiday-set-new-dialog",
             title: "New holiday set",
-            description: "Whole-day holidays for a country or a state. Enter them after.",
+            description: "Whole-day holidays for a country or state.",
             cancel_event: "close_new",
             flash: Some(self.flash.map()),
             body,

@@ -1740,7 +1740,7 @@ impl ConnectionsPage {
                 },
                 Err(Error::NotFound) => Flash {
                     kind: StatusKind::Error,
-                    message: "Connection was not revoked. It may already be revoked.",
+                    message: "Could not revoke the connection, which may already be revoked.",
                 },
                 Err(error) => return Err(error),
             },

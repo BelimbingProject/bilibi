@@ -295,8 +295,7 @@ impl Page {
             rows: Vec::new(),
             total: 0,
             filter_errors: Vec::new(),
-            notice: "This list query exceeds its cost or time limit. Try a simpler sort or filter."
-                .into(),
+            notice: "This query hit the limit, so use a simpler sort or filter.".into(),
             sort: String::new(),
             limited: true,
         }

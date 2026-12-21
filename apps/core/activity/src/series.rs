@@ -290,7 +290,7 @@ impl Repeat {
                 Some(working) => working(date).ok_or_else(|| {
                     FieldError::new(
                         "repeat.working_days_only",
-                        "reaches more than two years ahead; choose an earlier last date or fewer occurrences",
+                        "reaches past two years ahead, so pick an earlier end date or fewer repeats",
                     )
                 })?,
             };

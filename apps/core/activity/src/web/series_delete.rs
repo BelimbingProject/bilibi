@@ -82,7 +82,7 @@ pub(crate) fn dialog(title: &str, errors: &[String], offer_one: bool) -> Result<
         title: &format!("Delete “{title}”"),
         cancel_event: "cancel_delete_series",
         width: ModalWidth::Narrow,
-        description: "This is one occurrence of a repeating series. Deleted occurrences disappear from every list and record page.",
+        description: "Removes this single occurrence from every list and record.",
         body: form,
         ..Modal::default()
     })

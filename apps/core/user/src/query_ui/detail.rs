@@ -90,7 +90,7 @@ impl Detail {
                 format!("AI Connect ({client})")
             };
             review_notice = format!(
-                "Saved by {} through {via} on {}. Review the SQL before running it.",
+                "Saved by {} through {via} on {} (review SQL before running).",
                 scope.user_name, when.text
             );
         }

@@ -1221,7 +1221,10 @@ impl CompanyPage {
                 Ok(None)
             }
             Err(_) => {
-                self.set_notice(StatusKind::Error, "The company was not created. Try again.");
+                self.set_notice(
+                    StatusKind::Error,
+                    "Could not create the company, so try again.",
+                );
                 Ok(None)
             }
         }

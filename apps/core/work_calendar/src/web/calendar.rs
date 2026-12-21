@@ -901,9 +901,7 @@ impl Record {
         table.framed = false;
         table.actions = manage;
         if calendar.holiday_sets.total == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No holiday sets yet. Only the week and exceptions decide its days.",
-            )));
+            table.empty = Some(TableEmpty::Content(Html::text("No holiday sets yet.")));
         }
         // Offered while some set is not included yet, however many there are.
         let actions = if manage && self.sets_total > calendar.holiday_sets.total {
@@ -1061,7 +1059,7 @@ impl Record {
                     .label("Applies from")
                     .kind(InputKind::Date)
                     .value(value("effective_from"))
-                    .hint("Until the next week's date. The same date replaces that week.")
+                    .hint("Applies until the next week date (same date replaces it).")
                     .errors(errors("effective_from"))
                     .required(),
             )?,
@@ -1124,7 +1122,7 @@ impl Record {
                 render(
                     field("ends_on", "To")
                         .kind(InputKind::Date)
-                        .hint("The same date for one day; at most 366 days."),
+                        .hint("Same date for one day (maximum 366 days)."),
                 )?,
             ],
             vec![
@@ -1137,7 +1135,7 @@ impl Record {
                 render(
                     field("periods", "Hours")
                         .placeholder("09:00-13:00")
-                        .hint("A working day only: HH:MM-HH:MM, several separated by commas. Short hours make a half day; an end before the start runs past midnight."),
+                        .hint("Working days only, as comma-separated HH:MM-HH:MM ranges (end before start crosses midnight)."),
                 )?,
             ],
         ];
@@ -1191,7 +1189,7 @@ impl Record {
         .required();
         if self.more_found {
             picker = picker.hint(format!(
-                "Showing the first {} matching sets. Type a code or name to narrow them.",
+                "Showing the first {} matches, so type a code or name to narrow.",
                 self.found.len()
             ));
         } else if self.found.is_empty() && chosen.is_empty() {

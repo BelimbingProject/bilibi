@@ -892,7 +892,7 @@ impl AgentAccess {
                 None => {
                     return Err(ChatError::Invalid {
                         field: "message".into(),
-                        message: "The app that last replied is no longer switched on in this tenant. Address an AI bot with @handle.".into(),
+                        message: "The last app is off in this tenant, so mention another bot with @handle.".into(),
                     });
                 }
             }

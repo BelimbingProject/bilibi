@@ -282,7 +282,7 @@ impl List {
             .collect::<Result<Vec<_>>>()?;
         let mut body = render(Header {
             title: Html::text("Documents"),
-            subtitle: "Files shared with you. Download the latest version of each.",
+            subtitle: "",
             ..Header::default()
         })?;
         let form = self.list.filters_form();

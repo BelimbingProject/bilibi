@@ -322,8 +322,18 @@ impl Feed {
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let proof = match &self.confirm {
-            Some(Confirm::Make) => Some(("make_link", "Make your calendar link", "The link shows what you take part in, read only. Anyone who has it can read that until you revoke it.", "Make link")),
-            Some(Confirm::Replace) => Some(("replace_link", "Replace your calendar link?", "The old link stops working at once, and your calendar app needs the new one.", "Replace link")),
+            Some(Confirm::Make) => Some((
+                "make_link",
+                "Make your calendar link",
+                "Anyone with this read-only link can see activities you join until you revoke it.",
+                "Make link",
+            )),
+            Some(Confirm::Replace) => Some((
+                "replace_link",
+                "Replace your calendar link?",
+                "The old link stops working at once, and your calendar app needs the new one.",
+                "Replace link",
+            )),
             _ => None,
         };
         if let Some((event, title, description, submit)) = proof {
@@ -412,7 +422,8 @@ impl Feed {
                 let mut body = render(SectionHeading {
                     id: "feed-link-heading",
                     title: "Your new link",
-                    description: "Paste it into your calendar app's “subscribe from URL” (Google Calendar: Other calendars › From URL). Anyone who has it can read your calendar until you revoke it, and it is not shown again.",
+                    description:
+                        "Paste this into a calendar app to subscribe, as the link is shown once.",
                     ..SectionHeading::default()
                 })?;
                 body.push(&render(LinkBox { link })?);

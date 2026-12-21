@@ -324,7 +324,8 @@ impl TwoFactorPage {
             status,
             moving: None,
             move_errors: Vec::new(),
-            recovery_hint: "2FA stays on once set up. Lost your phone? Your company administrator or the server owner can reset it.".to_owned(),
+            recovery_hint: "Ask a company administrator or server owner to reset a lost phone."
+                .to_owned(),
             success: "",
         })
     }
@@ -733,7 +734,7 @@ impl PortalTwoFactor {
             .filter(|path| crate::portal_return_path(path).is_some());
         page.enrollment.portal = true;
         page.enrollment.entry_name = Some(title.to_owned());
-        page.recovery_hint = format!("2FA stays on once set up. Lost your phone? Contact {title}.");
+        page.recovery_hint = format!("Contact {title} to reset a lost phone.");
         Ok(Self(page))
     }
 }

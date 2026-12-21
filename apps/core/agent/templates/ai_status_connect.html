@@ -14,7 +14,7 @@
 {% if plugin %}
 <div id="{{ id_prefix }}-plugin" class="space-y-1">
 {% call ui::button(id="{}-plugin-download"|format(id_prefix), href=plugin_href) %}Download plugin{% endcall %}
-<p class="text-ink-muted">The ChatGPT plugin connects from OpenAI's cloud, so it needs a public address. A local or private installation needs OpenAI's Secure MCP Tunnel.</p>
+<p class="text-ink-muted">ChatGPT needs a public address or OpenAI Secure MCP Tunnel to connect.</p>
 </div>
 {% endif %}
 </div>

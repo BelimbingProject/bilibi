@@ -237,7 +237,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, MAX_UPLOAD_BYTES, provenance
     editor: Some(Editor {
         group: "Documents",
         label: "Largest document file (bytes)",
-        help: "The largest file a document revision may have. The server's private document limit still applies.",
+        help: "Maximum bytes per revision (capped by the server document limit).",
         capability: None,
         reveal_duration_ms: 5_000,
     }),
@@ -250,7 +250,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, UPLOAD_LINK_MINUTES, provena
     editor: Some(Editor {
         group: "Documents",
         label: "Upload link lifetime (minutes)",
-        help: "How long a single-use upload link made by an AI app stays valid. It works once.",
+        help: "Lifetime of a single-use upload link made by an AI app.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),
@@ -262,7 +262,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, crate::reminders::REMINDER_D
     editor: Some(Editor {
         group: "Documents",
         label: "Days before a document expires to remind",
-        help: "How many days before its expiry date a document's reminder task is due. The task is created for the person who sets the date.",
+        help: "Days before expiry to remind the person who set the date.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),
@@ -275,7 +275,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(
     editor: Some(Editor {
         group: "Documents",
         label: "Keep new document files for (days)",
-        help: "Zero keeps each file until its document is deleted. A positive period protects each new private revision from deletion for that many days from attachment, or from the document's expiry date when expiry-anchored retention is enabled. Existing retention can only be extended, even if this setting is lowered later.",
+        help: "Days to protect each new revision from deletion, counted from attachment (0: keep until the document is deleted). Existing periods can only be extended.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),
@@ -286,7 +286,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_FROM_EXPIRY, prove
     editor: Some(Editor {
         group: "Documents",
         label: "Count file retention from expiry date",
-        help: "When enabled and a document has an expiry date, file retention runs for the configured number of days after that expiry date instead of from attachment. Documents without an expiry date still count from attachment. Existing irreversible retention bounds are never shortened.",
+        help: "Count retention from the document expiry date when set, never shortening existing periods.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),

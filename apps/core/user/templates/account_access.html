@@ -19,7 +19,7 @@
 <div id="effective-permissions-section" class="ui-inset border-t border-line">
 <button type="button" id="toggle-permissions-btn" data-event="toggle_effective_permissions" class="flex items-center gap-2 w-full text-left group cursor-pointer focus:outline-none"><span class="shrink-0 text-ink-muted w-3 grid place-items-center" aria-hidden="true">{% if show_effective %}{% call ui::icon(name="collapse", class="size-3") %}{% endcall %}{% else %}{% call ui::icon(name="expand", class="size-3") %}{% endcall %}{% endif %}</span><h3 class="text-[11px] uppercase tracking-wider font-semibold text-ink-subtle">Effective Permissions <span class="ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-surface-muted text-ink">{{ effective_count }}</span></h3></button>
 {% if show_effective %}<div id="effective-permissions-content" class="mt-2">
-<p class="mb-2 text-xs text-ink-muted">Green = from roles. Blue = direct grant. Red = denied. Click ✕ to remove or deny.</p>
+<p class="mb-2 text-xs text-ink-muted">Green: roles, blue: direct grant, red: denied (click ✕ to remove or deny).</p>
 {{ permission_filter }}
 {% if effective.is_empty() && denied.is_empty() %}<p class="text-sm text-ink-muted">{% if permission_search.is_empty() %}No permissions.{% else %}No permissions match.{% endif %}</p>{% endif %}
 {% if !effective.is_empty() %}

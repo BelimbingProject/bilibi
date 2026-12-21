@@ -162,7 +162,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, DISPLAY_KEY, provenance!(), 
 inventory::submit! { Contribution::new(DEFINITIONS, MAX_AGE_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Tenant], default: || json!(7), nullable: false, encrypted: false,
     minimum: Some(0.0), maximum: Some(3650.0), validator: None,
-    editor: Some(Editor { group: "Currencies", label: "Oldest usable exchange rate (days)", help: "A conversion ignores a rate older than this many days before its date. Use 0 for no limit.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Currencies", label: "Oldest usable exchange rate (days)", help: "Ignore rates older than this many days (0 for no limit).", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(ROUTES, "core/currency.currencies", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
