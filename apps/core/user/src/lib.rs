@@ -494,7 +494,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     pending: bilibi_module_registry::contributions::Pending::Multiple(&[
         bilibi_module_registry::contributions::Pending::HumanOnly {
             events: &[crate::account_agent::LINK_SELF, crate::account_agent::UNLINK_SELF],
-            reason: "Changing the Person on your own account ends the session and AI connections used to authorize the change.",
+            reason: "Replacing or removing the Person on your own account ends the session and AI connections used to authorize the change; linking one for the first time keeps them.",
         },
         bilibi_module_registry::contributions::Pending::HumanOnly {
             events: &["change-password", "start", "confirm", "move", "verify"],
