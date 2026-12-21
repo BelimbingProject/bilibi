@@ -28,6 +28,8 @@
               {% call ui::card(id=crate::sections::COMPONENT_PHONE_LIST.anchor, title=crate::sections::COMPONENT_PHONE_LIST.title, inner_class="space-y-2", in_section=true) %}
                 <p class="text-xs text-ink-muted">TODO(copy)</p>
                 <div class="max-w-sm">{{ self.phone_list()? }}</div>
+                <p class="text-xs text-ink-muted">Badges holding only figures keep their column label on phone cards; word badges move to the top right.</p>
+                {{ self.metric_badge_list()? }}
               {% endcall %}
             </div>
             <div class="grid gap-3 lg:grid-cols-2">
