@@ -344,13 +344,21 @@ impl ApprovalPolicy {
             items
                 .iter()
                 .map(|s| {
+                    if let [seat] = s.seats.as_slice() {
+                        if s.label.eq_ignore_ascii_case("approval")
+                            || s.label.eq_ignore_ascii_case(&seat.label)
+                        {
+                            return seat.label.clone();
+                        }
+                        return format!("{} ({})", s.label, seat.label);
+                    }
                     format!(
-                        "{}: {} {}",
+                        "{}: {} of {}",
                         s.label,
                         if s.mode == ApprovalMode::All {
-                            "all of"
+                            "all"
                         } else {
-                            "any one of"
+                            "any"
                         },
                         s.seats
                             .iter()
@@ -360,7 +368,24 @@ impl ApprovalPolicy {
                     )
                 })
                 .collect::<Vec<_>>()
-                .join("; then ")
+                .join(", then ")
+        }
+        if self.rules.is_empty() {
+            if let [stage] = self.stages.as_slice() {
+                if let [seat] = stage.seats.as_slice() {
+                    if seat.label.eq_ignore_ascii_case("approver") {
+                        return if stage.mode == ApprovalMode::All {
+                            "Every approver must approve. One rejection ends the request.".into()
+                        } else {
+                            "Any approver can approve. One rejection ends the request.".into()
+                        };
+                    }
+                    return format!(
+                        "{} must approve. One rejection ends the request.",
+                        seat.label
+                    );
+                }
+            }
         }
         let mut words = format!("Approval needs {}.", stages(&self.stages));
         for rule in &self.rules {
@@ -394,7 +419,7 @@ impl ApprovalPolicy {
                 stages(&rule.stages)
             ));
         }
-        words.push_str(" Any rejection ends the whole request and needs a reason. Waiting never gives approval.");
+        words.push_str(" One rejection ends the request.");
         words
     }
 }
