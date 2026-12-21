@@ -221,7 +221,7 @@ impl LiveState<Scope, Error> for CurrentCompany {
             };
             let heading = render(&SectionHeading {
                 id: "dashboard-current-company-heading",
-                title: "Current desk",
+                title: "Current company",
                 actions,
                 ..SectionHeading::default()
             })?;

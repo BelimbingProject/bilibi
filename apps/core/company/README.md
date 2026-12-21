@@ -77,7 +77,7 @@ company reach. The generic field editor never accepts `status`.
 | `POST /session/company` | Web | The top bar's form ([Web README](../../web/README.md)) |
 | `core.company.reachable` | Company | Operating companies the caller's role may work in (`work_companies` under `admin.company.view`), excluding trading partners; an archived one stays listed read-only |
 
-The dashboard's Companies strip and Current desk card follow `current_company()`. The switcher lists every live desk by name, with a type-to-find box past eight. Viewing as another account starts from that account's remembered or first valid desk, and leaving restores the operator's choice. Switching desks never crosses a tenant.
+The dashboard's Companies strip and Current company card follow `current_company()`. The switcher lists every live desk by name, with a type-to-find box past eight. Viewing as another account starts from that account's remembered or first valid desk, and leaving restores the operator's choice. Switching desks never crosses a tenant.
 
 ### Archived companies
 
