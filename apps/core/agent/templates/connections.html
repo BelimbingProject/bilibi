@@ -25,13 +25,19 @@
 <div class="ui-surface" data-hook="ClipboardCopy">
 <p class="text-ink-muted">Give this prompt to your AI bot, then open any link it gives you.</p>
 {% call ui::copy_box(id="ai-prompt", label="Connection prompt", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
-<p class="text-ink-muted">Got a code but no link? Enter it here.</p>
-{% call ui::button(id="ai-device", href=device_href, variant=bilibi_ui::ButtonVariant::Primary) %}Enter a code{% endcall %}
+<div class="space-y-1">
+<p class="text-ink-muted">Apps that ask for a connector or MCP address take this one:</p>
+<div class="flex flex-wrap items-center gap-1"><code id="ai-address" class="min-w-0 break-all rounded-sm bg-surface-muted px-1.5 py-0.5 text-ink">{{ address }}</code>{% call ui::copy_button(id="ai-copy-address", text=address, label="Copy address") %}{% endcall %}</div>
+</div>
+<div class="space-y-1">
+<p class="text-ink-muted">If your app gives you a code without a link:</p>
+<div>{% call ui::button(id="ai-device", href=device_href, variant=bilibi_ui::ButtonVariant::Primary) %}Enter a code{% endcall %}</div>
+</div>
 </div>
 {% endcall %}
 {% call ui::fold(id="ai-trouble", title="Trouble connecting?") %}
-<div class="ui-surface text-ink-muted">
-<p>To connect an app yourself, use one of these commands:</p>
+<div id="ai-manual" class="ui-surface text-ink-muted">
+<p>To connect an app yourself, use the address above or one of these commands:</p>
 <ul class="list-disc space-y-1 pl-5">
 <li>Claude Code: <code id="ai-manual-claude" class="break-all">claude mcp add --transport http {{ server_name }} {{ address }}</code>. Open <code>/mcp</code> to sign in.</li>
 <li>Codex: <code id="ai-manual-codex" class="break-all">codex mcp add {{ server_name }} --url {{ address }}</code>. Run <code>codex mcp login {{ server_name }}</code> to sign in.</li>
@@ -42,7 +48,7 @@
 {% endif %}
 {% if plugin %}
 <p>ChatGPT needs a public address or OpenAI Secure MCP Tunnel to connect.</p>
-{% call ui::button(id="ai-plugin-download", href=plugin_href) %}Download ChatGPT plugin{% endcall %}
+<div>{% call ui::button(id="ai-plugin-download", href=plugin_href) %}Download ChatGPT plugin{% endcall %}</div>
 {% endif %}
 </div>
 {% endcall %}

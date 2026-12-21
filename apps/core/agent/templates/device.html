@@ -37,7 +37,7 @@
 {% call ui::section_heading(title="What this app can do", description="This app acts as you with the most access your role allows, until you lower or revoke it in AI Connect.") %}{% endcall %}
 <p id="device-approval-caution" class="text-sm text-ink">Approve only a code you asked for, or someone else gets this access.</p>
 {% endcall %}
-<p id="device-approval-ai" class="mt-2 text-xs text-ink-muted">Approving also turns AI on in this browser.</p>
+<p id="device-approval-ai" class="mt-2 text-xs text-ink-muted">Approving turns this connection on, and signing out does not disconnect it.</p>
 </div>
 {% elif let Some(done) = completed %}
 <section id="device-completed">
@@ -45,7 +45,7 @@
 {% if done.approved %}
 {% call ui::facts(id="device-completed-state") %}
 {% call ui::fact(title="App", id="device-completed-agent") %}{{ done.agent_id }}{% endcall %}
-{% call ui::fact(title="AI access") %}On in this browser{% endcall %}
+{% call ui::fact(title="AI access") %}On{% endcall %}
 {% endcall %}
 <p class="mt-2 text-sm text-ink-muted">Return to {{ done.agent_id }} to finish connecting.</p>
 {% else %}
