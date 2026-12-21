@@ -154,7 +154,7 @@ impl Upload {
                     .input(UPLOAD, "import-file")
                     .label("File (CSV or JSONL)")
                     .hint(format!(
-                        "UTF-8 CSV with headers, or JSONL. Max {} and {max_rows} rows.",
+                        "UTF-8 CSV with headers or JSONL (max {} and {max_rows} rows).",
                         crate::size(max_bytes)
                     )),
             )?);

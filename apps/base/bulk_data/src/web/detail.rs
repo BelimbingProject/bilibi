@@ -682,7 +682,7 @@ impl Detail {
                         self.say(
                             if self.errors.is_empty() { StatusKind::Info } else { StatusKind::Error },
                             if self.errors.is_empty() { format!(
-                                "Applied the saved mapping {name}. Check it before you import."
+                                "Applied saved mapping {name}, so review before importing."
                             ) } else { format!("The saved mapping {name} needs fixing first; see the fields marked below.") },
                         );
                     }
@@ -1229,9 +1229,12 @@ impl Detail {
                         .id(id)
                         .kind(InputKind::Select)
                         .label("Source")
-                        .options(choices(&[("Keep mapping (unavailable)", "keep"), ("Not imported", "")]))
+                        .options(choices(&[
+                            ("Keep mapping (unavailable)", "keep"),
+                            ("Not imported", ""),
+                        ]))
                         .value("keep")
-                        .hint("This field is unavailable. Choose Not imported to remove its mapping, or restore access before importing.")
+                        .hint("Field unavailable, so pick Not imported to remove the mapping or restore access before importing.")
                         .errors(errors(&format!("fields.{}", entry.field))),
                 )?,
             ));
@@ -1273,7 +1276,7 @@ impl Detail {
                     .label("When a row matches one existing record")
                     .value(draft.duplicates.as_str())
                     .hint(format!(
-                        "Rows are matched on {}. A row matching more than one is not imported.",
+                        "Matched on {}, skipping rows with multiple matches.",
                         info.matches.join(" or ").replace('_', " ")
                     )),
                 )?,
@@ -1372,10 +1375,16 @@ impl Detail {
                 bilibi_ui::Field::in_form("save", "name")
                     .id("import-save-name")
                     .label("Save this mapping as")
-                    .hint("Shared with everyone in the tenant for files with these columns. Saving a name again replaces it.")
+                    .hint("Shared with everyone in the tenant for matching columns (reusing a name replaces it).")
                     .errors(self.errors.get("name").cloned().unwrap_or_default()),
             )?,
-            actions: render(Button { id: "import-save", button_type: "submit", working: "Saving…", body: Html::text("Save mapping"), ..Button::default() })?,
+            actions: render(Button {
+                id: "import-save",
+                button_type: "submit",
+                working: "Saving…",
+                body: Html::text("Save mapping"),
+                ..Button::default()
+            })?,
         })?);
         render(Card {
             id: "import-saved",
@@ -1778,7 +1787,7 @@ impl Detail {
                 let mut message = Html::text("Available until ");
                 message.push(&when(display, "import-undo-until", deadline)?);
                 message.push(&Html::text(
-                    ". Only records this import created and nobody changed are removed.",
+                    " (only unedited records created by this import are removed).",
                 ));
                 render(Alert {
                     kind: StatusKind::Info,

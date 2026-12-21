@@ -158,7 +158,20 @@ setting!(
     "PDF browser start timeout (seconds)",
     "Maximum time Chromium may take to start and answer before a render begins; a first start after a restart or on a slow disk can take tens of seconds."
 );
-setting!("pdf.render_origin",String,json!(""),false,None,None,Some(Validator { accepts: |value| value.as_str().is_some_and(valid_origin), message: "must be empty or an http(s) origin with a host name or IPv4 address, no path" }),"PDF render origin","Application origin reachable from Chromium; signed render requests must reach the issuing node.");
+setting!(
+    "pdf.render_origin",
+    String,
+    json!(""),
+    false,
+    None,
+    None,
+    Some(Validator {
+        accepts: |value| value.as_str().is_some_and(valid_origin),
+        message: "must be empty or an http(s) origin with a host name or IPv4 address, no path"
+    }),
+    "PDF render origin",
+    "Origin reachable from Chromium so signed render requests reach the issuing node."
+);
 setting!(
     "pdf.signed_url_ttl_seconds",
     Integer,

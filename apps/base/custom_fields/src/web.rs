@@ -834,7 +834,7 @@ impl Index {
                 .id("custom-field-new-key")
                 .label("Key")
                 .value(value("key"))
-                .hint("A lower-case letter, then letters, digits and '_'. It never changes.")
+                .hint("Lowercase letter then letters, digits and '_', fixed once created.")
                 .attr("maxlength", &KEY_MAX.to_string())
                 .errors(errors("key"))
                 .required(),
@@ -852,7 +852,7 @@ impl Index {
                         .collect(),
                 )
                 .value(value("kind"))
-                .hint("It never changes. A number is kept exactly as written.")
+                .hint("Fixed once created, keeping numbers exactly as written.")
                 .errors(errors("kind"))
                 .required(),
         )?);
@@ -870,7 +870,7 @@ impl Index {
                             .collect(),
                     )
                     .value(&selected)
-                    .hint("The values people choose from. Make or change a list in Pick-lists.")
+                    .hint("Manage values in Pick-lists.")
                     .errors(errors("picklist")),
             )?);
             if let Some(parent) = lists
@@ -941,8 +941,12 @@ impl Index {
                 .id("custom-field-new-rule-condition")
                 .label("Watcher condition")
                 .kind(InputKind::Switch)
-                .value(if value("watcher_condition") == "true" { "true" } else { "false" })
-                .hint("Lets watchers decide on this field (text, number, date, pick-list and yes/no only). Watchers never read a field you have not offered.")
+                .value(if value("watcher_condition") == "true" {
+                    "true"
+                } else {
+                    "false"
+                })
+                .hint("Offer this text, number, date, pick-list or yes/no field to watchers (otherwise watchers cannot read it).")
                 .errors(errors("watcher_condition")),
         )?);
         let mut actions = render(Button {

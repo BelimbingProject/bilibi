@@ -83,7 +83,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, MAX_FIELDS,
     editor: Some(bilibi_settings::Editor {
         group: "Custom fields",
         label: "Custom fields per record type",
-        help: "The most active custom fields one kind of record, such as a company, may have. Archived fields do not count.",
+        help: "Maximum active custom fields per record type (archived ones excluded).",
         capability: Some(MANAGE),
         reveal_duration_ms: 5_000,
     }),
@@ -102,7 +102,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, MAX_TEXT_LE
     editor: Some(bilibi_settings::Editor {
         group: "Custom fields",
         label: "Custom text field length",
-        help: "The most characters a custom text field may hold. A lower limit never changes values already saved.",
+        help: "Maximum characters per custom text field (a lower limit leaves saved values as written).",
         capability: Some(MANAGE),
         reveal_duration_ms: 5_000,
     }),
@@ -320,7 +320,7 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/custom_fie
     title: "Archived custom fields",
     personal: false,
     audit_kinds: &[],
-    undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.restore", event: "customisation.fields_restore", label: "Restore", detail: "The field and its saved values become available again. Watchers already marked for review still need reapproval." }), rows: archived_customisation_rows }),
+    undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.restore", event: "customisation.fields_restore", label: "Restore", detail: "Restores the field and saved values (watchers marked for review still need reapproval)." }), rows: archived_customisation_rows }),
     changes: None,
 }) }
 inventory::submit! { Contribution::new(bilibi_agent_api::page::PAGE_BINDINGS, "base.custom_fields.restore", provenance!(), &bilibi_agent_api::page::PageBinding { service: "base/labels.customisations", event: "customisation.fields_restore", contract: "base.custom_fields.restore" }) }

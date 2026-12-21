@@ -230,7 +230,7 @@ impl Editor {
             .allow_empty()
             .placeholder(PRODUCT)
             .hint(format!(
-                "Up to {NAME_MAX_CHARS} characters. Leave it empty to show {PRODUCT}."
+                "Up to {NAME_MAX_CHARS} characters (blank shows {PRODUCT})."
             ))
             .status(self.statuses.get("name"));
         let mut identity = render(SectionHeading {

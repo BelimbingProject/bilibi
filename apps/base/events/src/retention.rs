@@ -52,7 +52,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, RETENTION_D
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(DEFAULT_DAYS), nullable: false, encrypted: false,
     minimum: Some(MIN_DAYS as f64), maximum: Some(MAX_DAYS as f64), validator: None,
     editor: Some(Editor { group: "Events", label: "Event retention (days)",
-        help: "Days to keep an event after it is recorded. An event that a subscriber has not received yet, or that is under a legal hold, is kept longer.",
+        help: "Days to keep recorded events (undelivered or legal-hold events stay longer).",
         capability: Some(REPLAY), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }

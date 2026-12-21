@@ -94,41 +94,41 @@ inventory::submit! { Contribution::new(DEFINITIONS, ENABLED, provenance!(), &Set
     value_type: ValueType::Boolean, scopes: GLOBAL, default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI on this installation",
-        help: "Lets modules send text to the configured AI providers. Each company must also turn AI on for itself.",
+        help: "Allow modules to send text to configured AI providers (each company must also turn AI on).",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, COMPANY_ENABLED, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Company], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI for this company",
-        help: "Lets modules send this company's text to the configured AI providers. Turning it off also stops Watchers and Domain principals from calling AI for this company's records. It works only while AI is on for the installation.",
+        help: "Allow sending text for this company to configured AI providers while installation AI is on. Off also stops Watchers and Domain callers for these records.",
         capability: Some(COMPANY_UPDATE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, AUTOMATION_ENABLED, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI for automation",
-        help: "Lets Watchers send the record fields declared in approved observations and trials run by an approver to the configured AI providers, when the record's company also has AI on. It works only while AI is on for the installation.",
+        help: "Allow Watchers to send record fields from approved observations and approver trials to configured AI providers while company and installation AI are on.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, DOMAIN_ENABLED, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI for domain principals",
-        help: "Lets approved Domain system principals call the configured AI providers for this organisation, when any company whose records they handle also has AI on. It works only while AI is on for the installation.",
+        help: "Allow approved Domain callers to use configured AI providers for this organisation while installation AI and any handled company have AI on.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, SYSTEM_CALLS_PER_DAY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(SYSTEM_CALLS_DEFAULT), nullable: false, encrypted: false,
     minimum: Some(0.0), maximum: Some(SYSTEM_CALLS_MAX as f64), validator: None,
     editor: Some(Editor { group: "AI", label: "AI system calls per day",
-        help: "The most AI calls this organisation's unattended system principals (Watchers and approved Domain callers) may make each day (UTC). Set to 0 to stop them.",
+        help: "Daily UTC limit for unattended Watchers and approved Domain callers (0 stops them).",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, PROVIDERS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: GLOBAL, default: || json!([]), nullable: false, encrypted: false,
     minimum: None, maximum: None,
-    validator: Some(Validator { accepts: accepts_providers, message: "must be a list of up to 20 providers, each {\"name\", \"base_url\", \"model\"} with a unique lower-case name and an https base URL, or \"local\": true for an http or https server on this machine or a private network" }),
+    validator: Some(Validator { accepts: accepts_providers, message: "must list up to 20 {\"name\", \"base_url\", \"model\"} entries with unique lowercase names and https URLs, or \"local\": true for local or private http/https" }),
     editor: Some(Editor { group: "AI", label: "AI providers",
         help: "OpenAI-compatible servers. A hosted service needs a public https URL. Mark a server on this machine or your private network, such as Ollama, vLLM or LM Studio, with \"local\": true. Example: [{\"name\": \"local\", \"base_url\": \"http://127.0.0.1:11434/v1\", \"model\": \"llama3.1\", \"local\": true}]. The first is the default.",
         capability: None, reveal_duration_ms: 5_000 }),
@@ -138,20 +138,20 @@ inventory::submit! { Contribution::new(DEFINITIONS, PROVIDER_KEYS, provenance!()
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: accepts_keys, message: "must map provider names to API keys, such as {\"hosted\": \"sk-...\"}, with no spaces in a key" }),
     editor: Some(Editor { group: "AI", label: "AI provider API keys",
-        help: "Only for providers that need one, by provider name: {\"hosted\": \"sk-...\"}. Stored encrypted and never shown back, not even to a holder of the stored-secret reveal; saving replaces every key.",
+        help: "Optional encrypted keys by provider name, such as {\"hosted\": \"sk-...\"}. Never shown back (even with secret reveal), and saving replaces every key.",
         capability: None, reveal_duration_ms: NEVER_REVEALED }),
 }.principal_read(PROVIDER_KEYS_READ))) }
 inventory::submit! { Contribution::new(DEFINITIONS, TIMEOUT_SECONDS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(20), nullable: false, encrypted: false,
     minimum: Some(TIMEOUT_MIN as f64), maximum: Some(TIMEOUT_MAX as f64), validator: None,
     editor: Some(Editor { group: "AI", label: "AI answer time limit (seconds)",
-        help: "The longest a person waits for one AI answer. A slower answer is reported as unavailable.",
+        help: "Seconds to wait for one AI reply before reporting unavailable.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(180), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(RETENTION_MAX as f64), validator: None,
     editor: Some(Editor { group: "AI", label: "AI interaction retention (days)",
-        help: "Days to keep the record of each AI call. Older records are deleted by the daily retention schedule.",
+        help: "Days to keep AI call records before daily deletion.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }

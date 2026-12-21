@@ -24,7 +24,7 @@
 <div data-dashboard-column>{% for widget in widgets %}{% if widget.column == 0 %}
 <div id="widget-{{ widget.id }}" data-widget-id="{{ widget.id }}" data-dashboard-order="{{ widget.order }}" class="relative">
 {% if editing %}<div id="controls-{{ widget.id }}" class="absolute right-1 top-1 z-10 flex gap-0.5">
-{% call ui::icon_button(icon="bars-3", label="Drag to reorder {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="drag-{}"|format(widget.id), draggable=true, data_role="drag-handle", title="Drag to reorder. Changes save when dropped.", class="cursor-grab touch-none active:cursor-grabbing") %}{% endcall %}
+{% call ui::icon_button(icon="bars-3", label="Drag to reorder {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="drag-{}"|format(widget.id), draggable=true, data_role="drag-handle", title="Drag to reorder (saves on drop).", class="cursor-grab touch-none active:cursor-grabbing") %}{% endcall %}
 <div class="flex gap-0.5">
 {% call ui::icon_button(icon="chevron-up", label="Move {} up"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="move-up-{}"|format(widget.id), event="move_up", name="id", value=widget.id, title="Move up") %}{% endcall %}
 {% call ui::icon_button(icon="chevron-down", label="Move {} down"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="move-down-{}"|format(widget.id), event="move_down", name="id", value=widget.id, title="Move down") %}{% endcall %}
@@ -37,7 +37,7 @@
 <div data-dashboard-column>{% for widget in widgets %}{% if widget.column == 1 %}
 <div id="widget-{{ widget.id }}" data-widget-id="{{ widget.id }}" data-dashboard-order="{{ widget.order }}" class="relative">
 {% if editing %}<div id="controls-{{ widget.id }}" class="absolute right-1 top-1 z-10 flex gap-0.5">
-{% call ui::icon_button(icon="bars-3", label="Drag to reorder {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="drag-{}"|format(widget.id), draggable=true, data_role="drag-handle", title="Drag to reorder. Changes save when dropped.", class="cursor-grab touch-none active:cursor-grabbing") %}{% endcall %}
+{% call ui::icon_button(icon="bars-3", label="Drag to reorder {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="drag-{}"|format(widget.id), draggable=true, data_role="drag-handle", title="Drag to reorder (saves on drop).", class="cursor-grab touch-none active:cursor-grabbing") %}{% endcall %}
 <div class="flex gap-0.5">
 {% call ui::icon_button(icon="chevron-up", label="Move {} up"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="move-up-{}"|format(widget.id), event="move_up", name="id", value=widget.id, title="Move up") %}{% endcall %}
 {% call ui::icon_button(icon="chevron-down", label="Move {} down"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="move-down-{}"|format(widget.id), event="move_down", name="id", value=widget.id, title="Move down") %}{% endcall %}
