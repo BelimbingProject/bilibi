@@ -1911,9 +1911,9 @@ impl State {
                         "Request rejection"
                     },
                     if approve {
-                        "Recorded now and advances once every required decision arrives."
+                        "Your approval is recorded now, and the request advances only after every required decision."
                     } else {
-                        "Give a reason because one rejection ends this request."
+                        "Give a reason because one rejection ends the whole request."
                     },
                     if approve { "Approve" } else { "Reject" },
                 );
@@ -1985,7 +1985,7 @@ impl State {
                     case.delegation_contract,
                     input,
                     "Approval cover",
-                    "Cover requires approval permission and never approves own requests.",
+                    "The cover account needs approval permission and can never approve requests it submitted.",
                     "Arrange cover",
                 );
             }

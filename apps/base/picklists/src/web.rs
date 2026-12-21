@@ -1132,7 +1132,7 @@ impl Values {
                 .id("picklist-new-code")
                 .label("Code")
                 .value(value("code"))
-                .hint("Blank generates a fixed code from the label.")
+                .hint("Blank generates the code from the label, and it never changes.")
                 .attr("maxlength", "64")
                 .errors(errors("code")),
         )?);

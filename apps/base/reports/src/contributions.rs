@@ -73,7 +73,7 @@ bound!(
     10,
     bilibi_grid::MAX_RESULT_GROUPS,
     "Most groups in a summary",
-    "Summary results above this group count are refused."
+    "Summary results above this group count are refused (filter or group more coarsely)."
 );
 // An export reads every page, and a page starts at most at Grid's offset bound.
 bound!(

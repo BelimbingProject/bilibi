@@ -481,7 +481,7 @@ impl Builder {
         let about = vec![
             render(field("oversight", "Include subsidiaries")
                 .kind(InputKind::Checkbox).checked(self.oversight)
-                .hint("Read-only data from sharing subsidiaries (contacts, accounts, affiliations, addresses and companies excluded)."))?,
+                .hint("Read-only data from sharing subsidiaries, limited to your access (contacts, accounts, affiliations, addresses and companies excluded)."))?,
             render(
                 field("name", "Label")
                     .hint("Example: Monthly sales")

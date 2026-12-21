@@ -1242,7 +1242,7 @@ impl Show {
                     .flatten();
                 if report.kind == Kind::Matrix && matrix.is_none() && !report.definition.oversight {
                     let message = format!(
-                        "Over {} columns, so filter or choose a smaller grouping.",
+                        "Over {} columns, so shown as a summary (filter or choose a smaller grouping).",
                         result::MAX_ACROSS
                     );
                     out.push(&alert("report-matrix-wide", StatusKind::Info, &message)?);

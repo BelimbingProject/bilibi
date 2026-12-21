@@ -707,7 +707,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, CATALOGUE_URL_KEY, provenanc
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: |value: &Value| value.as_str().is_some_and(|url| { let url = url.trim(); url.starts_with("https://") && url.len() <= 2048 && !url.chars().any(char::is_whitespace) }), message: "The catalogue address must start with https://, like https://raw.githubusercontent.com/BelimbingProject/bilibi/catalogue/catalogue.json." }),
     editor: Some(Editor { group: "Software", label: "Release catalogue address",
-        help: "Custom catalogue.json URL of tested releases (server owner only).",
+        help: "Published catalogue.json URL listing tested Platform and Domain releases (change only for your own catalogue, server owner only).",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, github::REFRESH_MINUTES, provenance!(), &Setting::Definition(Definition {
@@ -715,7 +715,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, github::REFRESH_MINUTES, pro
     minimum: Some(1.0), maximum: Some(1440.0),
     validator: None,
     editor: Some(Editor { group: "Software", label: "Release check interval (minutes)",
-        help: "Minutes between automatic release checks (server owner only).",
+        help: "Minutes between automatic release checks, plus manual Refresh (server owner only).",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, INSTALLER_SILENCE_MINUTES, provenance!(), &Setting::Definition(Definition {
@@ -723,7 +723,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, INSTALLER_SILENCE_MINUTES, p
     minimum: Some(5.0), maximum: Some(1440.0),
     validator: None,
     editor: Some(Editor { group: "Software", label: "Installer silence before a job is interrupted (minutes)",
-        help: "Minutes before a silent running job is marked interrupted (server owner only).",
+        help: "Minutes before a silent install or undo that has not stopped the service is marked interrupted so you can restart (server owner only).",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 // The Software page: server owners' view of what runs and the way to change

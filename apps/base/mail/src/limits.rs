@@ -70,7 +70,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, SENDER_NAME, Provenance {
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: sender_name, message: "Enter a name of up to 100 characters and 200 UTF-8 bytes without @, quotes or angle brackets." }),
     editor: Some(Editor { group: "Mail", label: "Sender name",
-        help: "Sender name for outgoing email (blank uses the server name).",
+        help: "Sender name for outgoing email (blank uses the server name, and the address stays the server address).",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(TENANT_ADMIN, SENDER_NAME, Provenance {

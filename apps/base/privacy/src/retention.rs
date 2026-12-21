@@ -195,7 +195,7 @@ macro_rules! record_class {
                 value_type: $crate::__private::ValueType::Boolean, scopes: &[$crate::__private::ScopeKind::Company],
                 default: || $crate::__private::json!(false), nullable: false, encrypted: false, minimum: None, maximum: None, validator: None,
                 editor: Some($crate::__private::Editor { group: "Personal data retention", label: concat!($label, ": sweep"),
-                    help: concat!("Sweep records after the retention period, counted from ", $clock, "."),
+                    help: concat!("Sweep records after the retention period, counted from ", $clock, ". Off until turned on."),
                     capability: Some($crate::RETENTION_MANAGE), reveal_duration_ms: 5_000 }),
             })) }
         $crate::__private::inventory::submit! { $crate::__private::Contribution::new($crate::__private::DEFINITIONS,
@@ -215,7 +215,7 @@ macro_rules! record_class {
                 value_type: $crate::__private::ValueType::Integer, scopes: &[$crate::__private::ScopeKind::Company],
                 default: || $crate::__private::Value::Null, nullable: true, encrypted: false, minimum: Some(1.0), maximum: None, validator: None,
                 editor: Some($crate::__private::Editor { group: "Personal data retention", label: concat!($label, ": legal minimum days"),
-                    help: "Shortest legal retention period in days for these records.",
+                    help: "Shortest legal retention period in days (shorter periods are refused).",
                     capability: Some($crate::RETENTION_MANAGE), reveal_duration_ms: 5_000 }),
             })) }
         $crate::__private::inventory::submit! { $crate::__private::Contribution::new($crate::__private::CONSTRAINTS,

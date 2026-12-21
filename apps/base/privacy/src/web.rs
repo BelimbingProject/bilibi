@@ -1791,7 +1791,7 @@ impl RequestPage {
                     id: "privacy-export-modal",
                     title: "Download export",
                     cancel_event: "close_modal",
-                    description: "Includes masked and withheld values, requiring reveal permission and a reason.",
+                    description: "Shows every field in full, including masked and withheld values (needs reveal permission and a reason).",
                     flash: Some(flash_map(&self.flash)),
                     body: render(Form {
                         id: "privacy-export-form",

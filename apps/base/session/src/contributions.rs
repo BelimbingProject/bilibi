@@ -95,7 +95,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, LIVE_SOCKETS_PER_SESSION_KEY
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(16), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(1_000.0), validator: None,
     editor: Some(Editor { group: "Session", label: "Open live pages per sign-in",
-        help: "Maximum open browser tabs per sign-in on each server.",
+        help: "Maximum open browser tabs per sign-in on each server (extra tabs are refused until another closes).",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, LIVE_SOCKETS_TOTAL_KEY, provenance!(), &Setting::Definition(Definition {
@@ -109,7 +109,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, LIVE_MESSAGES_PER_MINUTE_KEY
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(240), nullable: false, encrypted: false,
     minimum: Some(10.0), maximum: Some(100_000.0), validator: None,
     editor: Some(Editor { group: "Session", label: "Live page actions per minute",
-        help: "Maximum live actions per minute per sign-in on each server.",
+        help: "Maximum clicks, form changes and navigations per minute per sign-in across tabs on each server (excess refused without acting).",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, LIVE_SOCKETS_PER_CUSTOMER_KEY, provenance!(), &Setting::Definition(Definition {
@@ -123,14 +123,14 @@ inventory::submit! { Contribution::new(DEFINITIONS, LIVE_CHUNKS_PER_MINUTE_KEY, 
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(6_000), nullable: false, encrypted: false,
     minimum: Some(60.0), maximum: Some(1_000_000.0), validator: None,
     editor: Some(Editor { group: "Session", label: "Upload chunks per minute",
-        help: "Maximum upload chunks in flight per sign-in on each server.",
+        help: "Maximum file chunks per minute per sign-in across tabs on each server (exceeding closes the sending page connection).",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, LIVE_UPLOAD_BUFFER_BYTES_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(1_073_741_824u64), nullable: false, encrypted: false,
     minimum: Some(1_048_576.0), maximum: Some(68_719_476_736.0), validator: None,
     editor: Some(Editor { group: "Session", label: "Uploads in transit per server (bytes)",
-        help: "Per-server memory budget for in-progress and unsaved uploads.",
+        help: "Per-server memory limit for in-progress and unsaved staff and portal uploads (files beyond it are refused until others finish). Resumable uploads count only after arriving.",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::TRUSTED_PROXIES_KEY, provenance!(), &Setting::Definition(Definition {
@@ -138,7 +138,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, crate::TRUSTED_PROXIES_KEY, 
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: |value| value.as_str().is_some_and(|list| list.len() <= 4_096 && crate::TrustedProxies::parse(list).is_some()), message: "List addresses or networks, such as 10.0.0.5 or 10.1.0.0/16, separated by commas" }),
     editor: Some(Editor { group: "Session", label: "Trusted proxy addresses",
-        help: "Comma-separated trusted proxy addresses outside this machine (anyone listed can spoof client IPs).",
+        help: "Comma-separated proxy addresses or networks on other machines (blank if local). Requests from them use the reported client IP, so list only yours since anyone listed can spoof clients.",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::PLACE_DATABASE_PATH_KEY, provenance!(), &Setting::Definition(Definition {

@@ -31,7 +31,7 @@ td.number { text-align: right; }
 {%- endfor %}
 </tbody>
 </table>
-<p>Unconfirmed records matching only email or phone were not erased.</p>
+<p>Left unconfirmed: records matching only the given email or phone, not confirmed as this person during identity verification. They were not erased.</p>
 {%- if !kept.is_empty() %}
 <h2>Records kept, and why</h2>
 <table>

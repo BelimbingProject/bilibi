@@ -490,7 +490,7 @@ fn present(
             row["proof_asset_id"].as_i64().is_some() && row["proof_digest"].as_str().is_some()
         });
         if before > 0 && releases.is_empty() && message.is_empty() {
-            message = "No matching .proof.json assets found beside the setup archives.".into();
+            message = "No matching .proof.json assets found, so publish each operator proof beside the exact archive.".into();
         }
     } else {
         for row in &mut releases {
@@ -508,13 +508,13 @@ fn present(
     }
     if identity_changed {
         message = format!(
-            "GitHub ID for {repository} is {}, not pinned {}, so update Release trust first.",
+            "GitHub ID for {repository} is {}, not pinned {}. Installation is refused until the installation owner reviews Release trust with fresh 2FA.",
             live_id.unwrap_or(0),
             saved.repository_id.unwrap_or(0)
         );
     } else if !accepted && live_id.is_some() {
         message = format!(
-            "GitHub ID for {repository} is {}, which does not match Release trust.",
+            "GitHub ID for {repository} is {}, which does not match Release trust, so installation is refused.",
             live_id.unwrap_or(0)
         );
     } else if releases.is_empty() && message.is_empty() {

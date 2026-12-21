@@ -215,27 +215,27 @@ inventory::submit! { Contribution::new(DEFINITIONS, SENDER_PER_MINUTE, provenanc
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(1_200), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(1_000_000.0), validator: None,
     editor: Some(Editor { group: "Public site", label: "Public site requests per sender a minute",
-        help: "Per-server requests per minute from one address (keep high for shared networks).",
+        help: "Per-server requests per minute from one address across pages, links, images and scripts (past it returns 429). Keep high for mail services and office networks.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, SENDER_PER_HOUR, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(20_000), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(100_000_000.0), validator: None,
     editor: Some(Editor { group: "Public site", label: "Public site requests per sender an hour",
-        help: "Per-server requests per hour from one address.",
+        help: "Per-server requests per hour from one address (a per-minute limit above this never takes effect).",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, LOOKUPS_PER_MINUTE, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(120), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(1_000_000.0), validator: None,
     editor: Some(Editor { group: "Public site", label: "Public site hostname lookups per sender a minute",
-        help: "Per-server hostname lookups per minute from one address (cached five seconds).",
+        help: "Per-server hostname lookups per minute per address, cached five seconds and counting signed webhooks before anything else. Past it, returns 429 without looking.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, LOOKUPS_PER_HOUR, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global], default: || json!(2_000), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(100_000_000.0), validator: None,
     editor: Some(Editor { group: "Public site", label: "Public site hostname lookups per sender an hour",
-        help: "Per-server hostname lookups per hour from one address.",
+        help: "Per-server hostname lookups per hour from one address (a per-minute limit above this never takes effect).",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }

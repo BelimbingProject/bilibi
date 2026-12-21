@@ -62,7 +62,7 @@ inventory::submit! {
             editor: Some(Editor {
                 group: "Workflow",
                 label: "Email approval notifications",
-                help: "Email assigned approvers a decision link (users can override this personally).",
+                help: "Also email assigned approvers a decision link. Users can override this on Waiting for my approval.",
                 capability: None,
                 reveal_duration_ms: 5_000,
             }),
