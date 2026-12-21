@@ -153,8 +153,8 @@ fn capability(access: ApprovalAccess) -> &'static str {
 }
 /// What Workflow routes on: the request's company and version, whoever
 /// received or verified it (and impersonated them), and the data subject,
-/// whose every linked account is excluded. No personal value is summarised.
-fn routed(request: &RequestView) -> ApprovalSubject {
+/// whose every linked account is excluded.
+fn routed(request: &RequestView, person_label: Option<String>) -> ApprovalSubject {
     let mut preparers = ApprovalIdentities::default();
     preparers.accounts.extend(
         [
@@ -168,6 +168,19 @@ fn routed(request: &RequestView) -> ApprovalSubject {
     );
     let mut beneficiaries = ApprovalIdentities::default();
     beneficiaries.people.insert(request.person.get());
+    let summary = match person_label {
+        Some(person) => vec![
+            ApprovalSummary {
+                label: "Person".into(),
+                value: person,
+            },
+            ApprovalSummary {
+                label: "Request due".into(),
+                value: request.due_at.clone(),
+            },
+        ],
+        None => Vec::new(),
+    };
     ApprovalSubject {
         company: request.company.get(),
         revision: format!("v{}", request.version),
@@ -176,24 +189,7 @@ fn routed(request: &RequestView) -> ApprovalSubject {
         beneficiaries,
         label: format!("Erasure request #{}", request.id),
         url: format!("/privacy/requests/{}", request.id),
-        summary: vec![
-            ApprovalSummary {
-                label: "Person".into(),
-                value: request.person.get().to_string(),
-            },
-            ApprovalSummary {
-                label: "Due".into(),
-                // `YYYY-MM-DDTHH:MM:SSZ`, shown to the minute.
-                value: format!(
-                    "{} UTC",
-                    request
-                        .due_at
-                        .get(..16)
-                        .unwrap_or(&request.due_at)
-                        .replacen('T', " ", 1)
-                ),
-            },
-        ],
+        summary,
     }
 }
 /// An erasure that can still be decided: verified, with its round open.
@@ -265,7 +261,15 @@ impl ApprovalAdapter for Erasures {
                 ApprovalAccess::Decide | ApprovalAccess::Recall => open(&request, true)?,
                 _ => {}
             }
-            Ok(routed(&request))
+            let person_label = crate::names::Names::read(
+                &self.privacy.directory,
+                sql,
+                scope,
+                [(crate::names::Who::Person, request.person.get())],
+            )
+            .await
+            .person(request.person.get());
+            Ok(routed(&request, Some(person_label)))
         })
     }
     fn cover_candidate<'a>(
@@ -300,7 +304,7 @@ impl ApprovalAdapter for Erasures {
             if request.kind != RequestKind::Erasure {
                 return Err(Error::NotFound);
             }
-            Ok(routed(&request))
+            Ok(routed(&request, None))
         })
     }
     fn relationship<'a>(
