@@ -17,8 +17,8 @@ use bilibi_grid::RecordWords;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
-    ActionLink, Badge, BadgeKind, Card, EmptyState, Fact, Facts, Html, SectionHeading, StatItem,
-    StatStrip,
+    ActionLink, Badge, BadgeKind, Button, Card, EmptyState, Fact, Facts, Html, SectionHeading,
+    StatItem, StatStrip,
 };
 use std::time::Instant;
 use tokio_postgres::GenericClient;
@@ -73,7 +73,7 @@ async fn summary(
 /// company's fields, and when; `refresh` from the dashboard says how long it
 /// stands.
 struct Cache {
-    read: Option<(Summary, bool, RecordWords, Instant)>,
+    read: Option<(Summary, bool, bool, RecordWords, Instant)>,
 }
 impl Cache {
     async fn summary(
@@ -83,20 +83,25 @@ impl Cache {
         args: &PanelArgs,
         link: &str,
         counts: bool,
-    ) -> Result<(&Summary, bool, &RecordWords)> {
+    ) -> Result<(&Summary, bool, bool, &RecordWords)> {
         let fresh = self
             .read
             .as_ref()
-            .is_some_and(|(_, _, _, at)| args.refresh.is_zero() || at.elapsed() < args.refresh);
+            .is_some_and(|(_, _, _, _, at)| args.refresh.is_zero() || at.elapsed() < args.refresh);
         if !fresh {
             let client = db.get().await?;
             let read = summary(&**client, scope, counts).await?;
             let linked = bilibi_authz::holds(&**client, scope, link).await?;
+            let can_open_tenant = !counts
+                && read.company.is_none()
+                && read.total > 0
+                && bilibi_authz::holds(&**client, scope, bilibi_tenancy::VIEW).await?;
             let words = RecordWords::load(&**client, scope, "companies").await?;
-            self.read = Some((read, linked, words, Instant::now()));
+            self.read = Some((read, linked, can_open_tenant, words, Instant::now()));
         }
-        let (read, linked, words, _) = self.read.as_ref().ok_or(Error::Internal)?;
-        Ok((read, *linked, words))
+        let (read, linked, can_open_tenant, words, _) =
+            self.read.as_ref().ok_or(Error::Internal)?;
+        Ok((read, *linked, *can_open_tenant, words))
     }
 }
 
@@ -141,7 +146,7 @@ impl LiveState<Scope, Error> for Stats {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             only_refresh(&request.input)?;
-            let (read, linked, _) = self
+            let (read, linked, _, _) = self
                 .cache
                 .summary(request.db, request.scope, &self.args, LIST, true)
                 .await?;
@@ -196,7 +201,7 @@ impl LiveState<Scope, Error> for CurrentCompany {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             only_refresh(&request.input)?;
-            let (read, linked, words) = self
+            let (read, linked, can_open_tenant, words) = self
                 .cache
                 .summary(request.db, request.scope, &self.args, VIEW, false)
                 .await?;
@@ -225,13 +230,26 @@ impl LiveState<Scope, Error> for CurrentCompany {
                     &EmptyState::missing("No company yet.", "")
                         .id("dashboard-current-company-none"),
                 )?,
-                None => render(
-                    &EmptyState::missing(
+                None => {
+                    let mut empty = EmptyState::missing(
                         "No desk",
-                        "Ask a tenant owner for a desk to see a company here.",
+                        if can_open_tenant {
+                            "Assign yourself a desk in Tenant to work in a company."
+                        } else {
+                            "Ask a tenant owner for a desk to see a company here."
+                        },
                     )
-                    .id("dashboard-current-company-none"),
-                )?,
+                    .id("dashboard-current-company-none");
+                    if can_open_tenant && !self.args.editing {
+                        empty = empty.action(render(&Button {
+                            id: "dashboard-current-company-tenant",
+                            href: "/tenant",
+                            body: Html::text("Open Tenant"),
+                            ..Button::default()
+                        })?);
+                    }
+                    render(&empty)?
+                }
                 Some(company) => render(&Facts {
                     id: "dashboard-company-facts",
                     items: vec![

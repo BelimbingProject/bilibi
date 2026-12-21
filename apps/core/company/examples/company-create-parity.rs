@@ -306,9 +306,10 @@ async fn main() -> Result<(), Error> {
         "AI preview refuses an existing or absent parent outside the member's reach",
         [&hidden_parent, &absent_parent].into_iter().all(|plan| {
             plan["valid"] == false
-                && plan["results"][0]["error"] == json!({
-                    "code":"invalid_input","fields":{"parent_id":["is outside your Company access"]}
-                })
+                && plan["results"][0]["error"]
+                    == json!({
+                        "code":"invalid_input","fields":{"parent_id":["is outside your desks"]}
+                    })
         }),
         (&hidden_parent, &absent_parent),
     );
@@ -324,10 +325,7 @@ async fn main() -> Result<(), Error> {
         "losing parent reach keeps the create draft open with a parent error",
         refused_parent.redirect.is_none()
             && refused_parent.html.as_str().contains("Keep this draft")
-            && refused_parent
-                .html
-                .as_str()
-                .contains("outside your Company access"),
+            && refused_parent.html.as_str().contains("outside your desks"),
         refused_parent.redirect,
     );
     client
