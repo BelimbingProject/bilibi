@@ -14,15 +14,18 @@
 //! - A chart that would need more series, categories or slices than it can
 //!   draw honestly shows a note and the table instead. It never drops values.
 //!   A bar or line chart grows wider, up to 3,200 px, and thins date
-//!   labels that would collide. Past that it says to filter or use fewer
-//!   groups. [`MAX_CATEGORIES`] is the one-series bar cap; the real cap
-//!   depends on the kind and how many series share each category.
+//!   labels that would collide. A short run of dates turns instead, when the
+//!   turned figure fits on one desktop (1,280 px). Past the widest chart it
+//!   says to filter or use fewer groups. The first and last date labels stay
+//!   inside the figure. [`MAX_CATEGORIES`] is the one-series bar cap; the real
+//!   cap depends on the kind and how many series share each category.
 //! - A category that is `YYYY-MM-DD`, `Week of YYYY-MM-DD` or `Sep 2025` is
 //!   written `6 Nov 2026`. An RFC3339 instant follows the viewer's mode
 //!   (`Chart::with_clock`): `utc` writes `6 Nov 2026, 16:00 UTC`, and
-//!   `company` or `local` writes the company zone. The axis text and the
-//!   Data fold carry the DateTime hook, so the top bar can switch. A
-//!   calendar day is not moved into another zone.
+//!   `company` or `local` writes the company zone. When the axis is dates,
+//!   its text and the Data fold carry the DateTime hook, so the top bar can
+//!   switch. A mix of an instant and another word stays shortened and does
+//!   not take the hook. A calendar day is not moved into another zone.
 use askama::Template;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 
@@ -58,6 +61,14 @@ const CHAR_W: f64 = 8.4;
 const LINE_H: f64 = 18.0;
 /// Category labels that do not fit their spacing turn by this many degrees.
 const TURN: f64 = 40.0;
+/// A turned date run stays on one desktop. A wider run stays flat and thinned.
+/// About 31 week labels is the longest run that still fits here.
+const DESKTOP: f64 = 1280.0;
+/// Longest `timeZoneName: "short"` en-GB writes (`GMT+13:45`). Local can be
+/// that long after the figure is drawn, whichever mode the server used.
+const LOCAL_ZONE_CHARS: usize = 9;
+/// Clearance between a flat label and the edge of the figure.
+const LABEL_PAD: f64 = 4.0;
 /// Ticks on a value axis at most; a round step gives four to ten.
 const MAX_TICKS: f64 = 20.0;
 const TOO_LARGE: &str = "These values are beyond the scale a chart can draw. The data is below.";
@@ -559,40 +570,45 @@ impl Chart {
         let mut right = RIGHT;
         let each = pitch(kind, series.len());
         // Dates stay whole. A long run is thinned until flat labels fit, and
-        // the figure grows so the first and last stay inside it, on their
-        // categories. When the labels do not fit flat, they turn at the
-        // diagonal pitch of one line, so a run of weeks or hours keeps each
-        // one, as long as that figure stays within the widest chart. Other
-        // labels still turn when they do not fit. Margins are capped so the
-        // plot cannot fold backwards.
+        // the first and last stay inside the figure even when it is already
+        // at its widest. A short run turns at the pitch of one line when that
+        // wider figure fits on one desktop, so a run of weeks or hours keeps
+        // each label. Instant labels leave room for the browser's Local zone
+        // name. Other labels still turn when they do not fit. Margins are
+        // capped so the plot cannot fold backwards.
         let (shown, longest, width) = if date_axis {
-            let longest = categories
-                .iter()
-                .map(|text| text.chars().count())
-                .max()
-                .unwrap_or(0);
+            let longest = read.iter().map(layout_chars).max().unwrap_or(0);
             let half = longest as f64 * CHAR_W / 2.0;
             let mut width;
             for _ in 0..2 {
                 width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
                 let (fit_left, fit_right) = fit_plot(left, right, width, n as f64 * each);
                 let band = (width - fit_left - fit_right) / n as f64;
-                left = left.max(half - band / 2.0 + 4.0);
-                right = right.max(half - band / 2.0 + 4.0);
+                left = left.max(half - band / 2.0 + LABEL_PAD);
+                right = right.max(half - band / 2.0 + LABEL_PAD);
             }
             width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
             let (fit_left, fit_right) = fit_plot(left, right, width, n as f64 * each);
             let band = (width - fit_left - fit_right) / n as f64;
-            let step = ((longest as f64 * CHAR_W + 8.0) / band.max(1.0))
+            let first_x = fit_left + band / 2.0;
+            let last_x = width - fit_right - band / 2.0;
+            let min_x = LABEL_PAD + half;
+            let max_x = width - LABEL_PAD - half;
+            let inset = if max_x >= min_x {
+                (min_x - first_x).max(0.0).max((last_x - max_x).max(0.0))
+            } else {
+                0.0
+            };
+            let step = ((longest as f64 * CHAR_W + 8.0 + inset) / band.max(1.0))
                 .ceil()
                 .max(1.0) as usize;
             // The gap between turned labels is one line measured along the
             // diagonal, not the label's full horizontal reach.
             let reach = longest as f64 * CHAR_W * TURN.to_radians().cos();
-            let turned_band = (LINE_H / TURN.to_radians().sin() + 4.0).max(each);
-            let turned_left = left.max(reach - turned_band / 2.0 + 4.0);
+            let turned_band = (LINE_H / TURN.to_radians().sin() + LABEL_PAD).max(each);
+            let turned_left = left.max(reach - turned_band / 2.0 + LABEL_PAD);
             let natural = turned_left + RIGHT + n as f64 * turned_band;
-            if step > 1 && natural <= MAX_WIDTH {
+            if step > 1 && natural <= DESKTOP {
                 self.turned = true;
                 right = RIGHT;
                 left = turned_left;
@@ -657,13 +673,31 @@ impl Chart {
         self.labels = shown
             .into_iter()
             .map(|(i, text)| {
-                let x = num(left + (i as f64 + 0.5) * band);
+                let mut x = left + (i as f64 + 0.5) * band;
+                // Flat date labels move inward when the cap has already spent
+                // the margin. The reserved width includes a Local zone name.
+                if date_axis && !self.turned {
+                    let chars = read.get(i).map(layout_chars).unwrap_or(0);
+                    let half = chars as f64 * CHAR_W / 2.0;
+                    let min_x = LABEL_PAD + half;
+                    let max_x = width - LABEL_PAD - half;
+                    if max_x >= min_x {
+                        x = x.clamp(min_x, max_x);
+                    }
+                }
+                let x = num(x);
                 let turn = if self.turned {
                     format!("rotate(-{TURN} {x} {})", self.label_y)
                 } else {
                     String::new()
                 };
-                let instant = read.get(i).and_then(|item| item.instant.as_ref());
+                // A mixed axis is shortened with `short`. The hook would
+                // replace that with the full instant as soon as it mounts.
+                let instant = if date_axis {
+                    read.get(i).and_then(|item| item.instant.as_ref())
+                } else {
+                    None
+                };
                 AxisLabel {
                     x,
                     text,
@@ -978,6 +1012,27 @@ struct InstantLabel {
     text: String,
     precision: &'static str,
     mode: &'static str,
+}
+
+/// Characters the axis reserves. An instant also reserves the Local text
+/// the browser writes (`GMT+13:45` is the longest short zone name), because
+/// the top bar can switch after the figure is drawn.
+fn layout_chars(item: &Read) -> usize {
+    let shown = item.text.chars().count();
+    let Some(label) = item.instant.as_ref() else {
+        return shown;
+    };
+    let zone_len = label
+        .company
+        .rsplit_once(' ')
+        .map(|(_, zone)| zone.chars().count())
+        .unwrap_or(0);
+    let stem = label.company.chars().count().saturating_sub(zone_len);
+    let local = stem + LOCAL_ZONE_CHARS;
+    shown
+        .max(label.company.chars().count())
+        .max(label.utc.chars().count())
+        .max(local)
 }
 
 /// `company`, `local` or `utc`. Anything else is the company mode.
