@@ -7,6 +7,7 @@ mod approval_contract;
 mod approval_email;
 mod approval_history_view;
 mod approval_policy;
+mod approval_policy_web;
 mod approval_reads;
 mod approval_store;
 mod approval_web;

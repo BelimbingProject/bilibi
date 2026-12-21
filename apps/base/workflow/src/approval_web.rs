@@ -80,7 +80,9 @@ pub(crate) struct Pages {
 #[derive(Template)]
 #[template(path = "approvals.html")]
 struct View<'a> {
+    variant: PageVariant,
     title: &'a str,
+    tabs: Html,
     timezone_request: Option<&'a str>,
     record: Option<String>,
     parts: Vec<Html>,
@@ -108,13 +110,13 @@ struct Confirmation<'a> {
     body: Html,
     destructive: bool,
 }
-fn render(t: impl Template) -> Result<Html> {
+pub(super) fn render(t: impl Template) -> Result<Html> {
     Html::render(&t).map_err(|_| Error::Internal)
 }
-fn button(label: &str, event: &str, name: &str, value: &str) -> Result<Html> {
+pub(super) fn button(label: &str, event: &str, name: &str, value: &str) -> Result<Html> {
     button_variant(ButtonVariant::Secondary, label, event, name, value)
 }
-fn button_variant(
+pub(super) fn button_variant(
     variant: ButtonVariant,
     label: &str,
     event: &str,
@@ -138,15 +140,15 @@ fn link(label: &str, url: &str) -> Result<Html> {
         ..Button::default()
     })
 }
-fn field(name: &str, label: &str, value: &str) -> Field {
+pub(super) fn field(name: &str, label: &str, value: &str) -> Field {
     Field::named(name).label(label).value(value)
 }
-fn select(name: &str, label: &str, value: &str, choices: Vec<Choice>) -> Field {
+pub(super) fn select(name: &str, label: &str, value: &str, choices: Vec<Choice>) -> Field {
     field(name, label, value)
         .kind(InputKind::Select)
         .options(choices)
 }
-fn choices(pairs: &[(&str, &str)]) -> Vec<Choice> {
+pub(super) fn choices(pairs: &[(&str, &str)]) -> Vec<Choice> {
     pairs
         .iter()
         .map(|(label, value)| Choice::from((*label, *value)))
@@ -176,7 +178,13 @@ fn fields(event: &Value) -> HashMap<String, String> {
         })
         .collect()
 }
-fn form(id: &str, event: &str, fields: Vec<Field>, action: Html, change: bool) -> Result<Html> {
+pub(super) fn form(
+    id: &str,
+    event: &str,
+    fields: Vec<Field>,
+    action: Html,
+    change: bool,
+) -> Result<Html> {
     render(Form {
         id,
         event,
@@ -202,18 +210,19 @@ struct Dialog {
     destructive: bool,
     reason_label: &'static str,
 }
-struct State {
+pub(super) struct State {
     pages: Pages,
     mode: &'static str,
     workspace: bool,
     id: Option<i64>,
     list: ListState,
     columns: ListColumns,
-    routes: Vec<Choice>,
+    pub(super) routes: Vec<Choice>,
     companies: Vec<Choice>,
     /// The company a rules or cover form writes, the desk when it is reachable.
     work_company: Option<i64>,
     cases: Vec<ApprovalCase>,
+    any_delegable_case: bool,
     selected: String,
     items: Vec<ApprovalItem>,
     exceptions: Vec<ApprovalException>,
@@ -222,12 +231,12 @@ struct State {
     exception_next: Option<i64>,
     detail: Option<ApprovalItem>,
     history: Option<ApprovalHistory>,
-    policy: Option<ApprovalPolicy>,
+    pub(super) policy: Option<ApprovalPolicy>,
     policy_id: i64,
     dialog: Option<Dialog>,
     reason: String,
     flash: Option<(StatusKind, String)>,
-    error: String,
+    pub(super) error: String,
     browser_zone: Option<String>,
     cover_zone: Option<String>,
     timezone_request: String,
@@ -244,6 +253,52 @@ impl State {
             spec.filters
                 .insert(key.into(), bilibi_ui::list_state::Filter::string(""));
         }
+        // columns: COVER, EXCEPTIONS, REQUESTS
+        let mut columns = ListColumns::mount(
+            "approval-rows",
+            match req.operation {
+                "exceptions" => vec![
+                    BuiltinColumn::new("request", "Exception"),
+                    BuiltinColumn::new("company", "Company"),
+                    BuiltinColumn::new("record", "Record"),
+                    BuiltinColumn::new("actor", "Raised by"),
+                    BuiltinColumn::new("created", "Raised"),
+                    BuiltinColumn::new("requester", "Control"),
+                    BuiltinColumn::new("control", "Control reference"),
+                    BuiltinColumn::new("reviewer", "Reviewed by"),
+                    BuiltinColumn::new("review_note", "Review note"),
+                    BuiltinColumn::new("reviewed", "Review"),
+                    BuiltinColumn::new("stage", "Reason"),
+                ],
+                "cover" => vec![
+                    BuiltinColumn::new("request", "Cover"),
+                    BuiltinColumn::new("requester", "Cover account"),
+                    BuiltinColumn::new("submitted", "From"),
+                    BuiltinColumn::new("due", "Until"),
+                    BuiltinColumn::new("stage", "Status"),
+                ],
+                _ => vec![
+                    BuiltinColumn::new("request", "Request"),
+                    BuiltinColumn::new("company", "Company"),
+                    BuiltinColumn::new("requester", "Requester"),
+                    BuiltinColumn::new("stage", "Waiting stage"),
+                    BuiltinColumn::new("submitted", "Submitted"),
+                    BuiltinColumn::new("due", "Due"),
+                    BuiltinColumn::new("cover", "Covering for"),
+                ],
+            },
+        )
+        .map_err(|_| Error::Internal)?;
+        if req.operation == "exceptions" {
+            columns.set_defaults(&[
+                "record",
+                "requester",
+                "actor",
+                "created",
+                "reviewed",
+                "stage",
+            ]);
+        }
         Ok(Self {
             pages: pages.clone(),
             mode: req.operation,
@@ -251,46 +306,12 @@ impl State {
             id: req.path.get("id").and_then(|v| v.parse().ok()),
             list: ListState::parse(req.query, spec.shared().map_err(|_| Error::Internal)?)
                 .map_err(|_| Error::Invalid)?,
-            // columns: COVER, EXCEPTIONS, REQUESTS
-            columns: ListColumns::mount(
-                "approval-rows",
-                match req.operation {
-                    "exceptions" => vec![
-                        BuiltinColumn::new("request", "Exception"),
-                        BuiltinColumn::new("company", "Company"),
-                        BuiltinColumn::new("record", "Record"),
-                        BuiltinColumn::new("actor", "Raised by"),
-                        BuiltinColumn::new("created", "Raised"),
-                        BuiltinColumn::new("requester", "Control"),
-                        BuiltinColumn::new("control", "Control reference"),
-                        BuiltinColumn::new("reviewer", "Reviewed by"),
-                        BuiltinColumn::new("review_note", "Review note"),
-                        BuiltinColumn::new("reviewed", "Review"),
-                        BuiltinColumn::new("stage", "Reason"),
-                    ],
-                    "cover" => vec![
-                        BuiltinColumn::new("request", "Cover"),
-                        BuiltinColumn::new("requester", "Cover account"),
-                        BuiltinColumn::new("submitted", "From"),
-                        BuiltinColumn::new("due", "Until"),
-                        BuiltinColumn::new("stage", "Status"),
-                    ],
-                    _ => vec![
-                        BuiltinColumn::new("request", "Request"),
-                        BuiltinColumn::new("company", "Company"),
-                        BuiltinColumn::new("requester", "Requester"),
-                        BuiltinColumn::new("stage", "Waiting stage"),
-                        BuiltinColumn::new("submitted", "Submitted"),
-                        BuiltinColumn::new("due", "Due"),
-                        BuiltinColumn::new("cover", "Covering for"),
-                    ],
-                },
-            )
-            .map_err(|_| Error::Internal)?,
+            columns,
             routes: vec![],
             companies: vec![],
             work_company: None,
             cases: vec![],
+            any_delegable_case: false,
             selected: String::new(),
             items: vec![],
             exceptions: vec![],
@@ -311,16 +332,20 @@ impl State {
             email_pref: None,
         })
     }
-    fn title(&self) -> &'static str {
+    fn heading(&self) -> &'static str {
         match self.mode {
-            "rules" => "Approval rules",
-            "cover" => "Approval cover",
-            "exceptions" => "Approval exceptions",
             "detail" => "Approval request",
-            _ => "Waiting for my approval",
+            _ => "Approvals",
         }
     }
-    fn selected_case(&self) -> Result<ApprovalCase> {
+    fn variant(&self) -> PageVariant {
+        match self.mode {
+            "rules" => PageVariant::Form,
+            "detail" => PageVariant::Detail,
+            _ => PageVariant::List,
+        }
+    }
+    pub(super) fn selected_case(&self) -> Result<ApprovalCase> {
         self.cases
             .iter()
             .find(|c| c.key == self.selected)
@@ -336,6 +361,7 @@ impl State {
         let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
         self.cases.clear();
+        self.any_delegable_case = false;
         let mut keys = vec![VIEW];
         for (_, case) in self.pages.engine.registry.approval_cases.values() {
             keys.push(case.policy_capability);
@@ -378,6 +404,9 @@ impl State {
                 .filter(|id| allowed.contains(id))
         };
         for (_, case) in self.pages.engine.registry.approval_cases.values() {
+            if case.delegation {
+                self.any_delegable_case = true;
+            }
             let allowed = if self.mode == "rules" {
                 bilibi_authz::decide(&**client, scope, case.policy_capability)
                     .await?
@@ -676,7 +705,7 @@ impl State {
             }
         };
         table.load(db, scope, &mut self.columns, ids).await?;
-        let navigation = render(Tabs {
+        let tabs = render(Tabs {
             id: "approval-tabs",
             label: "Approval pages",
             tabs: [
@@ -694,7 +723,7 @@ impl State {
             .collect(),
             ..Tabs::default()
         })?;
-        let mut parts = vec![navigation];
+        let mut parts = Vec::new();
         if !self.error.is_empty() && self.dialog.is_none() {
             parts.push(render(Alert {
                 kind: StatusKind::Error,
@@ -795,7 +824,7 @@ impl State {
                 for cover in &self.cover {
                     let id = cover["id"].as_i64().ok_or(Error::Invalid)?;
                     let mut row = FlexRow::new(id.to_string())
-                        .cell("request", Cell::text(format!("Cover {id}")))
+                        .cell("request", Cell::text(format!("Cover #{id}")))
                         .cell(
                             "requester",
                             Cell::text(
@@ -915,25 +944,29 @@ impl State {
                     }
                     let mut actions = Vec::new();
                     if let Some(item) = &self.detail {
+                        let multiple_seats = item.seats.len() > 1;
                         for seat in &item.seats {
-                            let seat_label = item.request.stages[item.request.stage_index]
-                                .seats
-                                .iter()
-                                .find(|s| &s.key == seat)
-                                .map_or(seat.as_str(), |s| s.label.as_str());
+                            let (approve_label, reject_label) = if multiple_seats {
+                                let seat_label = item.request.stages[item.request.stage_index]
+                                    .seats
+                                    .iter()
+                                    .find(|s| &s.key == seat)
+                                    .map_or(seat.as_str(), |s| s.label.as_str());
+                                (
+                                    format!("Approve · {seat_label}"),
+                                    format!("Reject · {seat_label}"),
+                                )
+                            } else {
+                                ("Approve".to_owned(), "Reject".to_owned())
+                            };
                             actions.push(button_variant(
                                 ButtonVariant::Primary,
-                                &format!("Approve · {seat_label}"),
+                                &approve_label,
                                 "decision",
                                 "seat",
                                 seat,
                             )?);
-                            actions.push(button(
-                                &format!("Reject · {seat_label}"),
-                                "rejection",
-                                "seat",
-                                seat,
-                            )?);
+                            actions.push(button(&reject_label, "rejection", "seat", seat)?);
                         }
                     }
                     if request.state == "awaiting" && request.initiator == scope.user() {
@@ -943,11 +976,7 @@ impl State {
                         parts.push(render(Cluster { parts: actions })?);
                     }
                     parts.push(render(Cluster {
-                        parts: vec![Html::text(&format!(
-                            "Rules version {}. {}",
-                            history.policy_version,
-                            history.policy.explanation()
-                        ))],
+                        parts: vec![Html::text(&detail_rule_summary(&history.request.stages))],
                     })?);
                     parts.push(render(SectionHeading {
                         id: "approval-history-heading",
@@ -1018,7 +1047,7 @@ impl State {
                 let mut rows = Vec::new();
                 for item in &self.exceptions {
                     let mut row = FlexRow::new(item.id.to_string())
-                        .cell("request", Cell::text(format!("Exception {}", item.id)))
+                        .cell("request", Cell::text(format!("Exception #{}", item.id)))
                         .cell("company", Cell::text(self.company_label(item.company)))
                         .slot(
                             "record",
@@ -1054,14 +1083,21 @@ impl State {
                             "review_note",
                             Cell::text(item.review_note.as_deref().unwrap_or_default()),
                         )
-                        .cell("requester", Cell::text(item.kind.replace('_', " ")))
-                        .cell(
+                        .cell("requester", Cell::text(humanize_kind(&item.kind)))
+                        .slot(
                             "reviewed",
-                            Cell::text(if item.reviewed {
-                                "Reviewed"
-                            } else {
-                                "Waiting for review"
-                            }),
+                            bilibi_ui::status_badge(
+                                if item.reviewed {
+                                    BadgeKind::Success
+                                } else {
+                                    BadgeKind::Warning
+                                },
+                                if item.reviewed {
+                                    "Reviewed"
+                                } else {
+                                    "Waiting for review"
+                                },
+                            ),
                         )
                         .cell("stage", Cell::text(&item.reason));
                     if let Ok(at) = item.created_at.parse::<jiff::Timestamp>() {
@@ -1260,13 +1296,19 @@ impl State {
                             "Emails carry a signed-in link to review and decide waiting requests.",
                         )
                     };
-                    parts.push(form(
-                        "approval-email-preference",
-                        "email_preference",
-                        vec![pref_field],
-                        Html::EMPTY,
-                        true,
-                    )?);
+                    parts.push(render(Card {
+                        id: "approval-email-card",
+                        title: "Email notifications",
+                        class: "max-w-xl",
+                        body: form(
+                            "approval-email-preference",
+                            "email_preference",
+                            vec![pref_field],
+                            Html::EMPTY,
+                            true,
+                        )?,
+                        ..Card::default()
+                    })?);
                 }
             }
         }
@@ -1303,7 +1345,9 @@ impl State {
             Html::EMPTY
         };
         View {
-            title: self.title(),
+            variant: self.variant(),
+            title: self.heading(),
+            tabs,
             timezone_request: (self.mode == "cover" && !self.cases.is_empty())
                 .then_some(self.timezone_request.as_str()),
             record: if self.mode == "detail" {
@@ -1333,11 +1377,22 @@ impl State {
         table.caption = caption;
         table.actions = true;
         table.event = "grid";
+        let mut table = match self.mode {
+            "exceptions" => {
+                table.phone_columns(&["record", "reviewed", "requester", "stage", "created"])
+            }
+            "cover" => table.phone_columns(&["request", "stage", "requester", "submitted", "due"]),
+            _ => table.phone_columns(&["request", "stage", "due", "requester", "company"]),
+        };
         self.columns.apply_to(&mut table);
         let (title, detail) = match self.mode {
+            "cover" if self.cases.is_empty() && !self.any_delegable_case => (
+                "Cover is not available",
+                "None of the active approval types allow temporary cover.",
+            ),
             "cover" if self.cases.is_empty() => (
                 "No cover arrangements",
-                "Cover arrangements appear here after an approval type allows them.",
+                "You can arrange temporary cover once your account has approval permission for an approval type that allows cover.",
             ),
             "cover" => (
                 "No cover arrangements",
@@ -1352,16 +1407,7 @@ impl State {
                 "Requests appear when your permissions and the approval rules allow you to decide.",
             ),
         };
-        table.empty = Some(TableEmpty::State({
-            let mut empty = EmptyState::missing(title, detail);
-            if self.mode == "cover" && self.cases.is_empty() {
-                empty = empty.action(link(
-                    "Allow cover on Approval rules",
-                    "/workflow/approval-rules",
-                )?);
-            }
-            empty
-        }));
+        table.empty = Some(TableEmpty::State(EmptyState::missing(title, detail)));
         render(table)
     }
     fn company_label(&self, id: i64) -> String {
@@ -1371,7 +1417,7 @@ impl State {
             .map(|c| c.label.clone())
             .unwrap_or_else(|| format!("Company {id}"))
     }
-    fn company_field(&self) -> Field {
+    pub(super) fn company_field(&self) -> Field {
         let choices: Vec<Choice> = self
             .companies
             .iter()
@@ -1405,7 +1451,7 @@ impl State {
                 .any(|choice| !choice.value.is_empty() && choice.value == id.to_string())
         })
     }
-    fn case_field(&self) -> Field {
+    pub(super) fn case_field(&self) -> Field {
         select(
             "case",
             "Approval type",
@@ -1415,200 +1461,6 @@ impl State {
                 .map(|c| Choice::from((c.label, c.key)))
                 .collect(),
         )
-    }
-    fn policy_parts(&self) -> Result<Vec<Html>> {
-        let Some(policy) = &self.policy else {
-            // TODO(copy): say that a company is required before rules can be shown.
-            return Ok(vec![Html::text(
-                "No approval rules are available. Check your permissions, or ask a tenant owner for a desk.",
-            )]);
-        };
-        let mut parts = vec![form(
-            "policy-case",
-            "choose_case",
-            vec![self.company_field(), self.case_field()],
-            button("Open rules", "", "", "")?,
-            false,
-        )?];
-        parts.push(Html::text(&policy.explanation()));
-        let case = self.selected_case()?;
-        let capabilities = case
-            .decisions
-            .iter()
-            .map(|a| Choice::from((a.label, a.capability)))
-            .collect::<Vec<_>>();
-        let mut controls = Vec::new();
-        for (i, stage) in policy.stages.iter().enumerate() {
-            controls.push(
-                field(&format!("s{i}_label"), "Label", &stage.label)
-                    .hint("Example: Manager approval"),
-            );
-            controls.push(select(
-                &format!("s{i}_mode"),
-                "Approvals needed",
-                if stage.mode == ApprovalMode::All {
-                    "all"
-                } else {
-                    "any"
-                },
-                choices(&[("All approvers", "all"), ("Any one approver", "any")]),
-            ));
-            for (j, seat) in stage.seats.iter().enumerate() {
-                controls.extend(seat_fields(
-                    &format!("s{i}"),
-                    j,
-                    seat,
-                    &self.routes,
-                    &capabilities,
-                ));
-            }
-        }
-        for (r, rule) in policy.rules.iter().enumerate() {
-            for (c, condition) in rule.when.iter().enumerate() {
-                controls.extend(condition_fields(&format!("r{r}_c{c}"), condition, case));
-            }
-            for (s, stage) in rule.stages.iter().enumerate() {
-                let prefix = format!("r{r}_s{s}");
-                controls.push(
-                    field(&format!("{prefix}_label"), "Label", &stage.label)
-                        .hint("Example: Finance approval"),
-                );
-                controls.push(select(
-                    &format!("{prefix}_mode"),
-                    "Approvals needed",
-                    if stage.mode == ApprovalMode::All {
-                        "all"
-                    } else {
-                        "any"
-                    },
-                    choices(&[("All approvers", "all"), ("Any one approver", "any")]),
-                ));
-                for (a, seat) in stage.seats.iter().enumerate() {
-                    controls.extend(seat_fields(&prefix, a, seat, &self.routes, &capabilities));
-                }
-            }
-        }
-        controls.push(select(
-            "distinct",
-            "Different people at each step",
-            if policy.distinct_stages {
-                "true"
-            } else {
-                "false"
-            },
-            choices(&[("Yes", "true"), ("No", "false")]),
-        ));
-        controls.push(select(
-            "approval_reason",
-            "Reason for approval",
-            if policy.approval_reason {
-                "true"
-            } else {
-                "false"
-            },
-            choices(&[("Required", "true"), ("Optional", "false")]),
-        ));
-        controls.push(select(
-            "allow_preparer",
-            "Approval by a preparer",
-            if policy.allow_preparer {
-                "true"
-            } else {
-                "false"
-            },
-            choices(&[
-                ("Forbidden", "false"),
-                ("Allowed with a recorded exception", "true"),
-            ]),
-        ));
-        parts.push(form(
-            "policy-fields",
-            "policy_draft",
-            controls,
-            Html::EMPTY,
-            true,
-        )?);
-        for (i, stage) in policy.stages.iter().enumerate() {
-            parts.push(button(
-                &format!("Add an approver to {}", stage.label),
-                "add_seat",
-                "stage",
-                &i.to_string(),
-            )?);
-            if i > 0 {
-                parts.push(button(
-                    &format!("Move {} earlier", stage.label),
-                    "move_stage",
-                    "stage",
-                    &i.to_string(),
-                )?);
-            }
-            if policy.stages.len() > 1 {
-                parts.push(button(
-                    &format!("Remove {}", stage.label),
-                    "remove_stage",
-                    "stage",
-                    &i.to_string(),
-                )?);
-            }
-            for (a, seat) in stage.seats.iter().enumerate() {
-                if stage.seats.len() > 1 {
-                    parts.push(button(
-                        &format!("Remove {}", seat.label),
-                        "remove_seat",
-                        "seat",
-                        &format!("{i}:{a}"),
-                    )?);
-                }
-            }
-        }
-        for (r, _) in policy.rules.iter().enumerate() {
-            parts.push(button(
-                "Remove rule",
-                "remove_rule",
-                "rule",
-                &r.to_string(),
-            )?);
-            parts.push(button(
-                "Add a condition",
-                "add_condition",
-                "rule",
-                &r.to_string(),
-            )?);
-            parts.push(button(
-                "Add an approver to the extra step",
-                "add_rule_seat",
-                "rule",
-                &r.to_string(),
-            )?);
-        }
-        parts.push(button("Add a step", "add_stage", "", "")?);
-        if !case.facts.is_empty() {
-            parts.push(button("Add an amount or type rule", "add_rule", "", "")?);
-        }
-        parts.push(button("Review rules", "policy_review", "", "")?);
-        Ok(parts)
-    }
-    fn policy_explanation(&self, policy: &ApprovalPolicy) -> String {
-        let mut text = policy.explanation();
-        for stage in policy
-            .stages
-            .iter()
-            .chain(policy.rules.iter().flat_map(|r| r.stages.iter()))
-        {
-            for seat in &stage.seats {
-                let value = match &seat.selector {
-                    ApprovalSelector::Capability => "capability".to_owned(),
-                    ApprovalSelector::Person { account } => format!("person:{account}"),
-                    ApprovalSelector::Role { id } => format!("role:{id}"),
-                    ApprovalSelector::Relationship { key } => format!("relationship:{key}"),
-                };
-                if let Some(choice) = self.routes.iter().find(|r| r.value == value) {
-                    text.push_str(&format!(" {}: {}.", seat.label, choice.label));
-                }
-            }
-        }
-        text
     }
     fn open_dialog(&mut self, dialog: Dialog) {
         self.reason.clear();
@@ -1779,30 +1631,7 @@ impl State {
             }
             "policy_draft" => {
                 self.check_policy_access(request.db, request.scope).await?;
-                if let Some(policy) = &mut self.policy {
-                    for (i, stage) in policy.stages.iter_mut().enumerate() {
-                        update_stage(stage, &format!("s{i}"), &input)?;
-                    }
-                    let case = self
-                        .cases
-                        .iter()
-                        .find(|c| c.key == self.selected)
-                        .copied()
-                        .ok_or(Error::NotFound)?;
-                    for (r, rule) in policy.rules.iter_mut().enumerate() {
-                        for (c, condition) in rule.when.iter_mut().enumerate() {
-                            update_condition(condition, &format!("r{r}_c{c}"), &input, case)?;
-                        }
-                        for (s, stage) in rule.stages.iter_mut().enumerate() {
-                            update_stage(stage, &format!("r{r}_s{s}"), &input)?;
-                        }
-                    }
-                    policy.distinct_stages = input.get("distinct").is_some_and(|v| v == "true");
-                    policy.approval_reason =
-                        input.get("approval_reason").is_some_and(|v| v == "true");
-                    policy.allow_preparer =
-                        input.get("allow_preparer").is_some_and(|v| v == "true");
-                }
+                self.apply_policy_draft(&input)?;
             }
             "move_stage" | "remove_stage" | "remove_seat" | "remove_rule" => {
                 self.check_policy_access(request.db, request.scope).await?;
@@ -1846,12 +1675,12 @@ impl State {
                     if kind == "add_rule" && policy.rules.len() < 64 {
                         let i = policy.rules.len();
                         policy.rules.push(ApprovalRule {
-                            when: vec![default_condition(case)?],
+                            when: vec![crate::approval_policy_web::default_condition(case)?],
                             stages: vec![ApprovalStage {
                                 key: format!("extra_{i}"),
                                 label: format!("Extra review {}", i + 1),
                                 mode: ApprovalMode::All,
-                                seats: vec![default_seat(case, 0)],
+                                seats: vec![crate::approval_policy_web::default_seat(case, 0)],
                             }],
                         });
                     } else if let Some(rule) = input
@@ -1860,10 +1689,14 @@ impl State {
                         .and_then(|r| policy.rules.get_mut(r))
                     {
                         if kind == "add_condition" && rule.when.len() < 16 {
-                            rule.when.push(default_condition(case)?);
+                            rule.when
+                                .push(crate::approval_policy_web::default_condition(case)?);
                         } else if let Some(stage) = rule.stages.first_mut() {
                             if stage.seats.len() < 32 {
-                                stage.seats.push(default_seat(case, stage.seats.len()));
+                                stage.seats.push(crate::approval_policy_web::default_seat(
+                                    case,
+                                    stage.seats.len(),
+                                ));
                             }
                         }
                     }
@@ -1879,7 +1712,7 @@ impl State {
                             key: format!("step_{i}"),
                             label: format!("Step {}", i + 1),
                             mode: ApprovalMode::All,
-                            seats: vec![default_seat(case, 0)],
+                            seats: vec![crate::approval_policy_web::default_seat(case, 0)],
                         });
                     } else if let Some(stage) = input
                         .get("stage")
@@ -1887,7 +1720,10 @@ impl State {
                         .and_then(|i| policy.stages.get_mut(i))
                     {
                         if stage.seats.len() < 32 {
-                            stage.seats.push(default_seat(case, stage.seats.len()));
+                            stage.seats.push(crate::approval_policy_web::default_seat(
+                                case,
+                                stage.seats.len(),
+                            ));
                         }
                     }
                 }
@@ -1916,7 +1752,8 @@ impl State {
                         });
                     }
                     Err(_) => {
-                        self.error = "These rules do not meet the required approval controls. Keep every required approver and safety rule.".into();
+                        self.error =
+                            crate::approval_policy_web::describe_policy_error(policy, &case);
                     }
                 }
             }
@@ -2023,27 +1860,57 @@ impl State {
                     self.error = "Choose a company.".into();
                     return Ok(());
                 };
-                let delegate = input
+                let Some(delegate) = input
                     .get("delegate")
                     .and_then(|v| v.parse::<i64>().ok())
-                    .ok_or(Error::Invalid)?;
-                let zone = self.cover_zone.as_deref().ok_or(Error::Invalid)?;
-                let zone = jiff::tz::TimeZone::get(zone).map_err(|_| Error::Invalid)?;
-                let utc = |key: &str| -> Result<String> {
-                    let wall = input
-                        .get(key)
-                        .ok_or(Error::Invalid)?
-                        .parse::<jiff::civil::DateTime>()
-                        .map_err(|_| Error::Invalid)?;
+                    .filter(|id| *id > 0)
+                else {
+                    self.error = "Choose a cover account.".into();
+                    return Ok(());
+                };
+                let Some(zone_name) = self.cover_zone.as_deref() else {
+                    self.error = "Waiting for browser time zone. Try again in a moment.".into();
+                    return Ok(());
+                };
+                let Ok(zone) = jiff::tz::TimeZone::get(zone_name) else {
+                    self.error = "Waiting for browser time zone. Try again in a moment.".into();
+                    return Ok(());
+                };
+                let starts_raw = input.get("starts").map(|v| v.trim()).unwrap_or_default();
+                if starts_raw.is_empty() {
+                    self.error = "Enter a start date and time.".into();
+                    return Ok(());
+                }
+                let ends_raw = input.get("ends").map(|v| v.trim()).unwrap_or_default();
+                if ends_raw.is_empty() {
+                    self.error = "Enter an end date and time.".into();
+                    return Ok(());
+                }
+                let parse_utc = |raw: &str| -> Option<jiff::Timestamp> {
+                    let wall = raw.parse::<jiff::civil::DateTime>().ok()?;
                     match zone.to_ambiguous_timestamp(wall).offset() {
-                        jiff::tz::AmbiguousOffset::Unambiguous { offset } => offset
-                            .to_timestamp(wall)
-                            .map(|at| at.to_string())
-                            .map_err(|_| Error::Invalid),
-                        _ => Err(Error::Invalid),
+                        jiff::tz::AmbiguousOffset::Unambiguous { offset } => {
+                            offset.to_timestamp(wall).ok()
+                        }
+                        _ => None,
                     }
                 };
-                let input = json!({"company":company,"delegate":delegate,"starts":utc("starts")?,"ends":utc("ends")?});
+                let (Some(starts), Some(ends)) = (parse_utc(starts_raw), parse_utc(ends_raw))
+                else {
+                    self.error =
+                        "Enter a valid start and end date and time in this time zone.".into();
+                    return Ok(());
+                };
+                if ends <= starts {
+                    self.error = "The end time must be after the start time.".into();
+                    return Ok(());
+                }
+                let input = json!({
+                    "company": company,
+                    "delegate": delegate,
+                    "starts": starts.to_string(),
+                    "ends": ends.to_string(),
+                });
                 self.open_dialog(Dialog {
                     case,
                     contract: case.delegation_contract,
@@ -2101,264 +1968,72 @@ fn approval_state(value: &str) -> &str {
         other => other,
     }
 }
-fn default_seat(case: ApprovalCase, index: usize) -> ApprovalSeat {
-    ApprovalSeat {
-        key: format!("approver_{index}"),
-        label: format!("Approver {}", index + 1),
-        capability: case.decisions[0].capability.into(),
-        selector: ApprovalSelector::Capability,
-        delegation: case.delegation,
-        reminder_hours: Some(24),
-        escalation_hours: None,
-        escalation: None,
+fn humanize_kind(kind: &str) -> String {
+    let replaced = kind.replace('_', " ");
+    let mut chars = replaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
     }
 }
-
-fn seat_fields(
-    prefix: &str,
-    j: usize,
-    seat: &ApprovalSeat,
-    routes: &[Choice],
-    capabilities: &[Choice],
-) -> Vec<Field> {
-    let prefix = format!("{prefix}_a{j}");
-    let value = match &seat.selector {
-        ApprovalSelector::Capability => "capability".into(),
-        ApprovalSelector::Role { id } => format!("role:{id}"),
-        ApprovalSelector::Person { account } => format!("person:{account}"),
-        ApprovalSelector::Relationship { key } => format!("relationship:{key}"),
-    };
-    vec![
-        field(&format!("{prefix}_label"), "Label", &seat.label).hint("Example: Finance manager"),
-        select(
-            &format!("{prefix}_capability"),
-            "Approval permission",
-            &seat.capability,
-            capabilities.to_vec(),
-        ),
-        select(
-            &format!("{prefix}_route"),
-            "Approver",
-            &value,
-            routes.to_vec(),
-        ),
-        field(
-            &format!("{prefix}_reminder"),
-            "Reminder after hours",
-            &seat
-                .reminder_hours
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        ),
-        select(
-            &format!("{prefix}_delegation"),
-            "Cover",
-            if seat.delegation { "true" } else { "false" },
-            choices(&[("Allowed", "true"), ("Forbidden", "false")]),
-        ),
-        field(
-            &format!("{prefix}_escalation_hours"),
-            "Reassign after hours",
-            &seat
-                .escalation_hours
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        ),
-        select(
-            &format!("{prefix}_escalation"),
-            "Later approver",
-            &seat
-                .escalation
-                .as_ref()
-                .map(selector_value)
-                .unwrap_or_default(),
-            std::iter::once(Choice::from(("No reassignment", "")))
-                .chain(routes.iter().cloned())
-                .collect(),
-        ),
-    ]
-}
-fn selector_value(selector: &ApprovalSelector) -> String {
-    match selector {
-        ApprovalSelector::Capability => "capability".into(),
-        ApprovalSelector::Person { account } => format!("person:{account}"),
-        ApprovalSelector::Role { id } => format!("role:{id}"),
-        ApprovalSelector::Relationship { key } => format!("relationship:{key}"),
-    }
-}
-fn parse_selector(value: &str) -> Result<ApprovalSelector> {
-    if value == "capability" {
-        return Ok(ApprovalSelector::Capability);
-    }
-    let (kind, id) = value.split_once(':').ok_or(Error::Invalid)?;
-    Ok(match kind {
-        "role" => ApprovalSelector::Role {
-            id: id.parse().map_err(|_| Error::Invalid)?,
-        },
-        "person" => ApprovalSelector::Person {
-            account: id.parse().map_err(|_| Error::Invalid)?,
-        },
-        "relationship" => ApprovalSelector::Relationship { key: id.into() },
-        _ => return Err(Error::Invalid),
-    })
-}
-fn default_condition(case: ApprovalCase) -> Result<ApprovalCondition> {
-    let (key, kind) = case.facts.first().ok_or(Error::Invalid)?;
-    Ok(ApprovalCondition {
-        fact: (*key).into(),
-        comparison: ApprovalComparison::Equal,
-        value: match kind {
-            ApprovalFactKind::Money => ApprovalFact::Money {
-                currency: String::new(),
-                value: "0".into(),
-            },
-            ApprovalFactKind::Decimal => ApprovalFact::Decimal { value: "0".into() },
-            ApprovalFactKind::Code => ApprovalFact::Code {
-                value: String::new(),
-            },
-            ApprovalFactKind::Boolean => ApprovalFact::Boolean { value: true },
-            ApprovalFactKind::Identifier => ApprovalFact::Identifier { value: 1 },
-        },
-    })
-}
-fn condition_fields(prefix: &str, c: &ApprovalCondition, case: ApprovalCase) -> Vec<Field> {
-    let (value, currency) = match &c.value {
-        ApprovalFact::Money { value, currency } => (value.clone(), currency.clone()),
-        ApprovalFact::Decimal { value } | ApprovalFact::Code { value } => {
-            (value.clone(), String::new())
+fn detail_rule_summary(stages: &[ApprovalStage]) -> String {
+    if let [stage] = stages {
+        if let [seat] = stage.seats.as_slice() {
+            if seat.label.eq_ignore_ascii_case("approver") {
+                return if stage.mode == ApprovalMode::All {
+                    "Every approver must approve. One rejection ends the request.".into()
+                } else {
+                    "Any approver can approve. One rejection ends the request.".into()
+                };
+            }
+            return format!(
+                "{} must approve. One rejection ends the request.",
+                seat.label
+            );
         }
-        ApprovalFact::Boolean { value } => (value.to_string(), String::new()),
-        ApprovalFact::Identifier { value } => (value.to_string(), String::new()),
-    };
-    vec![
-        select(
-            &format!("{prefix}_fact"),
-            "When",
-            &c.fact,
-            case.facts
-                .iter()
-                .map(|(key, _)| Choice::from((key.replace('_', " "), (*key).to_owned())))
-                .collect(),
-        ),
-        select(
-            &format!("{prefix}_comparison"),
-            "Comparison",
-            match c.comparison {
-                ApprovalComparison::Equal => "equal",
-                ApprovalComparison::Greater => "greater",
-                ApprovalComparison::AtLeast => "at_least",
-            },
-            choices(&[
-                ("Is", "equal"),
-                ("Is over", "greater"),
-                ("Is at least", "at_least"),
-            ]),
-        ),
-        field(&format!("{prefix}_value"), "Amount or type", &value),
-        field(
-            &format!("{prefix}_currency"),
-            "Currency (for amounts)",
-            &currency,
-        ),
-    ]
-}
-fn update_condition(
-    c: &mut ApprovalCondition,
-    prefix: &str,
-    input: &HashMap<String, String>,
-    case: ApprovalCase,
-) -> Result<()> {
-    let fact = input.get(&format!("{prefix}_fact")).ok_or(Error::Invalid)?;
-    let kind = case
-        .facts
-        .iter()
-        .find(|(key, _)| *key == fact)
-        .map(|(_, kind)| *kind)
-        .ok_or(Error::Invalid)?;
-    let value = input
-        .get(&format!("{prefix}_value"))
-        .cloned()
-        .unwrap_or_default();
-    c.fact = fact.clone();
-    c.comparison = match input
-        .get(&format!("{prefix}_comparison"))
-        .map(String::as_str)
-    {
-        Some("greater") => ApprovalComparison::Greater,
-        Some("at_least") => ApprovalComparison::AtLeast,
-        _ => ApprovalComparison::Equal,
-    };
-    c.value = match kind {
-        ApprovalFactKind::Money => ApprovalFact::Money {
-            currency: input
-                .get(&format!("{prefix}_currency"))
-                .cloned()
-                .unwrap_or_default(),
-            value,
-        },
-        ApprovalFactKind::Decimal => ApprovalFact::Decimal { value },
-        ApprovalFactKind::Code => ApprovalFact::Code { value },
-        ApprovalFactKind::Boolean => ApprovalFact::Boolean {
-            value: value.parse().map_err(|_| Error::Invalid)?,
-        },
-        ApprovalFactKind::Identifier => ApprovalFact::Identifier {
-            value: value.parse().map_err(|_| Error::Invalid)?,
-        },
-    };
-    Ok(())
-}
-
-fn update_stage(
-    stage: &mut ApprovalStage,
-    prefix: &str,
-    input: &HashMap<String, String>,
-) -> Result<()> {
-    if let Some(label) = input.get(&format!("{prefix}_label")) {
-        stage.label = label.clone();
-    }
-    if let Some(mode) = input.get(&format!("{prefix}_mode")) {
-        stage.mode = if mode == "all" {
-            ApprovalMode::All
+        let seats = stage
+            .seats
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return if stage.mode == ApprovalMode::All {
+            format!("All of {seats} must approve. One rejection ends the request.")
         } else {
-            ApprovalMode::Any
+            format!("Any one of {seats} can approve. One rejection ends the request.")
         };
     }
-    for (j, seat) in stage.seats.iter_mut().enumerate() {
-        let prefix = format!("{prefix}_a{j}");
-        if let Some(label) = input.get(&format!("{prefix}_label")) {
-            seat.label = label.clone();
-        }
-        if let Some(capability) = input.get(&format!("{prefix}_capability")) {
-            seat.capability = capability.clone();
-        }
-        seat.selector = parse_selector(
-            input
-                .get(&format!("{prefix}_route"))
-                .map(String::as_str)
-                .unwrap_or("capability"),
-        )?;
-        seat.escalation_hours = input
-            .get(&format!("{prefix}_escalation_hours"))
-            .filter(|v| !v.is_empty())
-            .map(|v| v.parse().map_err(|_| Error::Invalid))
-            .transpose()?;
-        seat.escalation = input
-            .get(&format!("{prefix}_escalation"))
-            .filter(|v| !v.is_empty())
-            .map(|v| parse_selector(v))
-            .transpose()?;
-        seat.reminder_hours = match input
-            .get(&format!("{prefix}_reminder"))
-            .filter(|v| !v.trim().is_empty())
-        {
-            Some(v) => Some(v.parse().map_err(|_| Error::Invalid)?),
-            None => None,
-        };
-        seat.delegation = input
-            .get(&format!("{prefix}_delegation"))
-            .is_some_and(|v| v == "true");
-    }
-    Ok(())
+    let steps = stages
+        .iter()
+        .map(|s| {
+            if let [seat] = s.seats.as_slice() {
+                if s.label.eq_ignore_ascii_case("approval")
+                    || s.label.eq_ignore_ascii_case(&seat.label)
+                {
+                    return seat.label.clone();
+                }
+                return format!("{} ({})", s.label, seat.label);
+            }
+            let seats = s
+                .seats
+                .iter()
+                .map(|seat| seat.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{}: {} of {}",
+                s.label,
+                if s.mode == ApprovalMode::All {
+                    "all"
+                } else {
+                    "any"
+                },
+                seats
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", then ");
+    format!("Approval needs {steps}. One rejection ends the request.")
 }
 fn encode_cursor(c: PendingCursor) -> String {
     format!("{}:{}:{}", c.priority, c.available_at_micros, c.id)
@@ -2435,10 +2110,20 @@ impl LiveState<Scope, Error> for State {
             }
             Ok(LiveBody {
                 html: self.body(req.db, req.scope).await?,
-                query: if self.mode == "detail" {
-                    HashMap::new()
-                } else {
-                    self.list.to_params()
+                query: match self.mode {
+                    "detail" => HashMap::new(),
+                    "rules" | "cover" => {
+                        let mut params = HashMap::new();
+                        for key in ["company", "case"] {
+                            if let Some(value) = self.list.filters.get(key) {
+                                if !value.is_empty() {
+                                    params.insert(key.into(), value.clone());
+                                }
+                            }
+                        }
+                        params
+                    }
+                    _ => self.list.to_params(),
                 },
                 ..LiveBody::default()
             })

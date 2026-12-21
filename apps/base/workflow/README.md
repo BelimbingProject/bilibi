@@ -705,7 +705,7 @@ Cover has an inclusive start, exclusive end, scope, reason and revocation histor
 
 On **Approval cover**, enter **From** and **Until** in the zone shown on those fields. The page takes that zone from the top-bar setting when the form first becomes available and keeps it while you stay on the page. In Local mode, the form appears once the browser reports its zone.
 
-When no approval type allows cover, the page shows no form, only an empty state that links to **Approval rules**.
+When no active approval type allows cover, the page shows no form, only an empty state saying cover is not available.
 
 Recall is available only while waiting, to the initiating person when the owner permits it. It calls the owner's close handler in the same transaction. Correct a completed effect through the owner's reversal or cancellation operation.
 
