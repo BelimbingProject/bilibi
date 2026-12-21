@@ -941,19 +941,17 @@ impl CredentialRevoker for AgentAccess {
                     )
                 })
                 .collect::<Vec<_>>();
-            let (revoked, _) = revoke_rows(
-                sql,
-                tenant,
-                user,
-                Revoked::AllExcept(account.kept()),
-                reason,
-            )
-            .await?;
+            let (revoked, _) = revoke_rows(sql, tenant, user, Revoked::All, reason).await?;
             changes.extend(revoked);
-            if let Some(kept) = account.kept() {
-                changes.extend(follow_person(sql, tenant, user, kept).await?);
-            }
             Ok(changes)
         })
+    }
+    fn follow_account<'a>(
+        &'a self,
+        sql: &'a Transaction<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> RevocationFuture<'a> {
+        Box::pin(follow_person(sql, tenant, user))
     }
 }

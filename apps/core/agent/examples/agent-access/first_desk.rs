@@ -1,15 +1,16 @@
 //! One's own first desk through AI Connect (`core.user.desk.set`): the same
-//! rule as the browser. The connection that asks keeps working, every other
-//! credential of the account ends when the desk also creates its Person, and
-//! nobody gets a desk their permissions do not allow.
+//! rule as the browser. Every AI connection of the account keeps working, and
+//! so does an approval its app has yet to redeem, when the desk also creates
+//! its Person, and nobody gets a desk their permissions do not allow.
 
 use super::{connect, sign_in_session, Checked};
-use bilibi_agent::{AgentAccess, AgentClaims, OAuthError};
+use bilibi_agent::{AgentAccess, AgentClaims, AuthorizeParams, CodeExchange, OAuthError};
 use bilibi_agent_api::plans::{
     CredentialHold, PlanAuthority, PlanIdentity, PlannedOperation, Plans,
 };
 use bilibi_database::{Db, Error};
-use bilibi_tenancy::{Authentication, ProofFuture, Scope};
+use bilibi_session::Sessions;
+use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 
@@ -67,12 +68,7 @@ async fn standing(db: &Db, user: i64) -> Checked<(Option<i64>, i64)> {
 
 /// A desk manager by direct grants, with no Person and no desk, who may not
 /// edit accounts yet; signed in.
-async fn desk_manager(
-    db: &Db,
-    authentication: &Authentication,
-    user: i64,
-    email: &str,
-) -> Checked<Scope> {
+async fn desk_manager(db: &Db, sessions: &Sessions, user: i64, email: &str) -> Checked<Scope> {
     run(
         db,
         &format!(
@@ -84,8 +80,8 @@ async fn desk_manager(
     .await?;
     sign_in_session(&**db.get().await?, 1, user).await?;
     let client = db.get().await?;
-    Ok(authentication
-        .authenticate(&**client, 1, user, "walkthrough".into())
+    Ok(sessions
+        .check(&**client, &format!("walkthrough-1-{user}"))
         .await?)
 }
 
@@ -104,12 +100,13 @@ async fn live(db: &Db, id: i64) -> Checked<(bool, Option<i64>)> {
 
 pub(super) async fn check(
     db: &mut Db,
-    authentication: &Authentication,
+    sessions: &Sessions,
     grants: &AgentAccess,
     plans: &Plans,
+    (params, exchange): (&AuthorizeParams, &CodeExchange),
 ) -> Checked<()> {
     println!("\n== one's own first desk through AI Connect ==");
-    let actor = desk_manager(db, authentication, USER, "first-desk@example.test").await?;
+    let actor = desk_manager(db, sessions, USER, "first-desk@example.test").await?;
     let (asking, tokens) = connect(db, grants, &actor, "First desk agent").await?;
     let (other, _) = connect(db, grants, &actor, "Other first desk agent").await?;
     let claims = grants.authenticate(db, &tokens.access_token, None).await?;
@@ -164,6 +161,8 @@ pub(super) async fn check(
     }
     println!("Refused at another tenant's company and beside another step: {shared:?}");
 
+    let resource = exchange.resource.as_str();
+    let code = grants.authorize(db, &actor, params, resource).await?;
     let done = plans
         .commit(db, &scope, &authority, &[desk(1, USER)])
         .await?;
@@ -173,16 +172,33 @@ pub(super) async fn check(
     if desks != 1
         || after.actor().person().map(|own| own.get()) != Some(person)
         || live(db, asking).await? != (true, Some(person))
-        || live(db, other).await?.0
+        || live(db, other).await? != (true, Some(person))
     {
-        return Err("the asking connection must stay with the new Person and the other end".into());
+        return Err("both connections must stay with the new Person".into());
+    }
+    let redeemed = grants
+        .exchange_code(
+            db,
+            &CodeExchange {
+                code,
+                ..exchange.clone()
+            },
+            resource,
+        )
+        .await
+        .map_err(|error| format!("an approval from before the desk was lost: {error}"))?;
+    let approved = grants
+        .authenticate(db, &redeemed.access_token, Some(resource))
+        .await?;
+    if live(db, approved.connection).await? != (true, Some(person)) {
+        return Err("an approval from before the desk must connect as the new Person".into());
     }
     let token = grants
         .refresh(db, super::CLIENT_ID, &tokens.refresh_token, None)
         .await;
     let _ = token.map_err(|error| format!("the kept connection cannot refresh: {error}"))?;
     let named: Value = done["results"][0]["result"]["result"]["person_id"].clone();
-    println!("First desk saved for new Person {named}; this connection stays, the other ended");
+    println!("First desk saved for new Person {named}; both connections and an open approval stay");
 
     // With a Person but no desk, the same write adds the desk and changes no
     // credential.
@@ -200,13 +216,7 @@ pub(super) async fn check(
     }
     println!("First desk saved for an existing Person");
 
-    let actor = desk_manager(
-        db,
-        authentication,
-        SIGNED_OUT,
-        "signed-out-desk@example.test",
-    )
-    .await?;
+    let actor = desk_manager(db, sessions, SIGNED_OUT, "signed-out-desk@example.test").await?;
     let (asking, tokens) = connect(db, grants, &actor, "Signed out desk agent").await?;
     let (other, _) = connect(db, grants, &actor, "Other signed out desk agent").await?;
     run(
@@ -230,9 +240,9 @@ pub(super) async fn check(
     if person.is_none()
         || desks != 1
         || live(db, asking).await? != (true, person)
-        || live(db, other).await?.0
+        || live(db, other).await? != (true, person)
     {
-        return Err("a first desk after sign-out must keep the asking connection only".into());
+        return Err("a first desk after sign-out must keep both connections".into());
     }
     grants
         .refresh(db, super::CLIENT_ID, &tokens.refresh_token, None)

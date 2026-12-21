@@ -574,9 +574,11 @@ pub(crate) async fn list_accounts_on(
 }
 
 /// Writes the Person link, audited as the account, and ends the account's
-/// sessions (except the credential of `own`, when the account links its own
-/// first Person) when that Person changes: its identity and desk reach would
-/// otherwise be stale until their next check. Announced only after the commit.
+/// sessions and AI connections when that Person changes: its identity and desk
+/// reach would otherwise be stale until their next check. `own` is the holder's
+/// own request: when it gives the account its first Person, the AI connections
+/// and the session that asked stay and take that Person. Replacing or clearing
+/// a Person ends them whoever asks. Announced only after the commit.
 pub(crate) async fn save_links_keeping(
     service: &UserService,
     tx: &mut MutationTransaction<'_>,
@@ -611,9 +613,12 @@ pub(crate) async fn save_links_keeping(
             })
         })
         .await?;
+    let first = before.person.is_none() && links.person.is_some();
     let ended = if before.person != links.person {
-        match own {
-            Some(scope) if scope.user() == id => service.sessions.revoke_others(tx, scope).await?,
+        match own.filter(|_| first) {
+            Some(scope) if scope.user() == id => {
+                service.sessions.revoke_other_sessions(tx, scope).await?
+            }
             Some(_) => return Err(Error::Invalid),
             None => service.sessions.revoke(tx, id, None).await?,
         }
@@ -832,8 +837,15 @@ impl UserService {
         if account.links.person == person {
             return Ok((account.links, account.version));
         }
-        let links =
-            save_links(self, tx, account.id, account.links, AccountLinks { person }).await?;
+        let links = save_links_keeping(
+            self,
+            tx,
+            account.id,
+            account.links,
+            AccountLinks { person },
+            (user == scope.user()).then_some(&scope),
+        )
+        .await?;
         if let Some(person) = person {
             crate::desks::seat_sole_in(tx, scope.tenant(), person.get()).await?;
         }

@@ -2723,8 +2723,7 @@ impl AgentAccess {
 #[derive(Clone, Copy)]
 pub(crate) enum Revoked {
     One(i64),
-    /// Every connection but the one, when there is one, that makes the change.
-    AllExcept(Option<i64>),
+    All,
 }
 
 /// The one token-and-connection revocation path, used by owner revocation,
@@ -2736,14 +2735,14 @@ pub(crate) async fn revoke_rows(
     which: Revoked,
     reason: &'static str,
 ) -> Result<(Vec<Change>, Vec<String>)> {
-    let (id, kept) = match which {
-        Revoked::One(id) => (Some(id), None),
-        Revoked::AllExcept(kept) => (None, kept),
+    let id = match which {
+        Revoked::One(id) => Some(id),
+        Revoked::All => None,
     };
     let rows = sql
         .query(
-            "UPDATE core_agent_connections SET revoked_at=now(),end_reason=$4,enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ($3::bigint IS NULL OR id=$3) AND id IS DISTINCT FROM $5::bigint AND revoked_at IS NULL RETURNING id",
-            &[&tenant, &user, &id, &reason, &kept],
+            "UPDATE core_agent_connections SET revoked_at=now(),end_reason=$4,enabled_session_id=NULL,permission_level='review',chat_push_url=NULL,chat_push_secret=NULL,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND ($3::bigint IS NULL OR id=$3) AND revoked_at IS NULL RETURNING id",
+            &[&tenant, &user, &id, &reason],
         )
         .await?;
     if rows.is_empty() {
@@ -2771,31 +2770,42 @@ pub(crate) async fn revoke_rows(
     Ok((changes, cancelled))
 }
 
-/// Records the account's Person on the connection that just linked it. A
+/// Records the account's first Person on its live connections and on approvals
+/// an app has yet to redeem, when the holder linked that Person themselves. A
 /// connection works only while its account is the identity that approved it
-/// (`AgentAccess::live`), and this one made the change itself. It only fills
-/// in a first Person, never replaces one, and leaves a connection of another
-/// membership alone.
+/// (`AgentAccess::live`), and here the same person approved both. It only
+/// fills in a first Person, never replaces one, and leaves the connections of
+/// another membership alone.
 pub(crate) async fn follow_person(
     sql: &Transaction<'_>,
     tenant: i64,
     user: i64,
-    id: i64,
-) -> Result<Option<Change>> {
-    Ok(sql
-        .query_opt(
-            "UPDATE core_agent_connections c SET person_id=u.person_id,updated_at=now() FROM users u WHERE c.id=$3 AND c.tenant_id=$1 AND c.user_id=$2 AND c.revoked_at IS NULL AND c.person_id IS NULL AND u.tenant_id=c.tenant_id AND u.id=c.user_id AND u.person_id IS NOT NULL RETURNING u.person_id",
-            &[&tenant, &user, &id],
+) -> Result<Vec<Change>> {
+    let connections = sql
+        .query(
+            "UPDATE core_agent_connections c SET person_id=u.person_id,updated_at=now() FROM users u WHERE c.tenant_id=$1 AND c.user_id=$2 AND c.revoked_at IS NULL AND c.person_id IS NULL AND u.tenant_id=c.tenant_id AND u.id=c.user_id AND u.person_id IS NOT NULL RETURNING c.id,u.person_id",
+            &[&tenant, &user],
         )
-        .await?
-        .map(|row| {
+        .await?;
+    let codes = sql
+        .query(
+            "UPDATE core_agent_authorization_codes c SET person_id=u.person_id FROM users u WHERE c.tenant_id=$1 AND c.user_id=$2 AND c.connection_id IS NULL AND c.used_at IS NULL AND c.expires_at>now() AND c.person_id IS NULL AND u.tenant_id=c.tenant_id AND u.id=c.user_id AND u.person_id IS NOT NULL RETURNING c.id,u.person_id",
+            &[&tenant, &user],
+        )
+        .await?;
+    let followed = |kind: &'static str, rows: Vec<tokio_postgres::Row>| {
+        rows.into_iter().map(move |row| {
             change(
-                "agent_connection",
-                id,
+                kind,
+                row.get(0),
                 json!({"person_id": null}),
-                json!({"person_id": row.get::<_, i64>(0)}),
+                json!({"person_id": row.get::<_, i64>(1)}),
             )
-        }))
+        })
+    };
+    Ok(followed("agent_connection", connections)
+        .chain(followed("agent_authorization_code", codes))
+        .collect())
 }
 
 /// Keep ended access-token digests so later bearer calls from that token's

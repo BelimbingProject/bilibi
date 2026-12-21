@@ -1,7 +1,7 @@
 //! A person's own desk, driven through the Tenant page. Their first desk is
 //! the same reviewed write as any other, in a plan of its own: their session
-//! stays, and their account's other sessions end when it also creates their
-//! Person. Nobody removes their own desk.
+//! and AI connections stay, and their account's other sessions end when it also
+//! creates their Person. Nobody removes their own desk.
 //!
 //! BILIBI_OWN_DESK_DEMO=disposable and a migrated disposable DATABASE_URL.
 use bilibi_agent_api::page::{Call, PageContracts};
@@ -11,6 +11,9 @@ use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use bilibi_user::UserService;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+#[path = "own-desk/connections.rs"]
+mod connections;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -31,6 +34,19 @@ async fn page(
     operation: &'static str,
     events: &[Value],
 ) -> Result<String, Error> {
+    page_for(db, pages, contracts, scope, token, (operation, 1), events).await
+}
+
+/// [`page`] for an operation on another record.
+async fn page_for(
+    db: &mut bilibi_database::Db,
+    pages: &Pages,
+    contracts: &PageContracts,
+    scope: &Scope,
+    token: &str,
+    (operation, record): (&'static str, i64),
+    events: &[Value],
+) -> Result<String, Error> {
     let mut state = pages
         .0
         .mount(PageRequest {
@@ -38,7 +54,7 @@ async fn page(
             operation,
             scope: Some(scope),
             path: &HashMap::from([
-                ("id".into(), "1".into()),
+                ("id".into(), record.to_string()),
                 ("panel".into(), "company-desks".into()),
             ]),
             query: &HashMap::new(),
@@ -765,5 +781,13 @@ async fn main() -> Result<(), Error> {
     assert_eq!(desks(t2_pid).await?, [100]);
     println!("PASS: 1-click Add desk in single-company tenant provisions fresh Person and assigns sole operating company desk");
 
-    Ok(())
+    connections::Check {
+        app: &app,
+        users: &users,
+        pages: &pages,
+        contracts: &contracts,
+        sql: &sql,
+    }
+    .run(db)
+    .await
 }
