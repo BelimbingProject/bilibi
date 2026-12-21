@@ -22,6 +22,12 @@ inventory::submit! { Contribution::new(VOCABULARY,"base/artifacts",provenance!()
 }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::CREDENTIAL_PATHS, "base/artifacts.pdf-render", provenance!(), &bilibi_module_registry::contributions::CredentialPath { path: crate::RENDER_ROUTE }) }
 macro_rules! setting {
+    (install_seeded, $key:literal,$kind:ident,$default:expr,$nullable:expr,$min:expr,$max:expr,$label:literal,$help:literal) => {
+        inventory::submit! { Contribution::new(DEFINITIONS,$key,provenance!(),&Definition {
+            value_type:ValueType::$kind,scopes:&[ScopeKind::Global],default:||$default,nullable:$nullable,encrypted:false,minimum:$min,maximum:$max,validator:None,
+            editor:Some(Editor {group:"Artifacts",label:$label,help:$help,capability:Some(MANAGE),reveal_duration_ms: 5000}),
+        }.install_seeded()) }
+    };
     ($key:literal,$kind:ident,$default:expr,$nullable:expr,$min:expr,$max:expr,$label:literal,$help:literal) => {
         setting!($key,$kind,$default,$nullable,$min,$max,None,$label,$help);
     };
@@ -33,6 +39,7 @@ macro_rules! setting {
     };
 }
 setting!(
+    install_seeded,
     "artifacts.storage_root",
     String,
     json!(""),

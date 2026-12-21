@@ -286,12 +286,12 @@ inventory::submit! { Contribution::new(DEFINITIONS, INSTALLATION_MODE_KEY, prove
     editor: None,
 })) }
 // The dedicated Core Administrator page guards this setting; the generic editor cannot change it.
-inventory::submit! { Contribution::new(DEFINITIONS, INSTANCE_ROLE_KEY, provenance!(), &Setting::Definition(Definition {
+inventory::submit! { Contribution::new(DEFINITIONS, INSTANCE_ROLE_KEY, provenance!(), &Definition {
     value_type: ValueType::String, scopes: GLOBAL, default: || json!("production"), nullable: false, encrypted: false,
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: |value: &Value| matches!(value.as_str(), Some("development" | "staging" | "production")), message: "Choose Dev, Staging or Production." }),
     editor: None,
-})) }
+}.install_seeded()) }
 
 pub(super) struct InstallRole;
 impl bilibi_database::seeds::SeedExecutor for InstallRole {

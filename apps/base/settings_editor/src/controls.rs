@@ -95,6 +95,7 @@ pub(super) fn control(
     keyed: bool,
     draft: Option<&str>,
     inline_reveal: bool,
+    install_seeded_global: bool,
 ) -> Result<Html> {
     let id = format!("input-{}", field.dom());
     let name = format!("settings[{}]", field.key);
@@ -138,7 +139,11 @@ pub(super) fn control(
                         .map(str::to_owned)
                         .unwrap_or_else(|| form::input_value(field)),
                 )
-                .hint("Clear this field to use the inherited value.")
+                .hint(if install_seeded_global {
+                    "Edit to replace this installation value, which Restore Defaults keeps."
+                } else {
+                    "Clear this field to use the inherited value."
+                })
                 .autocomplete("off")
                 .wrapper_class("mb-0"),
         )
@@ -346,6 +351,7 @@ pub(super) struct Thumbnailed {
 
 pub(super) struct RowArgs<'a> {
     pub field: &'a Field,
+    pub is_global: bool,
     pub editing: bool,
     pub compact: bool,
     pub image: Option<&'static ImageSetting>,
@@ -368,6 +374,7 @@ pub(super) async fn build_row(
     args: RowArgs<'_>,
 ) -> Result<FlexRow> {
     let field = args.field;
+    let install_seeded_global = args.is_global && field.install_seeded;
     let mut thumbnail = Html::EMPTY;
     let control = if args.image.is_some() {
         let url = match field.value.as_i64() {
@@ -402,6 +409,7 @@ pub(super) async fn build_row(
             args.reveal_step_up
                 .as_str()
                 .contains("name=\"step_up_code\""),
+            install_seeded_global,
         )?
     };
     let save = render(Button {
@@ -497,7 +505,9 @@ pub(super) async fn build_row(
         key: field.key.into(),
         label: field.editor.label.into(),
         value: displayed(field, args.image.is_some()),
-        hint: if field.overridden {
+        hint: if field.overridden && install_seeded_global {
+            "Set by installation".into()
+        } else if field.overridden {
             "Set here".into()
         } else if let Some(source) = field.source {
             format!("Inherited from {}", source.as_str())
@@ -709,6 +719,7 @@ pub(super) fn render_toolbar(
 pub(super) fn restore_dialog(
     picked: &Picked,
     pending_restore: Option<&[String]>,
+    kept: usize,
     step_up: Html,
     csrf: &str,
 ) -> Result<Html> {
@@ -724,7 +735,11 @@ pub(super) fn restore_dialog(
         "This clears {} in {scope_name}, including any hidden by your search or filters.",
         form::count(held.len(), "changed setting").unwrap_or_default()
     );
-    let detail = "Each setting returns to its inherited value or default. This cannot be undone.";
+    let detail = if kept > 0 {
+        "Changed settings return to defaults while installation settings are kept."
+    } else {
+        "Each setting returns to its inherited value or default. This cannot be undone."
+    };
     if step_up.is_empty() {
         return render(
             ConfirmDialog {
