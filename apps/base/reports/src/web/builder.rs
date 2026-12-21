@@ -481,7 +481,7 @@ impl Builder {
         let about = vec![
             render(field("oversight", "Include subsidiaries")
                 .kind(InputKind::Checkbox).checked(self.oversight)
-                .hint("Adds data from subsidiaries whose admin has turned on sharing with your company, read-only. You still see only what you're permitted to. Contacts, accounts, affiliations, addresses and companies can't be included yet."))?,
+                .hint("Read-only data from sharing subsidiaries (contacts, accounts, affiliations, addresses and companies excluded)."))?,
             render(
                 field("name", "Label")
                     .hint("Example: Monthly sales")
@@ -672,7 +672,7 @@ impl Builder {
                 "one_of" => render(
                     field(&format!("f{i}_value"), "Values")
                         .value(&row.value)
-                        .hint("Separate values with commas; quote a value that holds one."),
+                        .hint("Separate values with commas and quote values containing commas."),
                 )?,
                 "range" => render(bound(format!("f{i}_value"), "From", &row.value, row))?,
                 _ => render(bound(format!("f{i}_value"), "Value", &row.value, row))?,

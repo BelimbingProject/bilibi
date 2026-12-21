@@ -77,7 +77,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, ENABLED, provenance!(), &Set
 inventory::submit! { Contribution::new(DEFINITIONS, SERVER_TIMING, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Global], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
-    editor: Some(Editor { group: "Performance", label: "Server-Timing header", help: "Send the Server-Timing response header on signed-in responses in Staging and Production. Dev always sends it; signed-out responses never do.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Performance", label: "Server-Timing header", help: "Send Server-Timing on signed-in Staging and Production responses (always on in Dev).", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 setting!(
     diagnostics::KEEP_DAYS,

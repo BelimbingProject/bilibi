@@ -773,9 +773,7 @@ impl Show {
         table.caption = "Recent runs";
         table.framed = false;
         if view.runs.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No runs yet. Each new event this watcher's trigger records shows here with why it matched and what it did.",
-            )));
+            table.empty = Some(TableEmpty::Content(Html::text("No runs yet.")));
         }
         let runs = render(Card {
             id: "watcher-runs-card",

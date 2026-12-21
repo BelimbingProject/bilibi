@@ -193,7 +193,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, CHALLENGE, provenance!(), &S
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "Public site", label: "\"I\'m not a bot\" on public forms",
-        help: "When on, public forms built to offer a bot check ask the visitor to complete the check provided by the installed extension, and a submission without a passing check is sent back to the form. Other forms, and every form while no such extension is installed, are unchanged.",
+        help: "Require the installed extension bot check on supported public forms.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(TENANT_ADMIN, CHALLENGE, provenance!(), &TenantAdmin) }

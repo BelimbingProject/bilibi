@@ -1100,7 +1100,7 @@ impl Values {
         render(Modal {
             id: "picklist-rename-dialog",
             title: "Rename pick-list",
-            description: "Only the name changes. The key and the values stay the same.",
+            description: "Renames the list without changing the key or values.",
             cancel_event: "close_rename",
             flash: Some(flash_map(&self.flash)),
             body: render(Form {
@@ -1132,7 +1132,7 @@ impl Values {
                 .id("picklist-new-code")
                 .label("Code")
                 .value(value("code"))
-                .hint("Leave blank to make it from the label. It never changes.")
+                .hint("Blank generates a fixed code from the label.")
                 .attr("maxlength", "64")
                 .errors(errors("code")),
         )?);

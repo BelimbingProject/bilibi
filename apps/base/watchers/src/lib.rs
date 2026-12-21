@@ -203,7 +203,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, AI_PROVIDER, provenance!(), 
     editor: Some(Editor {
         group: "Watchers",
         label: "AI provider for observations",
-        help: "The AI provider a watcher's AI observation asks, by name from AI providers. Leave empty for the first listed. AI for automation must be on.",
+        help: "AI provider name for watcher observations (blank uses the first listed).",
         capability: Some(APPROVE),
         reveal_duration_ms: 5_000,
     }),

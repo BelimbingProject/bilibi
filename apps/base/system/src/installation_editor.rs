@@ -279,7 +279,7 @@ impl LiveState<Scope, Error> for Editor {
                             Err(Error::StepUpRequired { reason, .. }) => {
                                 self.step_up_error = bilibi_step_up::inline_refusal(reason, post.field_posted).to_owned();
                             }
-                            Err(Error::Invalid) if mode == InstallationMode::Shared && !self.pages.instances.composition.customer_extensions().is_empty() => self.flash = Some("Shared service was refused because customer code is still composed. Build and install a code-free release first.".into()),
+                            Err(Error::Invalid) if mode == InstallationMode::Shared && !self.pages.instances.composition.customer_extensions().is_empty() => self.flash = Some("Remove customer code in a new release before switching to shared mode.".into()),
                             Err(Error::Forbidden) => self.flash = Some("Only the installation owner can change this setting.".into()),
                             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                             Err(error) => return Err(error),

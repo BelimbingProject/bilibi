@@ -121,7 +121,7 @@ pub(crate) fn refusal(error: ContractError, denied: &str) -> Result<Refusal> {
             Ok(Refusal::Message(ReportError::Conflict.to_string()))
         }
         _ => Ok(Refusal::Message(
-            "Reports are unavailable right now; nothing was saved.".into(),
+            "Reports are unavailable right now, so nothing was saved.".into(),
         )),
     }
 }

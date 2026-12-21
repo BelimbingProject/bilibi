@@ -67,7 +67,14 @@ bound!(
     "Rows per page",
     "How many rows a list report shows at a time."
 );
-bound!(MAX_GROUPS_KEY, 500, 10, bilibi_grid::MAX_RESULT_GROUPS, "Most groups in a summary", "A summary with more groups than this is refused; the reader adds a filter or groups more coarsely.");
+bound!(
+    MAX_GROUPS_KEY,
+    500,
+    10,
+    bilibi_grid::MAX_RESULT_GROUPS,
+    "Most groups in a summary",
+    "Summary results above this group count are refused."
+);
 // An export reads every page, and a page starts at most at Grid's offset bound.
 bound!(
     EXPORT_ROWS_KEY,

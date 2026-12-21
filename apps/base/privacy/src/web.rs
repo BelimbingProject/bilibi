@@ -802,7 +802,7 @@ impl Requests {
                     id: "privacy-request-modal",
                     title: "New request",
                     cancel_event: "close_modal",
-                    description: "Record what a person asked for. Their identity is verified next.",
+                    description: "Record the request before verifying identity.",
                     flash: Some(flash_map(&self.flash)),
                     body: form,
                     ..Modal::default()
@@ -1771,7 +1771,7 @@ impl RequestPage {
                 let field = Field::in_form(REVEAL_FORM, "reason")
                     .id("privacy-export-reason")
                     .label("Reason")
-                    .hint("A case or ticket reference. The download is recorded with it.")
+                    .hint("Case or ticket reference recorded with this download.")
                     .value(values.get("reason").cloned().unwrap_or_default())
                     .errors(errors.get("reason").cloned().unwrap_or_default())
                     .required();
@@ -1791,7 +1791,7 @@ impl RequestPage {
                     id: "privacy-export-modal",
                     title: "Download export",
                     cancel_event: "close_modal",
-                    description: "The export shows every field in full, including fields masked or withheld for you. Downloading it needs permission to reveal fields and a reason.",
+                    description: "Includes masked and withheld values, requiring reveal permission and a reason.",
                     flash: Some(flash_map(&self.flash)),
                     body: render(Form {
                         id: "privacy-export-form",
@@ -1807,7 +1807,7 @@ impl RequestPage {
                 id: "privacy-refuse-modal",
                 title: "Refuse request",
                 cancel_event: "close_modal",
-                description: "Say why the request is refused. The reason is kept with the request.",
+                description: "Reason kept with the refused request.",
                 flash: Some(flash_map(&self.flash)),
                 body: note_form(
                     "refuse",

@@ -242,7 +242,7 @@ impl SitePage {
                     .uploads
                     .input("logo", "public-site-logo")
                     .label("Logo")
-                    .hint("A PNG, JPEG, GIF or WebP image shown on the site's pages. Choose one, then use it; Save applies it. Leave empty to keep the current one."),
+                    .hint("PNG, JPEG, GIF or WebP image (blank keeps current)."),
             )
             .unwrap_or(Html::EMPTY),
             remove_logo: draft.has_logo.then(|| {
@@ -425,7 +425,7 @@ impl SitePage {
                 .label("Make it primary")
                 .value("true")
                 .checked(draft.primary)
-                .hint("Emailed links (invitations, password resets, calendar feeds) use the primary hostname. The first one is always primary."),
+                .hint("Emailed links use the primary hostname (first added is primary)."),
         })
     }
 

@@ -160,12 +160,12 @@ impl Pages {
             ContractError::Backend(Error::Conflict | Error::Stale { .. }) => Refusal::Stale,
             ContractError::Backend(Error::StepUpRequired { reason, .. }) => Refusal::StepUp(reason),
             ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-                Refusal::Message("You do not have permission to do that. Nothing was changed.")
+                Refusal::Message("You do not have permission to do that.")
             }
             ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
-                Refusal::Message("This no longer exists. Nothing was changed.")
+                Refusal::Message("This no longer exists.")
             }
-            _ => Refusal::Message("That did not work. Nothing was changed."),
+            _ => Refusal::Message("That did not work."),
         }))
     }
 }

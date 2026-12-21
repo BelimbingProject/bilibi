@@ -208,7 +208,7 @@ impl Index {
                         }
                         Ok(reply) => {
                             let detail = reply["results"][0]["error"]["fields"].as_object().into_iter().flat_map(|fields| fields.values()).filter_map(Value::as_array).flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-                            let message = if detail.is_empty() { "The change cannot be reviewed. It may have changed or you may not have permission.".to_owned() } else { detail };
+                            let message = if detail.is_empty() { "Cannot review this change because it changed or access is missing.".to_owned() } else { detail };
                             self.flash = Some((StatusKind::Error, message));
                         }
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),

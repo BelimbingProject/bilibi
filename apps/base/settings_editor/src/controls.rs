@@ -176,7 +176,7 @@ fn choice_control(
                     .options(ui_options(options))
                     .values(values)
                     .placeholder("None selected")
-                    .hint("Tick every value to keep. Untick all to use the inherited value.")
+                    .hint("Tick values to keep, or untick all to inherit.")
                     .wrapper_class("mb-0"),
             )
         }
