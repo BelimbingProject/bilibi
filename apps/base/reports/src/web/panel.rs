@@ -117,6 +117,7 @@ impl Panel {
                             total,
                             false,
                             &run.timezone,
+                            &run.mode,
                         )
                     }
                     RunResult::Rows { total, .. } => Chart::new(

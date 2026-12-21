@@ -116,11 +116,9 @@ impl Reports {
             }
         }
         let client = db.get().await.map_err(Error::from)?;
-        let timezone = self
-            .display
-            .display(&**client, scope, None, "en")
-            .await?
-            .timezone;
+        let shown = self.display.display(&**client, scope, None, "en").await?;
+        let mode = shown.mode.as_str().to_owned();
+        let timezone = shown.timezone;
         let page_size = self
             .setting(&**client, scope, contributions::PAGE_SIZE_KEY)
             .await?
@@ -412,6 +410,7 @@ impl Reports {
             oversight: outcomes,
             left_out,
             timezone,
+            mode,
             result,
         })
     }

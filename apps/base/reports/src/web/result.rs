@@ -247,6 +247,7 @@ pub(crate) fn summary(
     drill: bool,
     leaf_only: bool,
     zone: &str,
+    mode: &str,
 ) -> Result<(Html, Vec<Drillable>)> {
     let RunResult::Summary {
         groupings,
@@ -270,6 +271,7 @@ pub(crate) fn summary(
             total,
             drill,
             zone,
+            mode,
         ))?);
     }
     let mut flex = Vec::new();
@@ -500,6 +502,7 @@ pub(crate) fn matrix(
     host: &ListColumns,
     result: &RunResult,
     zone: &str,
+    mode: &str,
 ) -> Result<(Html, Vec<Drillable>)> {
     let RunResult::Summary {
         groupings,
@@ -523,6 +526,7 @@ pub(crate) fn matrix(
             total,
             true,
             zone,
+            mode,
         ))?);
     }
     let pivot = pivot(measures, lines, total);
@@ -634,8 +638,9 @@ pub(crate) fn agg_label(agg: &str) -> &'static str {
 /// measure (or the record count). Two: a category per first group and a
 /// series per second group, of the first measure. None: the total as a
 /// number. With `drill`, each bar or slice names the line it draws.
-/// `zone` is the company zone the buckets were read in; the chart writes an
-/// instant in that zone and leaves a calendar day on its own day.
+/// `zone` is the company zone the buckets were read in. `mode` is the
+/// viewer's top-bar mode (`company`, `local` or `utc`): an instant follows
+/// it, and a calendar day stays on its own day.
 pub(crate) fn figure(
     id: &str,
     title: &str,
@@ -646,6 +651,7 @@ pub(crate) fn figure(
     total: &(i64, Vec<Value>),
     drill: bool,
     zone: &str,
+    mode: &str,
 ) -> Chart {
     let measure_name = |i: usize| {
         measures.get(i).map_or_else(
@@ -670,7 +676,7 @@ pub(crate) fn figure(
             name: measure_name(0),
             values: vec![pick(total.0, &total.1)],
         }];
-        return Chart::with_zone(id, title, ChartKind::Kpi, Vec::new(), series, zone);
+        return Chart::with_clock(id, title, ChartKind::Kpi, Vec::new(), series, mode, zone);
     }
     if depth == 1 {
         let categories: Vec<String> = detail
@@ -693,7 +699,7 @@ pub(crate) fn figure(
                 })
                 .collect()
         };
-        let chart = Chart::with_zone(id, title, kind, categories, series, zone);
+        let chart = Chart::with_clock(id, title, kind, categories, series, mode, zone);
         return if drill {
             chart.drill("drill", |_, category| {
                 detail.get(category).map(|(n, _)| n.to_string())
@@ -748,12 +754,13 @@ pub(crate) fn figure(
                 .collect(),
         })
         .collect();
-    let chart = Chart::with_zone(
+    let chart = Chart::with_clock(
         id,
         title,
         kind,
         categories.iter().map(|v| key(0, v)).collect(),
         series,
+        mode,
         zone,
     );
     if drill {

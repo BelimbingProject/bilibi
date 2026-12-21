@@ -17,10 +17,12 @@
 //!   labels that would collide. Past that it says to filter or use fewer
 //!   groups. [`MAX_CATEGORIES`] is the one-series bar cap; the real cap
 //!   depends on the kind and how many series share each category.
-//! - A category that is `YYYY-MM-DD` or `Week of YYYY-MM-DD` is written
-//!   `6 Nov 2026`. An RFC3339 instant is written in the zone given to
-//!   [`Chart::with_zone`] (`6 Nov 2026, 09:13 UTC`). A calendar day is not
-//!   moved into another zone.
+//! - A category that is `YYYY-MM-DD`, `Week of YYYY-MM-DD` or `Sep 2025` is
+//!   written `6 Nov 2026`. An RFC3339 instant follows the viewer's mode
+//!   (`Chart::with_clock`): `utc` writes `6 Nov 2026, 16:00 UTC`, and
+//!   `company` or `local` writes the company zone. The axis text and the
+//!   Data fold carry the DateTime hook, so the top bar can switch. A
+//!   calendar day is not moved into another zone.
 use askama::Template;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 
@@ -44,7 +46,7 @@ const HEIGHT: f64 = 240.0;
 const LEFT: f64 = 56.0;
 const RIGHT: f64 = 12.0;
 const TOP: f64 = 12.0;
-const BOTTOM: f64 = 36.0;
+const BOTTOM: f64 = 44.0;
 /// Category labels shown along the axis at most; the rest are in each mark's
 /// title and the table.
 const AXIS_LABELS: usize = 12;
@@ -52,6 +54,8 @@ const LABEL_CHARS: usize = 14;
 /// The width of one character of `text-base` (14px) label text, near enough
 /// to lay out by. The figure is not stretched, so one user unit is one px.
 const CHAR_W: f64 = 8.4;
+/// The line box of that same label, used as the pitch between turned labels.
+const LINE_H: f64 = 18.0;
 /// Category labels that do not fit their spacing turn by this many degrees.
 const TURN: f64 = 40.0;
 /// Ticks on a value axis at most; a round step gives four to ten.
@@ -164,7 +168,7 @@ pub struct Chart {
     centre: String,
     legend: Vec<Legend>,
     headers: Vec<String>,
-    rows: Vec<(String, Vec<String>)>,
+    rows: Vec<DataRow>,
     /// The event a bar or slice raises once [`Chart::drill`] names one.
     drill_event: &'static str,
 }
@@ -178,6 +182,21 @@ struct AxisLabel {
     text: String,
     /// The label's `transform` when labels turn, else empty.
     turn: String,
+    /// Set for an RFC3339 instant, so the DateTime hook can follow the top bar.
+    iso: String,
+    company: String,
+    utc: String,
+    mode: String,
+    precision: String,
+}
+struct DataRow {
+    text: String,
+    iso: String,
+    company: String,
+    utc: String,
+    mode: String,
+    precision: String,
+    cells: Vec<String>,
 }
 /// A bar (`x`, `y`, `w`, `h`) or a slice (`d`), with its colour and title.
 struct Mark {
@@ -227,7 +246,8 @@ impl Chart {
         self
     }
     /// Builds the figure. `id` prefixes every element id; `title` names it.
-    /// Instants are written in UTC. Pass the company zone to [`Chart::with_zone`].
+    /// Instants are written in UTC. Pass the company zone and the viewer's
+    /// mode to [`Chart::with_clock`].
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -235,11 +255,12 @@ impl Chart {
         categories: Vec<String>,
         series: Vec<Series>,
     ) -> Self {
-        Self::with_zone(id, title, kind, categories, series, "UTC")
+        Self::with_clock(id, title, kind, categories, series, "utc", "UTC")
     }
 
     /// [`Chart::new`] with instants written in `zone` (an IANA name; an unknown
-    /// name is UTC). A `YYYY-MM-DD` category keeps that calendar day.
+    /// name is UTC), as the company mode. A `YYYY-MM-DD` category keeps that
+    /// calendar day.
     pub fn with_zone(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -248,13 +269,38 @@ impl Chart {
         series: Vec<Series>,
         zone: &str,
     ) -> Self {
-        Self::build(id, title, kind, categories, series, Vec::new(), zone)
+        Self::with_clock(id, title, kind, categories, series, "company", zone)
+    }
+
+    /// [`Chart::with_zone`] that follows the top-bar mode: `utc` writes UTC,
+    /// and `company` or `local` writes `zone`. `local` is replaced in the
+    /// browser from the company and UTC texts on each instant. A calendar
+    /// day is not moved.
+    pub fn with_clock(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        kind: ChartKind,
+        categories: Vec<String>,
+        series: Vec<Series>,
+        mode: &str,
+        zone: &str,
+    ) -> Self {
+        Self::build(
+            id,
+            title,
+            kind,
+            categories,
+            series,
+            Vec::new(),
+            Clock { mode, zone },
+        )
     }
 
     /// Builds a chart with owner-formatted values, indexed by series then category.
     /// Missing display values fall back to the geometry value; missing numeric
     /// values remain gaps. Supply the stored decimal scale in each display value.
-    /// Instants are written in UTC.
+    /// Instants are written in UTC. Pass a mode and zone to
+    /// [`Chart::with_display_values`].
     pub fn new_with_display_values(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -263,7 +309,38 @@ impl Chart {
         series: Vec<Series>,
         display_values: Vec<Vec<Option<String>>>,
     ) -> Self {
-        Self::build(id, title, kind, categories, series, display_values, "UTC")
+        Self::with_display_values(
+            id,
+            title,
+            kind,
+            categories,
+            series,
+            display_values,
+            "utc",
+            "UTC",
+        )
+    }
+
+    /// [`Chart::new_with_display_values`] with the viewer's mode and company zone.
+    pub fn with_display_values(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        kind: ChartKind,
+        categories: Vec<String>,
+        series: Vec<Series>,
+        display_values: Vec<Vec<Option<String>>>,
+        mode: &str,
+        zone: &str,
+    ) -> Self {
+        Self::build(
+            id,
+            title,
+            kind,
+            categories,
+            series,
+            display_values,
+            Clock { mode, zone },
+        )
     }
 
     fn build(
@@ -273,13 +350,16 @@ impl Chart {
         categories: Vec<String>,
         series: Vec<Series>,
         display_values: Vec<Vec<Option<String>>>,
-        zone: &str,
+        clock: Clock<'_>,
     ) -> Self {
-        let zone = TimeZone::get(zone).unwrap_or(TimeZone::UTC);
-        let categories: Vec<String> = categories
-            .into_iter()
-            .map(|text| reading(&text, &zone))
+        let zone = TimeZone::get(clock.zone).unwrap_or(TimeZone::UTC);
+        let mode = clock_mode(clock.mode);
+        let precision = instant_precision(&categories);
+        let read: Vec<Read> = categories
+            .iter()
+            .map(|text| read_category(text, &zone, mode, precision))
             .collect();
+        let categories: Vec<String> = read.iter().map(|item| item.text.clone()).collect();
         let display = |si: usize, i: usize, v: f64| {
             display_values
                 .get(si)
@@ -301,7 +381,7 @@ impl Chart {
             axis_x: num(WIDTH - RIGHT),
             left: num(LEFT),
             tick_x: num(LEFT - 6.0),
-            label_y: num(HEIGHT - 18.0),
+            label_y: num(HEIGHT - 14.0),
             turned: false,
             ticks: Vec::new(),
             labels: Vec::new(),
@@ -314,10 +394,10 @@ impl Chart {
             headers: std::iter::once(String::new())
                 .chain(series.iter().map(|s| s.name.clone()))
                 .collect(),
-            rows: categories
+            rows: read
                 .iter()
                 .enumerate()
-                .map(|(i, category)| {
+                .map(|(i, item)| {
                     let cells = series
                         .iter()
                         .enumerate()
@@ -330,7 +410,22 @@ impl Chart {
                                 .map_or("—".into(), |v| display(si, i, v))
                         })
                         .collect();
-                    (category.clone(), cells)
+                    let instant = item.instant.as_ref();
+                    DataRow {
+                        text: item.text.clone(),
+                        iso: instant.map(|label| label.iso.clone()).unwrap_or_default(),
+                        company: instant
+                            .map(|label| label.company.clone())
+                            .unwrap_or_default(),
+                        utc: instant.map(|label| label.utc.clone()).unwrap_or_default(),
+                        mode: instant
+                            .map(|label| label.mode.to_owned())
+                            .unwrap_or_default(),
+                        precision: instant
+                            .map(|label| label.precision.to_owned())
+                            .unwrap_or_default(),
+                        cells,
+                    }
                 })
                 .collect(),
         };
@@ -386,7 +481,7 @@ impl Chart {
                         label: s.name.clone(),
                     })
                     .collect();
-                chart.axes(kind, &categories, &series, value, &display);
+                chart.axes(kind, &categories, &series, &read, value, &display);
             }
         }
         chart
@@ -398,10 +493,13 @@ impl Chart {
         kind: ChartKind,
         categories: &[String],
         series: &[Series],
+        read: &[Read],
         value: impl Fn(&Series, usize) -> Option<f64>,
         display: &impl Fn(usize, usize, f64) -> String,
     ) {
         let n = categories.len();
+        let date_axis =
+            read.iter().any(|item| !item.blank) && read.iter().all(|item| item.blank || item.date);
         let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
         for i in 0..n {
             if kind == ChartKind::StackedBar {
@@ -462,10 +560,12 @@ impl Chart {
         let each = pitch(kind, series.len());
         // Dates stay whole. A long run is thinned until flat labels fit, and
         // the figure grows so the first and last stay inside it, on their
-        // categories. A short run turns instead, so every date is labelled.
-        // Other labels still turn when they do not fit.
-        let dates = categories.iter().all(|text| month_word(text));
-        let (shown, longest, width) = if dates {
+        // categories. When the labels do not fit flat, they turn at the
+        // diagonal pitch of one line, so a run of weeks or hours keeps each
+        // one, as long as that figure stays within the widest chart. Other
+        // labels still turn when they do not fit. Margins are capped so the
+        // plot cannot fold backwards.
+        let (shown, longest, width) = if date_axis {
             let longest = categories
                 .iter()
                 .map(|text| text.chars().count())
@@ -475,27 +575,33 @@ impl Chart {
             let mut width;
             for _ in 0..2 {
                 width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
-                let band = ((width - left - right) / n as f64).max(1.0);
+                let (fit_left, fit_right) = fit_plot(left, right, width, n as f64 * each);
+                let band = (width - fit_left - fit_right) / n as f64;
                 left = left.max(half - band / 2.0 + 4.0);
                 right = right.max(half - band / 2.0 + 4.0);
             }
             width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
-            let band = ((width - left - right) / n as f64).max(1.0);
-            let step = ((longest as f64 * CHAR_W + 8.0) / band).ceil().max(1.0) as usize;
-            // Turning every label beats thinning when the wider figure still
-            // fits: a short run of long dates (hours, weeks) keeps each one.
+            let (fit_left, fit_right) = fit_plot(left, right, width, n as f64 * each);
+            let band = (width - fit_left - fit_right) / n as f64;
+            let step = ((longest as f64 * CHAR_W + 8.0) / band.max(1.0))
+                .ceil()
+                .max(1.0) as usize;
+            // The gap between turned labels is one line measured along the
+            // diagonal, not the label's full horizontal reach.
             let reach = longest as f64 * CHAR_W * TURN.to_radians().cos();
-            let turned_band = reach + 12.0;
+            let turned_band = (LINE_H / TURN.to_radians().sin() + 4.0).max(each);
             let turned_left = left.max(reach - turned_band / 2.0 + 4.0);
-            let turned_width = turned_left + RIGHT + n as f64 * turned_band;
-            if step > 1 && turned_width <= MAX_WIDTH {
+            let natural = turned_left + RIGHT + n as f64 * turned_band;
+            if step > 1 && natural <= MAX_WIDTH {
                 self.turned = true;
                 right = RIGHT;
                 left = turned_left;
                 let shown = categories.iter().cloned().enumerate().collect();
-                (shown, longest, turned_width)
+                (shown, longest, WIDTH.max(natural))
             } else {
                 self.turned = false;
+                left = fit_left;
+                right = fit_right;
                 let shown = indexes(n, step)
                     .into_iter()
                     .filter_map(|i| categories.get(i).map(|text| (i, text.clone())))
@@ -526,6 +632,7 @@ impl Chart {
             }
             (shown, longest, width)
         };
+        let (left, right) = fit_plot(left, right, width, n as f64 * each);
         let plot_w = width - left - right;
         let plot_h = HEIGHT - TOP - BOTTOM;
         let y = |v: f64| TOP + (hi - v) / (hi - lo) * plot_h;
@@ -556,7 +663,23 @@ impl Chart {
                 } else {
                     String::new()
                 };
-                AxisLabel { x, text, turn }
+                let instant = read.get(i).and_then(|item| item.instant.as_ref());
+                AxisLabel {
+                    x,
+                    text,
+                    turn,
+                    iso: instant.map(|label| label.iso.clone()).unwrap_or_default(),
+                    company: instant
+                        .map(|label| label.company.clone())
+                        .unwrap_or_default(),
+                    utc: instant.map(|label| label.utc.clone()).unwrap_or_default(),
+                    mode: instant
+                        .map(|label| label.mode.to_owned())
+                        .unwrap_or_default(),
+                    precision: instant
+                        .map(|label| label.precision.to_owned())
+                        .unwrap_or_default(),
+                }
             })
             .collect();
         let title = |category: &str, s: &Series, si: usize, i: usize, v: f64| {
@@ -831,6 +954,72 @@ fn category_cap(kind: ChartKind, series: usize) -> usize {
     ((MAX_WIDTH - LEFT - RIGHT) / pitch(kind, series)).floor() as usize
 }
 
+/// The viewer's top-bar mode and the company zone an instant is written in.
+struct Clock<'a> {
+    mode: &'a str,
+    zone: &'a str,
+}
+
+/// One category after it has been read.
+struct Read {
+    text: String,
+    instant: Option<InstantLabel>,
+    /// A calendar day, a week, a month-year or an instant.
+    date: bool,
+    /// An empty bucket or `(none)`, ignored when deciding the axis is dates.
+    blank: bool,
+}
+
+/// An RFC3339 instant, with both texts the DateTime hook copies.
+struct InstantLabel {
+    iso: String,
+    company: String,
+    utc: String,
+    text: String,
+    precision: &'static str,
+    mode: &'static str,
+}
+
+/// `company`, `local` or `utc`. Anything else is the company mode.
+fn clock_mode(mode: &str) -> &'static str {
+    match mode {
+        "utc" => "utc",
+        "local" => "local",
+        _ => "company",
+    }
+}
+
+/// `second` when any instant has a non-zero second, so two times in one minute stay distinct.
+fn instant_precision(categories: &[String]) -> &'static str {
+    let seconds = categories.iter().any(|text| {
+        text.parse::<Timestamp>().ok().is_some_and(|instant| {
+            let zoned = instant.to_zoned(TimeZone::UTC);
+            zoned.second() != 0 || zoned.subsec_nanosecond() != 0
+        })
+    });
+    if seconds {
+        "second"
+    } else {
+        "minute"
+    }
+}
+
+fn is_blank(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty() || text == "(none)"
+}
+
+/// `Sep 2025`: a month word and a year, and nothing else.
+fn month_year(text: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let Some((month, year)) = text.split_once(' ') else {
+        return false;
+    };
+    year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && MONTHS.contains(&month)
+}
+
 /// `YYYY-MM-DD` as `6 Nov 2026`. The day is the calendar day, not a zone shift.
 fn date_text(day: Date) -> String {
     day.strftime("%-d %b %Y").to_string()
@@ -843,30 +1032,101 @@ fn calendar_date(text: &str) -> Option<Date> {
     text.parse().ok()
 }
 
-/// A category the axis can thin instead of turning: it names a month.
-fn month_word(text: &str) -> bool {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    text.split(|c: char| !c.is_ascii_alphabetic())
-        .any(|word| MONTHS.contains(&word))
-}
-
-/// How the axis and the Data table name a category.
-fn reading(text: &str, zone: &TimeZone) -> String {
+fn read_category(text: &str, zone: &TimeZone, mode: &'static str, precision: &'static str) -> Read {
+    if is_blank(text) {
+        return Read {
+            text: text.trim().to_owned(),
+            instant: None,
+            date: false,
+            blank: true,
+        };
+    }
     if let Some(rest) = text.strip_prefix("Week of ") {
         if let Some(day) = calendar_date(rest) {
-            return format!("Week of {}", date_text(day));
+            return Read {
+                text: format!("Week of {}", date_text(day)),
+                instant: None,
+                date: true,
+                blank: false,
+            };
         }
     }
     if let Some(day) = calendar_date(text) {
-        return date_text(day);
+        return Read {
+            text: date_text(day),
+            instant: None,
+            date: true,
+            blank: false,
+        };
+    }
+    if month_year(text) {
+        return Read {
+            text: text.to_owned(),
+            instant: None,
+            date: true,
+            blank: false,
+        };
     }
     if let Ok(instant) = text.parse::<Timestamp>() {
-        let zoned = instant.to_zoned(zone.clone());
-        return zoned.strftime("%-d %b %Y, %H:%M %Z").to_string();
+        let label = instant_label(instant, zone, mode, precision);
+        let text = label.text.clone();
+        return Read {
+            text,
+            instant: Some(label),
+            date: true,
+            blank: false,
+        };
     }
-    text.to_owned()
+    Read {
+        text: text.to_owned(),
+        instant: None,
+        date: false,
+        blank: false,
+    }
+}
+
+fn instant_label(
+    instant: Timestamp,
+    zone: &TimeZone,
+    mode: &'static str,
+    precision: &'static str,
+) -> InstantLabel {
+    let pattern = if precision == "second" {
+        "%-d %b %Y, %H:%M:%S"
+    } else {
+        "%-d %b %Y, %H:%M"
+    };
+    let utc = format!("{} UTC", instant.strftime(pattern));
+    let zoned = instant.to_zoned(zone.clone());
+    let company = format!("{} {}", zoned.strftime(pattern), zoned.strftime("%Z"));
+    let text = if mode == "utc" {
+        utc.clone()
+    } else {
+        company.clone()
+    };
+    InstantLabel {
+        iso: instant.to_string(),
+        company,
+        utc,
+        text,
+        precision,
+        mode,
+    }
+}
+
+/// Keeps `left + right` from eating the plot. `floor` is the width the marks need.
+fn fit_plot(mut left: f64, mut right: f64, width: f64, floor: f64) -> (f64, f64) {
+    let floor = floor.min((width - 1.0).max(1.0));
+    let spare = (width - floor).max(0.0);
+    let used = left + right;
+    if used <= spare {
+        return (left, right);
+    }
+    let overflow = used - spare;
+    let from_right = overflow.min(right.max(0.0));
+    right -= from_right;
+    left = (left - (overflow - from_right)).max(0.0);
+    (left, right)
 }
 
 /// Indexes to label, `step` apart, keeping the first and the last when the
