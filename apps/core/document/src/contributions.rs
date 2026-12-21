@@ -275,7 +275,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(
     editor: Some(Editor {
         group: "Documents",
         label: "Keep new document files for (days)",
-        help: "Days to protect new revisions from deletion (0 disables, and existing periods only extend).",
+        help: "Days to protect each new revision from deletion, counted from attachment (0: keep until the document is deleted). Existing periods can only be extended.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),

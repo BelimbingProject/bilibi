@@ -80,7 +80,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, DEFAULT_NEW
     editor: Some(Editor {
         group: "Consent",
         label: "Contacts with no decision",
-        help: "Default for contacts with no choice (required business messages bypass consent).",
+        help: "opted_out: contacts with no choice are not contacted. opted_in: they are, until they opt out. Required business messages ignore consent.",
         capability: Some(MANAGE),
         reveal_duration_ms: 5_000,
     }),

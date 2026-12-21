@@ -1024,7 +1024,7 @@ impl AgentAccess {
             return Err(ChatError::Invalid {
                 field: "message".into(),
                 message: format!(
-                    "Limit of {limit} conversations reached, so use an existing one or ask an administrator."
+                    "Limit of {limit} conversations reached, so open one you have or ask an administrator to raise \"AI chat conversations per person\"."
                 ),
             });
         }
