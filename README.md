@@ -54,6 +54,8 @@ Start in one of two places, depending on what you want to do:
 
 Both start the same way: clone the repository, then run `./bilibi start`. Bilibi opens in your browser at the sign-in page.
 
+New to Bilibi? The [get started guides](docs/guides/get-started/README.md) cover the install, your first day and connecting your AI bot.
+
 For example, a company that wants Bilibi for its own business clones the app maker, runs `./bilibi start`, and adds the Finance Domain. When it works for them, they push it to their own private repository and release it to their server. Someone fixing a Bilibi bug clones this repository instead, and sends the fix as a pull request.
 
 If you started here and want to keep what you built as your own product, `./bilibi new my-bilibi` turns it into an application, in a new folder next to this one.
@@ -256,6 +258,7 @@ Base keeps one copy of the small helpers every module needs; [`apps/base/HELPERS
 - [`AGENTS.md`](AGENTS.md): how agents build and change this repository.
 - [`DESIGN.md`](DESIGN.md): the UI design rules.
 - [AI plans for personal and shared apps](docs/guides/ai-plans.md): which Anthropic, OpenAI and Google plans may run a personal AI bot and which may serve several staff.
+- [Get started guides](docs/guides/get-started/README.md): install, the first day and AI Connect, for a person adopting Bilibi.
 - [Onboarding guides](docs/guides/onboard/README.md): connect an AI bot, then set up a company for selling and invoicing.
 - [`docs/architecture/`](docs/architecture/README.md): layers, modules, data, audit, security, and the decision records.
 - [`docs/versions.md`](docs/versions.md): versions and release tags, the software catalogue, and how the running program shows what it is made of.
