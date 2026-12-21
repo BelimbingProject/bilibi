@@ -129,7 +129,7 @@ pub struct Privacy {
     parties: Arc<bilibi_tenancy::PartyProofs>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     /// Names requesters, so the request list finds a person by name.
-    directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub(crate) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     /// Proves the contact record a hold names exists.
     records: Arc<bilibi_records::Records>,
     issuer: Issuer,

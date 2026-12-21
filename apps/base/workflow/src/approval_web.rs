@@ -97,7 +97,7 @@ struct Stack {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as d %}{% call d::confirm_dialog(id="approval-reason-dialog",consequence=title,detail=detail,confirm=confirm,working="Saving…",confirm_event=event,cancel_event="cancel_dialog",body=body) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as d %}{% call d::confirm_dialog(id="approval-reason-dialog",consequence=title,detail=detail,confirm=confirm,working="Saving…",confirm_event=event,cancel_event="cancel_dialog",body=body,destructive=destructive) %}{% endcall %}"#,
     ext = "html"
 )]
 struct Confirmation<'a> {
@@ -106,12 +106,24 @@ struct Confirmation<'a> {
     confirm: &'a str,
     event: &'a str,
     body: Html,
+    destructive: bool,
 }
 fn render(t: impl Template) -> Result<Html> {
     Html::render(&t).map_err(|_| Error::Internal)
 }
 fn button(label: &str, event: &str, name: &str, value: &str) -> Result<Html> {
+    button_variant(ButtonVariant::Secondary, label, event, name, value)
+}
+fn button_variant(
+    variant: ButtonVariant,
+    label: &str,
+    event: &str,
+    name: &str,
+    value: &str,
+) -> Result<Html> {
     render(Button {
+        variant,
+        button_type: if event.is_empty() { "" } else { "button" },
         event,
         name,
         value,
@@ -120,10 +132,10 @@ fn button(label: &str, event: &str, name: &str, value: &str) -> Result<Html> {
     })
 }
 fn link(label: &str, url: &str) -> Result<Html> {
-    render(ActionLink {
+    render(Button {
         href: url,
         body: Html::text(label),
-        ..ActionLink::default()
+        ..Button::default()
     })
 }
 fn field(name: &str, label: &str, value: &str) -> Field {
@@ -187,6 +199,8 @@ struct Dialog {
     title: String,
     detail: String,
     verb: String,
+    destructive: bool,
+    reason_label: &'static str,
 }
 struct State {
     pages: Pages,
@@ -681,14 +695,14 @@ impl State {
             ..Tabs::default()
         })?;
         let mut parts = vec![navigation];
-        if !self.error.is_empty() {
+        if !self.error.is_empty() && self.dialog.is_none() {
             parts.push(render(Alert {
                 kind: StatusKind::Error,
                 id: "approval-error",
                 body: Html::text(&self.error),
                 ..Alert::default()
             })?);
-            if self.mode == "detail" {
+            if self.mode == "detail" && self.history.is_none() {
                 parts.push(link("Open Waiting for my approval", "/workflow/approvals")?);
             }
         }
@@ -836,7 +850,7 @@ impl State {
                 if let Some(history) = &self.history {
                     let request = &history.request;
                     let mut record = vec![Html::text(&format!(
-                        "Request {} · {} · Revision {}",
+                        "Request #{} · {} · Revision {}",
                         request.id,
                         approval_state(&request.state),
                         request.revision
@@ -849,18 +863,56 @@ impl State {
                     }
                     record.push(link("Request details", &history.owner_url)?);
                     parts.push(render(Cluster { parts: record })?);
-                    parts.push(render(Facts {
-                        id: "approval-proposal",
-                        items: history
+                    if !history.summary.is_empty() {
+                        let client = db.get().await?;
+                        let locale = self
+                            .pages
+                            .locales
+                            .resolve(&**client, scope, None)
+                            .await?
+                            .locale;
+                        let display = self
+                            .pages
+                            .display
+                            .display(&**client, scope, None, locale)
+                            .await?;
+                        let items = history
                             .summary
                             .iter()
-                            .map(|value| Fact {
-                                title: &value.label,
-                                value: Html::text(&value.value),
-                                ..Fact::default()
+                            .enumerate()
+                            .map(|(index, item)| {
+                                let value = if let Ok(at) = item.value.parse::<jiff::Timestamp>() {
+                                    let rendered = display.render(
+                                        at,
+                                        bilibi_datetime::Format::DateTime,
+                                        bilibi_datetime::Precision::Minute,
+                                    );
+                                    let instant = Instant::new(
+                                        &rendered.iso,
+                                        &rendered.text,
+                                        &rendered.company,
+                                        &rendered.utc,
+                                        rendered.mode.as_str(),
+                                    );
+                                    render(bilibi_ui::flex_table::InstantView {
+                                        id: &format!("approval-summary-{index}"),
+                                        instant: &instant,
+                                    })?
+                                } else {
+                                    Html::text(&item.value)
+                                };
+                                Ok(Fact {
+                                    title: &item.label,
+                                    value,
+                                    ..Fact::default()
+                                })
                             })
-                            .collect(),
-                    })?);
+                            .collect::<Result<Vec<_>>>()?;
+                        parts.push(render(Facts {
+                            id: "approval-proposal",
+                            items,
+                        })?);
+                    }
                     let mut actions = Vec::new();
                     if let Some(item) = &self.detail {
                         for seat in &item.seats {
@@ -869,7 +921,8 @@ impl State {
                                 .iter()
                                 .find(|s| &s.key == seat)
                                 .map_or(seat.as_str(), |s| s.label.as_str());
-                            actions.push(button(
+                            actions.push(button_variant(
+                                ButtonVariant::Primary,
                                 &format!("Approve · {seat_label}"),
                                 "decision",
                                 "seat",
@@ -1221,7 +1274,7 @@ impl State {
             let mut body = vec![form(
                 "approval-reason",
                 "reason_change",
-                vec![field("reason", "Reason", &self.reason)
+                vec![field("reason", dialog.reason_label, &self.reason)
                     .kind(InputKind::Textarea)
                     .attrs(Attrs {
                         maxlength: Some(dialog.case.reason_characters.to_string()),
@@ -1244,6 +1297,7 @@ impl State {
                 confirm: &dialog.verb,
                 event: &format!("approval.{}", dialog.contract),
                 body: render(Stack { parts: body })?,
+                destructive: dialog.destructive,
             })?
         } else {
             Html::EMPTY
@@ -1556,25 +1610,10 @@ impl State {
         }
         text
     }
-    fn open_dialog(
-        &mut self,
-        case: ApprovalCase,
-        contract: &'static str,
-        input: Value,
-        title: &str,
-        detail: &str,
-        verb: &str,
-    ) {
+    fn open_dialog(&mut self, dialog: Dialog) {
         self.reason.clear();
         self.error.clear();
-        self.dialog = Some(Dialog {
-            case,
-            contract,
-            input,
-            title: title.into(),
-            detail: detail.into(),
-            verb: verb.into(),
-        });
+        self.dialog = Some(dialog);
     }
     async fn event(&mut self, request: &mut LiveRequest<'_, Scope>, event: &Value) -> Result<()> {
         let kind = value(event, "type");
@@ -1861,9 +1900,24 @@ impl State {
                     return Ok(());
                 };
                 let policy = self.policy.as_ref().ok_or(Error::Invalid)?;
-                match policy.validate(&case){
-                    Ok(())=>{let input=json!({"company":company,"expected":self.policy_id,"policy":serde_json::to_string(policy).map_err(|_|Error::Invalid)?});let explanation=self.policy_explanation(policy);self.open_dialog(case,case.policy_contract,input,"Approval rules change",&explanation,"Publish");},
-                    Err(_)=>self.error="These rules do not meet the required approval controls. Keep every required approver and safety rule.".into(),
+                match policy.validate(&case) {
+                    Ok(()) => {
+                        let input = json!({"company":company,"expected":self.policy_id,"policy":serde_json::to_string(policy).map_err(|_|Error::Invalid)?});
+                        let explanation = self.policy_explanation(policy);
+                        self.open_dialog(Dialog {
+                            case,
+                            contract: case.policy_contract,
+                            input,
+                            title: "Approval rules change".into(),
+                            detail: explanation,
+                            verb: "Publish".into(),
+                            destructive: false,
+                            reason_label: "Reason",
+                        });
+                    }
+                    Err(_) => {
+                        self.error = "These rules do not meet the required approval controls. Keep every required approver and safety rule.".into();
+                    }
                 }
             }
             "decision" | "rejection" => {
@@ -1901,35 +1955,43 @@ impl State {
                     .ok_or(Error::Invalid)?;
                 let approve = kind == "decision";
                 let input = json!({"request":item.request.id,"version":item.request.version,"subject_version":item.subject_version,"stage":stage.key,"seat":seat.key,"routing_version":item.request.routing_version,"approve":approve,"key":format!("approval:{}",uuid::Uuid::new_v4()),"input":{}});
-                self.open_dialog(
+                self.open_dialog(Dialog {
                     case,
-                    action.contract,
+                    contract: action.contract,
                     input,
-                    if approve {
+                    title: if approve {
                         "Approval decision"
                     } else {
                         "Request rejection"
-                    },
-                    if approve {
+                    }
+                    .into(),
+                    detail: if approve {
                         "Your approval is recorded now, and the request advances only after every required decision."
                     } else {
                         "Give a reason because one rejection ends the whole request."
-                    },
-                    if approve { "Approve" } else { "Reject" },
-                );
+                    }
+                    .into(),
+                    verb: if approve { "Approve" } else { "Reject" }.into(),
+                    destructive: !approve,
+                    reason_label: "Reason",
+                });
             }
             "recall" => {
                 let history = self.history.as_ref().ok_or(Error::NotFound)?;
                 let case = self.pages.engine.approval_case(&history.request.case)?;
                 let input = json!({"request":history.request.id,"version":history.request.version});
-                self.open_dialog(
+                self.open_dialog(Dialog {
                     case,
-                    case.recall_contract,
+                    contract: case.recall_contract,
                     input,
-                    "Request recall",
-                    "This ends the waiting request. A corrected request needs fresh approval.",
-                    "Recall",
-                );
+                    title: "Request recall".into(),
+                    detail:
+                        "This ends the waiting request. A corrected request needs fresh approval."
+                            .into(),
+                    verb: "Recall".into(),
+                    destructive: true,
+                    reason_label: "Reason",
+                });
             }
             "cover_end" => {
                 let id = input
@@ -1943,14 +2005,16 @@ impl State {
                     .ok_or(Error::NotFound)?;
                 let case = self.selected_case()?;
                 let input = json!({"delegation":id,"version":cover["version"]});
-                self.open_dialog(
+                self.open_dialog(Dialog {
                     case,
-                    case.revoke_contract,
+                    contract: case.revoke_contract,
                     input,
-                    "Cover cancellation",
-                    "Future decisions will return to their usual approver.",
-                    "End cover",
-                );
+                    title: "Cover cancellation".into(),
+                    detail: "Future decisions will return to their usual approver.".into(),
+                    verb: "End cover".into(),
+                    destructive: true,
+                    reason_label: "Reason",
+                });
             }
             "cover_review" => {
                 self.selected = input.get("case").cloned().unwrap_or_default();
@@ -1980,14 +2044,16 @@ impl State {
                     }
                 };
                 let input = json!({"company":company,"delegate":delegate,"starts":utc("starts")?,"ends":utc("ends")?});
-                self.open_dialog(
+                self.open_dialog(Dialog {
                     case,
-                    case.delegation_contract,
+                    contract: case.delegation_contract,
                     input,
-                    "Approval cover",
-                    "The cover account needs approval permission and can never approve requests it submitted.",
-                    "Arrange cover",
-                );
+                    title: "Approval cover".into(),
+                    detail: "The cover account needs approval permission and can never approve requests it submitted.".into(),
+                    verb: "Arrange cover".into(),
+                    destructive: false,
+                    reason_label: "Reason",
+                });
             }
             "exception_review" => {
                 let id = input
@@ -2003,14 +2069,17 @@ impl State {
                     return Err(Error::Forbidden);
                 }
                 let case = self.pages.engine.approval_case(&item.case)?;
-                self.open_dialog(
+                self.open_dialog(Dialog {
                     case,
-                    case.review_contract,
-                    json!({"exception":id}),
-                    "Exception review",
-                    "Records your inspection without approving or repeating the action.",
-                    "Record review",
-                );
+                    contract: case.review_contract,
+                    input: json!({"exception":id}),
+                    title: "Exception review".into(),
+                    detail: "Records your inspection without approving or repeating the action."
+                        .into(),
+                    verb: "Record review".into(),
+                    destructive: false,
+                    reason_label: "Review note",
+                });
             }
             _ => return Err(Error::Invalid),
         }
@@ -2366,7 +2435,11 @@ impl LiveState<Scope, Error> for State {
             }
             Ok(LiveBody {
                 html: self.body(req.db, req.scope).await?,
-                query: self.list.to_params(),
+                query: if self.mode == "detail" {
+                    HashMap::new()
+                } else {
+                    self.list.to_params()
+                },
                 ..LiveBody::default()
             })
         })
