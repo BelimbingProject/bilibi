@@ -287,6 +287,8 @@ impl Index {
         let client = db.get().await?;
         let named =
             bilibi_company::work_companies(&**client, scope, &[crate::SUPPRESSIONS_VIEW]).await?;
+        let can_open_tenant = named.is_empty()
+            && bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await?;
         self.company_names = named
             .iter()
             .map(|company| (company.id.get(), company.name.clone()))
@@ -436,13 +438,24 @@ impl Index {
         table.framed = false;
         if row_count == 0 {
             if named.is_empty() {
-                table.empty = Some(TableEmpty::State(
-                    EmptyState::missing(
-                        "No company access",
-                        "Suppressions are kept per company. Ask a tenant owner for access to a company.",
-                    )
-                    .id("consent-suppressions-no-desk"),
-                ));
+                let mut empty = EmptyState::missing(
+                    "No desk",
+                    if can_open_tenant {
+                        "Assign a desk in Tenant to view company suppressions."
+                    } else {
+                        "Ask a tenant owner for a desk to view company suppressions."
+                    },
+                )
+                .id("consent-suppressions-no-desk");
+                if can_open_tenant {
+                    empty = empty.action(render(Button {
+                        id: "consent-suppressions-tenant",
+                        href: "/tenant",
+                        body: Html::text("Open Tenant"),
+                        ..Button::default()
+                    })?);
+                }
+                table.empty = Some(TableEmpty::State(empty));
             } else {
                 let filtered = !self.list.search.trim().is_empty()
                     || self.list.filters["channel"] != "all"

@@ -72,7 +72,7 @@ impl FollowUp {
         if scope.actor().principal().is_none() && scope.current_company() != Some(company) {
             return Err(bilibi_agent_api::invalid(
                 "record_id",
-                "Switch to the source record’s workplace before creating its task.",
+                "Switch to the source record desk before creating a task.",
             ));
         }
         let permission = if scope.actor().principal().is_some() {

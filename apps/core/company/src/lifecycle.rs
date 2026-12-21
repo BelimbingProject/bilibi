@@ -75,7 +75,7 @@ pub enum LifecycleError {
     InvalidTransition(String),
     #[error("The tenant's primary company cannot be archived or suspended")]
     PrimaryCompany,
-    #[error("You cannot archive or suspend your current workplace")]
+    #[error("You cannot archive or suspend your current desk")]
     OwnCompany,
     #[error(transparent)]
     Write(#[from] WriteError),

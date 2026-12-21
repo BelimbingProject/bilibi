@@ -608,7 +608,7 @@ impl Panel {
         Ok(html)
     }
 
-    fn no_desk(&self) -> Result<LiveBody> {
+    fn no_desk(&self, can_open_tenant: bool) -> Result<LiveBody> {
         let heading_id = format!("{}-heading", self.anchor);
         let mut top = render(SectionHeading {
             title: "Consent",
@@ -624,13 +624,24 @@ impl Panel {
                 ..PanelNotice::default()
             })?);
         }
-        let empty = render(
-            EmptyState::missing(
-                "No company access",
-                "Consent is kept per company. Ask a tenant owner for access to a company.",
-            )
-            .id(format!("{}-no-desk", self.anchor)),
-        )?;
+        let mut empty = EmptyState::missing(
+            "No desk",
+            if can_open_tenant {
+                "Assign a desk in Tenant to view company consent."
+            } else {
+                "Ask a tenant owner for a desk to view company consent."
+            },
+        )
+        .id(format!("{}-no-desk", self.anchor));
+        if can_open_tenant {
+            empty = empty.action(render(Button {
+                id: &format!("{}-tenant", self.anchor),
+                href: "/tenant",
+                body: Html::text("Open Tenant"),
+                ..Button::default()
+            })?);
+        }
+        let empty = render(empty)?;
         let content = render(Stack {
             parts: vec![top, empty],
         })?;
@@ -674,7 +685,9 @@ impl Panel {
         let Some(company) = self.company else {
             self.draft = None;
             self.lift = None;
-            return self.no_desk();
+            let can_open_tenant =
+                bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await?;
+            return self.no_desk(can_open_tenant);
         };
         let standing = consent.for_person(db, scope, company, self.person).await?;
         let versions = consent

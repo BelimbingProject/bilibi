@@ -13,8 +13,8 @@ use bilibi_agent_api::{page::Call, Error as OperationError};
 use bilibi_database::Db;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Alert, Button, ButtonVariant, Card, Choice, Field, FlashGroup, Form, Header, IdentityImage,
-    InputKind, StatusKind, UploadSpec, Uploads,
+    ActionLink, Alert, Button, ButtonVariant, Card, Choice, Field, FlashGroup, Form, Header,
+    IdentityImage, InputKind, StatusKind, UploadSpec, Uploads,
 };
 use serde_json::json;
 
@@ -161,6 +161,9 @@ impl Profile {
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
         let pages: Vec<LandingPage> = self.pages.users.landing_pages(&**client, scope).await?;
         let image_url = self.pages.users.profile_image_url(&**client, scope).await;
+        let can_open_tenant = scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+            && scope.current_company().is_none()
+            && bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await?;
         db.release();
         let name = render(
             &Field::in_form("profile", "name")
@@ -267,16 +270,24 @@ impl Profile {
         let desk_notice = if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
             && scope.current_company().is_none()
         {
-            let guidance = if scope.actor().person().is_none() {
-                "Your account has no Person linked and no desk yet. Ask a tenant administrator to link your Person and give you a desk."
+            let body = if can_open_tenant {
+                let mut html = Html::text("Your account has no desk yet. ");
+                html.push(&render(&ActionLink {
+                    id: "profile-no-desk-tenant",
+                    href: "/tenant",
+                    body: Html::text("Open Tenant"),
+                    ..ActionLink::default()
+                })?);
+                html.push(&Html::text(" to assign a desk in a company."));
+                html
             } else {
-                "Your account has no desk yet. Ask a tenant administrator to give you a desk in a company."
+                Html::text("Your account has no desk yet, so ask a tenant owner for a desk.")
             };
             render(&Alert {
                 id: "profile-no-desk-notice",
                 kind: StatusKind::Info,
                 class: "",
-                body: Html::text(guidance),
+                body,
             })?
         } else {
             Html::EMPTY

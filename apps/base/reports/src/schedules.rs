@@ -778,7 +778,7 @@ impl Reports {
                     .skip_unqueued(db,
                         tenant,
                         delivery,
-                        "The recipient's account is no longer active or they no longer have a desk in this workplace.",
+                        "The recipient's account is no longer active or they no longer have a desk in this company.",
                     )
                     .await;
             }
