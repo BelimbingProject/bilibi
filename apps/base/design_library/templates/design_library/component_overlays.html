@@ -9,7 +9,7 @@
             </div>
             {% call ui::card(id=crate::sections::COMPONENT_MODAL.anchor, title=crate::sections::COMPONENT_MODAL.title, inner_class="space-y-2", in_section=true) %}{{ self.card_component_modal()? }}{% endcall %}
             {% call ui::card(id=crate::sections::COMPONENT_CREATE_DIALOG.anchor, title=crate::sections::COMPONENT_CREATE_DIALOG.title, inner_class="space-y-2", in_section=true) %}
-              <p class="text-xs text-ink-muted">TODO(copy)</p>
+              <p class="text-xs text-ink-muted">The list header button opens a create form in a modal.</p>
               {{ self.create_opener()? }}
               {% if !self.state.create_note.is_empty() %}<p id="design-library-create-note" class="text-xs text-ink-muted">{{ self.state.create_note }}</p>{% endif %}
               {{ self.create_dialog()? }}

@@ -164,7 +164,7 @@ impl View<'_> {
         Ok(CreateDialog {
             id: "design-library-create",
             noun: "Company",
-            title: "Edit example company",
+            title: "New example company",
             description: "Changes stay in this preview.",
             open: self.state.creating,
             open_event: "open-create",

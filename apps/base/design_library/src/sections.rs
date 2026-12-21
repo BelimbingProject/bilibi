@@ -52,7 +52,7 @@ card!(
 card!(
     COMPONENT_PHONE_LIST,
     "component-phone-list",
-    "TODO(copy)",
+    "Phone list",
     "list",
     "table"
 );
@@ -216,7 +216,7 @@ card!(
 card!(
     COMPONENT_CREATE_DIALOG,
     "component-create-dialog",
-    "TODO(copy)",
+    "Create dialog",
     "dialog",
     "form"
 );
