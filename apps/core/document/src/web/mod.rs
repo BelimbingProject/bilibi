@@ -398,10 +398,20 @@ impl Page<Scope, Error> for Pages {
                     input: LiveInput::Refresh,
                 })
                 .await?;
+            // The detail page is titled by the document it shows.
+            let title = if request.operation == "detail" {
+                let document = self
+                    .documents
+                    .get(request.db, scope, record_id(&request)?)
+                    .await?;
+                Some(document.name)
+            } else {
+                None
+            };
             Ok(PageBody {
                 html: body.html,
                 live: true,
-                title: None,
+                title,
             })
         })
     }
