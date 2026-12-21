@@ -995,19 +995,23 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 [data-tab-scroller] { scrollbar-color: var(--color-ink-subtle) transparent; }
 
 /* The notch of an unframed table sits its own height (`h-3.5`, 14 px) above
- * the table, out of flow. The frame reserves 16 px for it, inside the card,
- * so the card's top edge and a heading's 8 px / 12 px padding stay level with
- * a card that has no table. The gap between cards is the page rhythm below,
- * never this margin. Screen-reader-only headings take no room. The component
- * marks its frame `data-unframed`; no page carries the notch's height. */
+ * the table, out of flow. Reserving 28 px (`--spacing(7)`) clears the 14 px
+ * notch and leaves 14 px of air below a card header border or preceding
+ * sibling; under a page header (`pb-3`, 12 px) the 16 px (`--spacing(4)`)
+ * step gives the same 14 px of air. Screen-reader-only headings take no room.
+ * The component marks its frame `data-unframed`; no page carries the notch's
+ * height. */
 [data-table-frame][data-unframed] {
-  margin-top: --spacing(4);
+  margin-top: --spacing(7);
 }
 
 /* A titleless card wrapping an unframed table puts the table flush with the
  * card's top border so the notch sits above the card instead of inside an
  * empty bordered strip above the table header. */
-[data-card] > [data-card-body]:first-child > [data-table-frame][data-unframed]:first-child {
+[data-card] > [data-card-body]:first-child > :is(
+  [data-table-frame][data-unframed]:first-child,
+  .sr-only:first-child + [data-table-frame][data-unframed]
+) {
   margin-top: 0;
 }
 
@@ -1023,6 +1027,20 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 
 .ui-wide-stack > :nth-last-child(n + 2 of :not([hidden], [data-live-panel-slot]:has(> :empty))) {
   margin-bottom: --spacing(4) !important;
+}
+
+.ui-wide-stack > :is(
+  [data-table-frame][data-unframed],
+  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+) {
+  margin-top: --spacing(4) !important;
+}
+
+.ui-wide-stack > :not([hidden], [data-live-panel-slot]:has(> :empty)) ~ :is(
+  [data-table-frame][data-unframed],
+  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+) {
+  margin-top: --spacing(7) !important;
 }
 
 /* Page rhythm (DESIGN.md, Compact scale). One scale for every page:
@@ -1047,9 +1065,18 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-top: --spacing(3) !important;
 }
 
-[data-page] > [data-table-frame][data-unframed],
-[data-page] > [data-page-header] + [data-card]:has(> [data-card-body]:first-child > [data-table-frame][data-unframed]:first-child) {
+[data-page] > :is(
+  [data-table-frame][data-unframed],
+  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+) {
   margin-top: --spacing(4) !important;
+}
+
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :is(
+  [data-table-frame][data-unframed],
+  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+) {
+  margin-top: --spacing(7) !important;
 }
 
 /* The same 16 px between cards one wrapper under the page (a page-owned
@@ -1062,6 +1089,20 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 
 [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > [data-card] + [data-card] {
   margin-top: --spacing(4) !important;
+}
+
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :is(
+  [data-table-frame][data-unframed],
+  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+) {
+  margin-top: --spacing(4) !important;
+}
+
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :is(
+  [data-table-frame][data-unframed],
+  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+) {
+  margin-top: --spacing(7) !important;
 }
 
 /* A form's fields are 12 px apart; its action row is 16 px below them
@@ -1138,6 +1179,13 @@ dialog .ui-form > [data-form-actions] {
   margin-top: 0 !important;
   margin-bottom: 0 !important;
   min-width: 0;
+}
+
+:is(.ui-stack, .ui-surface, .ui-form) > :is(
+  [data-table-frame][data-unframed],
+  [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+) {
+  margin-top: 0.875rem !important;
 }
 
 .ui-form :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
