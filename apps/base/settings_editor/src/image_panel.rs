@@ -258,7 +258,7 @@ impl Panel {
                 Ok(false)
             }
             Err(_) => {
-                self.notice = Some("The image was not saved. Try again.");
+                self.notice = Some("Could not save the image, so try again.");
                 Ok(false)
             }
         }
@@ -296,7 +296,7 @@ impl Panel {
             ),
             (None, Some(_)) => (
                 Html::EMPTY,
-                format!("The {word} cannot be shown. Choose the image again."),
+                format!("Cannot show the {word}, so choose the image again."),
             ),
             (None, None) => (Html::EMPTY, format!("No {word} yet.")),
         };

@@ -490,7 +490,7 @@ fn present(
             row["proof_asset_id"].as_i64().is_some() && row["proof_digest"].as_str().is_some()
         });
         if before > 0 && releases.is_empty() && message.is_empty() {
-            message = "The setup files have no matching .proof.json assets. Publish each operator proof beside the exact archive.".into();
+            message = "No matching .proof.json assets found, so publish each operator proof beside the exact archive.".into();
         }
     } else {
         for row in &mut releases {
@@ -508,13 +508,13 @@ fn present(
     }
     if identity_changed {
         message = format!(
-            "GitHub now says {repository} is repository {}, not the number {} pinned in Release trust. Installation is refused until the installation owner reviews a Release trust change with fresh 2FA.",
+            "GitHub ID for {repository} is {}, not pinned {}. Installation is refused until the installation owner reviews Release trust with fresh 2FA.",
             live_id.unwrap_or(0),
             saved.repository_id.unwrap_or(0)
         );
     } else if !accepted && live_id.is_some() {
         message = format!(
-            "GitHub repository {repository} is number {}, which does not match Release trust. Installation is refused.",
+            "GitHub ID for {repository} is {}, which does not match Release trust, so installation is refused.",
             live_id.unwrap_or(0)
         );
     } else if releases.is_empty() && message.is_empty() {
@@ -999,7 +999,7 @@ fn apply_rate(cache: &mut Value, reply: &Reply) {
         if let Some(until) = until {
             cache["limited_until"] = json!(until.to_string());
             cache["message"] = json!(format!(
-                "GitHub is limiting requests until {until}. The list saved earlier is shown."
+                "GitHub is rate-limiting requests until {until}, showing the saved list."
             ));
         }
     }

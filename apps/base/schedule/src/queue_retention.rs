@@ -51,7 +51,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, KEEP_DAYS, 
     default: || json!(KEEP_DAYS_DEFAULT), nullable: false, encrypted: false,
     minimum: Some(KEEP_DAYS_MIN as f64), maximum: Some(KEEP_DAYS_MAX as f64), validator: None,
     editor: Some(bilibi_settings::Editor { group: "Schedule", label: "Finished job retention",
-        help: "Days to keep finished background jobs; 0 keeps them all.", capability: Some(crate::MANAGE), reveal_duration_ms: 5_000 }),
+        help: "Days to keep finished background jobs (0 keeps all).", capability: Some(crate::MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 pub(crate) struct QueueRetention {

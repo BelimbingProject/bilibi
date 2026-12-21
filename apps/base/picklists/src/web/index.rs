@@ -324,7 +324,7 @@ impl Index {
                 .label("Key")
                 .value(value("key"))
                 .attr("maxlength", "64")
-                .hint("Leave blank to make it from the name. It never changes.")
+                .hint("Blank generates the key from the name, and it never changes.")
                 .errors(errors("key")),
         )?);
         body.push(&render(
@@ -340,7 +340,7 @@ impl Index {
                         .map(|list| Choice::new(&list.label, &list.key).detail(&list.key))
                         .collect(),
                 )
-                .hint("Optional. Choose a list when each value here belongs to a value there, like a reason under a stage. It never changes."),
+                .hint("Optional parent list for values under another list, such as reasons under stages (cannot change later)."),
         )?);
         let mut actions = render(Button {
             event: "close_list",

@@ -826,7 +826,7 @@ fn new_dialog(draft: &NewDraft, types: &HashMap<String, String>) -> Result<Html>
         id: "report-new",
         title: "New report",
         cancel_event: "close_modal",
-        description: "Choose what to report on. You pick its columns, filters and groups next.",
+        description: "Choose a record type to report on.",
         body: form,
         ..Modal::default()
     })

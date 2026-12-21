@@ -202,7 +202,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(SECTIONS, "base/l
     title: "Labels",
     personal: false,
     audit_kinds: &[AuditKind::every("label", &["kind", "subject"])],
-    undo: Some(Undo { read: "base.labels.list", read_input: empty_input, action: Some(UndoAction { operation: "base.labels.clear", event: "customisation.labels", label: "Restore default", detail: "The module's original word will be shown again." }), rows: label_rows }),
+    undo: Some(Undo { read: "base.labels.list", read_input: empty_input, action: Some(UndoAction { operation: "base.labels.clear", event: "customisation.labels", label: "Restore default", detail: "Restores the original default word." }), rows: label_rows }),
     changes: Some(Changes {
         purpose: "Show your own word for a menu item, a record type or a field.",
         limits: "1 to 60 characters of plain text. Operation keys, routes and permission keys never change.",

@@ -637,7 +637,7 @@ Provenance { module: "base/schedule", source: file!(), line: line!() },
     default: || serde_json::json!(board::KEEP_DAYS_DEFAULT), nullable: false, encrypted: false,
     minimum: Some(board::KEEP_DAYS_MIN as f64), maximum: Some(board::KEEP_DAYS_MAX as f64), validator: None,
     editor: Some(bilibi_settings::Editor { group: "Schedule", label: "Schedule history retention",
-        help: "Days to keep finished schedule runs; 0 keeps them all.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+        help: "Days to keep finished schedule runs (0 keeps all).", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 bilibi_menu::contribute!(
     "base/schedule",

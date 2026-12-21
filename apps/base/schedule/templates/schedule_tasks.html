@@ -5,7 +5,7 @@
 <div class="min-w-[240px] flex-1">{% call forms::input(field=search) %}{% endcall %}</div>
 <div>{% call forms::input(field=status) %}{% endcall %}</div>
 </form>
-<p id="schedule-zone-note" class="mt-2 text-xs text-ink-muted">Schedules show in the top-bar time zone. Select a fixed time to change it.</p>
+<p id="schedule-zone-note" class="mt-2 text-xs text-ink-muted">Uses the top-bar time zone unless you pick a fixed time.</p>
 </div>
 {{ unavailable|safe }}
 {{ card|safe }}

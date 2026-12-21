@@ -1242,7 +1242,7 @@ impl Show {
                     .flatten();
                 if report.kind == Kind::Matrix && matrix.is_none() && !report.definition.oversight {
                     let message = format!(
-                        "More than {} values run across, so this matrix is shown as a summary. Filter it, or group across a field with fewer values.",
+                        "Over {} columns, so shown as a summary (filter or choose a smaller grouping).",
                         result::MAX_ACROSS
                     );
                     out.push(&alert("report-matrix-wide", StatusKind::Info, &message)?);
@@ -1404,7 +1404,7 @@ impl Show {
         table.caption = "Your exports of this report";
         table.framed = false;
         table.empty = Some(bilibi_ui::TableEmpty::Content(Html::text(
-            "Prepare the whole result in the background when it is too large to download at once. It is kept for a few days.",
+            "Prepare large results in the background (kept for a few days).",
         )));
         let mut actions = render(Button {
             id: "report-prepare-csv",

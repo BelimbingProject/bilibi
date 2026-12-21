@@ -1901,7 +1901,22 @@ impl State {
                     .ok_or(Error::Invalid)?;
                 let approve = kind == "decision";
                 let input = json!({"request":item.request.id,"version":item.request.version,"subject_version":item.subject_version,"stage":stage.key,"seat":seat.key,"routing_version":item.request.routing_version,"approve":approve,"key":format!("approval:{}",uuid::Uuid::new_v4()),"input":{}});
-                self.open_dialog(case,action.contract,input,if approve{"Approval decision"}else{"Request rejection"},if approve{"Your approval will be recorded. The request proceeds only after every required decision."}else{"One rejection ends this whole request. Give a reason so its requester can act on it."},if approve{"Approve"}else{"Reject"});
+                self.open_dialog(
+                    case,
+                    action.contract,
+                    input,
+                    if approve {
+                        "Approval decision"
+                    } else {
+                        "Request rejection"
+                    },
+                    if approve {
+                        "Your approval is recorded now, and the request advances only after every required decision."
+                    } else {
+                        "Give a reason because one rejection ends the whole request."
+                    },
+                    if approve { "Approve" } else { "Reject" },
+                );
             }
             "recall" => {
                 let history = self.history.as_ref().ok_or(Error::NotFound)?;
@@ -1965,7 +1980,14 @@ impl State {
                     }
                 };
                 let input = json!({"company":company,"delegate":delegate,"starts":utc("starts")?,"ends":utc("ends")?});
-                self.open_dialog(case,case.delegation_contract,input,"Approval cover","The cover account needs its own approval permission. Cover never permits approval of its own requests.","Arrange cover");
+                self.open_dialog(
+                    case,
+                    case.delegation_contract,
+                    input,
+                    "Approval cover",
+                    "The cover account needs approval permission and can never approve requests it submitted.",
+                    "Arrange cover",
+                );
             }
             "exception_review" => {
                 let id = input
@@ -1981,7 +2003,14 @@ impl State {
                     return Err(Error::Forbidden);
                 }
                 let case = self.pages.engine.approval_case(&item.case)?;
-                self.open_dialog(case,case.review_contract,json!({"exception":id}),"Exception review","Review records your inspection. It does not give approval or repeat the original action.","Record review");
+                self.open_dialog(
+                    case,
+                    case.review_contract,
+                    json!({"exception":id}),
+                    "Exception review",
+                    "Records your inspection without approving or repeating the action.",
+                    "Record review",
+                );
             }
             _ => return Err(Error::Invalid),
         }

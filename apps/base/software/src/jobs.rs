@@ -508,7 +508,7 @@ pub async fn end_silent(
     minutes: i32,
 ) -> Result<bool> {
     let result = json!({
-        "message": format!("The installer stopped answering for {minutes} minutes before it paused the service. Check the highest admitted tag in Release trust before trying again. An admitted setup tag requires a new tag."),
+        "message": format!("Installer stopped answering for {minutes} minutes without pausing the service. Check the highest admitted tag in Release trust before retrying (an admitted setup tag requires a new tag)."),
         "migrated": false,
         "reason": "installer_silent",
     });

@@ -387,7 +387,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, AUDIT_MINIMUM, provenance!()
     value_type: ValueType::Integer, scopes: &[ScopeKind::Company], default: || serde_json::Value::Null,
     nullable: true, encrypted: false, minimum: Some(1.0), maximum: Some(36500.0), validator: None,
     editor: Some(Editor { group: "Personal data retention", label: "Audit evidence: legal minimum days",
-        help: "Days audit evidence keeps a person's values after an erasure, as the law requires this company. Empty erases them at once; the retention sweep erases them once the period has passed.",
+        help: "Days to keep erased values in audit evidence before the retention sweep erases them (blank erases at once).",
         capability: Some(RETENTION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 // Retention sweeps: a daily scheduled task.

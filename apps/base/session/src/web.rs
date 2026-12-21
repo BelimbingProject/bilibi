@@ -966,7 +966,7 @@ impl Own {
         table.actions = self.rows.iter().any(|row| row.id != current);
         if shown.is_empty() {
             table.empty = Some(TableEmpty::Content(Html::text(
-                "No sessions match your search. Try another device or IP address.",
+                "No sessions match, so try another device or IP address.",
             )));
         }
         let card = render(Card {

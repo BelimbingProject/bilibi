@@ -862,7 +862,7 @@ impl Editor {
                     .id("watcher-draft-trigger")
                     .label("Watch")
                     .value(title)
-                    .hint("A watcher keeps its trigger; draft a new watcher for another one.")
+                    .hint("Fixed trigger (create a new watcher for another one).")
                     .readonly(),
             )?);
         } else {
@@ -897,7 +897,7 @@ impl Editor {
                 .label("Asked for (optional)")
                 .kind(InputKind::Textarea)
                 .value(&self.explanation)
-                .hint("The request in the words it was first made. It is kept with this version.")
+                .hint("Original request kept with this version.")
                 .attr("rows", "2")
                 .attr("maxlength", &EXPLANATION_MAX.to_string()),
         )?);
@@ -1169,8 +1169,7 @@ impl Editor {
                 let mut body = render(SectionHeading {
                     title: "Review",
                     id: "watcher-draft-review-heading",
-                    description:
-                        "What this version does. Nothing runs until an administrator approves it.",
+                    description: "Inactive until an administrator approves this version.",
                     ..SectionHeading::default()
                 })?;
                 let mut items = vec![Fact {
@@ -1389,8 +1388,7 @@ impl Editor {
         render(Modal {
             id: "watcher-draft-dialog",
             title: &title,
-            description:
-                "Saved as a version for review. It runs only once an administrator approves it.",
+            description: "Saved for review and inactive until an administrator approves it.",
             cancel_event: "draft_close",
             width: ModalWidth::Wide,
             flash: Some(flash_map(&self.flash)),
