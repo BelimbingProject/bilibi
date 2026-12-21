@@ -8,6 +8,8 @@
                 </div><div class="gap-2 flex justify-between text-sm">
                   <span class="text-ink-muted">Date</span>{{ self.control("design-library-date")? }}
                 </div><div class="gap-2 flex justify-between text-sm">
+                  <span class="text-ink-muted">Month heading</span><span id="design-library-month-label" class="tabular-nums">{{ self.month_label() }}</span>
+                </div><div class="gap-2 flex justify-between text-sm">
                   <span class="text-ink-muted">Time</span>{{ self.control("design-library-time")? }}
                 </div><div class="gap-2 flex justify-between text-sm">
                   <span class="text-ink-muted">To the second</span>{{ self.control("design-library-date-time-second")? }}

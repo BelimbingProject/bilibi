@@ -218,10 +218,18 @@ impl DisplayContext {
     }
 
     /// A Gregorian month column heading in the reader's regional locale,
-    /// e.g. "Nov 2026" (English) or "nov. 2026" (French). No timezone applies.
+    /// e.g. "Sep 2026" (English) or "sept. 2026" (French). No timezone applies.
+    ///
+    /// English locales share the three-letter month abbreviations of
+    /// [`Self::render_date`] (`Jan`..`Dec`), so month headings and dates never
+    /// disagree on the same screen. Other locales format the Gregorian month
+    /// and year with ICU's compiled CLDR data.
     pub fn month_label(&self, date: civil::Date) -> String {
-        use icu_datetime::{fieldsets::YM, input::Date, FixedCalendarDateTimeFormatter};
         let locale = bilibi_locale::normalize(self.locale).unwrap_or(bilibi_locale::FALLBACK);
+        if bilibi_locale::language(locale) == "en" {
+            return date.strftime(MONTH_YEAR).to_string();
+        }
+        use icu_datetime::{fieldsets::YM, input::Date, FixedCalendarDateTimeFormatter};
         let locale: icu_locale::Locale = locale.parse().expect("catalogue locales are valid");
         let formatter = FixedCalendarDateTimeFormatter::try_new(locale.into(), YM::medium())
             .expect("compiled Gregorian month formatting data");
@@ -241,6 +249,12 @@ impl DisplayContext {
 /// 06/11 for 11 June; the shared date input (`base/ui`) reads and shows the
 /// same, and `assets/datetime.js` formats the `local` mode the same way.
 pub(crate) const DATE: &str = "%-d %b %Y";
+
+/// Month-year heading paired with [`DATE`] for English locales: "Sep 2026".
+/// Sharing `%b` with [`DATE`] keeps all twelve months aligned across every
+/// English regional code instead of CLDR's divergent abbreviations ("Sept",
+/// "June", "July").
+const MONTH_YEAR: &str = "%b %Y";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
