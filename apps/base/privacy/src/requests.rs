@@ -355,6 +355,30 @@ pub(crate) fn bind(bound: Bound) -> bilibi_module_registry::Result<()> {
 pub(crate) struct Requests;
 pub(crate) static REQUESTS: Requests = Requests;
 impl SubjectAdapter for Requests {
+    fn maintenance_load<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        scope: &'a bilibi_authz::SystemScope,
+        id: i64,
+    ) -> OwnerFuture<'a, Proven> {
+        Box::pin(async move {
+            let row = tx
+                .query_opt(
+                    "SELECT kind,status,version FROM base_privacy_requests WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+                    &[&scope.tenant(), &id],
+                )
+                .await?
+                .ok_or(Error::NotFound)?;
+            let kind = RequestKind::parse(row.get("kind"))?;
+            Ok(Proven {
+                id,
+                tenant: scope.tenant(),
+                status: row.get("status"),
+                version: row.get("version"),
+                facts: json!({"kind": kind.as_str()}),
+            })
+        })
+    }
     fn load<'a>(
         &'a self,
         tx: &'a Transaction<'_>,

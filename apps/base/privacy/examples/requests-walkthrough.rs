@@ -2146,6 +2146,164 @@ async fn main() -> Result<()> {
 
     stop.send(true)?;
     let _ = workers.await;
+
+    erasure_approval_maintenance(&pool, &app, db, &mut client, &admin, &second, one).await?;
+    Ok(())
+}
+
+/// Runs Workflow maintenance over an open erasure approval request, proving
+/// zero diagnostics (no errors or warnings) and clean reminder delivery.
+async fn erasure_approval_maintenance(
+    pool: &bilibi_database_pool::Pool,
+    app: &bilibi_web::App,
+    db: &mut Db,
+    client: &mut Client,
+    admin: &Scope,
+    approver: &Scope,
+    one: OrganisationId,
+) -> Result<()> {
+    println!("== workflow maintenance over an open erasure approval");
+    let privacy = app.services.get::<Privacy>(SERVICE)?;
+    let perf = app
+        .services
+        .get::<bilibi_base::perf::Recorder>("base/perf.recorder")?;
+    perf.capture_server_logs();
+    let (perf_stop, perf_stopped) = tokio::sync::watch::channel(false);
+    let perf_pool = pool.clone();
+    let perf_writer = tokio::spawn(async move { perf.run(&perf_pool, perf_stopped).await });
+
+    let person_id: i64 = client
+        .query_one(
+            "INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'sweep_person','Sweep Person','human') RETURNING id",
+            &[],
+        )
+        .await?
+        .get(0);
+    let person = PersonId::new(person_id)?;
+    let request = privacy
+        .receive(
+            client,
+            admin,
+            NewRequest {
+                kind: RequestKind::Erasure,
+                person,
+                identifiers: vec![],
+                company: one,
+            },
+        )
+        .await?;
+    let request = privacy
+        .verify(
+            client,
+            admin,
+            request.id,
+            request.version,
+            "Signed letter",
+            &[],
+        )
+        .await?;
+    let sent = privacy
+        .submit_erasure(client, admin, request.id, request.version)
+        .await?;
+    let round = sent
+        .approval_request
+        .ok_or("erasure approval request missing")?;
+
+    let engine = app
+        .services
+        .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let first_pass = engine.maintain_workflows(db, admin, 100, 30).await?;
+    if first_pass.skipped != 0 || first_pass.reconciled == 0 {
+        return Err(format!(
+            "first maintenance sweep did not reconcile the open erasure cleanly: {first_pass:?}"
+        )
+        .into());
+    }
+    let early_reminder: bool = client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_workflow_approval_notices WHERE tenant_id=1 AND request_id=$1 AND notice_key='reminder:1')",
+            &[&round],
+        )
+        .await?
+        .get(0);
+    if early_reminder {
+        return Err("reminder fired before its reminder threshold elapsed".into());
+    }
+
+    let approval_url = format!("/workflow/approvals/{round}");
+    let notices_before: i64 = client
+        .query_one(
+            "SELECT count(*) FROM notifications WHERE tenant_id=1 AND user_id=$1 AND url=$2",
+            &[&approver.user(), &approval_url],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "UPDATE base_workflow_approval_requests SET activated_at = now() - interval '25 hours' WHERE tenant_id=1 AND id=$1",
+            &[&round],
+        )
+        .await?;
+    let reminder_pass = engine.maintain_workflows(db, admin, 100, 30).await?;
+    if reminder_pass.skipped != 0 || reminder_pass.reconciled == 0 {
+        return Err(format!(
+            "reminder maintenance sweep did not reconcile cleanly: {reminder_pass:?}"
+        )
+        .into());
+    }
+    let reminder_recorded: bool = client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_workflow_approval_notices WHERE tenant_id=1 AND request_id=$1 AND stage_key='approval' AND seat_key='approver' AND notice_key='reminder:1')",
+            &[&round],
+        )
+        .await?
+        .get(0);
+    if !reminder_recorded {
+        return Err("workflow maintenance did not record the erasure approval reminder".into());
+    }
+    let notices_after: i64 = client
+        .query_one(
+            "SELECT count(*) FROM notifications WHERE tenant_id=1 AND user_id=$1 AND url=$2",
+            &[&approver.user(), &approval_url],
+        )
+        .await?
+        .get(0);
+    if notices_after != notices_before + 1 {
+        return Err(format!(
+            "expected one reminder notification for approver (before={notices_before}, after={notices_after})"
+        )
+        .into());
+    }
+    erasure_approval::recall(db, app, admin, &sent).await?;
+
+    let _ = perf_stop.send(true);
+    perf_writer.await??;
+    let diagnostics = client
+        .query(
+            "SELECT severity, source, message, count FROM base_perf_diagnostics ORDER BY severity, source, message",
+            &[],
+        )
+        .await?;
+    if !diagnostics.is_empty() {
+        let details = diagnostics
+            .iter()
+            .map(|row| {
+                format!(
+                    "{} [{}] {} (x{})",
+                    row.get::<_, String>(0),
+                    row.get::<_, String>(1),
+                    row.get::<_, String>(2),
+                    row.get::<_, i64>(3),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(format!("workflow maintenance recorded diagnostics: {details}").into());
+    }
+    println!(
+        "workflow maintenance over open erasure approval: reconciled={} skipped={} reminder_recorded={} diagnostics=0",
+        reminder_pass.reconciled, reminder_pass.skipped, reminder_recorded
+    );
     Ok(())
 }
 
