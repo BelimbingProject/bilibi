@@ -1,2 +1,2 @@
 {#- A live page region: every control inside reaches this page. -#}
-<div id="{{ id }}"{% if target %} data-target="{{ id }}"{% endif %}>{{ body }}</div>
+<div id="{{ id }}"{% if target %} data-target="{{ id }}"{% endif %}{% if let Some(request) = timezone_request %} data-hook="BrowserTimeZone" data-timezone-request="{{ request }}"{% endif %}>{{ body }}</div>

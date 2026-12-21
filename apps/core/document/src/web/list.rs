@@ -3,8 +3,8 @@
 //! document and New document dialogs, and Export CSV of the filtered metadata.
 use super::{
     dialog::{self, NewDocument, QuickDocument},
-    event, file_path, filter_of, no_desk_alert, no_desk_empty, path, related_of, render, Clock,
-    Pages, Region, INDEX,
+    event, file_path, filter_of, no_desk_alert, no_desk_empty, path, related_of, render,
+    BrowserZone, Clock, Pages, Region, INDEX,
 };
 use crate::{
     Document, Filter, Marks, Reference, Sort, Source, LIST_CATEGORY, LIST_STATUS, LIST_TYPE,
@@ -150,6 +150,8 @@ pub(crate) struct Index {
     categories: Vec<Choice>,
     types: Vec<Choice>,
     statuses: Vec<Choice>,
+    /// The browser's own zone, reported once per mount and on mode changes.
+    browser_zone: BrowserZone,
 }
 impl Index {
     pub async fn new(
@@ -185,6 +187,7 @@ impl Index {
             categories,
             types,
             statuses,
+            browser_zone: BrowserZone::new(),
         };
         index.reopen(db, scope, query).await?;
         Ok(index)
@@ -388,6 +391,7 @@ impl Index {
                     }));
                 }
             }
+            "browser_timezone" => self.browser_zone.accept(value),
             "clear-flash" => self.flash = None,
             _ => return Err(Error::Invalid),
         }
@@ -584,9 +588,12 @@ impl Index {
             })
             .collect::<Result<Vec<_>>>()?;
 
+        let export_tz = (clock.mode() == bilibi_datetime::Mode::Local)
+            .then_some(self.browser_zone.zone.as_deref())
+            .flatten();
         let mut actions = render(Button {
             id: "documents-export",
-            href: &export_href(&self.query()),
+            href: &export_href(&self.query(), export_tz),
             body: Html::text("Export CSV"),
             ..Button::default()
         })?;
@@ -815,6 +822,7 @@ impl Index {
         let region = render(Region {
             id: "documents-region",
             target: false,
+            timezone_request: Some(self.browser_zone.request()),
             body,
         })?;
         let html = render(bilibi_ui::Page {
@@ -836,7 +844,7 @@ impl Index {
     }
 }
 
-fn export_href(query: &HashMap<String, String>) -> String {
+fn export_href(query: &HashMap<String, String>, browser_zone: Option<&str>) -> String {
     let mut pairs: Vec<String> = [
         "search", "category", "type", "status", "show", "expiry", "related",
     ]
@@ -848,6 +856,9 @@ fn export_href(query: &HashMap<String, String>) -> String {
             .map(|v| format!("{key}={}", encode(v)))
     })
     .collect();
+    if let Some(zone) = browser_zone {
+        pairs.push(format!("tz={}", encode(zone)));
+    }
     pairs.sort();
     if pairs.is_empty() {
         format!("{INDEX}/export.csv")

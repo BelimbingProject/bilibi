@@ -196,8 +196,34 @@ async fn main() -> Result<()> {
     // No name here holds a line break, so every line is one row.
     let mut lines: Vec<&str> = text.split("\r\n").filter(|l| !l.is_empty()).collect();
     ensure(
-        lines.first().is_some_and(|l| l.starts_with("id,name,")),
-        "the first line is the header",
+        lines.first()
+            == Some(
+                &"ID,Name,Published,Source,Link,Category,Sub-category,Type,Status,Integration sync ID,Related document ID,Related revision ID,Relation,Revision,Latest scan status,Last revision,Retention ended,Filing company,Created",
+            ),
+        "the first line is the readable header",
+    )?;
+    let company_name: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT name FROM companies WHERE tenant_id=$1 AND id=1",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    ensure(
+        lines.get(1).is_some_and(|row| {
+            row.contains(",Link,")
+                && row.contains(",Active,")
+                && row.contains(",Not scanned,")
+                && row.contains(&company_name)
+                && !row.ends_with('Z')
+                && !row.contains("Z,")
+                && !row.contains(",external,")
+                && !row.contains(",active,")
+                && !row.contains(",not_scanned,")
+        }),
+        "exported rows use human-readable labels, company name, and formatted dates",
     )?;
     lines.remove(0);
     let expected = total.min(EXPORT_ROWS);
