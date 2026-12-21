@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 THEME = ROOT / "apps/base/ui/assets/node_modules/tailwindcss/theme.css"
 APP = ROOT / "apps/base/ui/assets/css/app.css"
 
-TEXT = ("ink-strong", "ink", "ink-muted", "ink-subtle", "ink-faint", "link", "muted")
+TEXT = ("ink-strong", "ink", "ink-muted", "ink-subtle", "ink-faint", "link", "muted", "danger-ink")
 TEXT_MIN = 4.5
 UI_MIN = 3.0
 ACCENTS = ("teal", "cyan", "indigo", "violet", "fuchsia", "lime")
@@ -252,10 +252,24 @@ def main():
     for role in TEXT:
         for surface, background in light_surfaces.items():
             check(f"{role} on {surface}", light(f"color-{role}"), background, TEXT_MIN, failures)
+    check(
+        "danger-ink on danger-surface",
+        light("color-danger-ink"),
+        light("color-danger-surface"),
+        TEXT_MIN,
+        failures,
+    )
     print("Dark text")
     for role in TEXT:
         for surface, background in dark_surfaces.items():
             check(f"dark {role} on {surface}", dark(f"color-{role}"), background, TEXT_MIN, failures)
+    check(
+        "dark danger-ink on danger-surface",
+        dark("color-danger-ink"),
+        dark("color-danger-surface"),
+        TEXT_MIN,
+        failures,
+    )
 
     print("Focus")
     for theme, resolver, surfaces in (

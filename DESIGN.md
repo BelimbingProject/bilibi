@@ -106,7 +106,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 - Icon-only actions need an accessible label and a title. Inline controls are 24 px; table and toolbar controls are 28 px. Touch sizing follows the [Compact scale](#compact-scale).
 - Links navigate; buttons act. Navigation in a page header ("Chart of accounts", "Open book") is the standard `button` with `href`, a link drawn as a button, never a bare text link. Back is always `BackLink`, never a button naming the parent list.
 - **On/off is a `Toggle`**, never a badge beside a check-mark action or a button whose label flips ("Enabled" + ✓ → one On/Off switch).
-- Destructive actions use calm danger text, never a solid red button.
+- Destructive actions use a calm tinted danger button (`danger-surface`, `danger-line`, `danger-ink`), never a solid red button.
 - Secrets use `SecretInput`. It starts masked. A stored value shows a keep-current mask, never plaintext.
 - Specimens: the Design Library (`/assets/ui-components.html`, `/assets/ui-feedback.html`) is the screenshot baseline. Extend it with each new primitive.
 
