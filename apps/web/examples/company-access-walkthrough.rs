@@ -210,25 +210,25 @@ async fn main() -> Result<()> {
     .await?;
     run.expect(
         "the picker finds the owner by account name",
-        html(&searched).contains(&format!("data-value=\"{OPERATOR_PERSON}\"")),
+        html(&searched).contains(&format!("data-value=\"{OPERATOR}\"")),
         format!(
-            "option {} for person {OPERATOR_PERSON}",
-            html(&searched).contains(&format!("data-value=\"{OPERATOR_PERSON}\""))
+            "option {} for account {OPERATOR}",
+            html(&searched).contains(&format!("data-value=\"{OPERATOR}\""))
         ),
     );
 
     println!("== the owner picks themself");
     let picked = ask(
         &mut socket,
-        json!({"type":"event","target":PANEL,"payload":{"type":"desk_picker_pick","record":OPERATOR_PERSON.to_string()},"request_id":4}),
+        json!({"type":"event","target":PANEL,"payload":{"type":"desk_picker_pick","record":OPERATOR.to_string()},"request_id":4}),
     )
     .await?;
     run.expect(
         "the pick shows as a selected chip",
-        html(&picked).contains(&format!("data-selected-chip=\"{OPERATOR_PERSON}\"")),
+        html(&picked).contains(&format!("data-selected-chip=\"{OPERATOR}\"")),
         format!(
             "chip {}",
-            html(&picked).contains(&format!("data-selected-chip=\"{OPERATOR_PERSON}\""))
+            html(&picked).contains(&format!("data-selected-chip=\"{OPERATOR}\""))
         ),
     );
 

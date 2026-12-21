@@ -269,7 +269,7 @@ async fn main() -> Result<(), Error> {
         &deskless,
         &login.token,
         "company_desks",
-        &add("desk_assign_many", json!(["1", "3"])),
+        &add("desk_assign_many", json!(["1", "6"])),
     )
     .await?;
     assert!(html.contains("Add your own first desk by itself, then add the rest."));
@@ -789,5 +789,161 @@ async fn main() -> Result<(), Error> {
         sql: &sql,
     }
     .run(db)
-    .await
+    .await?;
+
+    // Unlinked staff accounts (person_id IS NULL) are searchable and seatable
+    // from Company Desks (Add desks modal + drag-drop) and /users/{id}.
+    sql.batch_execute(
+        "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+         SELECT 921, kind, 'modal.unlinked@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+         INSERT INTO users(id,tenant_id,identity_id,name) VALUES(921,1,921,'Modal Unlinked'); \
+         INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+         SELECT 922, kind, 'drop.unlinked@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+         INSERT INTO users(id,tenant_id,identity_id,name) VALUES(922,1,922,'Drop Unlinked'); \
+         INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+         SELECT 923, kind, 'detail.unlinked@example.test', password_hash, 1 FROM user_identities WHERE id = 4; \
+         INSERT INTO users(id,tenant_id,identity_id,name) VALUES(923,1,923,'Detail Unlinked');",
+    )
+    .await?;
+    let admin_login = users
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let admin_scope = app.security.guard(db, &admin_login.token).await?;
+    let modal_html = page(
+        db,
+        &pages,
+        &contracts,
+        &admin_scope,
+        &admin_login.token,
+        "company_desks",
+        &[
+            json!({"type":"desk_open_add"}),
+            json!({"type":"desk_picker_search","query":"modal.unlinked"}),
+        ],
+    )
+    .await?;
+    assert!(
+        modal_html.contains("data-value=\"921\"") && !modal_html.contains("Only contacts linked"),
+        "Company Add desks did not surface unlinked staff 921"
+    );
+    let seated_modal = page(
+        db,
+        &pages,
+        &contracts,
+        &admin_scope,
+        &admin_login.token,
+        "company_desks",
+        &[
+            json!({"type":"desk_open_add"}),
+            json!({"type":"desk_picker_pick","value":"921"}),
+            json!({"type":"desk_assign_many"}),
+        ],
+    )
+    .await?;
+    assert!(
+        seated_modal.contains("Desk assigned."),
+        "Company Add desks failed to seat unlinked staff 921"
+    );
+    let pid_921: i64 = sql
+        .query_one("SELECT person_id FROM users WHERE id=921", &[])
+        .await?
+        .get::<_, Option<i64>>(0)
+        .expect("Company Add desks did not provision Person for 921");
+    assert_eq!(desks(pid_921).await?, [1]);
+    println!("PASS: Company Add desks searches and seats unlinked staff, provisioning Person");
+
+    let drop_html = page(
+        db,
+        &pages,
+        &contracts,
+        &admin_scope,
+        &admin_login.token,
+        "company_desks",
+        &[
+            json!({"type":"drop_records","records":"user:922"}),
+            json!({"type":"desk_assign_many"}),
+        ],
+    )
+    .await?;
+    assert!(
+        drop_html.contains("Desk assigned."),
+        "Company Desks drop did not accept and seat unlinked staff 922"
+    );
+    let pid_922: i64 = sql
+        .query_one("SELECT person_id FROM users WHERE id=922", &[])
+        .await?
+        .get::<_, Option<i64>>(0)
+        .expect("Company Desks drop did not provision Person for 922");
+    assert_eq!(desks(pid_922).await?, [1]);
+    println!("PASS: Company Desks drag-drop accepts and seats unlinked staff");
+
+    let mut detail_state = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "detail",
+            scope: Some(&admin_scope),
+            path: &HashMap::from([("id".into(), "923".into())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("detail page did not mount")?;
+    let initial_detail = detail_state
+        .update(LiveRequest {
+            db,
+            scope: &admin_scope,
+            credential: &admin_login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    assert!(
+        initial_detail.contains("user-desks-card") && initial_detail.contains("user-open-add-desk"),
+        "/users/923 did not render unlinked Desks card with guided Add desk action"
+    );
+    for event in [
+        json!({"type":"open_add_desk"}),
+        json!({"type":"assign_first_desk","company_id":"1"}),
+    ] {
+        let name = event["type"].as_str().unwrap_or_default();
+        let permit = contracts.permit("core/user.pages", name);
+        let reply = page_write::during(
+            page_write::Event {
+                service: "core/user.pages",
+                name: name.into(),
+                permit,
+            },
+            detail_state.update(LiveRequest {
+                db,
+                scope: &admin_scope,
+                credential: &admin_login.token,
+                input: LiveInput::Event(&event),
+            }),
+        )
+        .await?
+        .html;
+        if name == "assign_first_desk" {
+            assert!(
+                reply.contains("Desk assigned.") && reply.contains("user-desks-slot"),
+                "/users/923 assign_first_desk did not seat user and mount live Desks panel"
+            );
+        }
+    }
+    let pid_923: i64 = sql
+        .query_one("SELECT person_id FROM users WHERE id=923", &[])
+        .await?
+        .get::<_, Option<i64>>(0)
+        .expect("/users/923 assign_first_desk did not provision Person for 923");
+    assert_eq!(desks(pid_923).await?, [1]);
+    println!(
+        "PASS: /users/{{id}} guided Add desk seats unlinked staff and mounts live Desks panel"
+    );
+
+    Ok(())
 }

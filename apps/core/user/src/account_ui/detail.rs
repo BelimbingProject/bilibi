@@ -4,6 +4,7 @@
 //! through the account binder's commands, which prove and lock the target.
 //! Desks are managed through the shared panel. Every write asks Authz and the
 //! owners again; the mount-time flags only decide what renders.
+use super::detail_desk::{self, FirstDeskModal};
 use super::*;
 use crate::account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT};
 use crate::{
@@ -188,7 +189,7 @@ impl AuthzRule {
                 bounds
                     .company_id
                     .map(|id| format!("company {id}"))
-                    .unwrap_or_else(|| "every assigned workplace".into()),
+                    .unwrap_or_else(|| "all companies".into()),
                 bounds.valid_from.as_deref().unwrap_or("no start date"),
                 bounds.valid_until.as_deref().unwrap_or("no end date")
             ),
@@ -263,6 +264,7 @@ pub(crate) struct Detail {
     assignment_columns: ListColumns,
     history: bool,
     desk_person: Option<PersonId>,
+    add_desk: Option<FirstDeskModal>,
 }
 
 impl Detail {
@@ -290,6 +292,7 @@ impl Detail {
             .map_err(|_| Error::Internal)?,
             history: false,
             desk_person: None,
+            add_desk: None,
         })
     }
 
@@ -1014,7 +1017,7 @@ impl Detail {
             }.destructive()))?,
             Some(Pending::Unlink { person, name, .. }) => render(&(ConfirmDialog{ id: "unlink-person-confirm",
                 consequence: &format!("{person} will be unlinked from {name}."),
-                detail: "The account is signed out and loses this workplace, but the person and desks are kept.",
+                detail: "The account is signed out and loses access to those desks, while the contact and desks are kept.",
                 confirm: "Unlink",
                 working: "Unlinking…",
                 confirm_event: if scope.user() == self.id { UNLINK_SELF } else { "unlink" },
@@ -1098,17 +1101,18 @@ impl Detail {
         })?;
         let details = self.details(db, scope, &loaded).await?;
         let access = self.access(db, scope, &loaded).await?;
-        self.desk_person =
-            if bilibi_authz::holds(&**db.get().await?, scope, bilibi_company::VIEW).await? {
-                account.links.person
-            } else {
-                None
-            };
-        let links = if self.desk_person.is_some() {
-            Html::render(&DeskAnchor).map_err(|_| Error::Internal)?
-        } else {
-            Html::EMPTY
-        };
+        let (links, desk_dialog) = detail_desk::render_desk_section(
+            db,
+            scope,
+            self.id,
+            account.links.person,
+            loaded.can_edit(),
+            loaded.persons.is_some(),
+            self.pending.is_some(),
+            &mut self.desk_person,
+            &mut self.add_desk,
+        )
+        .await?;
         let danger = if loaded.can_delete && scope.user() != self.id {
             render(&Danger {
                 button: render(&Button {
@@ -1123,6 +1127,11 @@ impl Detail {
         } else {
             Html::EMPTY
         };
+        let dialog = if self.pending.is_some() {
+            self.dialog(scope, &loaded)?
+        } else {
+            desk_dialog
+        };
         let body = render(&View {
             id: self.id.to_string(),
             flash: render(&FlashGroup {
@@ -1134,7 +1143,7 @@ impl Detail {
             access,
             links,
             danger,
-            dialog: self.dialog(scope, &loaded)?,
+            dialog,
         })?;
         Ok(LiveBody {
             html: render(&bilibi_ui::Page {
@@ -1514,6 +1523,30 @@ impl Detail {
                 }
             }
             "cancel_delete" | "cancel_unlink" | "cancel_authz" => self.pending = None,
+            "open_add_desk" => {
+                self.pending = None;
+                self.flash.clear();
+                self.add_desk = Some(FirstDeskModal::default());
+            }
+            "close_add_desk" => self.add_desk = None,
+            "clear_add_desk_error" => {
+                if let Some(modal) = &mut self.add_desk {
+                    modal.error = None;
+                }
+            }
+            "assign_first_desk" => {
+                detail_desk::submit_first_desk(
+                    &self.pages,
+                    db,
+                    scope,
+                    credential,
+                    self.id,
+                    value,
+                    &mut self.add_desk,
+                    &mut self.flash,
+                )
+                .await?;
+            }
             "delete" => {
                 if matches!(self.pending, Some(Pending::Delete)) {
                     self.pending = None;
@@ -1978,10 +2011,3 @@ impl LiveState<Scope, Error> for Detail {
         panels
     }
 }
-
-#[derive(Template)]
-#[template(
-    source = r#"<div id="user-desks-slot" data-live-ignore><div id="user-desks"></div></div>"#,
-    ext = "html"
-)]
-struct DeskAnchor;
