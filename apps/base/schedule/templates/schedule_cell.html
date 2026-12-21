@@ -4,14 +4,14 @@
 {%- import "components.html" as ui -%}
 {%- macro datetime(instant) -%}
 {%- if let Some((iso, text, company, utc, mode)) = instant.value -%}
-<time id="{{ instant.id }}" datetime="{{ iso }}" data-format="datetime" data-precision="minute" data-mode="{{ mode }}" data-text-company="{{ company }}" data-text-utc="{{ utc }}" data-follow-shell="true" data-hook="DateTime" class="tabular-nums whitespace-nowrap text-xs text-ink-muted">{{ text }}</time>
+<time id="{{ instant.id }}" datetime="{{ iso }}" data-format="datetime" data-precision="minute" data-mode="{{ mode }}" data-text-company="{{ company }}" data-text-utc="{{ utc }}" data-follow-shell="true" data-hook="DateTime" class="tabular-nums text-xs text-ink-muted">{{ text }}</time>
 {%- else -%}
 <span id="{{ instant.id }}" class="whitespace-nowrap text-xs text-ink-muted">—</span>
 {%- endif -%}
 {%- endmacro -%}
 {%- match cell -%}
 {%- when Cell::TaskName { name, key, note, link } -%}
-<div class="min-w-[13rem]"><p class="font-medium text-ink">{{ name }}</p>{% if !compact %}<p class="font-mono text-xs text-ink-muted">{{ key }}</p>{% if let Some(note) = note %}<p class="text-xs text-ink-muted">{{ note }}</p>{% if let Some((href, label)) = link %}<p class="text-xs"><a href="{{ href }}" class="text-action hover:underline">{{ label }}</a></p>{% endif %}{% endif %}{% endif %}</div>
+<div class="min-w-[9rem]"><p class="font-medium text-ink">{{ name }}</p>{% if !compact %}<p class="font-mono text-xs text-ink-muted">{{ key }}</p>{% if let Some(note) = note %}<p class="text-xs text-ink-muted">{{ note }}</p>{% if let Some((href, label)) = link %}<p class="text-xs"><a href="{{ href }}" class="text-action hover:underline">{{ label }}</a></p>{% endif %}{% endif %}{% endif %}</div>
 {%- when Cell::Source { owner, route } -%}
 {% call ui::badge() %}{{ source }}{% endcall %}{% if !compact %}<div class="mt-1 text-xs text-ink-muted">{% if let Some(route) = route %}<a href="{{ route }}" class="font-mono text-action hover:underline">{{ owner }}</a>{% else %}<span class="font-mono">{{ owner }}</span>{% endif %}</div>{% endif %}
 {%- when Cell::Schedule { words, tooltip } -%}

@@ -41,9 +41,9 @@ use bilibi_ui::{
     },
     params, Alert, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
     ColumnsOutcome, CommitStates, CommitStatus, ConfirmDialog, ErrorSummary, Filter, FilterToolbar,
-    FlashMap, FlexRow, FlexTable, Form, Html, InlineForm, ListColumns, ListSpec, ListState,
-    PageCounts, Pagination, RowMode, SortDir, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
-    NO_FLASH,
+    FlashMap, FlexRow, FlexTable, Form, Html, IconButton, IconKind, InlineForm, ListColumns,
+    ListSpec, ListState, PageCounts, Pagination, RowMode, SortDir, StatusKind, Tab, TableEmpty,
+    Tabs, ToolbarControl, NO_FLASH,
 };
 use jiff::{tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
@@ -1559,19 +1559,26 @@ fn blocker(
 fn actions(task: &Task, dom: &str, can_execute: bool, can_manage: bool) -> Result<Html> {
     let enabled = !task.disabled && task.waits_to_delete.is_none();
     let mut buttons = Html::default();
-    let mut add = |shown: bool, suffix: &str, event: &str, label: &str| -> Result<()> {
+    let mut add = |shown: bool,
+                   suffix: &str,
+                   event: &str,
+                   icon: &str,
+                   kind: IconKind,
+                   label: &str|
+     -> Result<()> {
         if shown {
             let id = format!("{dom}-{suffix}");
-            buttons.push(&render(Button {
+            let aria_label = format!("{label} for {}", task.name);
+            buttons.push(&render(IconButton {
                 id: &id,
-                button_type: "button",
                 event,
                 name: "key",
                 value: task.key,
-                // Named buttons take their own line on a phone card.
+                kind,
+                aria_label: &aria_label,
+                // Show labels beside icons on phone cards where tooltips are unavailable.
                 class: "ui-named-action",
-                body: Html::text(label),
-                ..Button::default()
+                ..IconButton::new(icon, label)
             })?);
         }
         Ok(())
@@ -1580,34 +1587,51 @@ fn actions(task: &Task, dom: &str, can_execute: bool, can_manage: bool) -> Resul
         can_execute && enabled && !task.suppressed,
         "run",
         "run_now",
+        "play",
+        IconKind::Neutral,
         "Run now",
     )?;
-    add(can_manage && !enabled, "enable", "request_enable", "Enable")?;
+    add(
+        can_manage && !enabled,
+        "enable",
+        "request_enable",
+        "power",
+        IconKind::Neutral,
+        "Enable",
+    )?;
     add(
         can_manage && enabled && !task.suppressed,
         "pause",
         "request_pause",
+        "pause",
+        IconKind::Neutral,
         "Pause",
     )?;
     add(
         can_manage && enabled && task.suppressed,
         "resume",
         "resume",
+        "play",
+        IconKind::Neutral,
         "Resume",
     )?;
     add(
         can_manage && enabled,
         "disable",
         "request_disable",
+        "no-symbol",
+        IconKind::Danger,
         "Disable",
     )?;
     add(
         can_manage && task.time_overridden,
         "reset-time",
         "request_reset_time",
+        "arrow-uturn-left",
+        IconKind::Neutral,
         "Reset to code default",
     )?;
-    render(Actions { buttons })
+    Ok(buttons)
 }
 
 fn status_label(status: &str) -> String {
@@ -1789,11 +1813,6 @@ fn cell(cell: Cell<'_>, compact: bool) -> Result<Html> {
         source: board::SOURCE,
         compact,
     })
-}
-#[derive(Template)]
-#[template(path = "schedule_actions.html")]
-struct Actions {
-    buttons: Html,
 }
 #[derive(Template)]
 #[template(path = "schedule_time.html")]
