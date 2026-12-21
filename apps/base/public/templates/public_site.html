@@ -32,9 +32,8 @@
 {% endif %}
 {% endcall %}
 {% call ui::card(id="public-site-hostnames-card", title="Hostnames", inner_class="p-0") %}{{ hostnames }}{% endcall %}
-{% endcall %}
 {% if let Some(add) = add %}
-{% call dialog::modal(id="public-site-hostname-modal", title="Add Hostname", cancel_event="cancel_add", owns_flash=true, messages=flash) %}
+{% call dialog::modal(id="public-site-hostname-modal", title="Add hostname", cancel_event="cancel_add", owns_flash=true, messages=flash) %}
 <form id="public-site-hostname-form" data-event="refresh_add" data-change data-submit-event="add" class="ui-before ui-form" novalidate>
 {% call feedback::error_summary(summary=add.summary) %}{% endcall %}
 {% call form::input(field=add.hostname) %}{% endcall %}
@@ -49,3 +48,4 @@
 {% if remove %}
 {% call dialog::confirm_dialog(id="public-site-hostname-remove-dialog", consequence="Remove this hostname?", detail=remove_detail, confirm="Remove", working="Removing…", confirm_event="confirm_remove", cancel_event="cancel_remove") %}{% endcall %}
 {% endif %}
+{% endcall %}

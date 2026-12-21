@@ -25,9 +25,9 @@ use bilibi_ui::page::{
     PageFuture, PageRequest,
 };
 use bilibi_ui::{
-    params, Badge, BadgeKind, BuiltinColumn, Button, CreateButton, ErrorSummary, Fact, Facts,
-    Field, FlashMap, FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec,
-    ListState, StatusKind, TableEmpty, NO_FLASH,
+    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cluster, CopyButton,
+    CreateButton, EmptyState, ErrorSummary, Fact, Facts, Field, FlashMap, FlexRow, FlexTable, Html,
+    IconButton, InputKind, ListColumns, ListSpec, ListState, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
@@ -223,7 +223,7 @@ impl SitePage {
                 .id("public-site-title")
                 .label(fields::TITLE.label)
                 .placeholder("e.g. Acme")
-                .hint("The name visitors and customers see on its pages and in its emails.")
+                .hint("The name visitors and customers see on public pages and in emails.")
                 .required()
                 .attr("maxlength", "120")
                 .value(draft.title.clone())
@@ -263,31 +263,41 @@ impl SitePage {
         can_manage: bool,
     ) -> Result<Html> {
         let Some(site) = site else {
-            if !can_manage {
-                return Ok(Html::text(
-                    "No public site yet. Someone who manages the public site can set one.",
-                ));
+            let mut empty = EmptyState::missing(
+                "No public site yet",
+                if can_manage {
+                    "Set the address and title, then add a hostname and turn the site on."
+                } else {
+                    "Someone who manages the public site can set one."
+                },
+            )
+            .id("public-site-empty");
+            if can_manage {
+                empty = empty.action(render(Button {
+                    id: "public-site-edit",
+                    event: "edit_site",
+                    button_type: "button",
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Set up"),
+                    ..Button::default()
+                })?);
             }
-            let mut html = Html::text(
-                "No public site yet. Set its address and title, then add a hostname and turn it on.",
-            );
-            html.push(&render(Button {
-                id: "public-site-edit",
-                event: "edit_site",
-                button_type: "button",
-                class: "mt-2",
-                body: Html::text("Set up"),
-                ..Button::default()
-            })?);
-            return Ok(html);
+            return render(empty);
         };
-        let address = match (origin, site.enabled, site.primary()) {
-            (Some(origin), _, _) => origin.to_owned(),
-            (None, false, Some(_)) => "Turn the site on to use its primary hostname.".to_owned(),
-            (None, _, Some(_)) => {
-                "This installation serves no public site yet; ask its operator.".to_owned()
-            }
-            (None, _, None) => "Add a hostname below.".to_owned(),
+        let origin_value = match (origin, site.enabled, site.primary()) {
+            (Some(origin), _, _) => render(Cluster {
+                parts: vec![
+                    Html::text(origin),
+                    render(CopyButton {
+                        id: "public-site-origin-copy",
+                        text: origin,
+                        label: "Copy address",
+                    })?,
+                ],
+            })?,
+            (None, false, Some(_)) => Html::text("Turn the site on to use the primary hostname."),
+            (None, _, Some(_)) => Html::text("This installation has no public listener yet."),
+            (None, _, None) => Html::text("Add a hostname below."),
         };
         let mut html = render(Facts {
             id: "public-site-facts",
@@ -295,7 +305,7 @@ impl SitePage {
                 Fact {
                     title: "Opens at",
                     id: "public-site-origin",
-                    value: Html::text(&address),
+                    value: origin_value,
                 },
                 Fact {
                     title: fields::TITLE.label,
@@ -391,13 +401,16 @@ impl SitePage {
         table.actions = can_manage;
         table.caption = "Hostnames";
         if rows.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(if site.is_none() {
-                "Set the site's address and title first."
+            table.empty = Some(if site.is_none() {
+                TableEmpty::Content(Html::text("Set the address and title first."))
             } else if can_manage {
-                "No hostnames yet. Point a name such as shop.example.com at this installation's public address, then add it."
+                TableEmpty::State(EmptyState::missing(
+                    "No hostnames yet",
+                    "Point a hostname such as shop.example.com at the public address of this installation, then add one.",
+                ))
             } else {
-                "No hostnames yet."
-            })));
+                TableEmpty::Content(Html::text("No hostnames yet."))
+            });
         }
         render(table)
     }
@@ -414,7 +427,7 @@ impl SitePage {
                 .id("public-site-hostname")
                 .label(fields::HOSTNAME.label)
                 .placeholder("e.g. shop.example.com")
-                .hint("Without https:// or a port. Its DNS must already point at this installation's public address.")
+                .hint("Point DNS for this hostname at the public address of this installation, without https:// or a port.")
                 .required()
                 .attr("maxlength", "253")
                 .value(draft.hostname.clone())
@@ -458,7 +471,7 @@ impl SitePage {
             }
         }
         let remove_detail = if site.as_ref().is_some_and(|site| site.hostnames.len() == 1) {
-            "It is the site's last hostname: the site stops answering anywhere, and links already sent stop working."
+            "This is the last hostname, so the public site stops answering anywhere and sent links stop working."
         } else {
             "The site stops answering there, and links already sent to it stop working."
         };
