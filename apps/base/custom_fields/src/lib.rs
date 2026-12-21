@@ -302,7 +302,7 @@ inventory::submit! { Contribution::new(bilibi_labels::SECTIONS, "base/custom_fie
     title: "Custom fields",
     personal: false,
     audit_kinds: &[bilibi_labels::AuditKind::every("custom_field", &["record_type", "key"])],
-    undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.archive", event: "customisation.fields", label: "Archive", detail: "Hides the field while keeping saved values (approved watchers using it may stop and need reapproval)." }), rows: customisation_rows }),
+    undo: Some(bilibi_labels::Undo { read: "base.custom_fields.list", read_input: customisation_input, action: Some(bilibi_labels::UndoAction { operation: "base.custom_fields.archive", event: "customisation.fields", label: "Archive", detail: "The field is hidden and records keep their saved values. Approved watchers that use this field may stop running and require review and reapproval." }), rows: customisation_rows }),
     changes: Some(bilibi_labels::Changes {
         purpose: "Add your own typed fields to a kind of record, rename them, and archive or bring back the ones you no longer use.",
         limits: "A field's key and type never change and a key is never reused. Each kind of record takes a limited number of active fields (the base.custom_fields.max_fields setting). Archive a field to remove it; records keep their saved values.",
