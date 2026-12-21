@@ -2181,10 +2181,11 @@ dialog .ui-form > [data-form-actions] {
   }
 }
 
-/* A form dialog fills the phone and scrolls inside. Unlayered so it wins
- * over the dialog's width and top-margin utilities. */
+/* A form dialog fills the phone and scrolls inside; confirmation dialogs
+ * (`role="alertdialog"`) stay compact and centred over the page. Unlayered so
+ * both rules win over the dialog's width and top-margin utilities. */
 @media (width < 40rem) {
-  dialog[data-hook="Modal"]:modal:not([data-filter-sheet]) {
+  dialog[data-hook="Modal"]:modal:not([data-filter-sheet], [role="alertdialog"]) {
     position: fixed;
     inset: 0.5rem;
     margin: 0;
@@ -2192,6 +2193,11 @@ dialog .ui-form > [data-form-actions] {
     max-width: none;
     height: auto;
     max-height: calc(100dvh - 1rem);
+  }
+  dialog[role="alertdialog"]:modal {
+    margin: auto;
+    height: fit-content;
+    max-height: calc(100dvh - 2rem);
   }
 }
 
