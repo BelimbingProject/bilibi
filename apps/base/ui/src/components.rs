@@ -24,7 +24,7 @@ impl ButtonVariant {
                 "border-transparent bg-action text-action-ink hover:bg-action-hover shadow-xs focus-visible:ring-brand-strong/30"
             }
             Self::Danger => {
-                "border-transparent text-danger-ink hover:bg-danger-surface hover:underline focus-visible:ring-brand-strong/30"
+                "border-danger-line bg-danger-surface text-danger-ink hover:underline focus-visible:ring-brand-strong/30"
             }
             Self::Secondary => {
                 "border-control-line bg-surface text-ink hover:bg-surface-sunken shadow-xs focus-visible:ring-brand-strong/30"
