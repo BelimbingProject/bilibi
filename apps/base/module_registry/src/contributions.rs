@@ -4,6 +4,7 @@ use crate::{Module, RegistryError, Result};
 use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -91,14 +92,30 @@ pub struct Catalog {
     modules: BTreeMap<&'static str, &'static [&'static str]>,
 }
 impl Catalog {
-    pub fn discover(modules: &[&Module]) -> Result<Self> {
-        Self::build(
+    /// The catalog of every linked contribution. The first call validates it and
+    /// later calls for the same modules share it: contributions are fixed at link
+    /// time and validation is deterministic, so checking again finds nothing new.
+    /// A refusal is never kept, so every call reports it.
+    pub fn discover(modules: &[&'static Module]) -> Result<Arc<Self>> {
+        static VALIDATED: OnceLock<(Vec<&'static Module>, Arc<Catalog>)> = OnceLock::new();
+        if let Some((known, catalog)) = VALIDATED.get() {
+            // By address, not ID: another descriptor with a known ID is checked.
+            if known.len() == modules.len()
+                && known.iter().zip(modules).all(|(a, b)| std::ptr::eq(*a, *b))
+            {
+                return Ok(catalog.clone());
+            }
+        }
+        let catalog = Arc::new(Self::build(
             modules,
             inventory::iter::<Consumer>.into_iter().collect(),
             inventory::iter::<Contribution>.into_iter().collect(),
-        )
+        )?);
+        // Never held while validating. If two first calls race, both validate.
+        let _ = VALIDATED.set((modules.to_vec(), catalog.clone()));
+        Ok(catalog)
     }
-    /// Also supports explicit deployment catalogs without changing inventory.
+    /// An explicit catalog, validated on every call, without changing inventory.
     pub fn build(
         modules: &[&Module],
         consumers: Vec<&Consumer>,

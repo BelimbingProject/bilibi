@@ -3,7 +3,7 @@
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 mod composition;
 pub mod contributions;
@@ -103,9 +103,17 @@ pub struct Module {
 }
 inventory::collect!(Module);
 
+/// The linked modules, dependency-first, with their graph and catalog validated.
+/// Descriptors are fixed at link time, so the first valid answer is reused. A
+/// refusal is never kept, so every call reports it.
 pub fn discover() -> Result<Vec<&'static Module>> {
+    static MODULES: OnceLock<Vec<&'static Module>> = OnceLock::new();
+    if let Some(modules) = MODULES.get() {
+        return Ok(modules.clone());
+    }
     let modules = order(inventory::iter::<Module>.into_iter().collect())?;
     Catalog::discover(&modules)?;
+    let _ = MODULES.set(modules.clone());
     Ok(modules)
 }
 
@@ -269,7 +277,7 @@ pub fn verify_descriptors(
 pub struct Services {
     values: BTreeMap<&'static str, Value>,
     resolving: Option<BTreeSet<&'static str>>,
-    catalog: Option<Catalog>,
+    catalog: Option<Arc<Catalog>>,
 }
 impl Services {
     pub fn provide(&mut self, id: &'static str, value: Value) -> Result<()> {
@@ -297,7 +305,7 @@ impl Services {
     }
     pub fn catalog(&self) -> Result<&Catalog> {
         self.catalog
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| RegistryError::Contribution("catalog not installed".into()))
     }
     pub fn install(&mut self, modules: &[&'static Module]) -> Result<()> {
