@@ -709,6 +709,16 @@ When no active approval type allows cover, the page shows no form, only an empty
 
 Recall is available only while waiting, to the initiating person when the owner permits it. It calls the owner's close handler in the same transaction. Correct a completed effect through the owner's reversal or cancellation operation.
 
+### Deciding with 2FA
+
+One entry decides. The dialog on `/workflow/approvals/{id}` takes the reason, the choice and, when the case asks for 2FA, the code in one form, and one submit sends them together. The decision is never held for later: each submit rechecks the versions, eligibility and `require` in the decision's own transaction.
+
+- **Wrong or missing code:** nothing is recorded; the dialog stays open with the reason and the choice, and only the code is asked again.
+- **Ask every time:** the code covers that one decision, so the next request asks again.
+- **No 2FA yet:** **Set up 2FA** leaves the page and returns to the same dialog, with the reason still filled. The address carries only `decide`, `seat` and `version`, never the reason. It opens the dialog and decides nothing. A request that changed meanwhile opens no dialog and says so.
+
+`cargo run -p bilibi-web --example approval-step-up-walkthrough` (run `seed` first) proves these on a disposable database.
+
 ### Waiting list and exceptions
 
 **Waiting for my approval** (`/workflow/approvals`) is reached from See all in the bell's **To do** tab, not a sidebar menu item. Workflow supplies the bell through the [to-do source boundary](../notifications/README.md); read state never completes an approval. The bell makes one such read for at most ten requests, lists five and shows `10+` when more may wait. The page scans bounded aggregate work candidates and applies live owner visibility, capability, selector and independence checks. Filters and cursors stay in `ListState`. Returned counts describe eligible rows on the page; hidden candidates do not contribute a total. Capability removal hides the request on the next read and refuses an already-open decision. `approval_detail` and `approval_detail_on` return `Conflict` for a request that is no longer `awaiting`, so closed requests offer no decision controls. A request that does not exist shows a plain not-found message with a link back to the waiting list.

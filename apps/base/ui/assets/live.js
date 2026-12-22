@@ -681,6 +681,9 @@
           && destination.origin === expected.origin && destination.pathname === expected.pathname) {
           preserve(form, 0);
           slot.replaceWith(form);
+          // The kept form still shows what it asked before 2FA. Sending its values gets the
+          // server's current controls around them.
+          if (form.hasAttribute('data-change')) setTimeout(() => { if (form.isConnected) sendChange(form); });
         }
         stepUpDraft = null;
       }

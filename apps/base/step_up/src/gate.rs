@@ -673,6 +673,13 @@ impl StepUp {
         Ok(declared.operation.always
             || (self.enforced().await? && self.mode(scope, declared).await? != Mode::Off))
     }
+    /// Whether each action of `key` needs a check of its own: declared
+    /// `always`, or the tenant chose "ask every time".
+    pub(crate) async fn asks_every_time(&self, scope: &Scope, key: &str) -> Result<bool> {
+        let scope = acting(scope);
+        let declared = self.declared(key).ok_or(Error::Internal)?;
+        Ok(declared.operation.always || self.mode(scope, declared).await? == Mode::EveryTime)
+    }
     /// The operation declared to guard changes to setting `key`, if any.
     pub fn guarding_setting(&self, key: &str) -> Option<&Declared> {
         self.operations
