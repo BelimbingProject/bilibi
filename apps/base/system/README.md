@@ -69,7 +69,7 @@ from the repository root for disposable database and browser procedures.
 
 ## Instance identity (`src/instance.rs`)
 
-`Instance::resolve(settings, client)` reads the stored server role from global settings. **`instance.role` is the single source of the role**, read only where behavior depends on it: step-up enforcement, mail relay, software installs and promotion evidence, and whether an agent address is public. No page announces it. There is no role badge, banner or status-bar tag, and no instance label or colour setting.
+`Instance::resolve(settings, client)` reads the stored server role from global settings. **`instance.role` is the single source of the role**, read only where behavior depends on it: step-up enforcement, mail relay, software installs and promotion evidence, and whether an agent address is public. No page banner or notice announces it, and there is no instance label or colour setting; the status bar shows only a `Dev` or `Staging` badge (omitted in Production).
 
 The explicit production seed initializes `instance.role` from `BILIBI_ENV`: `development`, `staging` or `production` (unset means Production). It refuses other values. `install-server.sh` supplies this first value for servers; `./bilibi start` supplies Development for local copies. Seeding again preserves the saved role. Boot never seeds, and changing the environment after install cannot override the setting.
 
