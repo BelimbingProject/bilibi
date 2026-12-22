@@ -1,5 +1,6 @@
 //! Shared approval pages extend the Workflow reference page using Base UI.
 //! Every business event calls a statically declared owner operation contract.
+use crate::approval_dialog::Dialog;
 use crate::*;
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
@@ -97,19 +98,6 @@ struct View<'a> {
 struct Stack {
     parts: Vec<Html>,
 }
-#[derive(Template)]
-#[template(
-    source = r#"{% import "dialog.html" as d %}{% call d::confirm_dialog(id="approval-reason-dialog",consequence=title,detail=detail,confirm=confirm,working="Saving…",confirm_event=event,cancel_event="cancel_dialog",body=body,destructive=destructive) %}{% endcall %}"#,
-    ext = "html"
-)]
-struct Confirmation<'a> {
-    title: &'a str,
-    detail: &'a str,
-    confirm: &'a str,
-    event: &'a str,
-    body: Html,
-    destructive: bool,
-}
 pub(super) fn render(t: impl Template) -> Result<Html> {
     Html::render(&t).map_err(|_| Error::Internal)
 }
@@ -199,17 +187,6 @@ pub(super) fn form(
         ..Form::default()
     })
 }
-#[derive(Clone)]
-struct Dialog {
-    case: ApprovalCase,
-    contract: &'static str,
-    input: Value,
-    title: String,
-    detail: String,
-    verb: String,
-    destructive: bool,
-    reason_label: &'static str,
-}
 pub(super) struct State {
     pages: Pages,
     mode: &'static str,
@@ -230,11 +207,17 @@ pub(super) struct State {
     next: Option<PendingCursor>,
     exception_next: Option<i64>,
     detail: Option<ApprovalItem>,
+    /// The request closed or changed, rather than not being theirs to decide.
+    changed: bool,
     history: Option<ApprovalHistory>,
     pub(super) policy: Option<ApprovalPolicy>,
     policy_id: i64,
     dialog: Option<Dialog>,
     reason: String,
+    /// The line under the dialog's 2FA code after a refused submit.
+    step_up_error: String,
+    /// The dialog's next step is 2FA setup, which leaves the page.
+    leaves_page: bool,
     flash: Option<(StatusKind, String)>,
     pub(super) error: String,
     browser_zone: Option<String>,
@@ -319,11 +302,14 @@ impl State {
             next: None,
             exception_next: None,
             detail: None,
+            changed: false,
             history: None,
             policy: None,
             policy_id: 0,
             dialog: None,
             reason: String::new(),
+            step_up_error: String::new(),
+            leaves_page: false,
             flash: None,
             error: String::new(),
             browser_zone: None,
@@ -357,6 +343,7 @@ impl State {
         self.items.clear();
         self.exceptions.clear();
         self.detail = None;
+        self.changed = false;
         self.history = None;
         let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
@@ -572,7 +559,10 @@ impl State {
                 {
                     Ok(history) => {
                         self.history = Some(history);
-                        self.detail = self.pages.engine.approval_detail(db, scope, id).await.ok();
+                        match self.pages.engine.approval_detail(db, scope, id).await {
+                            Ok(item) => self.detail = Some(item),
+                            Err(error) => self.changed = matches!(error, Error::Conflict),
+                        }
                         Ok(())
                     }
                     Err(e) => Err(e),
@@ -1312,35 +1302,18 @@ impl State {
                 }
             }
         }
+        self.leaves_page = false;
         let dialog = if let Some(dialog) = &self.dialog {
-            let mut body = vec![form(
-                "approval-reason",
-                "reason_change",
-                vec![field("reason", dialog.reason_label, &self.reason)
-                    .kind(InputKind::Textarea)
-                    .attrs(Attrs {
-                        maxlength: Some(dialog.case.reason_characters.to_string()),
-                        ..Attrs::default()
-                    })],
-                Html::EMPTY,
-                true,
-            )?];
-            if !self.error.is_empty() {
-                body.push(render(Alert {
-                    kind: StatusKind::Error,
-                    id: "approval-dialog-error",
-                    body: Html::text(&self.error),
-                    ..Alert::default()
-                })?);
-            }
-            render(Confirmation {
-                title: &dialog.title,
-                detail: &dialog.detail,
-                confirm: &dialog.verb,
-                event: &format!("approval.{}", dialog.contract),
-                body: render(Stack { parts: body })?,
-                destructive: dialog.destructive,
-            })?
+            let code = dialog
+                .code(
+                    self.pages.engine.approval.step_up.as_deref(),
+                    scope,
+                    self.id.unwrap_or_default(),
+                    &self.step_up_error,
+                )
+                .await?;
+            self.leaves_page = code.leaves_page;
+            dialog.render(&self.reason, &self.error, code)?
         } else {
             Html::EMPTY
         };
@@ -1465,7 +1438,30 @@ impl State {
     fn open_dialog(&mut self, dialog: Dialog) {
         self.reason.clear();
         self.error.clear();
+        self.step_up_error.clear();
         self.dialog = Some(dialog);
+    }
+    /// Opens the decision the address names, after its 2FA setup left the page.
+    fn reopen_decision(&mut self, query: &HashMap<String, String>) {
+        if self.mode != "detail" {
+            return;
+        }
+        match Dialog::reopen(
+            &self.pages.engine,
+            self.detail.as_ref(),
+            self.changed,
+            query,
+        ) {
+            Ok(Some(dialog)) => self.open_dialog(dialog),
+            Err(Error::Conflict) => {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "This request changed. Check it before deciding.".into(),
+                ));
+            }
+            // Someone who may not decide sees the request without a dialog.
+            Ok(None) | Err(_) => {}
+        }
     }
     async fn event(&mut self, request: &mut LiveRequest<'_, Scope>, event: &Value) -> Result<()> {
         let kind = value(event, "type");
@@ -1482,6 +1478,11 @@ impl State {
             if kind != format!("approval.{}", dialog.contract) {
                 return Err(Error::Forbidden);
             }
+            if let Some(reason) = input.get("reason") {
+                self.reason.clone_from(reason);
+            }
+            self.error.clear();
+            self.step_up_error.clear();
             let required = if let Some(approve) = dialog.input["approve"].as_bool() {
                 !approve
                     || self
@@ -1505,10 +1506,19 @@ impl State {
                 );
                 return Ok(());
             }
-            let mut input = dialog.input;
+            let mut input = dialog.input.clone();
             input["reason"] = json!(self.reason.trim());
+            let post = StepUpCode::posted(event);
+            let presented = match (dialog.step_up, &self.pages.engine.approval.step_up) {
+                (Some(key), Some(step_up)) => {
+                    step_up
+                        .present_for(request.scope, key, post.code, post.method)
+                        .await?
+                }
+                _ => request.scope.clone(),
+            };
             let call = Call {
-                scope: request.scope,
+                scope: &presented,
                 credential: request.credential,
                 service: SERVICE,
                 event: &kind,
@@ -1537,8 +1547,19 @@ impl State {
                 Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                     return Err(Error::Unauthorized)
                 }
-                Err(bilibi_agent_api::Error::Backend(e @ Error::StepUpRequired { .. })) => {
+                Err(bilibi_agent_api::Error::Backend(e @ Error::StepUpRequired { .. }))
+                    if dialog
+                        .confirms_elsewhere(
+                            self.pages.engine.approval.step_up.as_deref(),
+                            request.scope,
+                        )
+                        .await? =>
+                {
                     return Err(e)
+                }
+                Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { reason, .. })) => {
+                    self.step_up_error =
+                        bilibi_step_up::inline_refusal(reason, post.field_posted).into();
                 }
                 Err(_) => {
                     self.error="This could not be saved. Check the reason, refresh the request and review your permissions.".into();
@@ -1617,6 +1638,7 @@ impl State {
             "cancel_dialog" => {
                 self.dialog = None;
                 self.error.clear();
+                self.step_up_error.clear();
             }
             "choose_case" => {
                 if let Some(company) = input.get("company") {
@@ -1749,6 +1771,7 @@ impl State {
                             verb: "Publish".into(),
                             destructive: false,
                             reason_label: "Reason",
+                            step_up: None,
                         });
                     }
                     Err(_) => {
@@ -1770,48 +1793,9 @@ impl State {
                     self.error = "This request changed. Refresh it before deciding.".into();
                     return Ok(());
                 }
-                let seat_key = input.get("seat").ok_or(Error::Invalid)?;
-                if !item.seats.contains(seat_key) {
-                    return Err(Error::Forbidden);
-                }
+                let seat = input.get("seat").ok_or(Error::Invalid)?;
                 let case = self.pages.engine.approval_case(&item.request.case)?;
-                let stage = item
-                    .request
-                    .stages
-                    .get(item.request.stage_index)
-                    .ok_or(Error::Invalid)?;
-                let seat = stage
-                    .seats
-                    .iter()
-                    .find(|s| &s.key == seat_key)
-                    .ok_or(Error::Invalid)?;
-                let action = case
-                    .decisions
-                    .iter()
-                    .find(|a| a.capability == seat.capability)
-                    .ok_or(Error::Invalid)?;
-                let approve = kind == "decision";
-                let input = json!({"request":item.request.id,"version":item.request.version,"subject_version":item.subject_version,"stage":stage.key,"seat":seat.key,"routing_version":item.request.routing_version,"approve":approve,"key":format!("approval:{}",uuid::Uuid::new_v4()),"input":{}});
-                self.open_dialog(Dialog {
-                    case,
-                    contract: action.contract,
-                    input,
-                    title: if approve {
-                        "Approval decision"
-                    } else {
-                        "Request rejection"
-                    }
-                    .into(),
-                    detail: if approve {
-                        "Your approval is recorded now, and the request advances only after every required decision."
-                    } else {
-                        "Give a reason because one rejection ends the whole request."
-                    }
-                    .into(),
-                    verb: if approve { "Approve" } else { "Reject" }.into(),
-                    destructive: !approve,
-                    reason_label: "Reason",
-                });
+                self.open_dialog(Dialog::decision(case, &item, seat, kind == "decision")?);
             }
             "recall" => {
                 let history = self.history.as_ref().ok_or(Error::NotFound)?;
@@ -1828,6 +1812,7 @@ impl State {
                     verb: "Recall".into(),
                     destructive: true,
                     reason_label: "Reason",
+                    step_up: None,
                 });
             }
             "cover_end" => {
@@ -1851,6 +1836,7 @@ impl State {
                     verb: "End cover".into(),
                     destructive: true,
                     reason_label: "Reason",
+                    step_up: None,
                 });
             }
             "cover_review" => {
@@ -1920,6 +1906,7 @@ impl State {
                     verb: "Arrange cover".into(),
                     destructive: false,
                     reason_label: "Reason",
+                    step_up: None,
                 });
             }
             "exception_review" => {
@@ -1946,6 +1933,7 @@ impl State {
                     verb: "Record review".into(),
                     destructive: false,
                     reason_label: "Review note",
+                    step_up: None,
                 });
             }
             _ => return Err(Error::Invalid),
@@ -2066,6 +2054,7 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
             let scope = req.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::new(self, &req)?;
             state.load(req.db, scope).await?;
+            state.reopen_decision(req.query);
             Ok(PageBody {
                 html: state.body(req.db, scope).await?,
                 live: true,
@@ -2078,6 +2067,7 @@ impl bilibi_ui::page::Page<Scope, Error> for Pages {
             let scope = req.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::new(self, &req)?;
             state.load(req.db, scope).await?;
+            state.reopen_decision(req.query);
             Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>))
         })
     }
@@ -2098,6 +2088,8 @@ impl LiveState<Scope, Error> for State {
                     )
                     .map_err(|_| Error::Invalid)?;
                     self.load(req.db, req.scope).await?;
+                    self.dialog = None;
+                    self.reopen_decision(params);
                 }
                 LiveInput::Event(event) => {
                     if let Err(error) = self.event(&mut req, event).await {
@@ -2111,7 +2103,12 @@ impl LiveState<Scope, Error> for State {
             Ok(LiveBody {
                 html: self.body(req.db, req.scope).await?,
                 query: match self.mode {
-                    "detail" => HashMap::new(),
+                    "detail" => self
+                        .dialog
+                        .as_ref()
+                        .filter(|_| self.leaves_page)
+                        .map(Dialog::address)
+                        .unwrap_or_default(),
                     "rules" | "cover" => {
                         let mut params = HashMap::new();
                         for key in ["company", "case"] {

@@ -31,8 +31,8 @@ pub enum InlinePrompt {
 
 impl StepUp {
     /// What to render for `keys` right now. Does not spend a code or write
-    /// audit. `holds` is the window, so a form omits the field while a
-    /// previous check still covers the action.
+    /// audit. A form omits the field while a previous check still covers the
+    /// action, which under "ask every time" means a fresh unused one.
     pub async fn inline_prompt(
         &self,
         scope: &Scope,
@@ -44,7 +44,7 @@ impl StepUp {
         }
         let mut ask = false;
         for key in keys {
-            if !self.holds(scope, key).await? {
+            if !self.covers_action(scope, key).await? {
                 ask = true;
                 break;
             }
@@ -61,6 +61,23 @@ impl StepUp {
             return Ok(InlinePrompt::Setup { href });
         }
         Ok(InlinePrompt::Code { methods })
+    }
+
+    /// [`present_inline`] for one operation, honouring "ask every time": there
+    /// the code covers this request only. Opening the session window with it
+    /// would leave a fresh check behind, which a second action (or an agent
+    /// holding this browser session) could spend without a code of its own.
+    pub async fn present_for(
+        &self,
+        scope: &Scope,
+        key: &str,
+        code: &str,
+        method: &str,
+    ) -> Result<Scope> {
+        if self.asks_every_time(scope, key).await? {
+            return Ok(presented(scope, code, method));
+        }
+        Ok(present_inline(scope, code, method))
     }
 }
 
@@ -82,6 +99,10 @@ pub fn inline_refusal(reason: &str, _field_posted: bool) -> &'static str {
 /// `require` still applies the window. A method id qualifies the code when
 /// more than one factor is enrolled.
 pub fn present_inline(scope: &Scope, code: &str, method: &str) -> Scope {
+    presented(scope, code, method).opening_step_up_window()
+}
+
+fn presented(scope: &Scope, code: &str, method: &str) -> Scope {
     let code = code.trim();
     if code.is_empty() {
         return scope.clone();
@@ -91,10 +112,7 @@ pub fn present_inline(scope: &Scope, code: &str, method: &str) -> Scope {
     } else {
         format!("{method}:{code}")
     };
-    scope
-        .clone()
-        .presenting_step_up(&qualified)
-        .opening_step_up_window()
+    scope.clone().presenting_step_up(&qualified)
 }
 
 /// Turn a facade refusal into the line the form shows, leaving every other

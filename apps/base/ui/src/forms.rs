@@ -2240,7 +2240,7 @@ pub struct Form<'a> {
 impl Form<'_> {
     /// Renders this form with `submit_event` as the event raised by submission.
     pub fn submit_event(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, false, "", false)
+        self.with_attributes(submit_event, "", "", false)
     }
 
     /// Like [`Form::submit_event`], and sets `novalidate`. The browser checks
@@ -2248,35 +2248,50 @@ impl Form<'_> {
     /// form that must name every field error on one submit skips that check
     /// and lets the server report them.
     pub fn submit_event_unvalidated(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, false, "", true)
+        self.with_attributes(submit_event, "", "", true)
     }
 
     /// Like [`Form::submit_event`], and marks the form
     /// `data-preserve-newer-draft`: its typed values survive a socket remount
     /// and a step-up return (`docs/live-pages.md`).
     pub fn submit_event_keeping_draft(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, true, "", false)
+        self.with_attributes(submit_event, " data-preserve-newer-draft", "", false)
+    }
+
+    /// Like [`Form::submit_event_keeping_draft`], and the text in its text
+    /// areas also survives a step-up return that reloads the page. It waits in
+    /// the tab's `sessionStorage`, so opt in only for text that may.
+    pub fn submit_event_keeping_draft_over_reload(
+        &self,
+        submit_event: &str,
+    ) -> askama::Result<Html> {
+        self.with_attributes(
+            submit_event,
+            " data-preserve-newer-draft data-keep-draft-over-reload",
+            "",
+            false,
+        )
     }
 
     /// Posts this form with the session token, so it runs when JavaScript is off.
     pub fn posting(&self, csrf: &str) -> askama::Result<Html> {
-        self.with_attributes("", false, csrf, false)
+        self.with_attributes("", "", csrf, false)
     }
 
     /// [`Form::submit_event`] that also posts with the session token.
     pub fn submit_event_posting(&self, submit_event: &str, csrf: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, false, csrf, false)
+        self.with_attributes(submit_event, "", csrf, false)
     }
 
     fn with_attributes(
         &self,
         submit_event: &str,
-        keep_draft: bool,
+        draft: &str,
         csrf: &str,
         novalidate: bool,
     ) -> askama::Result<Html> {
         let form = Html::render(self)?;
-        if submit_event.is_empty() && !keep_draft && csrf.is_empty() && !novalidate {
+        if submit_event.is_empty() && draft.is_empty() && csrf.is_empty() && !novalidate {
             return Ok(form);
         }
         let mut markup = form.as_str().to_owned();
@@ -2296,9 +2311,7 @@ impl Form<'_> {
                 Html::text(submit_event).as_str()
             ));
         }
-        if keep_draft {
-            attributes.push_str(" data-preserve-newer-draft");
-        }
+        attributes.push_str(draft);
         markup.insert_str(opening_end, &attributes);
         if !csrf.is_empty() {
             let event = if submit_event.is_empty() {

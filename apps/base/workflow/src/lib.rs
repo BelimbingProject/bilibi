@@ -4,6 +4,7 @@
 //! are delivered through the durable outbox.
 mod approval;
 mod approval_contract;
+mod approval_dialog;
 mod approval_email;
 mod approval_history_view;
 mod approval_policy;

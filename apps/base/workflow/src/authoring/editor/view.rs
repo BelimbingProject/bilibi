@@ -552,14 +552,7 @@ impl Editor {
                     cancel_event: "close",
                 })
             }
-            InlinePrompt::Unavailable => StepUpSlot::Unavailable,
-            InlinePrompt::Setup { href } => StepUpSlot::Setup { href: href.clone() },
-            InlinePrompt::Code { methods } => StepUpSlot::Code {
-                methods: methods
-                    .iter()
-                    .map(|m| ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
-                    .collect(),
-            },
+            owed => crate::approval_dialog::step_up_slot(owed.clone()),
         };
         let code = slot
             .render("workflow-publish-code", &self.step_up_error)

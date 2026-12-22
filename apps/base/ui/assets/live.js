@@ -420,6 +420,44 @@
     }
   }
 
+  // ---- Step-up drafts ------------------------------------------------------
+  // A check given on another site (company sign-in) reloads the page on the
+  // way back, so the text typed before it in a form that opts in waits in this
+  // tab, for the same person at the same address, and is used once.
+  const reloadDraftSelector = 'form[data-keep-draft-over-reload]';
+  const draftKey = 'bilibi:step-up-draft';
+  const draftOwner = () => {
+    const shell = document.getElementById('app-shell');
+    return `${shell?.dataset.tenantId}:${shell?.dataset.userId}`;
+  };
+  function forgetStepUpDraft() {
+    try { sessionStorage.removeItem(draftKey); } catch { /* storage blocked */ }
+  }
+  function storeStepUpDraft(form, returnTo) {
+    const texts = [...form.querySelectorAll('textarea[name]')].map((field) => [field.name, field.value]);
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({owner: draftOwner(), returnTo, form: form.id, texts}));
+    } catch { /* storage blocked */ }
+  }
+  function restoreStepUpDraft() {
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(draftKey)); } catch { /* storage blocked */ }
+    if (!saved || !document.getElementById('app-shell')) return;
+    if (saved.owner === draftOwner()) {
+      if (saved.returnTo !== location.href) return;
+      const form = document.getElementById(saved.form);
+      if (form?.matches(reloadDraftSelector) && Array.isArray(saved.texts)) {
+        for (const text of saved.texts) {
+          if (!Array.isArray(text)) continue;
+          const field = form.elements.namedItem(text[0]);
+          if (field) field.value = text[1];
+        }
+        if (form.hasAttribute('data-change')) sendChange(form);
+      }
+    }
+    forgetStepUpDraft();
+  }
+
   // ---- Replies -------------------------------------------------------------
   function preserve(form, id) {
     preservedForms.set(form, Math.max(preservedForms.get(form) || 0, id));
@@ -540,6 +578,7 @@
       }
     }
     if (message.type === 'tenant_switch') {
+      forgetStepUpDraft();
       // This tab's session moved to another tenant. Reconnect once the
       // switching tab's replacement cookie is in place; the new socket
       // resolves the active page against the new tenant.
@@ -671,6 +710,7 @@
         if (form && returnTo.origin === location.origin && returnTo.pathname === location.pathname) {
           clearTimeout(changeTimers.get(form));
           stepUpDraft = {form, returnTo: returnTo.href};
+          if (form.matches(reloadDraftSelector)) storeStepUpDraft(form, returnTo.href);
         }
       } else if (stepUpDraft) {
         const {form, returnTo} = stepUpDraft;
@@ -681,8 +721,12 @@
           && destination.origin === expected.origin && destination.pathname === expected.pathname) {
           preserve(form, 0);
           slot.replaceWith(form);
+          // The kept form still shows what it asked before 2FA. Sending its values gets the
+          // server's current controls around them.
+          if (form.hasAttribute('data-change')) setTimeout(() => { if (form.isConnected) sendChange(form); });
         }
         stepUpDraft = null;
+        forgetStepUpDraft();
       }
     }
     if (options.flash) next.insertAdjacentHTML('beforeend', options.flash);
@@ -997,6 +1041,7 @@
       ? new URL(form.getAttribute('action') || location.href, location.href).pathname
       : null;
     if (actionPath === '/logout' || actionPath === '/session/tenant') {
+      forgetStepUpDraft();
       stopped = true;
       clearTimeout(retryTimer);
       if (socket) { socket.onmessage = null; socket.close(); }
@@ -1372,5 +1417,6 @@
     });
   }
 
+  restoreStepUpDraft();
   connect();
 })();

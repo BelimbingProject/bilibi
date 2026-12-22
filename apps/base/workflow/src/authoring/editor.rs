@@ -24,8 +24,7 @@ use bilibi_ui::{
     params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
     ColumnsOutcome, ConfirmDialog, DestructiveConfirm, ErrorSummary, Fact, Facts, FlexRow,
     FlexTable, Form, Header, Html, IconButton, ListColumns, ListSpec, ListState, LivePanelAnchor,
-    Modal, ModalWidth, Pagination, ProofMethod, StatusKind, StepCard, StepList, StepUpCode,
-    StepUpSlot, Tab, Tabs,
+    Modal, ModalWidth, Pagination, StatusKind, StepCard, StepList, StepUpCode, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::{
