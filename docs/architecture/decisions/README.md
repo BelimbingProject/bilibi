@@ -85,7 +85,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | [41 In-app AI chat is a thin interface; Bilibi runs no AI harness](./41-in-app-ai-chat-is-a-thin-interface.md) | Accepted |
 | [42 The AI bot chat is a page in the workspace](./42-ai-bot-chat-window.md) | Accepted; implemented |
 | [43 AI connections stay independent of browser sessions](./43-ai-connections-stay-independent-of-browser-sessions.md) | Accepted; implemented |
-| [48 Shared AI apps use message grants](./48-shared-ai-apps-use-message-grants.md) | Proposed |
+| [49 Shared AI apps use message grants](./49-shared-ai-apps-use-message-grants.md) | Proposed |
 
 ### Scheduled work
 
