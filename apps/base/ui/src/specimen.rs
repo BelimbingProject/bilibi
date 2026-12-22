@@ -1040,8 +1040,8 @@ fn specimen_day_month() -> askama::Result<Html> {
 }
 
 /// Sample charts: one of each kind over neutral example data, a series with a
-/// gap and negative values, then a chart with no data and a pie refused for
-/// having too many slices (its data still shown).
+/// gap and negative values, a chart with no data, and a ten-region pie grouped
+/// into the top seven plus Other (all ten rows still in Data).
 fn specimen_charts() -> askama::Result<Vec<Html>> {
     use crate::{Chart, ChartKind, Series};
     let months: Vec<String> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
@@ -1230,7 +1230,7 @@ fn specimen_charts() -> askama::Result<Vec<Html>> {
             vec![series("Orders", &[None, None, None, None, None, None])],
         ),
         Chart::new(
-            "sample-chart-refused",
+            "sample-chart-pie-other",
             "Orders by region (ten regions)",
             ChartKind::Pie,
             many,
