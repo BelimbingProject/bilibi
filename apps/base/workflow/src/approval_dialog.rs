@@ -4,7 +4,7 @@
 use crate::approval_web::{field, render};
 use crate::{ApprovalCase, ApprovalItem, Engine};
 use bilibi_database::{Error, Result};
-use bilibi_step_up::{InlinePrompt, StepUp};
+use bilibi_step_up::{InlinePrompt, Method, StepUp};
 use bilibi_tenancy::Scope;
 use bilibi_ui::*;
 use serde_json::{json, Value};
@@ -110,10 +110,12 @@ impl Dialog {
     }
 
     /// The decision an [`address`](Self::address) names. `Conflict` when the
-    /// request is no longer the one the person was deciding.
+    /// request is no longer the one the person was deciding, `Forbidden` when it
+    /// is not theirs to decide.
     pub fn reopen(
         engine: &Engine,
         item: Option<&ApprovalItem>,
+        changed: bool,
         query: &HashMap<String, String>,
     ) -> Result<Option<Self>> {
         let approve = match query.get("decide").map(String::as_str) {
@@ -121,7 +123,11 @@ impl Dialog {
             Some("reject") => false,
             _ => return Ok(None),
         };
-        let item = item.ok_or(Error::Conflict)?;
+        let item = item.ok_or(if changed {
+            Error::Conflict
+        } else {
+            Error::Forbidden
+        })?;
         let shown = version(&json!(item.request.version), &json!(item.subject_version));
         if query.get("version") != Some(&shown) {
             return Err(Error::Conflict);
@@ -145,7 +151,7 @@ impl Dialog {
             .ok_or(Error::Internal)?
             .enrolled_methods(scope)
             .await?;
-        Ok(!methods.is_empty() && !methods.iter().any(|m| m.numeric && m.code_length == 6))
+        Ok(!methods.is_empty() && !methods.iter().any(fits_boxes))
     }
 
     /// The 2FA the submit owes right now, on `id`'s page.
@@ -171,6 +177,9 @@ impl Dialog {
         let elsewhere = self.step_up.is_some() && self.confirms_elsewhere(step_up, scope).await?;
         let slot = match prompt {
             InlinePrompt::Code { .. } if elsewhere => InlinePrompt::Hidden,
+            InlinePrompt::Code { methods } => InlinePrompt::Code {
+                methods: methods.into_iter().filter(fits_boxes).collect(),
+            },
             prompt => prompt,
         };
         Ok(Code {
@@ -241,6 +250,11 @@ impl Dialog {
             ..Modal::default()
         })
     }
+}
+
+/// Whether the method's code can be typed into the dialog's six digit boxes.
+fn fits_boxes(method: &Method) -> bool {
+    method.numeric && method.code_length == 6
 }
 
 fn version(request: &Value, subject: &Value) -> String {

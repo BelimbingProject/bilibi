@@ -13,6 +13,7 @@
 //!   choice again and the check covers one decision;
 //! - an approver whose only factor is company sign-in is sent there with the
 //!   choice in the return address and decides once after it;
+//! - one who also has an authenticator is offered only that, and it decides;
 //! - under "ask every time" a used check no longer hides the code field;
 //! - an address for an older version, another choice or an account that may
 //!   not decide opens nothing.
@@ -456,14 +457,22 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         !dialog(&stale) && stale.contains("This request changed. Check it before deciding."),
         "stale",
     );
+    let closed = page
+        .open(second, address(db, second, "reject").await?)
+        .await?;
+    run.expect(
+        "so does an address for a request that is already decided",
+        !dialog(&closed) && closed.contains("This request changed. Check it before deciding."),
+        "closed",
+    );
     let mut other = Page {
         socket: connect(&addr, &host, &other_token).await?,
         request_id: 0,
     };
     let foreign = other.open(third, reject.clone()).await?;
     run.expect(
-        "someone who may not decide gets no dialog from the address",
-        !dialog(&foreign),
+        "someone who may not decide gets no dialog and no message from the address",
+        !dialog(&foreign) && !foreign.contains("This request changed"),
         "no dialog",
     );
     stepped_up(db, &session_id).await?;
@@ -513,9 +522,25 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .event(json!({"type":"decision","seat":"approver"}))
         .await?;
     run.expect(
-        "an authenticator beside company sign-in keeps the boxes",
-        dialog(&open) && asks_code(&open),
+        "an authenticator beside company sign-in keeps the boxes and offers only itself",
+        dialog(&open)
+            && asks_code(&open)
+            && open.contains("name=\"step_up_method\" value=\"core.user.authenticator\"")
+            && !open.contains("core.user.provider"),
         "open",
+    );
+    beside
+        .event(json!({"type":DECIDE,"reason":"Scope agreed","step_up_method":"core.user.authenticator","step_up_code":totp(&enrolled.key, 0)}))
+        .await?;
+    let saved = stored(db, fourth).await?;
+    run.expect(
+        "and its code decides",
+        saved
+            == (
+                "approved".into(),
+                vec![("approved".into(), "Scope agreed".into())],
+            ),
+        format!("{saved:?}"),
     );
 
     let protected = "core.user.sso.configure";

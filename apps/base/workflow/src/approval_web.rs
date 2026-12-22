@@ -207,6 +207,8 @@ pub(super) struct State {
     next: Option<PendingCursor>,
     exception_next: Option<i64>,
     detail: Option<ApprovalItem>,
+    /// The request closed or changed, rather than not being theirs to decide.
+    changed: bool,
     history: Option<ApprovalHistory>,
     pub(super) policy: Option<ApprovalPolicy>,
     policy_id: i64,
@@ -300,6 +302,7 @@ impl State {
             next: None,
             exception_next: None,
             detail: None,
+            changed: false,
             history: None,
             policy: None,
             policy_id: 0,
@@ -340,6 +343,7 @@ impl State {
         self.items.clear();
         self.exceptions.clear();
         self.detail = None;
+        self.changed = false;
         self.history = None;
         let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
@@ -555,7 +559,10 @@ impl State {
                 {
                     Ok(history) => {
                         self.history = Some(history);
-                        self.detail = self.pages.engine.approval_detail(db, scope, id).await.ok();
+                        match self.pages.engine.approval_detail(db, scope, id).await {
+                            Ok(item) => self.detail = Some(item),
+                            Err(error) => self.changed = matches!(error, Error::Conflict),
+                        }
                         Ok(())
                     }
                     Err(e) => Err(e),
@@ -1439,15 +1446,21 @@ impl State {
         if self.mode != "detail" {
             return;
         }
-        match Dialog::reopen(&self.pages.engine, self.detail.as_ref(), query) {
+        match Dialog::reopen(
+            &self.pages.engine,
+            self.detail.as_ref(),
+            self.changed,
+            query,
+        ) {
             Ok(Some(dialog)) => self.open_dialog(dialog),
-            Ok(None) => {}
-            Err(_) => {
+            Err(Error::Conflict) => {
                 self.flash = Some((
                     StatusKind::Error,
                     "This request changed. Check it before deciding.".into(),
                 ));
             }
+            // Someone who may not decide sees the request without a dialog.
+            Ok(None) | Err(_) => {}
         }
     }
     async fn event(&mut self, request: &mut LiveRequest<'_, Scope>, event: &Value) -> Result<()> {

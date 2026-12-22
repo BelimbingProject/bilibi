@@ -446,10 +446,11 @@
     if (saved.owner === draftOwner()) {
       if (saved.returnTo !== location.href) return;
       const form = document.getElementById(saved.form);
-      if (form?.matches(reloadDraftSelector)) {
-        for (const [name, value] of saved.texts) {
-          const field = form.elements.namedItem(name);
-          if (field) field.value = value;
+      if (form?.matches(reloadDraftSelector) && Array.isArray(saved.texts)) {
+        for (const text of saved.texts) {
+          if (!Array.isArray(text)) continue;
+          const field = form.elements.namedItem(text[0]);
+          if (field) field.value = text[1];
         }
         if (form.hasAttribute('data-change')) sendChange(form);
       }
@@ -577,6 +578,7 @@
       }
     }
     if (message.type === 'tenant_switch') {
+      forgetStepUpDraft();
       // This tab's session moved to another tenant. Reconnect once the
       // switching tab's replacement cookie is in place; the new socket
       // resolves the active page against the new tenant.
@@ -1039,6 +1041,7 @@
       ? new URL(form.getAttribute('action') || location.href, location.href).pathname
       : null;
     if (actionPath === '/logout' || actionPath === '/session/tenant') {
+      forgetStepUpDraft();
       stopped = true;
       clearTimeout(retryTimer);
       if (socket) { socket.onmessage = null; socket.close(); }
