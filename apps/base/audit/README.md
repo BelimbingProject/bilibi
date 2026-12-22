@@ -39,15 +39,17 @@ field name on every captured record (`GLOBAL_REDACTIONS`: `password`,
 plus per-record-kind fields an owner contributes with
 `Contribution::new(REDACTIONS, ..., &Redaction { kind, fields })`. The change is
 recorded; the value appears as `[redacted]`. Widen the policy rather than masking
-at a call site, and name non-secret fields differently.
+at a call site, and name non-secret fields differently. A bank account number, a
+national ID and a passport number are stored and shown in full: they are not in
+`GLOBAL_REDACTIONS`, and they are not a `Redaction`.
 
 ### Sensitive fields
 
-**The module that records a bank account number, a tax or identity number or a secret declares the field once, and every audit view shows it as `••••`, to every reader.**
+**The module that records a tax number declares the field once, and every audit view shows it as `••••`, to every reader. A bank account number, a national ID and a passport number are shown in full to anyone who may open the record.**
 
 ```rust
-inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "sales.payee", provenance!(), &bilibi_audit::SensitiveFields {
-    kind: "sales.payee", fields: &["account_number", "identity_number"],
+inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "sales.registration", provenance!(), &bilibi_audit::SensitiveFields {
+    kind: "sales.registration", fields: &["tax_id"],
 }) }
 ```
 
@@ -63,10 +65,10 @@ inventory::submit! { Contribution::new(bilibi_audit::SENSITIVE_FIELDS, "sales.pa
 
 Choose between the two declarations by asking whether the evidence needs the value:
 
-- **`SensitiveFields`**: keep it stored, never show it. Use this for account, tax and identity numbers.
-- **`Redaction`**: never store it. Use this for passwords, tokens, hashes and keys.
+- **`SensitiveFields`**: keep it stored, never show it. Use this for a tax number. A bank account number, a national ID and a passport number stay visible to anyone who may open the record, including History, exports, search and AI reads, so they are not declared here. An administrator can still restrict one of those fields for a role.
+- **`Redaction`**: never store it. Use this for passwords, tokens, hashes and keys. A bank account number, a national ID and a passport number are not redacted.
 
-Core declares the company `tax_id` and the sign-in provider's `subject` for a person. `sensitive-fields` (`base/audit_views`) checks the rules.
+Core declares the company `tax_id` and the sign-in provider's `subject` for a person. The subject is the provider's own identifier for that sign-in, not a national ID or a passport number. `sensitive-fields` (`base/audit_views`) checks the rules.
 
 ## Attribution
 

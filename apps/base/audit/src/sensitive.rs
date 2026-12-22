@@ -1,8 +1,12 @@
-//! Fields an owner declares sensitive: a bank account number, a tax or identity
-//! number, a secret. Capture stores their values, since they are evidence; every
-//! read of a mutation in this crate replaces them with [`MASKED`] before the
-//! caller has the row, so no screen can show one. A value that must never be
-//! stored at all is a [`crate::Redaction`] instead.
+//! Fields an owner declares sensitive, such as a tax number: capture stores the
+//! value, since it is evidence, and every read of a mutation in this crate
+//! replaces it with [`MASKED`] before the caller has the row.
+//!
+//! A bank account number, a national ID and a passport number are not sensitive.
+//! Anyone who may open the record sees them in full, on the screen, in History,
+//! in an export, in search and in an AI read. Do not declare those fields here,
+//! and do not declare them as a [`crate::Redaction`]. A value that must never be
+//! stored at all, such as a password, token or key, is a [`crate::Redaction`].
 use bilibi_module_registry::{Consumer, Contribution, Entry, RegistryError};
 use bilibi_personal_data::ERASED;
 use serde_json::Value;
