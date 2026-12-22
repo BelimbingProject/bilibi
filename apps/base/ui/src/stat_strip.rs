@@ -261,6 +261,14 @@ pub fn stat_strip_rule_class(items: &[StatItem], index: &usize) -> &'static str 
     }
 }
 
+/// Whether any item in the strip has its own link destination. When true and
+/// the strip also sets `href`, `stat_strip` renders the header title and arrow
+/// as a separate `<a>` instead of wrapping the whole card in `<a>`, avoiding
+/// nested anchors while keeping both the card destination and per-count links.
+pub fn stat_strip_has_item_links(items: &[StatItem]) -> bool {
+    items.iter().any(|item| !item.href.is_empty())
+}
+
 /// Read-only key facts contributed to a record page. Empty strips disappear.
 #[derive(Template, Debug, Default)]
 #[template(
@@ -272,7 +280,9 @@ pub struct RecordFacts<'a> {
     pub items: Vec<StatItem>,
 }
 
-/// A compact strip of related statistics; `href` makes it a quiet link.
+/// A compact strip of related statistics. Setting `href` makes the whole card a
+/// quiet link when no item has its own `href`, or renders a linked header row
+/// with a forward arrow alongside clickable item links.
 #[derive(Template, Debug, Default)]
 #[template(
     source = r#"{% import "components.html" as ui %}{% call ui::stat_strip(id=id, title=title, items=items, href=href) %}{% endcall %}"#,

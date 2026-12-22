@@ -66,6 +66,8 @@ Explain a column whose heading is not enough with `.hint("…")` on a `FlexColum
 
 Construct items with `StatItem::number`, `StatItem::text` or `StatItem::link` and refine them with `.tone(..)`, `.href(..)`, `.kind(..)`, `.detail(..)` and `.hint(..)` (`StatItem` is `#[non_exhaustive]`). Mark a value that needs attention with `StatTone::Warning` or `StatTone::Danger`, or mark a genuine win (a target met, zero breaches, a tie-out matched) sparingly with `StatTone::Success` while keeping routine figures `StatTone::Neutral`. Each non-neutral tone tints the value, adds a matching divider and icon (`Success` wears a subtle `bg-success-surface/65` wash and aligns an adjacent neutral divider to `border-success-line` so `Warning` and `Danger` still draw the eye first), and speaks "Good", "Warning" or "Critical" to a screen reader before the value, so colour is never the only cue. Use `.detail("…")` for a quiet secondary line beneath the value (targets, due dates, period comparisons) and `.hint("…")` for an info tooltip beside the label (`ui::hint_tip`). The owner decides the thresholds. The running specimen is `/assets/ui-components.html#specimen-stat-strip`.
 
+Set `StatStrip::href` to link the strip to its overview page. When no item carries its own `.href(..)`, the whole card is one link; when any item has `.href(..)`, the strip renders its title and forward arrow as a header link alongside each clickable item link, avoiding nested anchors while keeping every count visibly pressable on hover and keyboard focus.
+
 ## Phone lists and header actions
 
 Header action labels and row-link touch targets follow [DESIGN.md’s record-page](../../../DESIGN.md#record-pages) and [list rules](../../../DESIGN.md#lists).
