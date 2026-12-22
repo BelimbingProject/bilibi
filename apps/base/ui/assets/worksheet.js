@@ -16,7 +16,7 @@
       return Number(`${digits}e${Number(exponent) + by}`);
     };
     const rounded = shift(Math.round(shift(Number(Math.abs(value).toPrecision(15)), places)), -places);
-    return value < 0 ? -rounded : rounded;
+    return value < 0 && rounded ? -rounded : rounded;
   }
 
   // Safe recursive-descent arithmetic evaluator (+, -, *, /, parentheses,
@@ -151,18 +151,24 @@
   // change it: every typed digit stays, `least` places only pad with zeros.
   // Returns null when the text is not a plain decimal.
   function formatTyped(text, least, grouping = true) {
-    const match = /^(-?)(\d*)(?:\.(\d*))?$/.exec(text);
+    const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(text);
     if (!match || !(match[2] || match[3])) return null;
     const whole = match[2].replace(/^0+(?=\d)/, '') || '0';
     const fraction = (match[3] || '').replace(/0+$/, '').padEnd(least, '0');
-    const sign = match[1] && /[1-9]/.test(whole + fraction) ? '-' : '';
+    const sign = match[1] === '-' && /[1-9]/.test(whole + fraction) ? '-' : '';
     return `${sign}${grouping ? groupThousands(whole) : whole}${fraction ? `.${fraction}` : ''}`;
   }
 
-  // An in-cell sum such as `=12.5/1000` keeps up to the column's places.
-  function sumText(value, col) {
-    const places = col?.decimals ?? 2;
-    return formatTyped(roundTo(value, places).toFixed(places), Math.min(2, places), false);
+  // What a number cell holds, without grouping commas. A sum such as
+  // `=12.5/1000` becomes its result, to the column's places. Null means it
+  // cannot be read: leave the text as typed, so the server can refuse it.
+  function cellNumber(text, col) {
+    const {ok, value} = ungroupValidCommas(text);
+    if (!ok) return null;
+    if (!value.startsWith('=') && !/[+\-*/()]/.test(value.slice(1))) return value;
+    const places = Math.min(20, col?.decimals ?? 2);
+    const result = roundTo(evalExpr(value, null), places);
+    return formatTyped(result.toFixed(places), Math.min(2, places), false);
   }
 
   function normalizeRowMeta(meta) {
@@ -314,19 +320,15 @@
     initColFormats() {
       for (const col of this.columns) {
         if (col.kind !== 'number' && col.kind !== 'computed') continue;
-        if (!this.colFormats[col.key]) {
-          const places = col.decimals ?? 2;
-          this.colFormats[col.key] = {
-            decimals: col.kind === 'number' ? Math.min(2, places) : places,
-            grouping: true,
-          };
-        }
+        this.colFormats[col.key] = this.colFormat(col.key);
       }
     },
 
     colFormat(colKey) {
+      if (this.colFormats[colKey]) return this.colFormats[colKey];
       const col = this.columns.find((c) => c.key === colKey);
-      return this.colFormats[colKey] || {decimals: col?.decimals ?? 2, grouping: true};
+      const places = col?.decimals ?? 2;
+      return {decimals: col?.kind === 'number' ? Math.min(2, places) : places, grouping: true};
     },
 
     // Dock the sheet toolbar into the enclosing Card's title bar when present.
@@ -623,15 +625,10 @@
       }
     },
 
-    // Null leaves the text as typed, so the server can refuse it.
     formatCellText(raw, colKey) {
       const {decimals, grouping} = this.colFormat(colKey);
-      const plain = ungroupValidCommas(raw);
-      if (!plain.ok) return null;
-      const typed = formatTyped(plain.value, decimals, grouping);
-      if (typed !== null) return typed;
-      const val = parseNumber(raw);
-      return Number.isFinite(val) ? formatNumber(val, decimals, grouping) : null;
+      const held = cellNumber(raw, this.columns.find((c) => c.key === colKey));
+      return held === null ? null : formatTyped(held, decimals, grouping);
     },
 
     formatNumericCell(field) {
@@ -958,12 +955,9 @@
       if (!field || field.dataset.cellKind !== 'number') return;
       const raw = field.value.trim();
       if (!raw) return;
-      if (raw.startsWith('=') || /[+\-*/()]/.test(raw.slice(1))) {
-        const val = evalExpr(raw, null);
-        if (Number.isFinite(val)) {
-          field.value = sumText(val, this.columns.find((c) => c.key === field.dataset.gridCell));
-        }
-      }
+      const held = cellNumber(raw, this.columns.find((c) => c.key === field.dataset.gridCell));
+      if (held === null) return;
+      field.value = held;
       this.formatNumericCell(field);
     },
 
@@ -1340,16 +1334,7 @@
         for (const col of this.editableCols) {
           const field = tr.querySelector(`[data-grid-cell="${col.key}"]`);
           let val = field ? field.value.trim() : '';
-          if (col.kind === 'number') {
-            const grouped = ungroupValidCommas(val);
-            if (grouped.ok) {
-              val = grouped.value;
-              if (val && (val.startsWith('=') || /[+\-*/()]/.test(val.slice(1)))) {
-                const evaluated = evalExpr(val, null);
-                if (Number.isFinite(evaluated)) val = sumText(evaluated, col);
-              }
-            }
-          }
+          if (col.kind === 'number') val = cellNumber(val, col) ?? val;
           obj[col.key] = val;
         }
         const meta = readRowMeta(tr);

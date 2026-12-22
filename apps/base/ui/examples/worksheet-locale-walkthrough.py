@@ -6,8 +6,9 @@ locale to de-DE (comma decimal, period thousands), and checks that a price
 the server would render as 1,234.50 is still 1234.50 after another cell is
 edited and saved. A typed or pasted comma decimal (12,50) stays 12,50, and
 a grouped formula (1,234) still evaluates. A price finer than money (0.0125)
-keeps its digits and the line rounds half away from zero. Also checks focus
-and a TSV paste.
+keeps its digits, typed, summed or pasted, and the line rounds half away from
+zero. Text that is not a number stays as typed. Also checks focus and a TSV
+paste.
 
 Run from a Platform checkout:
 
@@ -173,26 +174,28 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
         const pasted = JSON.parse(document.getElementById('saved').textContent || '[]');
         check('pasted save', pasted[0] && pasted[0].price === '9876.50', pasted[0] && pasted[0].price);
         const commitCell = (field, value, next) => {{
-          field.value = value;
           field.dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+          field.value = value;
           field.dispatchEvent(new Event('input', {{bubbles: true}}));
           setTimeout(() => {{
             field.dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
             setTimeout(next, 200);
           }}, 0);
         }};
-        const settle = (steps) => {{
+        const settle = (steps, next) => {{
           const step = steps.shift();
-          if (!step) return finish();
+          if (!step) return next();
           commitCell(step.field, step.type, () => {{
             check('typed ' + step.type, step.field.value === step.shown, step.field.value);
             if (step.line) {{
               check(step.type + ' line', (line.textContent || '').trim() === step.line, (line.textContent || '').trim());
               check(step.type + ' total', (total.textContent || '').trim() === 'RM ' + step.line, (total.textContent || '').trim());
+            }}
+            if (step.saved) {{
               const row = JSON.parse(document.getElementById('saved').textContent || '[]')[0] || {{}};
               check(step.type + ' save', row.price === step.saved, row.price);
             }}
-            settle(steps);
+            settle(steps, next);
           }});
         }};
         // A price finer than money keeps its digits; 67 x 0.015 is a tie that a double gets wrong.
@@ -204,7 +207,21 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
           {{field: price, type: '2.500000', shown: '2.50', line: '2,500.00', saved: '2.50'}},
           {{field: qty, type: '67', shown: '67.00'}},
           {{field: price, type: '0.015', shown: '0.015', line: '1.01', saved: '0.015'}},
-        ]);
+          {{field: price, type: '=12.5/1,000', shown: '0.0125', line: '0.84', saved: '0.0125'}},
+          {{field: price, type: '+0.0125', shown: '0.0125', line: '0.84', saved: '0.0125'}},
+          // Not numbers, or too large to write out: kept for the server to refuse.
+          ...['0.01.25', '12..5', 'abc', '=1000000000000*1000000000000']
+            .map((text) => ({{field: price, type: text, shown: text, saved: text}})),
+        ], () => {{
+          const sumPaste = new DataTransfer();
+          sumPaste.setData('text/plain', 'Nut\\t=12.5/1000\\t1000');
+          item.dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: sumPaste}}));
+          check('pasted sum', price.value === '0.0125', price.value);
+          check('pasted sum line', (line.textContent || '').trim() === '12.50', (line.textContent || '').trim());
+          const row = JSON.parse(document.getElementById('saved').textContent || '[]')[0] || {{}};
+          check('pasted sum save', row.price === '0.0125', row.price);
+          finish();
+        }});
         commitCell(price, '12,50', () => {{
           try {{
             check('typed 12,50', price.value === '12,50', price.value);
