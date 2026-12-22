@@ -9,7 +9,21 @@
 //!   slices and sums the rest into `"Other"`.
 //! - More than [`MAX_SERIES`] series on an axis chart keeps the
 //!   `MAX_SERIES - 1` largest series and sums the rest into `"Other"`.
-use crate::chart::{ChartKind, Series, MAX_SERIES, MAX_SLICES};
+use crate::chart::{
+    ChartKind, Series, BOTTOM, CHAR_W, HEIGHT, MAX_SERIES, MAX_SLICES, RIGHT, TURN,
+};
+
+/// Candidate date labels emitted so `ChartFit` can show more on wider cards
+/// without filling the DOM with hundreds of hidden text nodes.
+pub(crate) const MAX_DATE_CANDIDATES: usize = 32;
+/// Perpendicular clearance between turned 11px labels.
+const LINE_H: f64 = 13.0;
+/// Clearance between a flat label and the edge of the figure.
+const LABEL_PAD: f64 = 4.0;
+/// Minimum horizontal gap between adjacent flat category labels.
+const FLAT_GAP: f64 = 6.0;
+/// Minimum horizontal gap between adjacent flat date labels.
+const DATE_FLAT_GAP: f64 = 8.0;
 
 /// Sortable chronological key for a parsed date category:
 /// `(year, month, day, seconds_in_day, subsec_nanos)`.
@@ -433,4 +447,204 @@ fn grouped(negative: bool, text: &str) -> String {
 pub(crate) fn format_number(value: f64) -> String {
     let rounded = format!("{value:.14e}").parse::<f64>().unwrap_or(value);
     format_exact(rounded)
+}
+
+/// Computed axis margins, height, label positions and visibility for one width.
+/// Mirrored in `ChartFit` (`assets/hooks.js`) so resizing to the card width keeps
+/// 11px axis labels unscaled and free of overlap.
+pub(crate) struct AxisLayout {
+    pub(crate) left: f64,
+    pub(crate) right: f64,
+    pub(crate) height: f64,
+    pub(crate) label_y: f64,
+    pub(crate) turned: bool,
+    pub(crate) labels: Vec<(f64, bool)>,
+}
+
+pub(crate) fn layout_axis(
+    width: f64,
+    n: usize,
+    base_left: f64,
+    each: f64,
+    date_axis: bool,
+    candidates: &[(usize, usize)],
+) -> AxisLayout {
+    let plot_bottom = HEIGHT - BOTTOM;
+    let flat_y = HEIGHT - 16.0;
+    let (l0, r0) = fit_plot(base_left, RIGHT, width, n as f64 * each);
+    let band0 = (width - l0 - r0) / n as f64;
+    let flat_gap = if date_axis { DATE_FLAT_GAP } else { FLAT_GAP };
+    let flat_coords: Vec<(f64, f64)> = candidates
+        .iter()
+        .map(|&(cat, chars)| {
+            let mut x = l0 + (cat as f64 + 0.5) * band0;
+            let half = chars as f64 * CHAR_W / 2.0;
+            if date_axis {
+                let min_x = LABEL_PAD + half;
+                let max_x = width - LABEL_PAD - half;
+                if max_x >= min_x {
+                    x = x.clamp(min_x, max_x);
+                }
+            }
+            (x, half)
+        })
+        .collect();
+    let edges_ok = flat_coords
+        .iter()
+        .all(|&(x, half)| x - half >= LABEL_PAD - 0.5 && x + half <= width - LABEL_PAD + 0.5);
+    let gaps_ok = flat_coords
+        .windows(2)
+        .all(|pair| (pair[1].0 - pair[1].1) - (pair[0].0 + pair[0].1) >= flat_gap);
+    if candidates.is_empty() || (edges_ok && gaps_ok) {
+        return AxisLayout {
+            left: l0,
+            right: r0,
+            height: HEIGHT,
+            label_y: flat_y,
+            turned: false,
+            labels: flat_coords.into_iter().map(|(x, _)| (x, false)).collect(),
+        };
+    }
+    if date_axis && n > MAX_DATE_CANDIDATES {
+        let m = flat_coords.len();
+        let mut visible = vec![false; m];
+        if m == 1 {
+            visible[0] = true;
+        } else if m > 1 {
+            let (fx, fh) = flat_coords[0];
+            let (lx, lh) = flat_coords[m - 1];
+            if fx + fh + DATE_FLAT_GAP <= lx - lh {
+                visible[0] = true;
+                let mut prev = 0;
+                for (k, &(kx, kh)) in flat_coords.iter().enumerate().take(m - 1).skip(1) {
+                    let (px, ph) = flat_coords[prev];
+                    if kx - kh >= px + ph + DATE_FLAT_GAP && kx + kh + DATE_FLAT_GAP <= lx - lh {
+                        visible[k] = true;
+                        prev = k;
+                    }
+                }
+            }
+            visible[m - 1] = true;
+        }
+        return AxisLayout {
+            left: l0,
+            right: r0,
+            height: HEIGHT,
+            label_y: flat_y,
+            turned: false,
+            labels: flat_coords
+                .into_iter()
+                .zip(visible)
+                .map(|((x, _), shown)| (x, !shown))
+                .collect(),
+        };
+    }
+    let cos_t = TURN.to_radians().cos();
+    let sin_t = TURN.to_radians().sin();
+    let mut left = base_left;
+    for &(cat, chars) in candidates {
+        let reach = chars as f64 * CHAR_W * cos_t;
+        let denom = n as f64 - cat as f64 - 0.5;
+        let need = (n as f64 * (reach + LABEL_PAD) - (cat as f64 + 0.5) * (width - RIGHT)) / denom;
+        if need > left {
+            left = need;
+        }
+    }
+    let (left, right) = fit_plot(left, RIGHT, width, n as f64 * each);
+    let band = (width - left - right) / n as f64;
+    let xs: Vec<f64> = candidates
+        .iter()
+        .map(|&(cat, _)| left + (cat as f64 + 0.5) * band)
+        .collect();
+    let min_dx = LINE_H / sin_t - 0.5;
+    let m = xs.len();
+    let mut visible = vec![false; m];
+    if m == 1 {
+        visible[0] = true;
+    } else if m > 1 {
+        if date_axis {
+            if xs[m - 1] - xs[0] >= min_dx {
+                visible[0] = true;
+                let mut prev = xs[0];
+                for (k, &x) in xs.iter().enumerate().take(m - 1).skip(1) {
+                    if x - prev >= min_dx && xs[m - 1] - x >= min_dx {
+                        visible[k] = true;
+                        prev = x;
+                    }
+                }
+            }
+            visible[m - 1] = true;
+        } else {
+            visible[0] = true;
+            let mut prev = xs[0];
+            for (k, &x) in xs.iter().enumerate().skip(1) {
+                if x - prev >= min_dx {
+                    visible[k] = true;
+                    prev = x;
+                }
+            }
+        }
+    }
+    let longest = visible
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &shown)| shown.then_some(candidates[k].1))
+        .max()
+        .unwrap_or(0);
+    let label_y = plot_bottom + 10.0;
+    let rise = longest as f64 * CHAR_W * sin_t + 10.0;
+    let height = HEIGHT.max(label_y + rise + 6.0);
+    AxisLayout {
+        left,
+        right,
+        height,
+        label_y,
+        turned: true,
+        labels: xs
+            .into_iter()
+            .zip(visible)
+            .map(|(x, shown)| (x, !shown))
+            .collect(),
+    }
+}
+
+/// Keeps `left + right` from eating the plot. `floor` is the width the marks need.
+fn fit_plot(mut left: f64, mut right: f64, width: f64, floor: f64) -> (f64, f64) {
+    let floor = floor.min((width - 1.0).max(1.0));
+    let spare = (width - floor).max(0.0);
+    let used = left + right;
+    if used <= spare {
+        return (left, right);
+    }
+    let overflow = used - spare;
+    let from_right = overflow.min(right.max(0.0));
+    right -= from_right;
+    left = (left - (overflow - from_right)).max(0.0);
+    (left, right)
+}
+
+/// Indexes to label, `step` apart, keeping the first and the last when the
+/// gap between them is at least one step. A step that cannot separate the
+/// ends keeps the last point only.
+pub(crate) fn indexes(n: usize, step: usize) -> Vec<usize> {
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![0];
+    }
+    let step = step.max(1);
+    if n - 1 < step {
+        return vec![n - 1];
+    }
+    let mut out = vec![0];
+    let mut i = step;
+    while i < n - 1 {
+        if n - 1 - i >= step {
+            out.push(i);
+        }
+        i += step;
+    }
+    out.push(n - 1);
+    out
 }
