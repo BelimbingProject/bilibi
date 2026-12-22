@@ -137,12 +137,12 @@ function measurePage() {
         if (/^(hidden|clip|auto|scroll)$/.test(cs.overflowX)) {
           const l = cr.left + cur.clientLeft;
           left = Math.max(left, l);
-          right = Math.min(right, l + cur.clientWidth);
+          right = Math.min(right, cr.right, l + cur.clientWidth);
         }
         if (/^(hidden|clip|auto|scroll)$/.test(cs.overflowY)) {
           const t = cr.top + cur.clientTop;
           top = Math.max(top, t);
-          bottom = Math.min(bottom, t + cur.clientHeight);
+          bottom = Math.min(bottom, cr.bottom, t + cur.clientHeight);
         }
       }
       if (cs.position === 'fixed') break;
@@ -178,7 +178,7 @@ function measurePage() {
       if (r.right <= clip.left || r.left >= clip.right || r.bottom <= clip.top || r.top >= clip.bottom) continue;
       const x = r.left + r.width / 2;
       const yy = r.top + r.height / 2;
-      if (x <= clip.left || x >= clip.right || yy <= clip.top || yy >= clip.bottom) continue;
+      if (x <= clip.left + 1 || x >= clip.right - 1 || yy <= clip.top + 1 || yy >= clip.bottom - 1) continue;
       const hit = document.elementFromPoint(x, yy);
       if (ownHit(el, hit)) continue;
       const overlay = stickyOrFixed(hit, el);
@@ -195,7 +195,7 @@ function measurePage() {
             const clip2 = clipBox(el);
             const x2 = r2.left + r2.width / 2;
             const y2 = r2.top + r2.height / 2;
-            if (x2 > clip2.left && x2 < clip2.right && y2 > clip2.top && y2 < clip2.bottom) {
+            if (x2 > clip2.left + 1 && x2 < clip2.right - 1 && y2 > clip2.top + 1 && y2 < clip2.bottom - 1) {
               cleared = ownHit(el, document.elementFromPoint(x2, y2));
             }
             setScroll(y);
@@ -256,7 +256,9 @@ function measurePage() {
     if (!min) continue;
     const cardLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td [data-related-record] a[data-record-link]')
       && getComputedStyle(el, '::after').position === 'absolute';
-    const target = cardLink ? (el.closest('tr') || el) : el;
+    const factTrigger = el.matches('[data-fact] > dd > [data-hook^="Inline"] [data-role="trigger"]')
+      && getComputedStyle(el, '::before').position === 'absolute';
+    const target = cardLink ? (el.closest('tr') || el) : factTrigger ? (el.closest('[data-fact]') || el) : el;
     const r = target.getBoundingClientRect();
     const w = Math.round(r.width), h = Math.round(r.height);
     if (w < 1 || h < 1) continue;
