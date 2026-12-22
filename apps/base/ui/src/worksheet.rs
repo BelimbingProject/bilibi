@@ -5,7 +5,8 @@
 //!
 //! Number cells follow `bilibi_locale::money`: comma thousands groups and a
 //! period decimal point, never the browser locale. A comma is grouping only
-//! in groups of three (`1,234.50`); `12,50` is left as typed.
+//! in groups of three (`1,234.50`); `12,50` is left as typed. Formatting an
+//! editable cell never changes its number: `0.0125` stays `0.0125`.
 //! `examples/worksheet-locale-walkthrough.py` loads that script in Chromium
 //! with a comma-decimal locale and checks a price is unchanged after another
 //! cell is edited and saved.
@@ -51,9 +52,13 @@ pub struct WorksheetColumn {
     pub default_value: String,
     /// Optional safe arithmetic formula using column keys (e.g.
     /// `"quantity * unit_price * tax_rate / 100"`). Evaluated in the browser
-    /// on every keystroke for `Computed` columns.
+    /// on every keystroke for `Computed` columns, in column order, and rounded
+    /// half away from zero to `decimals` before a later formula uses it.
     pub formula: String,
-    /// Decimal places for formatted computed/numeric cells (default 2).
+    /// Decimal places of a computed cell, or of an in-cell sum such as
+    /// `=12.5/1000` (default 2). A `Number` cell drops zeros past the second
+    /// place and keeps every digit typed; the server refuses what it cannot
+    /// hold.
     pub decimals: u8,
     /// When true, renders an auto-growing `<textarea>` instead of `<input>`
     /// so long descriptions wrap cleanly and support `Shift+Enter` / `Alt+Enter`
@@ -188,6 +193,7 @@ pub struct WorksheetSummaryRow {
     pub label: String,
     pub value: String,
     /// Formula summed across all non-empty rows, e.g. `"quantity * unit_price"`.
+    /// Sum computed columns when each row must round before it is added.
     pub row_formula: String,
     pub emphasize: bool,
 }
