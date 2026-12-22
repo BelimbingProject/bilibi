@@ -53,8 +53,7 @@ COLUMNS = [
         "placeholder": "0",
         "default_value": "0",
         "formula": "",
-        "decimals": 2,
-        "max_decimals": 6,
+        "decimals": 4,
         "multiline": False,
     },
     {
@@ -77,7 +76,7 @@ COLUMNS = [
         "width_class": "w-28",
         "placeholder": "",
         "default_value": "0.00",
-        "formula": "round(qty * price, 2)",
+        "formula": "qty * price",
         "decimals": 2,
         "multiline": False,
     },
@@ -87,7 +86,7 @@ SUMMARY = [
         "id": "total",
         "label": "Total",
         "value": "2,469.00",
-        "row_formula": "round(qty * price, 2)",
+        "row_formula": "line",
         "emphasize": True,
     }
 ]
@@ -201,6 +200,7 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
           {{field: qty, type: '1000', shown: '1,000.00'}},
           {{field: price, type: '0.0125', shown: '0.0125', line: '12.50', saved: '0.0125'}},
           {{field: price, type: '=12.5/1000', shown: '0.0125', line: '12.50', saved: '0.0125'}},
+          {{field: price, type: '0.01255', shown: '0.01255', line: '12.55', saved: '0.01255'}},
           {{field: price, type: '2.500000', shown: '2.50', line: '2,500.00', saved: '2.50'}},
           {{field: qty, type: '67', shown: '67.00'}},
           {{field: price, type: '0.015', shown: '0.015', line: '1.01', saved: '0.015'}},

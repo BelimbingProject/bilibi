@@ -20,8 +20,7 @@
   }
 
   // Safe recursive-descent arithmetic evaluator (+, -, *, /, parentheses,
-  // `round(value, places)`, numeric literals and variable lookup). Zero
-  // eval/Function usage.
+  // numeric literals and variable lookup). Zero eval/Function usage.
   function evalExpr(expr, vars) {
     if (!expr || typeof expr !== 'string') return NaN;
     const src = expr.trim().replace(/^=/, '');
@@ -79,18 +78,6 @@
       if (/[A-Za-z_]/.test(src[i] || '')) {
         while (i < len && /[A-Za-z0-9_]/.test(src[i])) i += 1;
         const name = src.slice(start, i);
-        if (name === 'round' && src[i] === '(') {
-          i += 1;
-          const value = parseAdd();
-          skip();
-          if (src[i] !== ',') return NaN;
-          i += 1;
-          const places = parseAdd();
-          skip();
-          if (src[i] !== ')') return NaN;
-          i += 1;
-          return roundTo(value, places);
-        }
         const v = vars && Object.prototype.hasOwnProperty.call(vars, name) ? vars[name] : 0;
         return Number.isFinite(v) ? v : 0;
       }
@@ -161,22 +148,21 @@
   }
 
   // An editable cell's own value is what gets saved, so showing it must not
-  // change it: every typed digit stays, `decimals` only pads with zeros.
+  // change it: every typed digit stays, `least` places only pad with zeros.
   // Returns null when the text is not a plain decimal.
-  function formatTyped(text, decimals, grouping = true) {
+  function formatTyped(text, least, grouping = true) {
     const match = /^(-?)(\d*)(?:\.(\d*))?$/.exec(text);
     if (!match || !(match[2] || match[3])) return null;
     const whole = match[2].replace(/^0+(?=\d)/, '') || '0';
-    const fraction = (match[3] || '').replace(/0+$/, '').padEnd(decimals, '0');
+    const fraction = (match[3] || '').replace(/0+$/, '').padEnd(least, '0');
     const sign = match[1] && /[1-9]/.test(whole + fraction) ? '-' : '';
     return `${sign}${grouping ? groupThousands(whole) : whole}${fraction ? `.${fraction}` : ''}`;
   }
 
-  // The text of an in-cell sum such as `=12.5/1000`, to the column's most places.
+  // An in-cell sum such as `=12.5/1000` keeps up to the column's places.
   function sumText(value, col) {
-    const least = col?.decimals ?? 2;
-    const most = Math.max(least, col?.max_decimals ?? least);
-    return formatTyped(roundTo(value, most).toFixed(most), least, false);
+    const places = col?.decimals ?? 2;
+    return formatTyped(roundTo(value, places).toFixed(places), Math.min(2, places), false);
   }
 
   function normalizeRowMeta(meta) {
@@ -329,8 +315,9 @@
       for (const col of this.columns) {
         if (col.kind !== 'number' && col.kind !== 'computed') continue;
         if (!this.colFormats[col.key]) {
+          const places = col.decimals ?? 2;
           this.colFormats[col.key] = {
-            decimals: col.decimals ?? 2,
+            decimals: col.kind === 'number' ? Math.min(2, places) : places,
             grouping: true,
           };
         }
@@ -594,7 +581,9 @@
       }
       for (const col of this.columns) {
         if (col.kind !== 'computed' || !col.formula) continue;
-        const val = evalExpr(col.formula, vars);
+        // Rounded before a later column or a total uses it, so figures that
+        // are shown together add up.
+        const val = roundTo(evalExpr(col.formula, vars), col.decimals ?? 2);
         vars[col.key] = Number.isFinite(val) ? val : 0;
       }
       return vars;

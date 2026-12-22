@@ -51,16 +51,15 @@ pub struct WorksheetColumn {
     pub placeholder: String,
     pub default_value: String,
     /// Optional safe arithmetic formula using column keys (e.g.
-    /// `"round(quantity * unit_price, 2) * tax_rate / 100"`). `round(value,
-    /// places)` rounds half away from zero, as the server does. Evaluated in
-    /// the browser on every keystroke for `Computed` columns.
+    /// `"quantity * unit_price * tax_rate / 100"`). Evaluated in the browser
+    /// on every keystroke for `Computed` columns, in column order, and rounded
+    /// half away from zero to `decimals` before a later formula uses it.
     pub formula: String,
-    /// Decimal places shown at least (default 2). A `Number` cell keeps every
-    /// digit typed past them; the server refuses what it cannot hold.
+    /// Decimal places of a computed cell, or of an in-cell sum such as
+    /// `=12.5/1000` (default 2). A `Number` cell drops zeros past the second
+    /// place and keeps every digit typed; the server refuses what it cannot
+    /// hold.
     pub decimals: u8,
-    /// Most decimal places an in-cell sum such as `=12.5/1000` is rounded to
-    /// (default: `decimals`).
-    pub max_decimals: u8,
     /// When true, renders an auto-growing `<textarea>` instead of `<input>`
     /// so long descriptions wrap cleanly and support `Shift+Enter` / `Alt+Enter`
     /// line breaks.
@@ -79,7 +78,6 @@ impl WorksheetColumn {
             default_value: String::new(),
             formula: String::new(),
             decimals: 2,
-            max_decimals: 2,
             multiline: false,
         }
     }
@@ -95,7 +93,6 @@ impl WorksheetColumn {
             default_value: "0".into(),
             formula: String::new(),
             decimals: 2,
-            max_decimals: 2,
             multiline: false,
         }
     }
@@ -115,7 +112,6 @@ impl WorksheetColumn {
             default_value: "0.00".into(),
             formula: formula.into(),
             decimals: 2,
-            max_decimals: 2,
             multiline: false,
         }
     }
@@ -137,14 +133,6 @@ impl WorksheetColumn {
 
     pub fn decimals(mut self, decimals: u8) -> Self {
         self.decimals = decimals;
-        self.max_decimals = self.max_decimals.max(decimals);
-        self
-    }
-
-    /// Most places an in-cell sum keeps, for a figure finer than money such as
-    /// a unit price.
-    pub fn max_decimals(mut self, decimals: u8) -> Self {
-        self.max_decimals = decimals.max(self.decimals);
         self
     }
 
@@ -204,8 +192,8 @@ pub struct WorksheetSummaryRow {
     pub id: String,
     pub label: String,
     pub value: String,
-    /// Formula summed across all non-empty rows, e.g.
-    /// `"round(quantity * unit_price, 2)"`.
+    /// Formula summed across all non-empty rows, e.g. `"quantity * unit_price"`.
+    /// Sum computed columns when each row must round before it is added.
     pub row_formula: String,
     pub emphasize: bool,
 }
