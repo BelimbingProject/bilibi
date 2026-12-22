@@ -323,10 +323,12 @@ pub(crate) fn actor_cell(
 
 /// TODO(copy): this line is the recorded event word (`Created`,
 /// `Updated`, `Deleted`, or the event key passed through `humanize`), the
-/// record kind's last segment, and the recorded name when one was stored.
+/// record kind's plain singular noun, and the resolved record name when
+/// available. Omits the noun when the name already starts with it on a word
+/// boundary (e.g. `Created Case #12` rather than `Created case Case #12`).
 /// It is not a written sentence.
-pub fn activity_line(event: &str, kind: &str, name: Option<&str>) -> String {
-    let noun = humanize(kind.rsplit(['\\', '.']).next().unwrap_or(kind));
+pub fn activity_line(event: &str, noun: &str, name: Option<&str>) -> String {
+    let noun = noun.trim();
     let verb = match event {
         "created" => "Created",
         "updated" => "Updated",
@@ -334,9 +336,28 @@ pub fn activity_line(event: &str, kind: &str, name: Option<&str>) -> String {
         other => return humanize(other),
     };
     match name.map(str::trim).filter(|text| !text.is_empty()) {
-        Some(name) => format!("{verb} {noun} {name}"),
-        None => format!("{verb} {noun}"),
+        Some(name) if starts_with_word_ci(name, noun) => format!("{verb} {name}"),
+        Some(name) if !noun.is_empty() => format!("{verb} {noun} {name}"),
+        Some(name) => format!("{verb} {name}"),
+        None if !noun.is_empty() => format!("{verb} {noun}"),
+        None => verb.to_owned(),
     }
+}
+
+fn starts_with_word_ci(text: &str, prefix: &str) -> bool {
+    if prefix.is_empty() || text.len() < prefix.len() {
+        return false;
+    }
+    let Some(head) = text.get(..prefix.len()) else {
+        return false;
+    };
+    if !head.eq_ignore_ascii_case(prefix) {
+        return false;
+    }
+    text[prefix.len()..]
+        .chars()
+        .next()
+        .is_none_or(|ch| !ch.is_alphanumeric())
 }
 
 /// A same-origin staff path recorded on an action, or nothing.
