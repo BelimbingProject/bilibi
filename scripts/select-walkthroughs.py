@@ -92,7 +92,7 @@ GATE_SCRIPTS = {
     'scripts/exceptions.py', 'scripts/file-length-ratchet.py', 'scripts/forbidden-code.py',
     'scripts/merge-live-base.sh', 'scripts/oauth-issuer-check.py', 'scripts/page-spacing.py',
     'scripts/platform-reuse.py', 'scripts/platform-reuse.toml', 'scripts/ratchets.py',
-    'scripts/release.py', 'scripts/shared-helpers.py',
+    'scripts/release.py', 'scripts/rendered-page-checks.mjs', 'scripts/shared-helpers.py',
 }
 
 # The signed-in shell's browser smoke, and the walkthrough that checks a page
