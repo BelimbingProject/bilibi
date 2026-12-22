@@ -1862,5 +1862,5 @@ inventory::submit! { bilibi_module_registry::Module {
         Ok(reviews)
     }},
     bilibi_module_registry::Service {id:job::SERVICE,factory:|services|Ok(Arc::new(job::JobContracts::new(services.get("base/agent_api.registry")?,services.get("base/database.mutations")?)))},
-    bilibi_module_registry::Service {id:page::SERVICE,factory:|services|Ok(Arc::new(page::PageContracts::new(services.get("base/agent_api.registry")?,services.get("base/agent_api.plans")?,services.get("base/session.sessions")?,&Catalog::discover(&bilibi_module_registry::discover()?)?)?))}],
+    bilibi_module_registry::Service {id:page::SERVICE,factory:|services|Ok(Arc::new(page::PageContracts::new(services.get("base/agent_api.registry")?,services.get("base/agent_api.plans")?,services.get("base/session.sessions")?,Catalog::discover(&bilibi_module_registry::discover()?)?.as_ref())?))}],
 } }

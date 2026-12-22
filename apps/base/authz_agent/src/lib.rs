@@ -880,9 +880,9 @@ inventory::submit! {
             let bound = Bound {
                 grants: services.get("base/authz.grants")?,
                 schedules: consent::schedules(services.get("base/schedule.store")?),
-                subscribers: consent::subscribers(&bilibi_module_registry::Catalog::discover(
+                subscribers: consent::subscribers(bilibi_module_registry::Catalog::discover(
                     &bilibi_module_registry::discover()?,
-                )?)?,
+                )?.as_ref())?,
             };
             BOUND.set(bound).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate authz agent binding".into()))?;
             Ok(Arc::new(()))

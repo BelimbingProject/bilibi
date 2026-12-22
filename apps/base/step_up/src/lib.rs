@@ -69,7 +69,7 @@ inventory::submit! {
             services.get(bilibi_database::INDEPENDENT)?,
             services.get("base/settings.store")?,
             // The linked modules' declarations; an unmounted module declares none.
-            &bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?,
+            bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?.as_ref(),
         )?)) }],
     }
 }
