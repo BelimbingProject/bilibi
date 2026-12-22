@@ -234,7 +234,7 @@ impl LiveState<Scope, Error> for CurrentCompany {
                     let mut empty = EmptyState::missing(
                         "No desk",
                         if can_open_tenant {
-                            "Assign yourself a desk in Tenant to work in a company."
+                            "Assign yourself a desk in Staff & Desks to work in a company."
                         } else {
                             "Ask a tenant owner for a desk to see a company here."
                         },
@@ -244,7 +244,7 @@ impl LiveState<Scope, Error> for CurrentCompany {
                         empty = empty.action(render(&Button {
                             id: "dashboard-current-company-tenant",
                             href: "/tenant",
-                            body: Html::text("Open Tenant"),
+                            body: Html::text("Open Staff & Desks"),
                             ..Button::default()
                         })?);
                     }

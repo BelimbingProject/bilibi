@@ -627,7 +627,7 @@ impl Panel {
         let mut empty = EmptyState::missing(
             "No desk",
             if can_open_tenant {
-                "Assign a desk in Tenant to view company consent."
+                "Assign a desk in Staff & Desks to view company consent."
             } else {
                 "Ask a tenant owner for a desk to view company consent."
             },
@@ -637,7 +637,7 @@ impl Panel {
             empty = empty.action(render(Button {
                 id: &format!("{}-tenant", self.anchor),
                 href: "/tenant",
-                body: Html::text("Open Tenant"),
+                body: Html::text("Open Staff & Desks"),
                 ..Button::default()
             })?);
         }

@@ -86,7 +86,7 @@ The catalogue generates the input schema, so an agent cannot invent a step kind 
 
 ### The editor
 
-- One page per definition, reached from Administration → Workflow for operators and from the Tenant page for tenant-level definitions. One editor, two doors. Tabs: Steps, Versions. History is a quiet disclosure.
+- One page per definition, reached from Administration → Workflow for operators and from **Staff & Desks** for tenant-level definitions. One editor, two doors. Tabs: Steps, Versions. History is a quiet disclosure.
 - Read first. The published version is read-only. Edit starts a draft.
 - Step cards in an ordered list, with number, kind badge, summary, settings and outgoing paths.
 - Actions on each card: Edit, Remove, Move up, Move down, Add after. Add opens a dialog that groups the catalogue by kind.
@@ -134,4 +134,4 @@ The migration is additive and keeps existing runs. Two definition sources exist 
 2. Status flows and edges join the tenant store in a later record.
 3. `workflow.definition.*` holders: `tenant_owner` and the Tenant Admin role; nobody else by default, and a tenant may grant the keys to a custom role.
 4. Publish asks for 2FA only when a step kind declares a sensitive effect.
-5. Menu home: Administration → Workflow for operators and the Tenant page for tenant-level definitions; one editor, two doors.
+5. Menu home: Administration → Workflow for operators and **Staff & Desks** for tenant-level definitions; one editor, two doors.

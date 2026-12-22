@@ -355,7 +355,7 @@ pub(crate) fn no_desk_alert(id: &str, can_open_tenant: bool) -> Result<Html> {
         body.push(&render(ActionLink {
             id: &format!("{id}-tenant"),
             href: "/tenant",
-            body: Html::text("Open Tenant"),
+            body: Html::text("Open Staff & Desks"),
             ..ActionLink::default()
         })?);
         body.push(&Html::text(" to assign a desk in a company."));
@@ -373,13 +373,13 @@ pub(crate) fn no_desk_empty(can_open_tenant: bool) -> Result<EmptyState> {
     if can_open_tenant {
         Ok(EmptyState::missing(
             "No documents yet",
-            "Documents cannot be added yet because your account has no desk. Open Tenant to assign a desk in a company.",
+            "Documents cannot be added yet because your account has no desk. Open Staff & Desks to assign a desk in a company.",
         )
         .action(render(Button {
             id: "documents-setup-desk",
             href: "/tenant",
             variant: ButtonVariant::Primary,
-            body: Html::text("Open Tenant"),
+            body: Html::text("Open Staff & Desks"),
             ..Button::default()
         })?))
     } else {

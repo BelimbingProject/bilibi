@@ -88,7 +88,7 @@ bilibi_menu::contribute!(
 // The tenant owner's own page, beside the platform operator's Tenancy group.
 bilibi_menu::contribute!(
     "core/user",
-    bilibi_menu::MenuItem::page(crate::tenant_desks::MENU_ID, "Tenant", "/tenant")
+    bilibi_menu::MenuItem::page(crate::tenant_desks::MENU_ID, "Staff & Desks", "/tenant")
         .under("admin.tenancy")
         .icon("building-office-2")
         .requires(bilibi_menu::Requirement::Capability(bilibi_tenancy::VIEW))

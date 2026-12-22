@@ -140,8 +140,8 @@ pub fn portal_copy_for(status: u16, signed_in: bool) -> ErrorCopy {
 pub fn desk_required_copy(can_open_tenant: bool) -> ErrorCopy {
     let (message, action, href) = if can_open_tenant {
         (
-            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Open Tenant to assign a desk.",
-            "Open Tenant",
+            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Open Staff & Desks to assign a desk.",
+            "Open Staff & Desks",
             "/tenant",
         )
     } else {

@@ -1049,7 +1049,7 @@ impl State {
                     if self.has_company {
                         "Choose a company in the desk switcher at the top of the page to see selling prices."
                     } else if self.can_open_tenant {
-                        "Assign a desk in Tenant to see selling prices."
+                        "Assign a desk in Staff & Desks to see selling prices."
                     } else {
                         "You have no desk yet. Ask a tenant owner for a desk in a company."
                     },
@@ -1059,7 +1059,7 @@ impl State {
                     empty = empty.action(render(Button {
                         id: "product-selling-company-tenant",
                         href: "/tenant",
-                        body: Html::text("Open Tenant"),
+                        body: Html::text("Open Staff & Desks"),
                         ..Button::default()
                     })?);
                 }

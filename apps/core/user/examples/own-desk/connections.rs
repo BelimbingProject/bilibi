@@ -257,7 +257,7 @@ impl Check<'_> {
         assert!(!self.signed_in(db, &linked).await);
         println!("PASS: removing one's own link ends the session and the AI connections");
 
-        // One's own first desk on the Tenant page, which creates the Person.
+        // One's own first desk on the Staff & Desks page, which creates the Person.
         self.clear_person(OWN).await?;
         let (asking, elsewhere) = (self.sign_in(db, OWN).await?, self.sign_in(db, OWN).await?);
         let here = self.connect(db, &asking, "Own desk app").await?;

@@ -248,7 +248,7 @@ impl Page<Scope, Error> for Pages {
         match operation {
             "create" => Some("Create User"),
             "invite" => Some("Invite User"),
-            "tenant_desks" => Some("Tenant"),
+            "tenant_desks" => Some("Staff & Desks"),
             "detail" => Some("User"),
             "profile" => Some("Profile"),
             "ownership" => Some("Installation ownership"),

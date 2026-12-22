@@ -1,4 +1,4 @@
-//! A person's own desk, driven through the Tenant page. Their first desk is
+//! A person's own desk, driven through the Staff & Desks page. Their first desk is
 //! the same reviewed write as any other, in a plan of its own: their session
 //! and AI connections stay, and their account's other sessions end when it also
 //! creates their Person. Nobody removes their own desk.
@@ -23,7 +23,7 @@ type Pages = PageService<Scope, bilibi_database::Error>;
 
 const OWN_REMOVAL: &str = "You cannot remove your own desk; ask another desk manager.";
 
-/// Mounts the Tenant page, or company 1's Access panel, and sends the events,
+/// Mounts the Staff & Desks page, or company 1's Access panel, and sends the events,
 /// answering the last HTML.
 async fn page(
     db: &mut bilibi_database::Db,
@@ -62,7 +62,7 @@ async fn page_for(
             framed: false,
         })
         .await?
-        .ok_or("the Tenant page did not mount")?;
+        .ok_or("the Staff & Desks page did not mount")?;
     let mut html = String::new();
     for event in events {
         // The permit the host dispatches this event under, so a write the

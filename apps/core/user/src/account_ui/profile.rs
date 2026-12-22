@@ -275,7 +275,7 @@ impl Profile {
                 html.push(&render(&ActionLink {
                     id: "profile-no-desk-tenant",
                     href: "/tenant",
-                    body: Html::text("Open Tenant"),
+                    body: Html::text("Open Staff & Desks"),
                     ..ActionLink::default()
                 })?);
                 html.push(&Html::text(" to assign a desk in a company."));
