@@ -2846,7 +2846,7 @@ async fn main() {
             html_ended.contains("id=\"ai-chat-bot-status\"")
                 && html_ended.contains("Your AI disconnected")
                 && html_ended.contains("Studio Bot")
-                && html_ended.contains("Connection ended — you turned it off.")
+                && html_ended.contains("Connection ended — you revoked it.")
                 && html_ended.contains("Open AI Connect"),
             &format!("disconnected status card must show recorded reason: {html_ended}"),
         );

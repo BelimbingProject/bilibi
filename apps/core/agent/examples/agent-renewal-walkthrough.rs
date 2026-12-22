@@ -181,6 +181,13 @@ async fn run(seed: u64) -> Result<()> {
         assert_eq!(refused_id, id);
         assert_eq!(code, format!("connection_ended:{expected}"));
         assert_eq!(body["end_reason"], expected);
+        if expected == "revoked" {
+            // The person's own Revoke reads as a revoke, never as Switch off.
+            assert_eq!(
+                body["error_description"],
+                "This AI connection ended: you revoked it. Connect again to continue; keep the person's draft."
+            );
+        }
         assert!(grants
             .refresh(&mut db, CLIENT_ID, &current.refresh_token, None)
             .await
