@@ -552,7 +552,7 @@ fn preview(id: u32, name: &str) -> Html {
 /// The specimen page's flexible tables, rendered: the framed and plain
 /// Design Library samples, the framed sample in compact rows with two
 /// rollups open, the plain sample with bulk selection and an exception,
-/// and a phone-card sample with four explicit fields and text row actions.
+/// a phone-card sample, and compact phone-table figure samples.
 pub struct FlexSpecimens {
     pub framed: Html,
     pub plain: Html,
@@ -560,6 +560,18 @@ pub struct FlexSpecimens {
     pub selected: Html,
     pub excepted: Html,
     pub phone_cards: Html,
+    pub phone_trial_balance: Html,
+    pub phone_aged_receivables: Html,
+}
+
+/// Specimen 3-column trial balance in phone-table mode.
+pub fn phone_trial_balance(id: &str, event: &str, framed: bool) -> askama::Result<Html> {
+    crate::phone_table_sample::trial_balance(id, event, framed)
+}
+
+/// Specimen 7-column aged receivables table in phone-table mode.
+pub fn phone_aged_receivables(id: &str, event: &str, framed: bool) -> askama::Result<Html> {
+    crate::phone_table_sample::aged_receivables(id, event, framed)
 }
 
 impl FlexSpecimens {
@@ -602,6 +614,16 @@ impl FlexSpecimens {
             ..crate::Selection::default()
         });
         let phone_cards = phone_cards_sample(&sample)?;
+        let phone_trial_balance = phone_trial_balance(
+            "sample-flex-phone-trial-balance",
+            "sample-flex-phone-tb",
+            false,
+        )?;
+        let phone_aged_receivables = phone_aged_receivables(
+            "sample-flex-phone-aged-receivables",
+            "sample-flex-phone-ar",
+            false,
+        )?;
         Ok(Self {
             selected: Html::render(&selected)?,
             excepted: Html::render(&excepted)?,
@@ -617,6 +639,8 @@ impl FlexSpecimens {
                 &utc_instant,
             ))?,
             phone_cards,
+            phone_trial_balance,
+            phone_aged_receivables,
         })
     }
 }

@@ -120,6 +120,22 @@ impl View<'_> {
         render(table)
     }
 
+    pub(crate) fn phone_trial_balance(&self) -> askama::Result<Html> {
+        bilibi_ui::flex_sample::phone_trial_balance(
+            "design-library-phone-trial-balance",
+            "phone-trial-balance",
+            true,
+        )
+    }
+
+    pub(crate) fn phone_aged_receivables(&self) -> askama::Result<Html> {
+        bilibi_ui::flex_sample::phone_aged_receivables(
+            "design-library-phone-aged-receivables",
+            "phone-aged-receivables",
+            true,
+        )
+    }
+
     pub(crate) fn create_opener(&self) -> askama::Result<Html> {
         let dialog = self.create_dialog_model()?;
         render(dialog.opener())

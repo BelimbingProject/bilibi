@@ -1,11 +1,16 @@
 //! Which columns a `FlexTable` shows on a narrow screen.
 //!
-//! Below 640 px the table is a stack of cards: the primary name, the status
-//! when the list has one, and up to four key fields when declared with
+//! Below 640 px a list of records is a stack of cards: the primary name, the
+//! status when the list has one, and up to four key fields when declared with
 //! [`FlexTable::phone_columns`](crate::flex_table::FlexTable::phone_columns),
-//! then each column the person added to the page's own.
-//! An empty declaration picks the column that links to the record (or
-//! the first column), a status column, then up to two further columns.
+//! then each column the person added to the page's own. An empty declaration
+//! picks the column that links to the record (or the first column), a status
+//! column, then up to two further columns.
+//!
+//! Figures you compare stay a compact table on a phone instead
+//! ([`FlexTable::phone_table`](crate::flex_table::FlexTable::phone_table)):
+//! sticky header and `Total` row, 13 px tabular figures, two-line wrapped
+//! names, and a frozen first column when more columns exist than fit.
 
 use crate::flex_table::{ColumnType, FlexColumn, FlexRow, FlexTable};
 
@@ -326,4 +331,154 @@ pub fn rank(table: &FlexTable<'_>, column: &FlexColumn) -> usize {
         .position(|candidate| candidate.id == column.id)
         .map(|index| layout.rank(index))
         .unwrap_or(999)
+}
+
+fn declared_phone_indices(table: &FlexTable<'_>) -> Vec<usize> {
+    let mut indices = Vec::new();
+    for spec in &table.phone_columns {
+        if let Some(index) =
+            find_column(&table.columns, spec).filter(|index| !indices.contains(index))
+        {
+            indices.push(index);
+        }
+    }
+    indices
+}
+
+impl FlexRow {
+    /// Marks this row as a summary or total row rendered in `<tfoot>` and kept
+    /// visible at the bottom while scrolling.
+    pub fn total(mut self) -> Self {
+        self.total = true;
+        self
+    }
+}
+
+impl<'a> FlexTable<'a> {
+    /// Keeps figures in a compact spreadsheet-style table on phones (< 640 px)
+    /// instead of turning rows into cards.
+    pub fn phone_table(mut self) -> Self {
+        self.phone_table = true;
+        self
+    }
+
+    /// Columns on a phone, in order. On phone cards the first is the primary
+    /// name, a status/result/state/word-badge column is the chip (figures stay
+    /// fields), and up to four of the rest are key fields. On a phone table
+    /// (`phone_table`), keeps only these columns (plus any column the person
+    /// added) visible below 640 px while leaving all columns visible when empty.
+    /// Missing specs are ignored; desktop columns and saved views stay as they are.
+    pub fn phone_columns(mut self, specs: &[&'a str]) -> Self {
+        self.phone_columns = specs.to_vec();
+        self
+    }
+
+    /// Where this column sits on the phone card, or `None` in phone-table mode.
+    pub fn phone_role(&self, column: &FlexColumn) -> Option<PhoneRole> {
+        if self.phone_table {
+            return None;
+        }
+        role(self, column)
+    }
+
+    /// Sort key that orders columns on a narrow screen. Desktop order ignores it.
+    pub fn phone_rank(&self, column: &FlexColumn) -> usize {
+        if !self.phone_table {
+            return rank(self, column);
+        }
+        let Some(index) = self
+            .columns
+            .iter()
+            .position(|candidate| candidate.id == column.id)
+        else {
+            return 999;
+        };
+        let declared = declared_phone_indices(self);
+        if declared.is_empty() {
+            return index;
+        }
+        declared
+            .iter()
+            .position(|&candidate| candidate == index)
+            .unwrap_or(declared.len() + index)
+    }
+
+    /// Whether a column is hidden below 640 px in phone-table mode because the
+    /// caller narrowed the phone columns with [`Self::phone_columns`].
+    pub fn phone_hidden(&self, column: &FlexColumn) -> bool {
+        if !self.phone_table || self.phone_columns.is_empty() || column.added {
+            return false;
+        }
+        let declared = declared_phone_indices(self);
+        if declared.is_empty() {
+            return false;
+        }
+        let Some(index) = self
+            .columns
+            .iter()
+            .position(|candidate| candidate.id == column.id)
+        else {
+            return false;
+        };
+        !declared.contains(&index)
+    }
+
+    /// Whether this column is the frozen first column in phone-table mode.
+    pub fn phone_sticky(&self, column: &FlexColumn) -> bool {
+        if !self.phone_table {
+            return false;
+        }
+        let declared = declared_phone_indices(self);
+        let first = declared.first().copied().unwrap_or(0);
+        self.columns
+            .get(first)
+            .is_some_and(|candidate| candidate.id == column.id)
+    }
+
+    /// Whether a phone table shows four or more columns below 640 px, so the
+    /// frozen first column caps its width and leaves room to swipe sideways.
+    pub fn phone_wide(&self) -> bool {
+        if !self.phone_table {
+            return false;
+        }
+        self.columns
+            .iter()
+            .filter(|column| !self.phone_hidden(column))
+            .count()
+            >= 4
+    }
+
+    /// Whether the table has any summary or total rows for `<tfoot>`.
+    pub fn has_totals(&self) -> bool {
+        self.rows.iter().any(|row| row.total)
+    }
+
+    /// Whether an empty cell in this column renders blank rather than a dash
+    /// (`—`), so comparison tables leave the unused side (such as an empty
+    /// Debit or Credit cell) uncluttered.
+    pub fn blank_empty(&self, column: &FlexColumn) -> bool {
+        self.phone_table
+            && (column.align_right
+                || matches!(
+                    column.ty,
+                    ColumnType::Integer | ColumnType::Float | ColumnType::Decimal
+                ))
+    }
+
+    /// The `<td>` class for a summary/total cell in `<tfoot>`.
+    pub fn total_cell_class(&self, column: &FlexColumn, slot: bool) -> String {
+        let mut class = format!("font-semibold text-ink-strong {}", self.row_class());
+        if self.compact() {
+            class.push_str(" whitespace-nowrap px-1.5 py-0 leading-4.5");
+        } else {
+            class.push_str(" px-2 py-1");
+        }
+        if column.align_right {
+            class.push_str(" text-right");
+        }
+        if !slot && column.ty.tabular() {
+            class.push_str(" tabular-nums");
+        }
+        class
+    }
 }

@@ -611,6 +611,8 @@ pub struct FlexRow {
     pub record: Option<(String, String)>,
     /// Rollups opened in place, by column id, with the lines they collapsed.
     pub expanded: BTreeMap<String, Vec<ExpansionRow>>,
+    /// Summary or total row rendered in `<tfoot>` and kept visible while scrolling.
+    pub total: bool,
 }
 
 impl FlexRow {
@@ -784,10 +786,10 @@ pub struct Cost {
 pub struct FlexTable<'a> {
     pub id: &'a str,
     pub columns: Vec<FlexColumn>,
-    /// Column specs on the phone card, in order: the primary name, then the
-    /// status when one of them is a status column, then up to four key fields.
-    /// Empty picks a name, a status and up to two fields. Matches `spec` or `id`.
+    /// Column specs shown on a narrow screen; matches `spec` or `id`.
     pub phone_columns: Vec<&'a str>,
+    /// Keeps figures in a compact table on phones instead of cards (`phone_list.rs`).
+    pub phone_table: bool,
     pub rows: Vec<FlexRow>,
     /// The height of a row, one of [`ZOOM_STEPS`]; it decides the mode.
     pub zoom: u16,
@@ -937,6 +939,7 @@ impl<'a> FlexTable<'a> {
             id,
             columns,
             phone_columns: Vec::new(),
+            phone_table: false,
             rows,
             zoom: DEFAULT_ZOOM,
             event: "grid",
@@ -987,27 +990,6 @@ impl<'a> FlexTable<'a> {
             (_, true) => format!("{n}+ records"),
             (_, false) => format!("{n} records"),
         })
-    }
-
-    /// Columns on the phone card, in order. The first is the primary name.
-    /// A status, result, state or word-badge column is the chip; figures stay fields.
-    /// Up to four of the rest are the key fields, and a column the person added is one
-    /// more. Missing specs are ignored. Desktop columns and saved views stay
-    /// as they are. An empty list picks a name,
-    /// a status and two key fields from the visible columns.
-    pub fn phone_columns(mut self, specs: &[&'a str]) -> Self {
-        self.phone_columns = specs.to_vec();
-        self
-    }
-
-    /// Where this column sits on the phone card, if it is one of the card's columns.
-    pub fn phone_role(&self, column: &FlexColumn) -> Option<crate::phone_list::PhoneRole> {
-        crate::phone_list::role(self, column)
-    }
-
-    /// Sort key that puts the phone card's columns first. Desktop order ignores it.
-    pub fn phone_rank(&self, column: &FlexColumn) -> usize {
-        crate::phone_list::rank(self, column)
     }
 
     pub fn sorted(mut self, sort_by: Option<&'a str>, sort_dir: Option<SortDir>) -> Self {
@@ -1143,8 +1125,15 @@ impl<'a> FlexTable<'a> {
     /// The page tick's `aria-checked`:  `true` when every row here is
     /// ticked, `mixed` when some are.
     pub fn page_ticked(&self) -> &'static str {
-        let ticked = self.rows.iter().filter(|row| self.ticked(row)).count();
-        if ticked > 0 && ticked == self.rows.len() {
+        let mut total = 0usize;
+        let mut ticked = 0usize;
+        for row in self.rows.iter().filter(|row| !row.total) {
+            total += 1;
+            if self.ticked(row) {
+                ticked += 1;
+            }
+        }
+        if ticked > 0 && ticked == total {
             "true"
         } else if ticked > 0 {
             "mixed"
@@ -1258,6 +1247,6 @@ impl<'a> FlexTable<'a> {
     }
 
     pub fn has_empty(&self) -> bool {
-        self.rows.is_empty() && self.empty.is_some()
+        self.rows.iter().all(|row| row.total) && self.empty.is_some()
     }
 }

@@ -30,6 +30,10 @@
                 <div class="max-w-sm">{{ self.phone_list()? }}</div>
                 <p class="text-xs text-ink-muted">Badges holding only figures keep their column label on phone cards; word badges move to the top right.</p>
                 {{ self.metric_badge_list()? }}
+                <p class="text-xs text-ink-muted">Figures you compare stay a compact phone table with a sticky heading and total row.</p>
+                <div class="max-w-sm">{{ self.phone_trial_balance()? }}</div>
+                <p class="text-xs text-ink-muted">Wide figure tables freeze the first column while extra columns swipe sideways.</p>
+                <div class="max-w-sm">{{ self.phone_aged_receivables()? }}</div>
               {% endcall %}
             </div>
             <div class="grid gap-3 lg:grid-cols-2">
