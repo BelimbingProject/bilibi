@@ -1222,6 +1222,7 @@ impl Show {
                 let host = self.host("rows", &builtins)?;
                 let sizes = [*page_size as u64];
                 let list = result::RowsPage {
+                    columns,
                     rows,
                     pages,
                     workspace,

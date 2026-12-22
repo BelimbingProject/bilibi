@@ -798,7 +798,10 @@ impl State {
                             ),
                         )
                         .slot("currency", Html::text(&p.currency))
-                        .slot("amount", Html::text(&p.amount.to_string())),
+                        .slot(
+                            "amount",
+                            Html::text(&bilibi_locale::unit_price(p.amount, p.amount.scale())),
+                        ),
                 );
             }
         } else {

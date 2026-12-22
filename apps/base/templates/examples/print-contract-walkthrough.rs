@@ -4,6 +4,7 @@ use bilibi_templates::{
     Origin, PrintContract, PrintDefault, PrintFacts, PrintField, PrintKind, PrintValue,
     PRINT_CATALOGUE,
 };
+use rust_decimal::Decimal;
 
 const KEY: &str = "base.templates.work_sheet";
 const EN: &str = r#"{"blocks":[
@@ -14,7 +15,9 @@ const EN: &str = r#"{"blocks":[
     ]},
     {"type":"table","rows":"lines","columns":[
         {"field":"description"},
-        {"field":"quantity"}
+        {"field":"quantity"},
+        {"field":"price","heading":"Price"},
+        {"field":"total","heading":"Total"}
     ]}
 ]}"#;
 const MS: &str = r#"{"blocks":[
@@ -43,11 +46,37 @@ const COLUMNS: &[PrintField] = &[
         required_output: true,
         sample: PrintValue::Integer(2),
     },
+    PrintField {
+        id: "price",
+        labels: &[],
+        kind: PrintKind::Money,
+        optional: true,
+        required_output: false,
+        sample: money(Decimal::from_parts(125, 0, 0, false, 4), "MYR", 2),
+    },
+    PrintField {
+        id: "total",
+        labels: &[],
+        kind: PrintKind::Money,
+        optional: true,
+        required_output: false,
+        sample: money(Decimal::from_parts(1250, 0, 0, false, 0), "MYR", 2),
+    },
 ];
 const SAMPLE_ROW: PrintFacts<'static> = &[
     ("description", COLUMNS[0].sample),
     ("quantity", COLUMNS[1].sample),
+    ("price", COLUMNS[2].sample),
+    ("total", COLUMNS[3].sample),
 ];
+
+const fn money(amount: Decimal, currency: &str, places: u32) -> PrintValue<'_> {
+    PrintValue::Money {
+        amount,
+        currency,
+        places,
+    }
+}
 
 const STATES: &[&str] = &["issued"];
 const DEFAULTS: &[PrintDefault] = &[
@@ -193,6 +222,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(preview
         .contains("Sample &lt;building&gt;<br>Floor 2<br>East wing<br>Reception<br>Sample city"));
     assert!(preview.contains("<td>Sample &lt;material&gt;<br>Handle &amp; store</td>"));
+    // A unit price keeps its digits, and an amount is padded and grouped.
+    assert!(preview.contains(">MYR 0.0125</td>") && preview.contains(">MYR 1,250.00</td>"));
+    // Yen has no decimals, but a figure issued with some is not rounded away.
+    for (issued, shown) in [("1250", "JPY 1,250"), ("8.24", "JPY 8.24")] {
+        let row: PrintFacts<'_> = &[
+            SAMPLE_ROW[0],
+            SAMPLE_ROW[1],
+            ("total", money(issued.parse()?, "JPY", 0)),
+        ];
+        let reprint = layout.render(
+            "issued",
+            &[
+                ("reference", PrintValue::Text("WS-3")),
+                ("lines", PrintValue::Rows(&[row])),
+            ],
+        )?;
+        assert!(reprint.contains(&format!(">{shown}</td>")));
+    }
     let rows = vec![SAMPLE_ROW; 230];
     let values = [
         ("reference", PrintValue::Text("<script>\rWS-2")),

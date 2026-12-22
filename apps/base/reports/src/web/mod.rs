@@ -5,6 +5,7 @@
 //! contract (ADR 01), declared in `PAGE_WRITES`.
 mod builder;
 pub(crate) mod download;
+pub(crate) mod figures;
 mod index;
 pub(crate) mod panel;
 pub(crate) mod result;

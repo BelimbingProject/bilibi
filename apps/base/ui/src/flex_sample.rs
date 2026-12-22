@@ -138,6 +138,7 @@ impl Value {
             Self::Missing => String::new(),
             Self::Text(text) => text.clone(),
             Self::Int(n) => n.to_string(),
+            // money-rounding: a sample binary number, not an amount.
             Self::Float(n) => format!("{n:.2}"),
             Self::At(seconds) => iso_date(seconds.div_euclid(86_400)),
         }

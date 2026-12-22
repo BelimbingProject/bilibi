@@ -983,6 +983,75 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .is_some_and(|g| (columns.iter().sum::<f64>() - g).abs() < 1e-6),
         csv.lines().last().unwrap_or_default().to_owned(),
     );
+    // Costs with three decimals, as a dinar has: every figure of the file is
+    // the exact sum SQL gives, with all its digits and at least two.
+    client.batch_execute("ALTER TABLE base_grid_ref_items ALTER unit_cost TYPE numeric(14,3); UPDATE base_grid_ref_items SET unit_cost = unit_cost + 0.005 WHERE category='parts'").await?;
+    let mut costs = matrix.clone();
+    costs.name = "Cost across groups".into();
+    costs.definition.measures[0].column = "unit_cost".into();
+    let costs_id = write(&boundary, &manager, "reports.create", async |tx| {
+        reports.create(tx, &manager, &costs).await
+    })
+    .await?;
+    let file = reports
+        .export(db, &manager, costs_id, &RunInput::default(), Format::Csv)
+        .await?;
+    let shown = String::from_utf8_lossy(&file.bytes).into_owned();
+    let exact = "CASE WHEN scale(trim_scale(sum(unit_cost)))<2 THEN round(sum(unit_cost),2) ELSE trim_scale(sum(unit_cost)) END::text";
+    let mut wanted: Vec<String> = Vec::new();
+    for (group, rest) in [
+        ("category", " GROUP BY 1 ORDER BY 1"),
+        ("'Total'", " GROUP BY 1"),
+    ] {
+        let sql = format!(
+            "SELECT {group}::text, {exact} FROM base_grid_ref_items WHERE tenant_id=1{rest}"
+        );
+        for row in client.query(&sql, &[]).await? {
+            wanted.push(format!(
+                "{} {}",
+                row.get::<_, String>(0),
+                row.get::<_, String>(1)
+            ));
+        }
+    }
+    let mut got: Vec<String> = shown
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            Some(format!(
+                "{} {}",
+                line.split(',').next()?,
+                line.rsplit(',').next()?
+            ))
+        })
+        .collect();
+    let (wanted_total, got_total) = (wanted.pop(), got.pop());
+    got.sort_by_key(|line| line.to_lowercase());
+    checks.check(
+        "a matrix file totals costs exactly, with every decimal",
+        wanted_total == got_total
+            && got.len() == wanted.len()
+            && got
+                .iter()
+                .zip(&wanted)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            && shown
+                .lines()
+                .skip(1)
+                .flat_map(|line| line.split(',').skip(1))
+                .filter(|figure| !figure.is_empty())
+                .all(|figure| {
+                    figure
+                        .split_once('.')
+                        .is_some_and(|(_, d)| (2..=3).contains(&d.len()))
+                }),
+        shown.trim().replace('\n', " / "),
+    );
+    client
+        .batch_execute(
+            "UPDATE base_grid_ref_items SET unit_cost = unit_cost - 0.005 WHERE category='parts'",
+        )
+        .await?;
     let ungrouped = Draft {
         name: "Stock in all".into(),
         description: String::new(),

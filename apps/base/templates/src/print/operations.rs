@@ -186,7 +186,9 @@ fn sample(value: PrintValue<'_>) -> Value {
         PrintValue::Text(value) => json!(value),
         PrintValue::Integer(value) => json!(value),
         PrintValue::Decimal(value) => json!(value.to_string()),
-        PrintValue::Money { amount, currency } => {
+        PrintValue::Money {
+            amount, currency, ..
+        } => {
             json!({"amount":amount.to_string(),"currency":currency})
         }
         PrintValue::Date(value) => json!(value.to_string()),

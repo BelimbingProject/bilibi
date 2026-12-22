@@ -222,7 +222,6 @@
       this.lastSavedJson = '';
       this.history = [];
       this.historyIdx = -1;
-      this.initColFormats();
 
       this.onDocMouseMove = (e) => this.handleDocMouseMove(e);
       this.onDocMouseUp = () => this.handleDocMouseUp();
@@ -274,6 +273,7 @@
       this.columns = JSON.parse(this.el.dataset.columns || '[]');
       this.summary = JSON.parse(this.el.dataset.summary || '[]');
       this.currency = this.el.dataset.currency || '';
+      this.places = Number(this.el.dataset.places || '2');
       this.saveEvent = this.el.dataset.saveEvent || '';
       this.readonly = this.el.dataset.readonly === 'true';
       this.minRows = Number(this.el.dataset.minRows || '0');
@@ -284,7 +284,6 @@
     updated() {
       if (this.selfMutating) return;
       this.readConfig();
-      this.initColFormats();
       this.dockToolbar();
       this.formatAllNumericCells();
       this.autoGrowAll();
@@ -317,17 +316,12 @@
       }
     },
 
-    initColFormats() {
-      for (const col of this.columns) {
-        if (col.kind !== 'number' && col.kind !== 'computed') continue;
-        this.colFormats[col.key] = this.colFormat(col.key);
-      }
-    },
-
+    // `colFormats` holds only what the person set on the toolbar, so a column
+    // follows the sheet when its currency changes.
     colFormat(colKey) {
       if (this.colFormats[colKey]) return this.colFormats[colKey];
       const col = this.columns.find((c) => c.key === colKey);
-      const places = col?.decimals ?? 2;
+      const places = col?.decimals ?? this.places;
       return {decimals: col?.kind === 'number' ? Math.min(2, places) : places, grouping: true};
     },
 
@@ -585,13 +579,28 @@
         if (col.kind !== 'computed' || !col.formula) continue;
         // Rounded before a later column or a total uses it, so figures that
         // are shown together add up.
-        const val = roundTo(evalExpr(col.formula, vars), col.decimals ?? 2);
+        const val = roundTo(evalExpr(col.formula, vars), col.decimals ?? this.places);
         vars[col.key] = Number.isFinite(val) ? val : 0;
       }
       return vars;
     },
 
+    setTotal(row, text) {
+      const dd = this.el.querySelector(`[data-grid-total="${row.id}"]`);
+      const prefix = row.emphasize && this.currency ? `${this.currency} ` : '';
+      this.setText(dd, `${prefix}${text}`);
+    },
+
     recalcAll() {
+      // What was stored is what was agreed: a read-only sheet shows it and
+      // works nothing out again.
+      if (this.readonly) {
+        for (const s of this.summary) {
+          const {ok, value} = ungroupValidCommas(s.value);
+          this.setTotal(s, (ok && formatTyped(value, this.places)) || s.value);
+        }
+        return;
+      }
       const real = this.realRows();
       const totals = Object.fromEntries(this.summary.map((s) => [s.id, 0]));
 
@@ -613,15 +622,13 @@
         for (const s of this.summary) {
           if (!s.row_formula) continue;
           const v = evalExpr(s.row_formula, vars);
-          if (Number.isFinite(v)) totals[s.id] += v;
+          // Rounded before it is added, so a total is the sum of its lines.
+          if (Number.isFinite(v)) totals[s.id] += roundTo(v, this.places);
         }
       });
 
       for (const s of this.summary) {
-        const dd = this.el.querySelector(`[data-grid-total="${s.id}"]`);
-        if (!dd) continue;
-        const prefix = s.emphasize && this.currency ? `${this.currency} ` : '';
-        this.setText(dd, `${prefix}${formatNumber(totals[s.id] || 0, 2, true)}`);
+        this.setTotal(s, formatNumber(roundTo(totals[s.id] || 0, this.places), this.places));
       }
     },
 
@@ -649,7 +656,7 @@
         }
         if (this.readonly) {
           for (const col of this.columns) {
-            if (col.kind !== 'number') continue;
+            if (col.kind !== 'number' && col.kind !== 'computed') continue;
             const span = tr.querySelector(`[data-grid-computed="${col.key}"]`);
             if (!span) continue;
             const raw = span.textContent.trim();

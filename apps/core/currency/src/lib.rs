@@ -6,6 +6,7 @@
 mod display;
 mod facade;
 mod operations;
+mod places;
 mod web;
 
 pub use facade::{
@@ -16,6 +17,7 @@ pub use facade::{
 /// extra dependency edge.
 pub use jiff::civil::Date;
 pub use operations::{DISPLAY_READ, DISPLAY_SET};
+pub use places::{Places, Share, TooManyDecimals};
 pub use rust_decimal::Decimal;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};

@@ -34,6 +34,7 @@ bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 inventory.workspace = true
 jiff.workspace = true
+rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

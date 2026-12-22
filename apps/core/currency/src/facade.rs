@@ -5,7 +5,7 @@
 //! only the sealed scope, since the caller authorises its own operation;
 //! every write rechecks its capability inside the write's transaction. A
 //! conversion always names the rate it used, its date and how it was found.
-use crate::{BASE_KEY, MANAGE, MAX_AGE_KEY, RATES_MANAGE, VIEW};
+use crate::{Places, BASE_KEY, MANAGE, MAX_AGE_KEY, RATES_MANAGE, VIEW};
 use bilibi_authz::authorize_key;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
@@ -13,7 +13,7 @@ use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Choice, Combobox};
 use jiff::civil::Date;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_postgres::{GenericClient, Row};
@@ -55,6 +55,10 @@ impl Currency {
             withdrawn: row.get("withdrawn"),
             used: row.get("used"),
         }
+    }
+    /// Money arithmetic in this currency.
+    pub fn places(&self) -> Places {
+        Places::from(self)
     }
     /// The common names that add something: those whose words already appear
     /// together in the ISO name (`Yen` in `Japanese yen`, `Pound sterling` in
@@ -194,8 +198,43 @@ pub struct Quote {
     pub path: Path,
     /// The `currency_rates` rows used: none, one, or two via the base.
     pub rate_ids: Vec<i64>,
+    /// The entered rates to multiply by and to divide by. `rate` is their
+    /// quotient, which an inverse rate cuts off, so amounts never use it.
+    times: Decimal,
+    over: Decimal,
 }
 impl Quote {
+    /// A rate a document already holds, typed or stored: 1 source = `rate`
+    /// target.
+    pub fn entered(rate: Decimal, rate_date: Date) -> Self {
+        Self {
+            rate,
+            rate_date,
+            path: Path::Direct,
+            rate_ids: Vec::new(),
+            times: rate,
+            over: Decimal::ONE,
+        }
+    }
+    /// The unrounded amount in the target currency.
+    pub(crate) fn apply(&self, amount: Decimal) -> Option<Decimal> {
+        amount.checked_mul(self.times)?.checked_div(self.over)
+    }
+    /// The rate through this quote and then `next`.
+    fn then(self, next: Self) -> Option<Self> {
+        let times = self.times.checked_mul(next.times)?;
+        let over = self.over.checked_mul(next.over)?;
+        let mut rate_ids = self.rate_ids;
+        rate_ids.extend(next.rate_ids);
+        Some(Self {
+            rate: times.checked_div(over)?,
+            rate_date: self.rate_date.min(next.rate_date),
+            path: Path::ViaBase,
+            rate_ids,
+            times,
+            over,
+        })
+    }
     pub fn to_json(&self) -> Value {
         json!({
             "rate": self.rate.to_string(),
@@ -597,10 +636,8 @@ impl Currencies {
     ) -> Result<Option<Quote>> {
         if let Some(rate) = Self::latest(client, tenant, from, to, on, max_age).await? {
             return Ok(Some(Quote {
-                rate: rate.rate,
-                rate_date: rate.effective_on,
-                path: Path::Direct,
                 rate_ids: vec![rate.id],
+                ..Quote::entered(rate.rate, rate.effective_on)
             }));
         }
         Ok(Self::latest(client, tenant, to, from, on, max_age)
@@ -610,6 +647,8 @@ impl Currencies {
                 rate_date: rate.effective_on,
                 path: Path::Inverse,
                 rate_ids: vec![rate.id],
+                times: Decimal::ONE,
+                over: rate.rate,
             }))
     }
     /// The rate to turn 1 `from` into `to` on `on`: the direct pair, the
@@ -637,10 +676,8 @@ impl Currencies {
         }
         if from == to {
             return Ok(Ok(Quote {
-                rate: Decimal::ONE,
-                rate_date: on,
                 path: Path::Same,
-                rate_ids: Vec::new(),
+                ..Quote::entered(Decimal::ONE, on)
             }));
         }
         let tenant = scope.tenant();
@@ -654,15 +691,8 @@ impl Currencies {
                     Self::leg(client, tenant, &from, &base.code, on, max_age).await?,
                     Self::leg(client, tenant, &base.code, &to, on, max_age).await?,
                 ) {
-                    if let Some(rate) = first.rate.checked_mul(second.rate) {
-                        let mut rate_ids = first.rate_ids;
-                        rate_ids.extend(second.rate_ids);
-                        return Ok(Ok(Quote {
-                            rate,
-                            rate_date: first.rate_date.min(second.rate_date),
-                            path: Path::ViaBase,
-                            rate_ids,
-                        }));
+                    if let Some(quote) = first.then(second) {
+                        return Ok(Ok(quote));
                     }
                 }
             }
@@ -694,7 +724,7 @@ impl Currencies {
             .get(client, scope, request.to)
             .await?
             .ok_or(Error::Internal)?;
-        if request.amount.normalize().scale() > source.minor_units {
+        if source.places().check(request.amount).is_err() {
             return Ok(Err(Refusal::TooManyPlaces {
                 currency: source.code,
                 minor_units: source.minor_units,
@@ -703,13 +733,14 @@ impl Currencies {
         if request.amount.abs() >= Decimal::from(AMOUNT_CEILING) {
             return Ok(Err(Refusal::OutOfRange));
         }
-        let Some(mut amount) = request.amount.checked_mul(quote.rate) else {
+        let converted = if request.round {
+            target.places().convert(request.amount, &quote)
+        } else {
+            quote.apply(request.amount)
+        };
+        let Some(amount) = converted else {
             return Ok(Err(Refusal::OutOfRange));
         };
-        if request.round {
-            amount = amount
-                .round_dp_with_strategy(target.minor_units, RoundingStrategy::MidpointAwayFromZero);
-        }
         Ok(Ok(Conversion {
             amount,
             from: source.code,

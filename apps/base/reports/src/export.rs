@@ -4,8 +4,9 @@
 //! (`bilibi_artifacts::pdf`). Each export is audited with the report, the
 //! reader, the format and the row count, never the data.
 use crate::{
-    cell, contributions, line, web::result, Kind, Report, ReportError, Reports, RunInput,
-    RunResult, EXPORT,
+    contributions, line,
+    web::{figures, result},
+    Kind, Report, ReportError, Reports, RunInput, RunResult, EXPORT,
 };
 use bilibi_audit::{record_action, Attribution};
 use bilibi_database::Db;
@@ -266,13 +267,14 @@ impl Reports {
                 }
                 table.empty = *total == 0;
                 table.headers = columns.iter().map(|c| c.label.clone()).collect();
+                let types: Vec<_> = columns.iter().map(|c| c.ty).collect();
                 let totals = totals.clone();
                 let expected_total = *total;
                 let first_page = (*page_size).max(1);
                 let mut current = Some(first);
                 if !oversight {
                     if let Some(RunResult::Rows { rows, .. }) = current.take().map(|r| r.result) {
-                        push_rows(&mut table, rows);
+                        push_rows(&mut table, rows, &types);
                     }
                 } else {
                     let pages = (expected_total as usize).div_ceil(first_page);
@@ -292,7 +294,7 @@ impl Reports {
                         }
                         table.reference_names.extend(run.reference_names);
                         if let RunResult::Rows { rows, .. } = run.result {
-                            push_rows(&mut table, rows);
+                            push_rows(&mut table, rows, &types);
                         }
                     }
                 }
@@ -313,7 +315,7 @@ impl Reports {
                             if Some(i) == label {
                                 "Total".into()
                             } else {
-                                cell(v)
+                                figures::plain(v, types.get(i).copied().unwrap_or(""), None)
                             }
                         })
                         .collect();
@@ -343,7 +345,7 @@ impl Reports {
                     }))
                     .chain(std::iter::once("Total".to_owned()))
                     .collect();
-                let text = |v: &Option<Value>| v.as_ref().map(cell).unwrap_or_default();
+                let text = |v: &Option<Value>| pivot.plain(v.as_ref());
                 for (r, d) in pivot.down.iter().enumerate() {
                     let mut row = vec![result::key_text(d, groupings[0].1)];
                     row.extend(pivot.cells[r].iter().map(text));
@@ -352,8 +354,8 @@ impl Reports {
                     table.records += 1;
                 }
                 let mut last = vec!["Total".to_owned()];
-                last.extend(pivot.column_totals);
-                last.push(cell(&pivot.grand));
+                last.extend(pivot.column_totals.iter().map(text));
+                last.push(pivot.plain(Some(&pivot.grand)));
                 table.rows.push(last);
                 table.empty = total.0 == 0;
             }
@@ -374,6 +376,12 @@ impl Reports {
                             .map(|(c, agg)| format!("{} ({})", c.label, result::agg_label(agg))),
                     )
                     .collect();
+                let figures = |values: &[Value]| -> Vec<String> {
+                    let columns = values.iter().zip(measures);
+                    columns
+                        .map(|(v, (c, agg))| figures::plain(v, c.ty, Some(agg)))
+                        .collect()
+                };
                 for (keys, subtotal, count, values) in lines {
                     let mut fields: Vec<String> = keys
                         .iter()
@@ -386,7 +394,7 @@ impl Reports {
                         }
                     }
                     fields.push(count.to_string());
-                    fields.extend(values.iter().map(cell));
+                    fields.extend(figures(values));
                     table.rows.push(fields);
                     table.records += 1;
                 }
@@ -399,7 +407,7 @@ impl Reports {
                     last.extend(std::iter::repeat_n(String::new(), groupings.len() - 1));
                 }
                 last.push(total.0.to_string());
-                last.extend(total.1.iter().map(cell));
+                last.extend(figures(&total.1));
                 table.rows.push(last);
                 table.empty = total.0 == 0;
             }
@@ -427,9 +435,13 @@ impl Reports {
     }
 }
 
-fn push_rows(table: &mut Tabled, rows: Vec<(Value, Vec<Value>)>) {
+fn push_rows(table: &mut Tabled, rows: Vec<(Value, Vec<Value>)>, types: &[&str]) {
     for (_, cells) in rows {
-        table.rows.push(cells.iter().map(cell).collect());
+        let row = cells.iter().enumerate();
+        table.rows.push(
+            row.map(|(i, v)| figures::plain(v, types.get(i).copied().unwrap_or(""), None))
+                .collect(),
+        );
         table.records += 1;
     }
 }

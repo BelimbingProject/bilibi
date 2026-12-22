@@ -55,11 +55,12 @@ pub struct WorksheetColumn {
     /// on every keystroke for `Computed` columns, in column order, and rounded
     /// half away from zero to `decimals` before a later formula uses it.
     pub formula: String,
-    /// Decimal places of a computed cell, or of an in-cell sum such as
-    /// `=12.5/1000` (default 2). A `Number` cell drops zeros past the second
+    /// Decimal places of a computed cell (default: the worksheet currency's),
+    /// or of an in-cell sum such as `=12.5/1000` in a `Number` cell (default
+    /// 2; give a unit price 4). A `Number` cell drops zeros past the second
     /// place and keeps every digit typed; the server refuses what it cannot
     /// hold.
-    pub decimals: u8,
+    pub decimals: Option<u8>,
     /// When true, renders an auto-growing `<textarea>` instead of `<input>`
     /// so long descriptions wrap cleanly and support `Shift+Enter` / `Alt+Enter`
     /// line breaks.
@@ -77,7 +78,7 @@ impl WorksheetColumn {
             placeholder: String::new(),
             default_value: String::new(),
             formula: String::new(),
-            decimals: 2,
+            decimals: None,
             multiline: false,
         }
     }
@@ -92,7 +93,7 @@ impl WorksheetColumn {
             placeholder: "0".into(),
             default_value: "0".into(),
             formula: String::new(),
-            decimals: 2,
+            decimals: Some(2),
             multiline: false,
         }
     }
@@ -109,9 +110,9 @@ impl WorksheetColumn {
             align_right: true,
             width_class: "w-28".into(),
             placeholder: String::new(),
-            default_value: "0.00".into(),
+            default_value: String::new(),
             formula: formula.into(),
-            decimals: 2,
+            decimals: None,
             multiline: false,
         }
     }
@@ -132,7 +133,7 @@ impl WorksheetColumn {
     }
 
     pub fn decimals(mut self, decimals: u8) -> Self {
-        self.decimals = decimals;
+        self.decimals = Some(decimals);
         self
     }
 
@@ -191,9 +192,12 @@ impl WorksheetRow {
 pub struct WorksheetSummaryRow {
     pub id: String,
     pub label: String,
+    /// The stored total. A read-only worksheet shows this figure and never
+    /// works it out again; an editable one recalculates it while typing.
     pub value: String,
     /// Formula summed across all non-empty rows, e.g. `"quantity * unit_price"`.
-    /// Sum computed columns when each row must round before it is added.
+    /// Each row is rounded to the worksheet currency's places before it is
+    /// added, so the total is the sum of the lines shown.
     pub row_formula: String,
     pub emphasize: bool,
 }
@@ -232,6 +236,8 @@ pub struct Worksheet {
     pub rows: Vec<WorksheetRow>,
     pub summary: Vec<WorksheetSummaryRow>,
     pub currency: String,
+    /// Decimal places of that currency, for computed cells and totals.
+    pub places: u32,
     pub readonly: bool,
     pub min_rows: usize,
     pub max_rows: usize,
@@ -251,6 +257,7 @@ impl Worksheet {
             rows,
             summary: Vec::new(),
             currency: String::new(),
+            places: 2,
             readonly: false,
             min_rows: 0,
             max_rows: 100,
@@ -262,8 +269,11 @@ impl Worksheet {
         self
     }
 
-    pub fn currency(mut self, currency: impl Into<String>) -> Self {
+    /// The currency code and its decimal places (`Currency::minor_units`):
+    /// yen has none and dinar three, so there is no default to rely on.
+    pub fn currency(mut self, currency: impl Into<String>, places: u32) -> Self {
         self.currency = currency.into();
+        self.places = places;
         self
     }
 

@@ -19,11 +19,22 @@ pub enum PrintValue<'a> {
     Text(&'a str),
     Integer(i64),
     Decimal(Decimal),
-    Money { amount: Decimal, currency: &'a str },
+    /// An amount or a unit price, printed as `MYR 1,250.00`. `places` are the
+    /// currency's decimals and only pad: a figure that holds more prints them
+    /// all, so a unit price of 0.0125 keeps its digits and a reprint never
+    /// rounds an issued figure.
+    Money {
+        amount: Decimal,
+        currency: &'a str,
+        places: u32,
+    },
     Date(Date),
     Boolean(bool),
     Address(&'a [&'a str]),
-    Raster { mime: &'a str, bytes: &'a [u8] },
+    Raster {
+        mime: &'a str,
+        bytes: &'a [u8],
+    },
     QrCode(&'a str),
     Rows(&'a [PrintFacts<'a>]),
 }

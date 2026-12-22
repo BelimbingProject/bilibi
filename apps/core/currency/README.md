@@ -9,6 +9,7 @@ The one currency list, the currencies each tenant has used, a base currency, dat
 | A currency dropdown | `currencies.combobox(client, scope, id, name, label)`, or `choices` for the options: every current currency, the used ones first |
 | Show a stored code, even a withdrawn one | `currencies.get(client, scope, code)` (`name`, `minor_units`, `withdrawn`, `used`) |
 | Check a code for a **new** record | `currencies.check(&mut tx, scope, code)` in the commit, on the write's own transaction; refuses `Unknown` and `Withdrawn`, and marks the currency used |
+| Work out a line, a tax, a split, a part or a conversion | `currency.places()` (see [Money arithmetic](#money-arithmetic)) |
 | Convert an amount | `currencies.convert(client, scope, &Request::new(amount, "USD", "MYR", date))` |
 | Convert to the base currency | `currencies.convert_to_base(client, scope, amount, "USD", date)` |
 | The base currency | `currencies.base(client, scope, company)` |
@@ -51,6 +52,23 @@ Never keep a free-text currency code, your own minor-units list or your own rate
 - The result is rounded to the target's decimal places, half away from zero, unless the request is `.unrounded()`.
 - An amount with more places than its own currency allows is refused (`TooManyPlaces`).
 - `Refusal::code()` is the agent-facing name: `unknown_currency`, `too_many_places`, `out_of_range`, `no_rate`, `no_base`; `message()` is a sentence to show.
+
+- An inverse rate divides by the entered rate, so `6.03 / 1.2` is 5.03. `quote.rate` is for showing and storing: it is cut off, so do not multiply an amount by it; use `Places::convert(amount, &quote)`.
+- A document that already holds its rate converts with `Quote::entered(rate, date)`.
+
+## Money arithmetic
+
+`Places` works out money at one currency's decimals, half away from zero. Take it from `currency.places()`, or `Places::new(units)` from a company's book. The rules and their reasons are [ADR 48](../../../docs/architecture/decisions/48-one-money-rounding-rule.md).
+
+| I need | Call |
+| --- | --- |
+| A line's amount | `line(quantity, unit_price)` |
+| Its tax | `tax(line, rate_percent)`, from the rounded line |
+| A total | Add the rounded lines; never round it again |
+| A fixed total shared over lines | `split(total, &weights)`: the parts add up, and the units left over go to the largest remainders |
+| The next delivery or return of a line | `rest(whole, already_taken, Share { done, of })`: the part that completes it takes what is left |
+| A typed amount | `check(amount)`, and `Places::UNIT_PRICE.check(price)` for a price; the refusal is a sentence to show |
+| A converted line or tax | `convert(amount, &quote)`, then add |
 
 ## Access
 

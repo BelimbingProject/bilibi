@@ -9,7 +9,8 @@
 //! ```
 use bilibi_agent_api::page::{Call, PageContracts, SERVICE as PAGE_CONTRACTS};
 use bilibi_currency::{
-    Currencies, Date, Decimal, RateInput, Refusal, Request, DISPLAY_READ, DISPLAY_SET, SERVICE,
+    Currencies, Date, Decimal, Places, Quote, RateInput, Refusal, Request, Share, DISPLAY_READ,
+    DISPLAY_SET, SERVICE,
 };
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
@@ -59,11 +60,112 @@ async fn convert(
     Ok(())
 }
 
+/// The one arithmetic every module works out money with (ADR 48), on the
+/// figures that modules used to disagree about.
+fn arithmetic() {
+    let (ringgit, yen, dinar) = (Places::new(2), Places::new(0), Places::new(3));
+    let all = |texts: &[&str]| texts.iter().map(|t| money(t)).collect::<Vec<_>>();
+    println!("== money arithmetic");
+    for (what, worked_out, expected) in [
+        (
+            "67 x 0.015",
+            ringgit.line(money("67"), money("0.015")),
+            "1.01",
+        ),
+        (
+            "-67 x 0.015",
+            ringgit.line(money("-67"), money("0.015")),
+            "-1.01",
+        ),
+        ("1 x 0.5 yen", yen.line(money("1"), money("0.5")), "1"),
+        (
+            "1 x 1.0005 dinar",
+            dinar.line(money("1"), money("1.0005")),
+            "1.001",
+        ),
+        (
+            "6 % of 1.75",
+            ringgit.tax(money("1.75"), money("6")),
+            "0.11",
+        ),
+        (
+            "the last 1 of 3 returned from 10.00 after 6.67",
+            ringgit.rest(
+                money("10"),
+                money("6.67"),
+                Share {
+                    done: money("3"),
+                    of: money("3"),
+                },
+            ),
+            "3.33",
+        ),
+        (
+            "the second 1 of 3 returned from 10.00 after 3.33",
+            ringgit.rest(
+                money("10"),
+                money("3.33"),
+                Share {
+                    done: money("2"),
+                    of: money("3"),
+                },
+            ),
+            "3.34",
+        ),
+        (
+            "1.25 at an entered rate of 4.42",
+            ringgit.convert(
+                money("1.25"),
+                &Quote::entered(money("4.42"), day("2026-01-01")),
+            ),
+            "5.53",
+        ),
+    ] {
+        assert_eq!(worked_out, Some(money(expected)), "{what}");
+        println!("{what} = {expected}");
+    }
+    for (total, weights, expected) in [
+        ("100", vec!["1", "1", "1"], vec!["33.34", "33.33", "33.33"]),
+        ("0.05", vec!["1", "1", "3"], vec!["0.01", "0.01", "0.03"]),
+        ("-10", vec!["0", "2.5", "5"], vec!["0", "-3.33", "-6.67"]),
+        // The unit left over goes to the largest remainder, not the last line.
+        ("1", vec!["0.5", "1", "2"], vec!["0.14", "0.29", "0.57"]),
+    ] {
+        let parts = ringgit.split(money(total), &all(&weights)).expect(total);
+        assert_eq!(parts, all(&expected), "{total} over {weights:?}");
+        assert_eq!(parts.iter().sum::<Decimal>(), money(total));
+        println!("{total} over {weights:?} = {parts:?}");
+    }
+    assert_eq!(ringgit.split(money("1"), &all(&["0", "0"])), None);
+    assert_eq!(ringgit.split(money("1"), &[]), None);
+    assert_eq!(ringgit.split(money("1.001"), &all(&["1"])), None);
+    let long = Decimal::ONE / Decimal::from(3);
+    let parts = ringgit.split(money("900000000000.01"), &[long, long, long]);
+    assert_eq!(
+        parts.map(|parts| parts.iter().sum()),
+        Some(money("900000000000.01"))
+    );
+    assert_eq!(
+        Places::UNIT_PRICE.check(money("0.0125")),
+        Ok(money("0.0125"))
+    );
+    assert_eq!(ringgit.check(money("1.500")), Ok(money("1.50")));
+    for (places, amount) in [
+        (ringgit, "1.005"),
+        (yen, "1.5"),
+        (Places::UNIT_PRICE, "0.01255"),
+    ] {
+        let refused = places.check(money(amount)).expect_err(amount);
+        println!("{amount}: {refused}");
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_CURRENCY_DEMO").as_deref() != Ok("disposable") {
         return Err("set BILIBI_CURRENCY_DEMO=disposable for this walkthrough".into());
     }
+    arithmetic();
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
     let mut unit = pool.open();
     let db = &mut unit;
