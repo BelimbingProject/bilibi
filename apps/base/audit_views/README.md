@@ -5,7 +5,7 @@
 **Not for:** recording evidence (use `base/audit`) or a history panel of your own.
 
 `/audit/actions`, `/audit/mutations`, the `record.history` embed and the
-dashboard's Recent Activity panel present evidence from `base/audit`. This module also exposes shared operations to change action retention and start verification.
+dashboard's Recent activity panel present evidence from `base/audit`. This module also exposes shared operations to change action retention and start verification.
 
 Why a module of its own: Authz records its grants through Audit
 (`base/authz` depends on `base/audit`) and a screen needs Authz and the
@@ -132,16 +132,18 @@ inventory::submit! { Contribution::new(bilibi_audit_views::HISTORY_KINDS, "cx.pr
 - The reader's withheld fields apply per kind, as for the record's own (the contributor's Grid table names its record type).
 - `examples/history-kinds.rs` declares one, writes two changes through the mutation boundary and serves the app: company 1's History lists them.
 
-## Recent Activity (dashboard)
+## Recent activity (dashboard)
 
 `bilibi_dashboard` entry `base-dashboard-recent-audit` (medium, order 30, offered
 to holders of `admin.audit.log.list`, refreshed every two minutes) drawn by the
-`audit.dashboard-activity` embed: the five latest mutations in the tenant. Each
-line is the event word, the record kind's last segment and the recorded name
-when one was stored (`Created User Session Admission`). A resolved record is a
-link. The embed is `SignedIn` so a card already on the page survives a revoked
-grant and shows an em dash without reading. The open control goes to
-`/audit/mutations`.
+`audit.dashboard-activity` embed: the five latest mutations on registered record
+kinds (`bilibi_records::RecordKind`) in the tenant, keeping internal machine
+rows (sessions, settings, queues) in `/audit/mutations`. Each line uses the
+event word, the record kind's plain singular noun (`Records::kind_nouns`) and
+the resolved record name when readable (or recorded name when deleted). A
+resolved record is a link. The embed is `SignedIn` so a card already on the page
+survives a revoked grant and shows an em dash without reading. The open control
+goes to `/audit/mutations`.
 
 ## Running it
 

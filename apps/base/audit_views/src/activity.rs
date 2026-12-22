@@ -1,5 +1,6 @@
-//! The dashboard's Recent Activity panel (embed `dashboard.activity`): the five most recent audit mutations in
-//! this tenant.
+//! The dashboard's Recent activity panel (embed `audit.dashboard-activity`):
+//! the five most recent audit mutations on registered record kinds in this
+//! tenant.
 //!
 //! The dashboard offers the card to holders of `admin.audit.log.list`; the
 //! embed itself is only `SignedIn`, so a card already on the page stays mounted
@@ -22,7 +23,10 @@ use bilibi_ui::{
     },
     EmptyState, Html, IconButton, IconContext,
 };
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const FEED: i64 = 5;
 
@@ -94,13 +98,27 @@ impl Panel {
             } else {
                 let locale = self.locales.resolve(&**client, scope, None).await?.locale;
                 let display = self.display.display(&**client, scope, None, locale).await?;
-                let recent = bilibi_audit::recent_mutations(&**client, scope, FEED).await?;
-                (true, Some((display, recent)))
+                let kinds: Vec<&str> = self.records.kinds().map(|kind| kind.key).collect();
+                let recent = bilibi_audit::recent_mutations(&**client, scope, &kinds, FEED).await?;
+                let deleted_kinds: Vec<&str> = recent
+                    .iter()
+                    .filter(|mutation| mutation.event == "deleted")
+                    .map(|mutation| mutation.auditable_type.as_str())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let withheld = if deleted_kinds.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    bilibi_authz::fields::withheld_by_record_type(&**client, scope, &deleted_kinds)
+                        .await?
+                };
+                (true, Some((display, recent, withheld)))
             }
         };
         let feed = if !allowed {
             Feed::Pending
-        } else if let Some((display, recent)) = prepared {
+        } else if let Some((display, recent, withheld)) = prepared {
             if recent.is_empty() {
                 Feed::Empty
             } else {
@@ -116,6 +134,18 @@ impl Panel {
                 let resolved = self.records.resolve(db, scope, &refs).await.ok();
                 let mut entries = Vec::new();
                 for (index, mutation) in recent.iter().enumerate() {
+                    let row = resolved.as_ref().and_then(|rows| rows.get(index));
+                    let noun = self.records.kind_nouns(&mutation.auditable_type).0;
+                    let name_withheld = withheld.get(&mutation.auditable_type).is_some_and(|set| {
+                        set.contains("name") || set.contains("title") || set.contains("label")
+                    });
+                    let name = row
+                        .and_then(|resolved| resolved.label.as_deref())
+                        .or_else(|| {
+                            (mutation.event == "deleted" && !name_withheld)
+                                .then_some(mutation.subject_name.as_deref())
+                                .flatten()
+                        });
                     entries.push(Entry {
                         when: present::time(
                             &display,
@@ -123,15 +153,8 @@ impl Panel {
                             mutation.occurred_at,
                             "text-xs tabular-nums text-ink-faint",
                         )?,
-                        label: present::activity_line(
-                            &mutation.event,
-                            &mutation.auditable_type,
-                            mutation.subject_name.as_deref(),
-                        ),
-                        href: resolved
-                            .as_ref()
-                            .and_then(|rows| rows.get(index))
-                            .and_then(|row| row.path.clone()),
+                        label: present::activity_line(&mutation.event, &noun, name),
+                        href: row.and_then(|resolved| resolved.path.clone()),
                     });
                 }
                 Feed::Entries(entries)

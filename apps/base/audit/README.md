@@ -152,7 +152,7 @@ Core User checks access before calling this executor from the query editor. See 
 `src/read.rs` holds the bounded tenant reads the Audit screens use:
 `list_actions` (period, search, actor type, one actor, event family, result, diagnostics,
 bounded page), `toggle_retained` (the mutable bookmark; the recorded bit never
-changes), `recent_mutations`, `list_mutations` (period, search, event, one record, actor type, one actor, bounded
+changes), `recent_mutations` (latest mutations on the given record kinds, newest first), `list_mutations` (period, search, event, one record, actor type, one actor, bounded
 page), `subject_history` (one record's latest mutations under any of its
 kinds) and `kinds_history` (the latest mutations of every record under a set
 of kinds, for a page that lists a whole set such as Company customisations; a kind given filters counts only the mutations whose values before or after contain one of them). `action_traces` tells which of a bounded set of traces have an action with a given event and evidence, returning trace IDs only. `lock_action` locks one action as `toggle_retained` does, so a caller changing several in one transaction takes them in ID order. `MutationEntry::withhold` takes a reader's withheld fields out of an

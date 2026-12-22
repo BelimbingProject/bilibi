@@ -415,20 +415,29 @@ pub async fn lock_action(tx: &Transaction<'_>, scope: &Scope, action_id: i64) ->
     Ok(())
 }
 
-/// The tenant's latest mutations, newest first.
+/// The tenant's latest mutations on the given record kinds, newest first.
+/// Pass registered `bilibi_records::RecordKind` keys so internal machine rows
+/// (sessions, settings, queues) stay out of user-facing activity feeds while
+/// remaining in `/audit/mutations`.
 pub async fn recent_mutations(
     client: &impl GenericClient,
     scope: &Scope,
+    kinds: &[&str],
     limit: i64,
 ) -> Result<Vec<RecentMutation>> {
     if !(1..=200).contains(&limit) {
         return Err(Error::Invalid);
     }
+    if kinds.is_empty() {
+        return Ok(Vec::new());
+    }
     Ok(client
         .query(
-            "SELECT id,event,auditable_type,auditable_id,coalesce(subject_name, new_values->>'name'),occurred_at FROM base_audit_mutations \
-             WHERE tenant_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT $2",
-            &[&scope.tenant(), &limit],
+            "SELECT id,event,auditable_type,auditable_id,\
+             coalesce(nullif(btrim(subject_name),''),nullif(btrim(new_values->>'name'),''),nullif(btrim(old_values->>'name'),''),nullif(btrim(new_values->>'title'),''),nullif(btrim(old_values->>'title'),''),nullif(btrim(new_values->>'label'),''),nullif(btrim(old_values->>'label'),'')),\
+             occurred_at FROM base_audit_mutations \
+             WHERE tenant_id=$1 AND auditable_type = ANY($2) ORDER BY occurred_at DESC,id DESC LIMIT $3",
+            &[&scope.tenant(), &kinds, &limit],
         )
         .await?
         .iter()

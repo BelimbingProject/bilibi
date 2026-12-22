@@ -1,4 +1,4 @@
-//! The Audit screens: `/audit/actions` and the dashboard's Recent Activity
+//! The Audit screens: `/audit/actions` and the dashboard's Recent activity
 //! panel. The evidence itself, its capture and its reads
 //! stay in `base/audit`.
 //!
@@ -157,7 +157,7 @@ bilibi_dashboard::contribute!(
     "base/audit_views",
     bilibi_dashboard::Widget::new(
         "base-dashboard-recent-audit",
-        "Recent Activity",
+        "Recent activity",
         "audit.dashboard-activity"
     )
     .size(bilibi_dashboard::Size::Medium)

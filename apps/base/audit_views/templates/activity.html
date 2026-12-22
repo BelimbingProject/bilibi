@@ -1,10 +1,10 @@
-{#- The dashboard's Recent Activity panel. The shared card macro takes no
+{#- The dashboard's Recent activity panel. The shared card macro takes no
     ARIA attributes, so the region role rides on the panel's root element. -#}
 {%- import "components.html" as ui -%}
 {%- import "lists.html" as lists -%}
 <div id="{{ id }}" role="region" aria-labelledby="stat-recent-audit-heading">
 {% call ui::card(id="stat-recent-audit") %}
-{% call ui::section_heading(id="stat-recent-audit-heading", title="Recent Activity", actions=open) %}{% endcall %}
+{% call ui::section_heading(id="stat-recent-audit-heading", title="Recent activity", actions=open) %}{% endcall %}
 {% match feed %}
 {% when Feed::Pending %}<div id="stat-recent-audit-pending" class="text-sm text-ink-subtle">—</div>
 {% when Feed::Empty %}{% call lists::empty_state(e=empty) %}{% endcall %}
