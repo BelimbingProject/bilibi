@@ -128,8 +128,10 @@ if [[ "$phase" == lint ]]; then
 fi
 
 if [[ "$build" == release ]]; then
-  step 'Locked release build of every workspace member'
-  cargo build --workspace --release --locked
+  # Clippy (--all-targets) already checks every workspace member including
+  # disposable walkthrough fixtures; release only builds the composed app.
+  step 'Locked release build of the composed app'
+  cargo build --release --locked -p bilibi-web
   app="${CARGO_TARGET_DIR:-$root/target}/release/bilibi-web"
 else
   # Clippy only typechecks. The boot checks need a binary, and a debug build

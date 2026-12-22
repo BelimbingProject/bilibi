@@ -627,23 +627,35 @@ package_of() {
   sed -n 's/^name *= *"\(.*\)"/\1/p' "$1/Cargo.toml" | head -n 1
 }
 
-# The entries this run covers, in list order. A name that is not listed is
-# refused: a selection that names nothing real must not pass by running nothing.
+# The entries this run covers. When names are passed on the command line, keep
+# the caller's order (deduplicated) so parallel shards start their longest
+# walkthroughs first instead of stalling on a late tail; otherwise keep
+# WALKTHROUGHS declaration order. A name that is not listed is refused: a
+# selection that names nothing real must not pass by running nothing.
 selected=("$@")
-for name in "${selected[@]}"; do
-  for entry in "${WALKTHROUGHS[@]}"; do
-    IFS='|' read -r _ entry_name _ <<<"$entry"
-    [[ $entry_name == "$name" ]] && continue 2
-  done
-  echo "No walkthrough is named $name" >&2
-  exit 1
-done
-entries=()
+declare -A entries_by_name=()
 for entry in "${WALKTHROUGHS[@]}"; do
+  IFS='|' read -r _ entry_name _ <<<"$entry"
+  entries_by_name[$entry_name]=$entry
+done
+ordered_entries=()
+if [[ ${#selected[@]} -gt 0 ]]; then
+  declare -A seen_selected=()
+  for name in "${selected[@]}"; do
+    [[ -n ${entries_by_name[$name]+x} ]] || {
+      echo "No walkthrough is named $name" >&2
+      exit 1
+    }
+    [[ -n ${seen_selected[$name]+x} ]] && continue
+    seen_selected[$name]=1
+    ordered_entries+=("${entries_by_name[$name]}")
+  done
+else
+  ordered_entries=("${WALKTHROUGHS[@]}")
+fi
+entries=()
+for entry in "${ordered_entries[@]}"; do
   IFS='|' read -r group name folder example _ <<<"$entry"
-  if [[ ${#selected[@]} -gt 0 ]]; then
-    [[ " ${selected[*]} " == *" $name "* ]] || continue
-  fi
   if [[ -n ${WALKTHROUGH_GROUP:-} && $group != "$WALKTHROUGH_GROUP" ]]; then
     continue
   fi
