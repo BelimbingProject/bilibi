@@ -422,8 +422,9 @@
 
   // ---- Step-up drafts ------------------------------------------------------
   // A check given on another site (company sign-in) reloads the page on the
-  // way back, so the text typed before it waits in this tab, for the same
-  // person at the same address, and is used once.
+  // way back, so the text typed before it in a form that opts in waits in this
+  // tab, for the same person at the same address, and is used once.
+  const reloadDraftSelector = 'form[data-keep-draft-over-reload]';
   const draftKey = 'bilibi:step-up-draft';
   const draftOwner = () => {
     const shell = document.getElementById('app-shell');
@@ -445,9 +446,12 @@
     if (saved.owner === draftOwner()) {
       if (saved.returnTo !== location.href) return;
       const form = document.getElementById(saved.form);
-      for (const [name, value] of saved.texts) {
-        const field = form?.elements.namedItem(name);
-        if (field) field.value = value;
+      if (form?.matches(reloadDraftSelector)) {
+        for (const [name, value] of saved.texts) {
+          const field = form.elements.namedItem(name);
+          if (field) field.value = value;
+        }
+        if (form.hasAttribute('data-change')) sendChange(form);
       }
     }
     forgetStepUpDraft();
@@ -704,7 +708,7 @@
         if (form && returnTo.origin === location.origin && returnTo.pathname === location.pathname) {
           clearTimeout(changeTimers.get(form));
           stepUpDraft = {form, returnTo: returnTo.href};
-          storeStepUpDraft(form, returnTo.href);
+          if (form.matches(reloadDraftSelector)) storeStepUpDraft(form, returnTo.href);
         }
       } else if (stepUpDraft) {
         const {form, returnTo} = stepUpDraft;

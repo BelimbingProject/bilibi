@@ -228,7 +228,7 @@ impl Dialog {
             actions,
             ..Form::default()
         }
-        .submit_event_keeping_draft(&format!("approval.{}", self.contract))
+        .submit_event_keeping_draft_over_reload(&format!("approval.{}", self.contract))
         .map_err(|_| Error::Internal)?;
         render(Modal {
             id: "approval-reason-dialog",
