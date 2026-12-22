@@ -224,12 +224,7 @@ impl Records {
                 label: hit.label.clone(),
                 instant: None,
                 kind_label: if multiple_kinds {
-                    let noun = self.kind_nouns(&hit.kind).0;
-                    let mut chars = noun.chars();
-                    chars
-                        .next()
-                        .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
-                        .unwrap_or_default()
+                    self.kind_noun_title(&hit.kind)
                 } else {
                     String::new()
                 },

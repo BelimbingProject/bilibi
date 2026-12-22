@@ -12,9 +12,8 @@
 //! so the bearer token stays out of the operator's DOM. The page refuses the
 //! caller's own session before opening a dialog.
 use crate::{
-    client_name, contributions::PATH, ListQuery, OwnSummary, SessionWriteError, SessionWriter,
-    Sessions, SortBy, Summary, LIST, MANAGE, OWN_SIGN_OUT, OWN_SIGN_OUT_OTHERS, PAGE_SIZES,
-    TERMINATE,
+    client_name, ListQuery, OwnSummary, SessionWriteError, SessionWriter, Sessions, SortBy,
+    Summary, MANAGE, OWN_SIGN_OUT, OWN_SIGN_OUT_OTHERS, PAGE_SIZES, TERMINATE,
 };
 use askama::Template;
 use bilibi_authz::{authorize_operator, effective_capabilities};
@@ -32,7 +31,7 @@ use bilibi_ui::{
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
     ColumnsOutcome, ConfirmDialog, FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable, Header,
     Html, IconButton, IconKind, Instant, ListColumns, ListSpec, ListState, PageCounts, Pagination,
-    SettingsTab, SortDir, StatItem, StatStrip, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    SettingsTab, SortDir, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -1090,62 +1089,6 @@ impl LiveState<Scope, Error> for Own {
     }
 }
 
-/// The dashboard widget: how many durable sessions exist right now. The count
-/// is platform-wide, read again when the dashboard counts a refresh and only
-/// while `admin.system.session.list` is effective; otherwise an em dash and no
-/// query. Links to the list unless the account is customizing the layout.
-struct Panel {
-    core: Arc<Core>,
-    args: bilibi_dashboard::PanelArgs,
-    cache: bilibi_dashboard::PanelCache,
-}
-impl LiveState<Scope, Error> for Panel {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
-        let db = request.db;
-        Box::pin(async move {
-            if !matches!(request.input, LiveInput::Refresh) {
-                return Err(Error::Invalid);
-            }
-            if let Some(html) = self.cache.fresh(&self.args) {
-                return Ok(LiveBody {
-                    html: html.to_owned(),
-                    ..LiveBody::default()
-                });
-            }
-            let client = db.get().await?;
-            let allowed = effective_capabilities(&**client, request.scope)
-                .await?
-                .contains(LIST);
-            let count = if allowed {
-                self.core.sessions.count(&**client).await?.to_string()
-            } else {
-                "—".into()
-            };
-            let id = self.args.id();
-            let html = StatStrip {
-                id: &id,
-                title: "Sessions",
-                href: if allowed && !self.args.editing {
-                    PATH
-                } else {
-                    ""
-                },
-                items: vec![
-                    StatItem::number("Open", count),
-                    StatItem::text("Store", "Durable"),
-                    StatItem::text("Scope", "Platform"),
-                ],
-            }
-            .render()
-            .map_err(|_| Error::Internal)?;
-            Ok(LiveBody {
-                html: self.cache.store(html),
-                ..LiveBody::default()
-            })
-        })
-    }
-}
-
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
@@ -1183,11 +1126,10 @@ impl Page<Scope, Error> for Pages {
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
                 "index" => Box::new(Index::new(self.0.clone(), request.query)?),
                 "own" => Box::new(Own::new(self.0.clone(), request.query)?),
-                "dashboard-stats" => Box::new(Panel {
-                    core: self.0.clone(),
-                    args: bilibi_dashboard::PanelArgs::from_request(&request)?,
-                    cache: bilibi_dashboard::PanelCache::default(),
-                }),
+                "dashboard-stats" => Box::new(crate::dashboard::Panel::new(
+                    self.0.sessions.clone(),
+                    &request,
+                )?),
                 _ => return Ok(None),
             };
             Ok(Some(state))

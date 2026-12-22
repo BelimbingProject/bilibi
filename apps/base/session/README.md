@@ -105,7 +105,7 @@ The platform-global list and `count` read only metadata for active sessions. End
 
 `sessions.signed_in_at` records admission time and has the same retention as the session row. `describe` also appends the sign-in (time, address, place, user agent and device label) to `session_sign_ins`, keyed by tenant and user. `previous_sign_in` reads the latest sign-in before the current session. This history survives sign-out, expiry and "sign out everywhere else", and the expiry sweep deletes rows older than 90 days. The UI says "No earlier sign-in on record" when none is found.
 
-The dashboard entry `base-dashboard-session-stats` (embed `session.dashboard-stats`, slot `dashboard.sessions`) shows the active count while `admin.system.session.list` is effective and an em dash otherwise.
+The dashboard entry `base-dashboard-session-stats` (embed `session.dashboard-stats`, slot `dashboard.sessions`) shows the open session count and distinct signed-in user count while `admin.system.session.list` is effective and em dashes otherwise.
 
 ## Your sessions
 

@@ -568,6 +568,10 @@ async fn main() -> Result<()> {
         })
         .await?;
     assert!(panel_body.html.contains(PATH));
+    assert!(panel_body.html.contains("Open"));
+    assert!(panel_body.html.contains("Signed-in users"));
+    assert!(!panel_body.html.contains("Durable"));
+    assert!(!panel_body.html.contains("Platform"));
 
     let op_list_after = operator
         .read(db, bilibi_session_agent::SESSION_LIST, json!({}))

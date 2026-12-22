@@ -763,12 +763,12 @@
   "design-library-stat-unlinked": {
     "kind": "stat_strip",
     "id": "design-library-stat-unlinked",
-    "title": "Storage",
+    "title": "Base currency",
     "items": [
       {
-        "label": "Store",
+        "label": "Currency",
         "kind": "EXPR::text",
-        "value": "Durable"
+        "value": "MYR"
       }
     ]
   },
