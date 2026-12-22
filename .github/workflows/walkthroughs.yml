@@ -314,6 +314,18 @@ jobs:
             echo '::warning::The pinned language model could not be downloaded; language-detection is skipped'
           fi
 
+      # Disposable CI database: skip WAL fsync so walkthrough writes do not wait
+      # on virtual-disk durability. All three settings reload via SIGHUP without
+      # restarting the service container.
+      - name: Tune disposable PostgreSQL for walkthrough speed
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "SELECT pg_reload_conf()"
+          psql "$DATABASE_URL" -Atc "SHOW fsync; SHOW full_page_writes; SHOW synchronous_commit;"
+
       - name: Run the walkthroughs
         env:
           WALKTHROUGH_LOGS: ${{ runner.temp }}/walkthrough-logs
