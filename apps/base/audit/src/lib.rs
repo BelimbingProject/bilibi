@@ -226,8 +226,10 @@ impl Attribution {
 }
 
 /// Contributed per-kind redaction: an owner names the fields of its records
-/// that hold hashes or secrets. Validated at boot through the registry. A value
-/// to keep as evidence but never show is a [`SensitiveFields`] declaration.
+/// that hold hashes or secrets. Validated at boot through the registry. A tax
+/// number to keep as evidence but never show is a [`SensitiveFields`]
+/// declaration. A bank account number, a national ID and a passport number are
+/// neither: anyone who may open the record sees them in full.
 #[derive(Clone, Copy, Debug)]
 pub struct Redaction {
     pub kind: &'static str,

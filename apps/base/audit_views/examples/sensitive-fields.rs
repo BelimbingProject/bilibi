@@ -1,20 +1,18 @@
 //! Declared sensitive fields (`bilibi_audit::SENSITIVE_FIELDS`), on a
-//! disposable, migrated database; no test harness. This example declares two
-//! fields of its own kind `walkthrough.payee`, one of them a list, and records a
-//! creation, two edits and a deletion through the audited mutation boundary.
-//! It then checks that the stored evidence keeps the values while neither
-//! `bilibi_audit`'s reads nor the rendered Data Mutations and record History
-//! screens carry one, that each change still shows as a change, that an erased
-//! value still reads as erased, and that a
-//! reader whose role restricts the company tax ID still sees it as restricted.
+//! disposable, migrated database; no test harness. A payee records a bank
+//! account number and an identity number. Those stay visible: the stored
+//! evidence, `bilibi_audit`'s reads, and the rendered Data Mutations and record
+//! History screens all carry them, through a creation, two edits and a
+//! deletion. A company tax ID is declared sensitive by Core. The stored
+//! evidence keeps it, neither screen shows it, an erased value still reads as
+//! erased, and a reader whose role restricts it still sees it as restricted.
 //!
 //! ```text
 //! BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes DATABASE_URL=... \
 //!   cargo run -p bilibi-audit-views --example sensitive-fields
 //! ```
-use bilibi_audit::{subject_history, SensitiveFields, MASKED, SENSITIVE_FIELDS};
+use bilibi_audit::{subject_history, MASKED};
 use bilibi_database::{Change, Db, Error, MutationBoundary};
-use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_personal_data::ERASED;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
@@ -22,18 +20,11 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const KIND: &str = "walkthrough.payee";
-/// Every value below that no screen may carry.
-const VALUES: [&str; 5] = [
-    "5140-1111",
-    "5140-2222",
-    "ID-900101",
-    "TAX-OLD-1",
-    "TAX-NEW-2",
-];
+/// Account and identity numbers. Anyone who may open the record sees these.
+const SHOWN: [&str; 3] = ["5140-1111", "5140-2222", "ID-900101"];
+/// A company tax ID. Audit screens keep this out.
+const TAX: [&str; 2] = ["TAX-OLD-1", "TAX-NEW-2"];
 
-inventory::submit! { Contribution::new(SENSITIVE_FIELDS, KIND, Provenance { module: "base/audit_views", source: file!(), line: line!() }, &SensitiveFields {
-    kind: KIND, fields: &["identity_number", "accounts"],
-}) }
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
@@ -48,8 +39,12 @@ fn check(label: &str, condition: bool) -> Outcome {
     }
 }
 
-fn clean(text: &str) -> bool {
-    VALUES.iter().all(|value| !text.contains(value))
+fn hides_tax(text: &str) -> bool {
+    TAX.iter().all(|value| !text.contains(value))
+}
+
+fn shows_numbers(text: &str) -> bool {
+    SHOWN.iter().all(|value| text.contains(value))
 }
 
 /// Mounts a page and answers one event, as a browser does.
@@ -220,40 +215,50 @@ async fn main() -> Outcome {
         .get(0);
     check(
         "the stored evidence keeps every value",
-        VALUES.iter().all(|value| stored.contains(value)),
+        SHOWN
+            .iter()
+            .chain(TAX.iter())
+            .all(|value| stored.contains(value)),
     )?;
     let trail = subject_history(&**client, admin.0, &[KIND.into()], "1", 10).await?;
     db.release();
+    let trail_text = trail
+        .iter()
+        .map(|entry| format!("{entry:?}"))
+        .collect::<String>();
     check(
-        "the read returns four changes and no value",
-        trail.len() == 4 && trail.iter().all(|entry| clean(&format!("{entry:?}"))),
+        "the read returns four changes and the account and identity numbers",
+        trail.len() == 4 && shows_numbers(&trail_text) && hides_tax(&trail_text),
     )?;
-    let fields = |entry: usize| trail[entry].masked.join(",");
     check(
-        "each change names only the sensitive fields it changed",
-        fields(0) == "identity_number"
-            && fields(1) == "accounts"
-            && fields(2) == "accounts"
-            && fields(3) == "accounts,identity_number",
+        "a bank account and an identity number are not sensitive fields",
+        trail.iter().all(|entry| entry.masked.is_empty()),
     )?;
     let accounts = |values: &Value| values["accounts"].clone();
     check(
-        "a replaced value reads masked on both sides, a cleared one only before",
-        accounts(&trail[2].old_values) == MASKED
-            && accounts(&trail[2].new_values) == MASKED
-            && accounts(&trail[1].old_values) == MASKED
+        "an account number reads in full on both sides, and a cleared one only before",
+        accounts(&trail[2].old_values) == json!([{"account_number": "5140-1111"}])
+            && accounts(&trail[2].new_values) == json!([{"account_number": "5140-2222"}])
+            && accounts(&trail[1].old_values) == json!([{"account_number": "5140-2222"}])
             && accounts(&trail[1].new_values) == json!([]),
+    )?;
+    check(
+        "the identity number reads in full on every change",
+        trail
+            .iter()
+            .all(|entry| format!("{}{}", entry.old_values, entry.new_values).contains("ID-900101")),
     )?;
 
     let html = history(&app, db, admin, KIND, "1").await?;
     check(
-        "History shows the changes masked and tagged Sensitive",
-        clean(&html) && html.contains(MASKED) && html.contains("Sensitive"),
+        "History shows the account and identity numbers",
+        shows_numbers(&html) && hides_tax(&html) && !html.contains(MASKED),
     )?;
     check(
-        "History still shows the fields nobody declared",
+        "History still shows the fields beside the numbers",
         html.contains("PAYEE-1") && html.contains("Example Bank"),
     )?;
+    let mut details = String::new();
     for entry in &trail {
         let html = live(
             &app,
@@ -265,10 +270,18 @@ async fn main() -> Outcome {
         )
         .await?;
         check(
-            &format!("Data Mutations shows the {} change masked", entry.event),
-            clean(&html) && html.contains(MASKED),
+            &format!(
+                "Data Mutations shows the {} change with its numbers",
+                entry.event
+            ),
+            hides_tax(&html) && !html.contains(MASKED),
         )?;
+        details.push_str(&html);
     }
+    check(
+        "Data Mutations shows the account and identity numbers",
+        shows_numbers(&details),
+    )?;
 
     let client = db.get_mut().await?;
     let company = subject_history(&**client, admin.0, &["company".into()], "1", 1).await?;
@@ -280,7 +293,7 @@ async fn main() -> Outcome {
     let html = history(&app, db, admin, "company", "1").await?;
     check(
         "History masks a company's tax ID for an administrator and shows its erasure",
-        clean(&html) && html.contains(MASKED) && html.contains(ERASED),
+        hides_tax(&html) && html.contains(MASKED) && html.contains(ERASED),
     )?;
     let html = live(
         &app,
@@ -293,12 +306,12 @@ async fn main() -> Outcome {
     .await?;
     check(
         "Data Mutations shows the erasure",
-        clean(&html) && html.contains(ERASED),
+        hides_tax(&html) && html.contains(ERASED),
     )?;
     let html = history(&app, db, staff, "company", "1").await?;
     check(
         "a reader whose role restricts the tax ID sees it restricted",
-        clean(&html) && html.contains("Restricted") && !html.contains(MASKED),
+        hides_tax(&html) && html.contains("Restricted") && !html.contains(MASKED),
     )?;
     Ok(())
 }

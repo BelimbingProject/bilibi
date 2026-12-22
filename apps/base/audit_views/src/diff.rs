@@ -18,7 +18,8 @@
 //!
 //! A field its owner declares sensitive (`bilibi_audit::SensitiveFields`)
 //! arrives already masked: each side that held a value reads `••••`, for every
-//! reader.
+//! reader. A bank account number, a national ID and a passport number are not
+//! declared sensitive, so they arrive in full.
 //!
 //! Nested objects are flattened into dotted keys (`assignment.company_id` ->
 //! "Assignment › Company") so a diff never dumps raw JSON blobs. A row reads
