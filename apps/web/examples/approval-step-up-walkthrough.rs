@@ -13,6 +13,7 @@
 //!   choice again and the check covers one decision;
 //! - an approver whose only factor is company sign-in is sent there with the
 //!   choice in the return address and decides once after it;
+//! - under "ask every time" a used check no longer hides the code field;
 //! - an address for an older version, another choice or an account that may
 //!   not decide opens nothing.
 //!
@@ -21,6 +22,7 @@
 //! browser.
 use bilibi_authz::grants::Grants;
 use bilibi_base::privacy::{NewRequest, Privacy, RequestKind};
+use bilibi_base::step_up::InlinePrompt;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use live_two_factor::{ask, connect, html, internal, totp, Run};
 use serde_json::{json, Value};
@@ -278,6 +280,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     let login = app.user.login(db, "manager@example.test", password).await?;
     let manager_scope = app.security.guard(db, &login.token).await?;
+    let step_up = app.step_up.clone();
+    let settings = app
+        .services
+        .get::<bilibi_base::settings::Settings>("base/settings.store")?;
     let (token, session_id) = session(db, APPROVER).await?;
     let (manager_token, manager_session) = session(db, MANAGER).await?;
     let (other_token, _) = session(db, RECEIVER).await?;
@@ -510,6 +516,71 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "an authenticator beside company sign-in keeps the boxes",
         dialog(&open) && asks_code(&open),
         "open",
+    );
+
+    let protected = "core.user.sso.configure";
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=now(), step_up_used_at=now(), step_up_spent_at=now() WHERE tenant_id=1 AND user_id=$1",
+        &[&MANAGER],
+    ).await?;
+    db.release();
+    let mut tx = boundary
+        .begin(
+            &mut **db.get_mut().await?,
+            manager_scope.mutation_context("walkthrough.step_up.enforce"),
+        )
+        .await?;
+    settings
+        .put(
+            &mut tx,
+            &manager_scope,
+            bilibi_base::settings::Target::Global,
+            "instance.role",
+            json!("production"),
+        )
+        .await?;
+    tx.commit().await?;
+    db.release();
+    let on = step_up
+        .inline_prompt(&manager_scope, &[protected], "/")
+        .await?;
+    let mut tx = boundary
+        .begin(
+            &mut **db.get_mut().await?,
+            manager_scope.mutation_context("walkthrough.step_up.every_time"),
+        )
+        .await?;
+    settings
+        .put(
+            &mut tx,
+            &manager_scope,
+            bilibi_base::settings::Target::Tenant,
+            "step_up.policy",
+            json!({"core.user.sso.configure":"every_time"}),
+        )
+        .await?;
+    tx.commit().await?;
+    db.release();
+    let every_time = step_up
+        .inline_prompt(&manager_scope, &[protected], "/")
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE sessions SET step_up_spent_at=NULL WHERE tenant_id=1 AND user_id=$1",
+            &[&MANAGER],
+        )
+        .await?;
+    db.release();
+    let fresh = step_up
+        .inline_prompt(&manager_scope, &[protected], "/")
+        .await?;
+    run.expect(
+        "ask every time asks for the code after a used check, not after a fresh one",
+        matches!(on, InlinePrompt::Hidden)
+            && matches!(every_time, InlinePrompt::Code { .. })
+            && matches!(fresh, InlinePrompt::Hidden),
+        "prompts",
     );
 
     if run.failures > 0 {

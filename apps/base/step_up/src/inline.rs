@@ -31,8 +31,8 @@ pub enum InlinePrompt {
 
 impl StepUp {
     /// What to render for `keys` right now. Does not spend a code or write
-    /// audit. `holds` is the window, so a form omits the field while a
-    /// previous check still covers the action.
+    /// audit. A form omits the field while a previous check still covers the
+    /// action, which under "ask every time" means a fresh unused one.
     pub async fn inline_prompt(
         &self,
         scope: &Scope,
@@ -44,7 +44,7 @@ impl StepUp {
         }
         let mut ask = false;
         for key in keys {
-            if !self.holds(scope, key).await? {
+            if !self.covers_action(scope, key).await? {
                 ask = true;
                 break;
             }

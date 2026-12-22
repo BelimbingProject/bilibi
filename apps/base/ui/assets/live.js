@@ -442,7 +442,7 @@
   function restoreStepUpDraft() {
     let saved = null;
     try { saved = JSON.parse(sessionStorage.getItem(draftKey)); } catch { /* storage blocked */ }
-    if (!saved) return;
+    if (!saved || !document.getElementById('app-shell')) return;
     if (saved.owner === draftOwner()) {
       if (saved.returnTo !== location.href) return;
       const form = document.getElementById(saved.form);

@@ -918,15 +918,29 @@ impl StepUp {
     /// Whether the web session's proof still covers `key`, without using it
     /// or recording anything: for a page that rechecks while open.
     pub async fn holds(&self, scope: &Scope, key: &str) -> Result<bool> {
+        self.session_covers(scope, key, false).await
+    }
+
+    /// Whether the session's proof would pass the next action of `key`. Unlike
+    /// [`Self::holds`], "ask every time" needs a fresh check no action used.
+    pub(crate) async fn covers_action(&self, scope: &Scope, key: &str) -> Result<bool> {
+        self.session_covers(scope, key, true).await
+    }
+
+    async fn session_covers(&self, scope: &Scope, key: &str, action: bool) -> Result<bool> {
         let scope = acting(scope);
         let declared = self.declared(key).ok_or(Error::Internal)?;
         let mode = if declared.operation.always {
             Mode::EveryTime
         } else {
-            if !self.enforced().await? || self.mode(scope, declared).await? == Mode::Off {
+            if !self.enforced().await? {
                 return Ok(true);
             }
-            Mode::On
+            match self.mode(scope, declared).await? {
+                Mode::Off => return Ok(true),
+                mode if action => mode,
+                _ => Mode::On,
+            }
         };
         Ok(matches!(
             self.check(scope, declared, "", mode, false, None).await?,
