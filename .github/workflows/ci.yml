@@ -84,7 +84,7 @@ jobs:
         # not rebuild it, nor recompile whenever any file under apps changes.
         env:
           BILIBI_DEV_CSS: ${{ github.workspace }}/.local/dev/app.css
-        run: cargo build --workspace --release --locked
+        run: cargo build --workspace --release --locked --exclude bilibi-walkthrough-fixture
       - if: >-
           steps.decide.outputs.affected == 'true' &&
           github.event_name == 'push' && github.ref == 'refs/heads/main'

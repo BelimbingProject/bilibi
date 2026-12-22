@@ -352,7 +352,18 @@ def jobs(chosen, seconds, parallel):
     order = {entry['name']: index for index, entry in enumerate(chosen)}
     return [{
         'id': label,
-        'walkthroughs': ' '.join(entry['name'] for entry in sorted(names, key=lambda entry: order[entry['name']])),
+        # Parallel shards run longest-first so slow walkthroughs overlap the
+        # rest instead of leaving idle slots at the end; serial jobs (mounted)
+        # keep declaration order so consecutive entries still reuse a mount.
+        'walkthroughs': ' '.join(
+            entry['name']
+            for entry in sorted(
+                names,
+                key=(lambda entry: (-timed(entry), order[entry['name']]))
+                if at_once > 1
+                else (lambda entry: order[entry['name']]),
+            )
+        ),
         'seconds': sum(map(timed, names)) // at_once,
         'language_model': any(entry['name'] == 'language-detection' for entry in names),
     } for label, names, at_once in planned]
