@@ -5,7 +5,9 @@ Loads the real `worksheet.js` in headless Chromium, forces the Intl default
 locale to de-DE (comma decimal, period thousands), and checks that a price
 the server would render as 1,234.50 is still 1234.50 after another cell is
 edited and saved. A typed or pasted comma decimal (12,50) stays 12,50, and
-a grouped formula (1,234) still evaluates. Also checks focus and a TSV paste.
+a grouped formula (1,234) still evaluates. A price finer than money (0.0125)
+keeps its digits and the line rounds half away from zero. Also checks focus
+and a TSV paste.
 
 Run from a Platform checkout:
 
@@ -52,6 +54,7 @@ COLUMNS = [
         "default_value": "0",
         "formula": "",
         "decimals": 2,
+        "max_decimals": 6,
         "multiline": False,
     },
     {
@@ -74,7 +77,7 @@ COLUMNS = [
         "width_class": "w-28",
         "placeholder": "",
         "default_value": "0.00",
-        "formula": "qty * price",
+        "formula": "round(qty * price, 2)",
         "decimals": 2,
         "multiline": False,
     },
@@ -84,7 +87,7 @@ SUMMARY = [
         "id": "total",
         "label": "Total",
         "value": "2,469.00",
-        "row_formula": "qty * price",
+        "row_formula": "round(qty * price, 2)",
         "emphasize": True,
     }
 ]
@@ -134,7 +137,7 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
   const fails = [];
   const check = (label, ok, saw) => {{ if (!ok) fails.push(label + '=' + saw); }};
   const finish = () => {{
-    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept';
+    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept';
   }};
   try {{
     const sample = new Intl.NumberFormat(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}).format(1234.5);
@@ -179,6 +182,29 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
             setTimeout(next, 200);
           }}, 0);
         }};
+        const settle = (steps) => {{
+          const step = steps.shift();
+          if (!step) return finish();
+          commitCell(step.field, step.type, () => {{
+            check('typed ' + step.type, step.field.value === step.shown, step.field.value);
+            if (step.line) {{
+              check(step.type + ' line', (line.textContent || '').trim() === step.line, (line.textContent || '').trim());
+              check(step.type + ' total', (total.textContent || '').trim() === 'RM ' + step.line, (total.textContent || '').trim());
+              const row = JSON.parse(document.getElementById('saved').textContent || '[]')[0] || {{}};
+              check(step.type + ' save', row.price === step.saved, row.price);
+            }}
+            settle(steps);
+          }});
+        }};
+        // A price finer than money keeps its digits; 67 x 0.015 is a tie that a double gets wrong.
+        const fineprice = () => settle([
+          {{field: qty, type: '1000', shown: '1,000.00'}},
+          {{field: price, type: '0.0125', shown: '0.0125', line: '12.50', saved: '0.0125'}},
+          {{field: price, type: '=12.5/1000', shown: '0.0125', line: '12.50', saved: '0.0125'}},
+          {{field: price, type: '2.500000', shown: '2.50', line: '2,500.00', saved: '2.50'}},
+          {{field: qty, type: '67', shown: '67.00'}},
+          {{field: price, type: '0.015', shown: '0.015', line: '1.01', saved: '0.015'}},
+        ]);
         commitCell(price, '12,50', () => {{
           try {{
             check('typed 12,50', price.value === '12,50', price.value);
@@ -202,10 +228,11 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
                     check('pasted 12,50 line', (line.textContent || '').trim() === '0.00', (line.textContent || '').trim());
                     const kept = JSON.parse(document.getElementById('saved').textContent || '[]');
                     check('pasted 12,50 save', kept[0] && kept[0].price === '12,50', kept[0] && kept[0].price);
+                    fineprice();
                   }} catch (error) {{
                     fails.push('drive=' + error.message);
+                    finish();
                   }}
-                  finish();
                 }});
               }} catch (error) {{
                 fails.push('drive=' + error.message);

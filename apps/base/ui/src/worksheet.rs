@@ -5,7 +5,8 @@
 //!
 //! Number cells follow `bilibi_locale::money`: comma thousands groups and a
 //! period decimal point, never the browser locale. A comma is grouping only
-//! in groups of three (`1,234.50`); `12,50` is left as typed.
+//! in groups of three (`1,234.50`); `12,50` is left as typed. Formatting an
+//! editable cell never changes its number: `0.0125` stays `0.0125`.
 //! `examples/worksheet-locale-walkthrough.py` loads that script in Chromium
 //! with a comma-decimal locale and checks a price is unchanged after another
 //! cell is edited and saved.
@@ -50,11 +51,16 @@ pub struct WorksheetColumn {
     pub placeholder: String,
     pub default_value: String,
     /// Optional safe arithmetic formula using column keys (e.g.
-    /// `"quantity * unit_price * tax_rate / 100"`). Evaluated in the browser
-    /// on every keystroke for `Computed` columns.
+    /// `"round(quantity * unit_price, 2) * tax_rate / 100"`). `round(value,
+    /// places)` rounds half away from zero, as the server does. Evaluated in
+    /// the browser on every keystroke for `Computed` columns.
     pub formula: String,
-    /// Decimal places for formatted computed/numeric cells (default 2).
+    /// Decimal places shown at least (default 2). A `Number` cell keeps every
+    /// digit typed past them; the server refuses what it cannot hold.
     pub decimals: u8,
+    /// Most decimal places an in-cell sum such as `=12.5/1000` is rounded to
+    /// (default: `decimals`).
+    pub max_decimals: u8,
     /// When true, renders an auto-growing `<textarea>` instead of `<input>`
     /// so long descriptions wrap cleanly and support `Shift+Enter` / `Alt+Enter`
     /// line breaks.
@@ -73,6 +79,7 @@ impl WorksheetColumn {
             default_value: String::new(),
             formula: String::new(),
             decimals: 2,
+            max_decimals: 2,
             multiline: false,
         }
     }
@@ -88,6 +95,7 @@ impl WorksheetColumn {
             default_value: "0".into(),
             formula: String::new(),
             decimals: 2,
+            max_decimals: 2,
             multiline: false,
         }
     }
@@ -107,6 +115,7 @@ impl WorksheetColumn {
             default_value: "0.00".into(),
             formula: formula.into(),
             decimals: 2,
+            max_decimals: 2,
             multiline: false,
         }
     }
@@ -128,6 +137,14 @@ impl WorksheetColumn {
 
     pub fn decimals(mut self, decimals: u8) -> Self {
         self.decimals = decimals;
+        self.max_decimals = self.max_decimals.max(decimals);
+        self
+    }
+
+    /// Most places an in-cell sum keeps, for a figure finer than money such as
+    /// a unit price.
+    pub fn max_decimals(mut self, decimals: u8) -> Self {
+        self.max_decimals = decimals.max(self.decimals);
         self
     }
 
@@ -187,7 +204,8 @@ pub struct WorksheetSummaryRow {
     pub id: String,
     pub label: String,
     pub value: String,
-    /// Formula summed across all non-empty rows, e.g. `"quantity * unit_price"`.
+    /// Formula summed across all non-empty rows, e.g.
+    /// `"round(quantity * unit_price, 2)"`.
     pub row_formula: String,
     pub emphasize: bool,
 }
