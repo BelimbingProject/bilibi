@@ -11,6 +11,17 @@ const KEEP: i64 = 20;
 const SHOW: i64 = 20;
 
 impl Records {
+    /// The capitalized singular noun people use for a kind ("Contact", "User",
+    /// "Company").
+    pub(crate) fn kind_noun_title(&self, key: &str) -> String {
+        let noun = self.kind_nouns(key).0;
+        let mut chars = noun.chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+            .unwrap_or_default()
+    }
+
     /// The record page `path` names, when its kind's page has exactly one
     /// `{id}` and the segment there is a key of that kind, in its one spelling.
     pub fn record_on_path(&self, path: &str) -> Option<(&'static str, String)> {

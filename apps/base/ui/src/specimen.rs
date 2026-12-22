@@ -787,7 +787,7 @@ impl ComponentsSpecimen {
                 StatItem::number("People", 24),
                 StatItem::number("Active", 18),
             ],
-            stats_unlinked: vec![StatItem::text("Store", "Durable")],
+            stats_unlinked: vec![StatItem::text("Currency", "MYR")],
             stats_three: vec![
                 StatItem::number("Total", 62),
                 StatItem::number("Active", 58),

@@ -1,8 +1,8 @@
 //! Stat strip view models behind `stat_strip` in `templates/components.html`.
 use askama::Template;
 
-/// Numeric values use the larger tabular treatment; `Text` is a storage or
-/// scope description.
+/// Numeric values use the larger tabular treatment; `Text` is a short
+/// non-numeric label or value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StatKind {
     #[default]

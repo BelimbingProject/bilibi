@@ -19,6 +19,7 @@ use tokio_postgres::GenericClient;
 
 mod agent;
 mod contributions;
+mod dashboard;
 mod ended;
 mod expiry;
 mod places;
@@ -856,14 +857,7 @@ impl Sessions {
     /// How many active sessions exist right now, platform-wide: the store is
     /// not tenant-owned, and the dashboard asks the operational question.
     pub async fn count(&self, client: &(impl GenericClient + Sync)) -> Result<i64> {
-        let idle = self.policy(client).await?.idle_seconds as f64;
-        Ok(client
-            .query_one(
-                "SELECT count(*) FROM sessions WHERE ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $1::double precision)",
-                &[&idle],
-            )
-            .await?
-            .get(0))
+        Ok(self.active_summary(client).await?.0)
     }
     /// One bounded page of payload-free metadata for active sessions,
     /// platform-global like `count`. Search matches the address, place or
