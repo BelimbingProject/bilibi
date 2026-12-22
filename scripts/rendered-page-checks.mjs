@@ -53,51 +53,162 @@ function measurePage() {
     return s.display !== 'none' && s.visibility !== 'hidden' && +s.opacity > 0.05 && r.width > 1 && r.height > 1;
   };
   const textOf = el => (el.textContent || '').trim().replace(/\s+/g, ' ');
-  const nameOf = el => (el.getAttribute('aria-label') || textOf(el) || el.getAttribute('title') || el.getAttribute('name') || el.id || el.tagName).slice(0, 60);
-  const root = document.querySelector('dialog[open]') || document.querySelector('main') || document.body;
+  const accessibleTextOf = (el, ignoreHidden = false) => {
+    const parts = [];
+    const walk = node => {
+      if (node.nodeType === 3) {
+        if (node.nodeValue) parts.push(node.nodeValue);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'style' || tag === 'script' || tag === 'template' || tag === 'noscript' || tag === 'defs') return;
+      if (!ignoreHidden) {
+        if (node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return;
+        const cs = getComputedStyle(node);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return;
+      }
+      if (tag === 'img') {
+        const alt = (node.getAttribute('alt') || '').trim();
+        if (alt) parts.push(alt);
+        return;
+      }
+      for (const child of node.childNodes) walk(child);
+    };
+    for (const child of el.childNodes) walk(child);
+    return parts.join(' ').trim().replace(/\s+/g, ' ');
+  };
+  const nameOf = el => (
+    (el.getAttribute('aria-label') || '').trim() ||
+    accessibleTextOf(el) ||
+    (el.getAttribute('title') || '').trim() ||
+    (el.getAttribute('name') || '').trim() ||
+    el.id ||
+    el.tagName
+  ).slice(0, 60);
+  const openDialog = [...document.querySelectorAll('dialog[open]')].filter(shown).at(-1) || null;
+  const root = openDialog || document.querySelector('main') || document.body;
 
   // The page content scrolls in <main>, not in the menu. A wide grid scrolls inside the table
   // frame (DESIGN.md, Wide grids) and must not count as the page scrolling sideways.
-  const scrollables = [...document.querySelectorAll('main, [role="main"]')].filter(el => {
-    if (!shown(el) || el.closest('nav, [role="navigation"]')) return false;
+  const canScrollY = el => {
     const s = getComputedStyle(el);
     return /(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 20;
-  });
+  };
+  const mains = [...document.querySelectorAll('main, [role="main"]')].filter(
+    el => shown(el) && !el.closest('nav, [role="navigation"]')
+  );
+  const scrollables = openDialog
+    ? [openDialog, ...openDialog.querySelectorAll('*')].filter(
+      el => shown(el) && !el.closest('[data-viewport], [data-table-region], [data-board-scroller], [data-tab-scroller]') && canScrollY(el)
+    )
+    : mains.filter(canScrollY);
   scrollables.sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
-  const scroller = scrollables[0] || document.scrollingElement || document.documentElement;
+  const scroller = scrollables[0] || (openDialog || document.scrollingElement || document.documentElement);
   const de = document.documentElement;
   if (de.scrollWidth > vw + 1) add('sideways', `page is ${de.scrollWidth}px wide in a ${vw}px window`);
-  if (scroller !== de && scroller.scrollWidth > scroller.clientWidth + 1) {
-    add('sideways', `${scroller.tagName.toLowerCase()} scrolls sideways: ${scroller.scrollWidth}px in ${scroller.clientWidth}px`);
+  const sidewaysBoxes = new Set(mains);
+  if (openDialog) sidewaysBoxes.add(openDialog);
+  if (scroller !== de && scroller !== document.body && shown(scroller)) sidewaysBoxes.add(scroller);
+  for (const box of sidewaysBoxes) {
+    if (box.scrollWidth > box.clientWidth + 1) {
+      const where = box.tagName.toLowerCase() + (box.id ? '#' + box.id : '');
+      add('sideways', `${where} scrolls sideways: ${box.scrollWidth}px in ${box.clientWidth}px`);
+    }
   }
 
-  const controlSel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=tab],[role=link]';
+  const controlSel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=tab],[role=link],label:has(input[type=checkbox],input[type=radio])';
   const controls = [...root.querySelectorAll(controlSel)].filter(shown);
 
+  const clipBox = el => {
+    let left = 0, top = 0, right = vw, bottom = vh;
+    const elPos = getComputedStyle(el).position;
+    if (elPos === 'fixed') return {left, top, right, bottom};
+    let abs = elPos === 'absolute';
+    for (let cur = el.parentElement; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
+      const cs = getComputedStyle(cur);
+      if (cs.display === 'contents') continue;
+      if (abs) {
+        if (cs.position === 'static' && cs.transform === 'none') continue;
+        abs = cs.position === 'absolute';
+      }
+      if (cs.display !== 'inline') {
+        const cr = cur.getBoundingClientRect();
+        if (/^(hidden|clip|auto|scroll)$/.test(cs.overflowX)) {
+          const l = cr.left + cur.clientLeft;
+          left = Math.max(left, l);
+          right = Math.min(right, l + cur.clientWidth);
+        }
+        if (/^(hidden|clip|auto|scroll)$/.test(cs.overflowY)) {
+          const t = cr.top + cur.clientTop;
+          top = Math.max(top, t);
+          bottom = Math.min(bottom, t + cur.clientHeight);
+        }
+      }
+      if (cs.position === 'fixed') break;
+    }
+    return {left, top, right, bottom};
+  };
+  const ownHit = (el, hit) => {
+    if (!hit || hit === el || el.contains(hit) || hit.contains(el)) return true;
+    if (el.labels && [...el.labels].some(label => label.contains(hit))) return true;
+    const label = el.closest('label');
+    return !!(label && label.contains(hit));
+  };
+  const stickyOrFixed = (hit, el) => {
+    for (let cur = hit; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
+      if (cur.contains(el)) return null;
+      const pos = getComputedStyle(cur).position;
+      if (pos === 'sticky' || pos === 'fixed') return cur;
+    }
+    return null;
+  };
+  const setScroll = y => {
+    if (scroller === de || scroller === document.body) window.scrollTo(0, y);
+    else scroller.scrollTop = y;
+  };
   const maxY = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
   const stops = [...new Set([0, maxY / 2, maxY].map(y => Math.round(y)))];
   for (const y of stops) {
-    if (scroller === de || scroller === document.body) window.scrollTo(0, y); else scroller.scrollTop = y;
+    setScroll(y);
     for (const el of controls) {
       const r = el.getBoundingClientRect();
-      if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
-      const x = Math.min(Math.max(r.left + r.width / 2, 0), vw - 1);
-      const yy = Math.min(Math.max(r.top + r.height / 2, 0), vh - 1);
+      const clip = clipBox(el);
+      if (clip.right <= clip.left || clip.bottom <= clip.top) continue;
+      if (r.right <= clip.left || r.left >= clip.right || r.bottom <= clip.top || r.top >= clip.bottom) continue;
+      const x = r.left + r.width / 2;
+      const yy = r.top + r.height / 2;
+      if (x <= clip.left || x >= clip.right || yy <= clip.top || yy >= clip.bottom) continue;
       const hit = document.elementFromPoint(x, yy);
-      if (!hit || hit === el || el.contains(hit) || hit.contains(el)) continue;
-      if (el.labels && [...el.labels].some(label => label.contains(hit))) continue;
-      const wrapper = el.closest('label,td,tr,li');
-      if (wrapper && wrapper.contains(hit)) continue;
-      const cover = hit.getBoundingClientRect();
-      const overlapH = Math.max(0, Math.min(r.bottom, cover.bottom) - Math.max(r.top, cover.top));
-      // A sticky or fixed bar that only grazes a control at one scroll stop is not a covered control.
-      const placed = getComputedStyle(hit).position;
-      if ((placed === 'sticky' || placed === 'fixed') && r.height - overlapH >= 24) continue;
-      const where = hit.tagName.toLowerCase() + (hit.id ? '#' + hit.id : '');
+      if (ownHit(el, hit)) continue;
+      const overlay = stickyOrFixed(hit, el);
+      if (overlay) {
+        let cleared = false;
+        if (maxY > 0 && (scroller === de || scroller === document.body || scroller.contains(el))) {
+          const sr = (scroller === de || scroller === document.body)
+            ? {top: 0, height: vh}
+            : scroller.getBoundingClientRect();
+          const centeredY = Math.round(Math.min(maxY, Math.max(0, y + (yy - (sr.top + sr.height / 2)))));
+          if (centeredY !== y) {
+            setScroll(centeredY);
+            const r2 = el.getBoundingClientRect();
+            const clip2 = clipBox(el);
+            const x2 = r2.left + r2.width / 2;
+            const y2 = r2.top + r2.height / 2;
+            if (x2 > clip2.left && x2 < clip2.right && y2 > clip2.top && y2 < clip2.bottom) {
+              cleared = ownHit(el, document.elementFromPoint(x2, y2));
+            }
+            setScroll(y);
+          }
+        }
+        if (cleared) continue;
+      }
+      const blocker = overlay || hit;
+      const where = blocker.tagName.toLowerCase() + (blocker.id ? '#' + blocker.id : '');
       add('covered', `${nameOf(el)} is covered by ${where}`);
     }
   }
-  if (scroller === de || scroller === document.body) window.scrollTo(0, 0); else scroller.scrollTop = 0;
+  setScroll(0);
 
   // Clipped text with no ellipsis treatment and no tooltip. Deliberate one-line ellipsis
   // (sidebar, chips, tables, the truncate utility) is the layout, so it is not a warning.
@@ -125,16 +236,16 @@ function measurePage() {
   const minimum = el => {
     if (el.matches('input[type="checkbox"], input[type="radio"]')) return null;
     const headerIcon = el.matches('[data-page-header-actions] :is(.ui-icon-button, .nav-icon-button)') && el.querySelector('[data-icon-label]');
-    const rowLink = el.matches('a[href], [data-record-select]') && el.closest('.flex-table [data-viewport]');
+    const rowLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td :is(a[href], [data-record-select])');
     if ((coarse || narrow) && (headerIcon || rowLink)) return [44, 44];
     if (!coarse) {
-      if (el.matches('.ui-button, .ui-icon-button, .ui-touch-target')) return [24, 24];
+      if (el.matches('.ui-button, .ui-icon-button, .ui-touch-target, .ui-choice-target')) return [24, 24];
       return null;
     }
     if (el.matches('.ui-button') && !el.matches('.ui-icon-button, .ui-touch-target')) return [24, 24];
     if (el.matches('.ui-icon-button, .ui-touch-target, .ui-choice-target, .ui-tab-scroll, [data-tab], [data-pagination] button')) return [40, 40];
     if (el.matches('[data-pagination] select, .ui-field')) return [24, 40];
-    if (el.matches('label') && el.querySelector('input[type="checkbox"], input[type="radio"]')) return [40, 40];
+    if (el.matches('label') && el.querySelector('input[type="checkbox"], input[type="radio"]')) return [24, 40];
     if (el.matches('.ui-menu-item')) return [24, 40];
     if (el.matches('button, [role="button"], summary, [role="tab"]')) return [40, 40];
     if (el.matches('input:not([type="hidden"]), select, textarea')) return [24, 40];
@@ -143,18 +254,23 @@ function measurePage() {
   for (const el of controls) {
     const min = minimum(el);
     if (!min) continue;
-    const r = el.getBoundingClientRect();
+    const cardLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td [data-related-record] a[data-record-link]')
+      && getComputedStyle(el, '::after').position === 'absolute';
+    const target = cardLink ? (el.closest('tr') || el) : el;
+    const r = target.getBoundingClientRect();
     const w = Math.round(r.width), h = Math.round(r.height);
     if (w < 1 || h < 1) continue;
     if (w < min[0] || h < min[1]) add('touch', `${nameOf(el)} is ${w}×${h}px; minimum ${min[0]}×${min[1]}px`);
   }
 
   for (const el of [...root.querySelectorAll('button,[role=button],a[href]')].filter(shown)) {
-    if (textOf(el)) continue;
-    if (el.getAttribute('aria-label') || el.getAttribute('title')) continue;
-    const labelled = el.getAttribute('aria-labelledby');
-    if (labelled && labelled.split(/\s+/).some(id => textOf(document.getElementById(id) || document.createElement('i')))) continue;
-    if (el.querySelector('img[alt]:not([alt=""])')) continue;
+    if (accessibleTextOf(el)) continue;
+    if ((el.getAttribute('aria-label') || '').trim() || (el.getAttribute('title') || '').trim()) continue;
+    const labelled = (el.getAttribute('aria-labelledby') || '').trim();
+    if (labelled && labelled.split(/\s+/).some(id => {
+      const ref = document.getElementById(id);
+      return ref && accessibleTextOf(ref, true);
+    })) continue;
     if (!el.querySelector('svg,img')) continue;
     add('unnamed', `icon-only ${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''} has no name or tooltip`);
   }
@@ -170,8 +286,19 @@ const child = spawn(chrome, [
   '--disable-dev-shm-usage', '--disable-gpu', '--ignore-certificate-errors',
   `--user-data-dir=${profile}`, 'about:blank',
 ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
-let serial = 0, buffer = '', session, pending = new Map(), exited = false;
-child.on('close', () => { exited = true; });
+let serial = 0, buffer = '', session, pending = new Map(), exited = false, loadWaiter = null;
+const wakeLoad = () => {
+  if (!loadWaiter) return;
+  const done = loadWaiter;
+  loadWaiter = null;
+  done();
+};
+child.on('close', () => {
+  exited = true;
+  wakeLoad();
+  for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error('Browser exited unexpectedly')); }
+  pending.clear();
+});
 const redact = s => {
   const text = String(s).replace(/[\r\n]+/g, ' ');
   return password ? text.split(password).join('[redacted]') : text;
@@ -184,11 +311,19 @@ child.stdio[4].on('data', chunk => {
     if (message.id && pending.has(message.id)) {
       const {resolve, reject, timer} = pending.get(message.id); clearTimeout(timer); pending.delete(message.id);
       message.error ? reject(new Error(message.error.message)) : resolve(message.result);
+    } else if (message.method === 'Page.loadEventFired' && message.sessionId === session) {
+      wakeLoad();
     }
   }
 });
-child.on('error', e => { for (const p of pending.values()) p.reject(e); pending.clear(); });
+child.on('error', e => {
+  exited = true;
+  wakeLoad();
+  for (const p of pending.values()) { clearTimeout(p.timer); p.reject(e); }
+  pending.clear();
+});
 function call(method, params = {}, withSession = true) {
+  if (exited) return Promise.reject(new Error('Browser exited unexpectedly'));
   const id = ++serial;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Timed out: ${method}`)); }, 30000);
@@ -201,15 +336,42 @@ async function evaluate(expression) {
   if (result.exceptionDetails) throw new Error('Page evaluation failed');
   return result.result.value;
 }
+async function tryEvaluate(expression) {
+  try {
+    return await evaluate(expression);
+  } catch (error) {
+    if (exited) throw error;
+    return undefined;
+  }
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function waitFor(expression) {
-  for (let i = 0; i < 100; i++) { if (await evaluate(expression)) return; await sleep(200); }
+  for (let i = 0; i < 100; i++) {
+    if (await tryEvaluate(expression)) return;
+    await sleep(200);
+  }
   throw new Error('Page did not become ready');
 }
 async function navigate(url) {
-  const result = await call('Page.navigate', {url});
-  if (result.errorText) throw new Error(`Navigation failed: ${result.errorText}`);
-  await waitFor("document.readyState === 'complete'");
+  await tryEvaluate('window.__bilibiLeaving = true');
+  let onLoad, timer;
+  const loaded = new Promise(resolve => {
+    timer = setTimeout(resolve, 20000);
+    onLoad = () => { clearTimeout(timer); resolve(); };
+  });
+  loadWaiter = onLoad;
+  try {
+    const result = await call('Page.navigate', {url});
+    if (result.errorText) throw new Error(`Navigation failed: ${result.errorText}`);
+    if (!result.loaderId) await call('Page.reload');
+    await loaded;
+  } finally {
+    clearTimeout(timer);
+    if (loadWaiter === onLoad) loadWaiter = null;
+  }
+  await waitFor("!window.__bilibiLeaving && document.readyState === 'complete'");
+  await tryEvaluate('document.fonts ? document.fonts.ready.then(() => true) : true');
+  await tryEvaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
   await sleep(300);
 }
 
@@ -225,7 +387,7 @@ try {
     await navigate(origin.origin + '/login');
     await waitFor("!!document.querySelector('#login-form input[type=email]')");
     await evaluate(`document.querySelector('#login-form input[type=email]').value = ${JSON.stringify(options['--email'])}; document.querySelector('#login-form input[type=password]').value = ${JSON.stringify(password)}; document.querySelector('#login-submit').click()`);
-    await waitFor("location.pathname !== '/login'");
+    await waitFor("location.pathname !== '/login' && document.readyState === 'complete'");
   }
   for (const [mode, width, height, mobile] of [['desktop', 1280, 900, false], ['phone', 390, 844, true]]) {
     await call('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile});
