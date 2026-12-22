@@ -151,7 +151,8 @@ pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRec
 pub use settings::{SettingsTab, SETTINGS_LOCATION};
 pub use specimen::ComponentsSpecimen;
 pub use stat_strip::{
-    stat_strip_columns, stat_strip_rule_class, RecordFacts, StatItem, StatKind, StatStrip, StatTone,
+    stat_strip_columns, stat_strip_has_item_links, stat_strip_rule_class, RecordFacts, StatItem,
+    StatKind, StatStrip, StatTone,
 };
 pub use statusbar::{StatusbarPanel, StatusbarTag};
 pub use step_list::{StepCard, StepList};

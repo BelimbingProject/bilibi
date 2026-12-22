@@ -772,6 +772,30 @@
       }
     ]
   },
+  "design-library-stat-drilldown": {
+    "kind": "stat_strip",
+    "id": "design-library-stat-drilldown",
+    "title": "Work queue",
+    "navigate": "EXPR:~p\"/system/design-library/components\"",
+    "items": [
+      {
+        "label": "Open",
+        "value": "EXPR:12",
+        "href": "/system/design-library/components#component-stat-strip"
+      },
+      {
+        "label": "Unassigned",
+        "value": "EXPR:3",
+        "href": "/system/design-library/components#component-stat-strip"
+      },
+      {
+        "label": "Overdue",
+        "value": "EXPR:1",
+        "tone": "danger",
+        "href": "/system/design-library/components#component-stat-strip"
+      }
+    ]
+  },
   "design-library-date-time": {
     "kind": "datetime",
     "form": "",

@@ -413,11 +413,22 @@ impl View<'_> {
                     .map(|item| {
                         let label = string(item, "label");
                         let value = string(item, "value").trim_start_matches("EXPR:");
-                        if string(item, "kind") == "EXPR::text" {
+                        let mut stat = if string(item, "kind") == "EXPR::text" {
                             StatItem::text(label, value)
                         } else {
                             StatItem::number(label, value)
+                        };
+                        let href = string(item, "href");
+                        if !href.is_empty() {
+                            stat = stat.href(href);
                         }
+                        stat = match string(item, "tone") {
+                            "success" => stat.tone(bilibi_ui::StatTone::Success),
+                            "warning" => stat.tone(bilibi_ui::StatTone::Warning),
+                            "danger" => stat.tone(bilibi_ui::StatTone::Danger),
+                            _ => stat,
+                        };
+                        stat
                     })
                     .collect();
                 render(StatStrip {
