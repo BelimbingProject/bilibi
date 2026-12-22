@@ -216,7 +216,25 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 - **Filter boxes:** empty filters read “All <things>” consistently, including multi-selects; selected multi-selects show a short summary.
 - **Toolbar:** search sits first, with filter boxes to its right, above the table in the open. A list a person reads whole (exchange rates) has no search box. Leave 12 px between the page header and the toolbar. On a phone (below `sm`) only search stays in the row, beside one "Filters" button that says how many filters are set ("Filters (2)"); it opens the filters as a sheet along the bottom, and each set filter shows under search as a chip whose × clears it (as Gmail, Linear and Shopify Admin do). Filters apply as they change, so the sheet stays open until Done, Close, Escape or a tap outside. Desktop is unchanged. No second card.
 - **Date ranges:** a date range is one period filter (`bilibi_datetime::Period` and `PeriodFilter`) in the filter toolbar, never a From/To date pair or custom date inputs. Mount `BrowserTimeZone` on the filter region so local-mode calendar days follow the viewer's time zone, and keep `period`, `from` and `to` in the address.
-- **Phone cards:** Below 640 px a list is one card per row: the primary name, the status when the list has one, and up to two key fields by default (or up to four when the list declares them explicitly with `phone_columns`). When undeclared, the card uses the record link (or the first column), a status column, and the next two. A column the person switched on beside the page's own is one more field. Tapping the card opens the record. One or two compact icon-only row actions sit beside the status on row 1; text buttons, named actions, and three or more actions sit in a wrapping full-width bottom row. The table, its columns and saved views are unchanged on a wide screen. Contract: [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
+- **Phone cards:** Cards stay only for lists of records you open. Below 640 px a list is one card per row: the primary name, the status when the list has one, and up to two key fields by default (or up to four when the list declares them explicitly with `phone_columns`). When undeclared, the card uses the record link (or the first column), a status column, and the next two. A column the person switched on beside the page's own is one more field. Tapping the card opens the record. One or two compact icon-only row actions sit beside the status on row 1; text buttons, named actions, and three or more actions sit in a wrapping full-width bottom row. The table, its columns and saved views are unchanged on a wide screen. Contract: [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
+- **Phone tables:** Figures you compare stay a table on a phone (`FlexTable::phone_table`). Below 640 px each record is one row at 390 px and 360 px: the name wraps up to two lines with its code small and muted underneath, figures sit in right-aligned 13 px tabular columns (`tabular-nums`), and only the side with a balance is filled (blank, never `—`). Column headings (`thead`) and the `Total` row (`FlexRow::total`, in `<tfoot>`) stay on screen while scrolling, and rows that open a record keep a 44 px tap target. Statements with a comparison use the same three columns (name, this period, last period). Wider figure tables (such as aged payables or aged receivables) keep the first column put (`position: sticky; left: 0`) while the rest swipe sideways with a visible cue; optional `.phone_columns(...)` may still hide desktop-only columns below 640 px without turning rows into cards. Contract: [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
+
+  ```text
+  Trial balance · 22 Dec 2026 · MYR
+  ──────────────────────────────────────
+  Account              Debit     Credit
+  ──────────────────────────────────────
+  Cash at bank      2,165.00
+    1000
+  Trade receivables 3,775.79
+    1100
+  Trade payables               4,482.29
+    2000
+  Tax payable                    245.99
+    2100
+  ──────────────────────────────────────
+  Total            10,260.79  10,260.79
+  ```
 - **Create:** "+ Noun" in the header (`CreateButton`) opens the form in a `CreateDialog`. The dialog is rendered only while it is open. A form does not stay on the page above the list. On a phone a form dialog fills the screen and scrolls; a confirmation dialog (`ConfirmDialog`) stays compact and centred over the page.
 - **Row links:** Below `sm` (640 px) or on a coarse pointer, every row link has a real tap target at least 44 × 44 px; targets never overlap.
 - **Rows:** `py-0.5`, `px-2`. Headers `py-1`, sunken background, `text-xs font-semibold`.

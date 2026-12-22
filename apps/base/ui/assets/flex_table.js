@@ -28,8 +28,13 @@
     mounted() {
       // The card layout follows the list's own width, so a narrow tile on a
       // wide screen matches a phone. A zero width is not laid out yet.
-      this.widths = new ResizeObserver(() => this.orderColumns())
+      this.widths = new ResizeObserver(() => {
+        this.orderColumns()
+        this.syncScroll()
+      })
       this.widths.observe(this.el)
+      this.viewport = null
+      this.onScroll = () => this.syncScroll()
       this.onLocation = () => this.applyReturnAddress()
       window.addEventListener('bilibi:location', this.onLocation)
       this.drag = null
@@ -66,8 +71,12 @@
 
       this.syncAudience()
       this.orderColumns()
+      this.syncScroll()
       this.applyBars()
       this.applyReturnAddress()
+      document.fonts?.ready?.then(() => {
+        if (this.el.isConnected) this.syncScroll()
+      })
     },
 
     updated() {
@@ -76,12 +85,15 @@
       this.savedSeq = seq
       this.syncAudience()
       this.orderColumns()
+      this.syncScroll()
       this.applyBars()
       this.applyReturnAddress()
     },
 
     destroyed() {
       this.widths.disconnect()
+      this.viewport?.removeEventListener('scroll', this.onScroll)
+      this.viewport = null
       window.removeEventListener('bilibi:location', this.onLocation)
       this.touchStop()
       this.el.removeEventListener('dragstart', this.onDragStart)
@@ -149,7 +161,7 @@
     // list is wide enough for the table.
     orderColumns() {
       const phone = this.el.clientWidth > 0 && this.el.clientWidth < 640
-      for (const row of this.el.querySelectorAll('[data-viewport] > table > thead > tr, [data-viewport] > table > tbody > tr')) {
+      for (const row of this.el.querySelectorAll('[data-viewport] > table > thead > tr, [data-viewport] > table > tbody > tr, [data-viewport] > table > tfoot > tr')) {
         const cells = Array.from(row.children).filter(cell => cell.hasAttribute('data-column-index'))
         if (!cells.length) continue
         const end = cells[cells.length - 1].nextSibling
@@ -182,6 +194,41 @@
             if (el.scrollLeft !== left) el.scrollLeft = left
           }
         }
+      }
+    },
+
+    // Report horizontal scroll room on `[data-viewport]` so wide phone tables
+    // show their right-edge swipe cue and frozen-column shadow without inline styles.
+    syncScroll() {
+      const viewport = this.el.querySelector(':scope > [data-viewport]')
+      if (!viewport) return
+      if (!this.el.hasAttribute('data-phone-table')) {
+        if (this.viewport) {
+          this.viewport.removeEventListener('scroll', this.onScroll)
+          this.viewport = null
+        }
+        this.setFlag(viewport, 'scrollableX', false)
+        this.setFlag(viewport, 'scrollLeft', false)
+        this.setFlag(viewport, 'scrollRight', false)
+        return
+      }
+      if (this.viewport !== viewport) {
+        this.viewport?.removeEventListener('scroll', this.onScroll)
+        this.viewport = viewport
+        this.viewport.addEventListener('scroll', this.onScroll, {passive: true})
+      }
+      const max = viewport.scrollWidth - viewport.clientWidth
+      const scrollable = max > 2
+      this.setFlag(viewport, 'scrollableX', scrollable)
+      this.setFlag(viewport, 'scrollLeft', scrollable && viewport.scrollLeft > 2)
+      this.setFlag(viewport, 'scrollRight', scrollable && viewport.scrollLeft < max - 2)
+    },
+
+    setFlag(el, key, on) {
+      if (on) {
+        if (el.dataset[key] !== 'true') el.dataset[key] = 'true'
+      } else if (key in el.dataset) {
+        delete el.dataset[key]
       }
     },
 

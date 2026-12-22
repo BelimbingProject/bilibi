@@ -1,0 +1,300 @@
+//! Phone-table specimens for [`FlexTable::phone_table`]: a 3-column trial
+//! balance that fits 360 px and 390 px without sideways scrolling, and a
+//! 7-column aged receivables table whose first column freezes while the ageing
+//! buckets swipe sideways.
+use crate::flex_table::{Cell, ColumnType, FlexColumn, FlexRow, FlexTable};
+use crate::{Html, RecordLink};
+
+fn named_link(kind: &str, id: &str, href: &str, name: &str, code: &str) -> askama::Result<Html> {
+    let body = Html::raw(format!(
+        "<span class=\"line-clamp-2\">{}</span><span class=\"block text-xs font-normal tabular-nums text-ink-muted\">{}</span>",
+        Html::text(name),
+        Html::text(code),
+    ));
+    Html::render(&RecordLink {
+        workspace: false,
+        kind,
+        record_id: id,
+        href,
+        class: "font-medium text-ink-strong hover:underline",
+        body,
+    })
+}
+
+/// Three-column Trial Balance (`Account | Debit | Credit`) with long account
+/// names, muted account codes, 8-digit figures, tappable links, and a sticky
+/// `Total` row.
+pub(crate) fn trial_balance(id: &str, event: &str, framed: bool) -> askama::Result<Html> {
+    let columns = vec![
+        FlexColumn::new("account", "account", "Account")
+            .fixed()
+            .unsortable(),
+        FlexColumn::new("debit", "debit", "Debit")
+            .typed(ColumnType::Decimal)
+            .right()
+            .unsortable(),
+        FlexColumn::new("credit", "credit", "Credit")
+            .typed(ColumnType::Decimal)
+            .right()
+            .unsortable(),
+    ];
+    let entries = [
+        ("1010", "Cash at bank", "12,345,678.90", ""),
+        ("1100", "Trade receivables", "4,892,410.50", ""),
+        (
+            "1210",
+            "Raw materials and work in progress inventory",
+            "2,104,880.00",
+            "",
+        ),
+        (
+            "1310",
+            "Prepaid insurance and annual software licences",
+            "184,500.00",
+            "",
+        ),
+        (
+            "1400",
+            "Plant, machinery and factory equipment",
+            "18,650,000.00",
+            "",
+        ),
+        (
+            "1410",
+            "Accumulated depreciation for plant, machinery and factory equipment",
+            "",
+            "6,420,150.00",
+        ),
+        ("2010", "Trade payables", "", "3,918,740.25"),
+        (
+            "2110",
+            "Accrued payroll and statutory contributions",
+            "",
+            "742,300.00",
+        ),
+        ("2200", "Deferred subscription revenue", "", "1,560,000.00"),
+        (
+            "2500",
+            "Long-term equipment finance facility",
+            "",
+            "8,250,000.00",
+        ),
+        ("3000", "Share capital", "", "10,000,000.00"),
+        ("3100", "Retained earnings", "", "5,422,069.15"),
+        (
+            "4000",
+            "Product and recurring service revenue",
+            "",
+            "19,845,200.00",
+        ),
+        (
+            "5000",
+            "Cost of goods sold and freight inbound",
+            "11,234,900.00",
+            "",
+        ),
+        (
+            "6100",
+            "Salaries, wages and employer contributions",
+            "4,920,450.00",
+            "",
+        ),
+        (
+            "6200",
+            "Office rent, utilities and building maintenance",
+            "1,825,640.00",
+            "",
+        ),
+    ];
+    let mut rows = Vec::with_capacity(entries.len() + 1);
+    for (code, name, debit, credit) in entries {
+        let href = format!("#{id}-{code}");
+        let link = named_link("example/account", code, &href, name, code)?;
+        rows.push(
+            FlexRow::new(code)
+                .slot("account", link)
+                .cell("debit", Cell::text(debit))
+                .cell("credit", Cell::text(credit)),
+        );
+    }
+    rows.push(
+        FlexRow::new("total")
+            .total()
+            .cell("account", Cell::text("Total"))
+            .cell("debit", Cell::text("56,158,459.40"))
+            .cell("credit", Cell::text("56,158,459.40")),
+    );
+    let mut table = FlexTable::new(id, columns, rows).phone_table();
+    table.event = event;
+    table.framed = framed;
+    table.caption = "Trial balance figures";
+    Html::render(&table)
+}
+
+/// Seven-column Aged Receivables table (`Customer | Total | Current | 1–30 d |
+/// 31–60 d | 61–90 d | 90+ d`) with frozen first column, sideways swipe cue,
+/// long customer names, 8-digit amounts, and a sticky `Total` row.
+pub(crate) fn aged_receivables(id: &str, event: &str, framed: bool) -> askama::Result<Html> {
+    let columns = vec![
+        FlexColumn::new("customer", "customer", "Customer")
+            .fixed()
+            .unsortable(),
+        FlexColumn::new("total", "total", "Total")
+            .typed(ColumnType::Decimal)
+            .right()
+            .unsortable(),
+        FlexColumn::new("current", "current", "Current")
+            .typed(ColumnType::Decimal)
+            .right()
+            .unsortable(),
+        FlexColumn::new("d1_30", "d1_30", "1–30 d")
+            .typed(ColumnType::Decimal)
+            .right()
+            .unsortable(),
+        FlexColumn::new("d31_60", "d31_60", "31–60 d")
+            .typed(ColumnType::Decimal)
+            .right()
+            .unsortable(),
+        FlexColumn::new("d61_90", "d61_90", "61–90 d")
+            .typed(ColumnType::Decimal)
+            .right()
+            .unsortable(),
+        FlexColumn::new("d90_plus", "d90_plus", "90+ d")
+            .typed(ColumnType::Decimal)
+            .right()
+            .unsortable(),
+    ];
+    let entries = [
+        (
+            "CUST-0104",
+            "Peninsular Precision Engineering Sdn Bhd",
+            "12,345,678.90",
+            "7,210,400.00",
+            "3,185,278.90",
+            "1,420,000.00",
+            "380,000.00",
+            "150,000.00",
+        ),
+        (
+            "CUST-0118",
+            "Straits Cold Chain Logistics and Warehousing",
+            "3,650,750.00",
+            "2,450,000.00",
+            "890,500.00",
+            "310,250.00",
+            "",
+            "",
+        ),
+        (
+            "CUST-0142",
+            "Northern Polymer Packaging Industries",
+            "2,172,620.50",
+            "1,180,320.50",
+            "640,000.00",
+            "215,400.00",
+            "94,100.00",
+            "42,800.00",
+        ),
+        (
+            "CUST-0155",
+            "Harbour Marine Supply Co",
+            "1,055,450.00",
+            "845,000.00",
+            "210,450.00",
+            "",
+            "",
+            "",
+        ),
+        (
+            "CUST-0179",
+            "Klang Valley Hospital Supplies and Diagnostics",
+            "2,663,500.00",
+            "1,920,100.00",
+            "530,800.00",
+            "128,900.00",
+            "64,200.00",
+            "19,500.00",
+        ),
+        (
+            "CUST-0193",
+            "Eastern Timber and Joinery Works",
+            "769,400.00",
+            "410,000.00",
+            "195,200.00",
+            "88,000.00",
+            "45,000.00",
+            "31,200.00",
+        ),
+        (
+            "CUST-0208",
+            "Batu Pahat Automated Components",
+            "817,500.00",
+            "675,500.00",
+            "142,000.00",
+            "",
+            "",
+            "",
+        ),
+        (
+            "CUST-0221",
+            "Sabah Regional Agro Distribution Group",
+            "1,123,800.00",
+            "520,800.00",
+            "308,100.00",
+            "164,500.00",
+            "72,000.00",
+            "58,400.00",
+        ),
+        (
+            "CUST-0244",
+            "Meridian Commercial Interiors",
+            "454,600.00",
+            "312,000.00",
+            "98,400.00",
+            "44,200.00",
+            "",
+            "",
+        ),
+        (
+            "CUST-0260",
+            "Southern Solar and Electrical Contractors",
+            "1,470,300.00",
+            "934,200.00",
+            "412,600.00",
+            "95,000.00",
+            "28,500.00",
+            "",
+        ),
+    ];
+    let mut rows = Vec::with_capacity(entries.len() + 1);
+    for (code, name, total, current, d1_30, d31_60, d61_90, d90_plus) in entries {
+        let href = format!("#{id}-{code}");
+        let link = named_link("example/customer", code, &href, name, code)?;
+        rows.push(
+            FlexRow::new(code)
+                .slot("customer", link)
+                .cell("total", Cell::text(total))
+                .cell("current", Cell::text(current))
+                .cell("d1_30", Cell::text(d1_30))
+                .cell("d31_60", Cell::text(d31_60))
+                .cell("d61_90", Cell::text(d61_90))
+                .cell("d90_plus", Cell::text(d90_plus)),
+        );
+    }
+    rows.push(
+        FlexRow::new("total")
+            .total()
+            .cell("customer", Cell::text("Total"))
+            .cell("total", Cell::text("26,523,599.40"))
+            .cell("current", Cell::text("16,458,320.50"))
+            .cell("d1_30", Cell::text("6,613,328.90"))
+            .cell("d31_60", Cell::text("2,466,250.00"))
+            .cell("d61_90", Cell::text("683,800.00"))
+            .cell("d90_plus", Cell::text("301,900.00")),
+    );
+    let mut table = FlexTable::new(id, columns, rows).phone_table();
+    table.event = event;
+    table.framed = framed;
+    table.caption = "Aged receivables figures";
+    Html::render(&table)
+}

@@ -39,6 +39,7 @@ pub mod history;
 mod html;
 mod icons;
 mod phone_list;
+mod phone_table_sample;
 pub use icons::{Icons, SvgIcon};
 pub mod inline;
 mod inline_specimen;
