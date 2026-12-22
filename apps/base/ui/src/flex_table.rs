@@ -547,6 +547,7 @@ impl Cell {
 
     /// The bar width the hook applies, as a percentage.
     pub fn bar_width(&self) -> Option<i64> {
+        // money-rounding: a colour position, not money
         self.n.map(|n| (n * 100.0).round() as i64)
     }
 
@@ -1048,6 +1049,7 @@ impl<'a> FlexTable<'a> {
     pub fn cost_text(&self, cost: &Cost) -> String {
         format!(
             "Heavy query: scaling these bars and colour bands reads the whole table, and the planner estimates a cost of {}. Fewer rollups under a bar or band lens would lighten it.",
+            // money-rounding: a query cost estimate, not money
             cost.estimate.trunc() as i64
         )
     }

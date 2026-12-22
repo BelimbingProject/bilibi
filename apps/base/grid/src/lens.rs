@@ -221,9 +221,8 @@ fn delta(value: &Value, column: &Column, lens: Lens, extras: Extras<'_>) -> Opti
         None => now,
     };
     Some(match (column.agg, column.ty) {
-        (Some(Agg::Avg), _) | (_, FieldType::Float) => {
-            bilibi_locale::round_money(change, FIGURE_PLACES)
-        }
+        (Some(Agg::Avg), _) => bilibi_locale::round_money(change, bilibi_locale::UNIT_PRICE_PLACES),
+        (_, FieldType::Float) => bilibi_locale::round_money(change, FIGURE_PLACES),
         _ => change,
     })
 }
@@ -310,7 +309,9 @@ fn band(n: f64, scale: Scale, value: &Value) -> u8 {
                 0
             }
         }
+        // money-rounding: a colour band, not money
         Scale::Categorical => (n * 7.0).round() as u8,
+        // money-rounding: a colour band, not money
         Scale::Sequential => ((n * f64::from(BANDS)).trunc() as u8).min(BANDS - 1),
     }
 }

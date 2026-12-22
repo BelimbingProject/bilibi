@@ -9,8 +9,10 @@ a grouped formula (1,234) still evaluates. A price finer than money (0.0125)
 keeps its digits, typed, summed or pasted, and the line rounds half away from
 zero. Text that is not a number stays as typed. Also checks focus and a TSV
 paste, that a dinar sheet rounds and totals at three places and a yen sheet at
-none, and that a read-only sheet shows its stored figures even where working
-them out again would give others.
+none, that a column with no declared places never rounds, that a quantity total
+keeps its own places, and that a read-only sheet shows its stored figures even
+where working them out again would give others, calculating only the missing
+ones.
 
 Run from a Platform checkout:
 
@@ -99,31 +101,40 @@ def attribute(value):
     return json.dumps(value, separators=(",", ":")).replace("&", "&amp;").replace('"', "&quot;")
 
 
-def small_sheet(name, currency, places, rows, stored=None):
+def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extra=()):
     """An editable sheet of (price, quantity) rows, or a read-only one of stored figures."""
-    summary = [{**SUMMARY[0], "value": stored or "0", "row_formula": "qty * price"}]
+    value = "0" if stored is None else stored
+    readonly = stored is not None
+    summary = [{**SUMMARY[0], "value": value, "row_formula": "line"}, *extra]
+    totals = "".join(f'<dd data-grid-total="{s["id"]}">{s["value"]}</dd>' for s in summary)
     body = ""
     for price, qty, *line in rows:
         cells = "".join(
             f'<td><span data-grid-computed="{key}">{value}</span></td>'
-            if stored
+            if readonly
             else f'<td><input type="text" data-grid-cell="{key}" data-cell-kind="number" value="{value}"></td>'
             for key, value in (("price", price), ("qty", qty))
         )
         body += f'<tr data-grid-row>{cells}<td><span data-grid-computed="line">{"".join(line)}</span></td></tr>'
-    return f"""<div id="{name}" data-hook="Worksheet" data-save-event="save-{name}" data-columns="{attribute(COLUMNS)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="{"true" if stored else "false"}">
+    return f"""<div id="{name}" data-hook="Worksheet" data-save-event="save-{name}" data-columns="{attribute(columns)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="{"true" if readonly else "false"}">
 <table><tbody data-grid-body>{body}</tbody></table>
-<dl data-grid-summary><dd data-grid-total="total">{currency} {stored or 0}</dd></dl>
+<dl data-grid-summary>{totals}</dl>
 </div>"""
 
 
 def page():
+    undeclared = [{**c, "decimals": None} if c["kind"] == "number" else c for c in COLUMNS]
+    quantity = {"id": "quantity", "label": "Total quantity", "value": "0", "row_formula": "qty", "decimals": 1}
     columns, summary = attribute(COLUMNS), attribute(SUMMARY)
     others = (
         small_sheet("dinar", "KWD", 3, [("0.3335", "1"), ("0.3335", "1")])
         + small_sheet("yen", "JPY", 0, [("0.5", "1"), ("1250", "1")])
         # Worked out again, these lines are 5.03 each and total 10.06.
         + small_sheet("stored", "RM", 2, [("5.025", "1", "5.02"), ("5.025", "1", "5.02")], "1210.04")
+        # No stored second line or total: only those are worked out.
+        + small_sheet("partial", "RM", 2, [("5.025", "1", "5.02"), ("5.025", "1", "")], "")
+        + small_sheet("plain", "JPY", 0, [("=1.001+0.004", "1.5"), ("=0.0125*1", "1.5")],
+                      columns=undeclared, extra=[quantity])
     )
     return f"""<!doctype html>
 <meta charset="utf-8">
@@ -167,7 +178,7 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
   const fails = [];
   const check = (label, ok, saw) => {{ if (!ok) fails.push(label + '=' + saw); }};
   const finish = () => {{
-    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept; KWD, JPY and stored totals right';
+    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept; KWD, JPY, stored, missing and quantity totals right; undeclared places never round';
   }};
   try {{
     const sample = new Intl.NumberFormat(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}).format(1234.5);
@@ -186,6 +197,11 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
     check('stored lines', read('stored', 'computed="line"') === '5.02 | 5.02', read('stored', 'computed="line"'));
     check('stored prices', read('stored', 'computed="price"') === '5.025 | 5.025', read('stored', 'computed="price"'));
     check('stored total', read('stored', 'total') === 'RM 1,210.04', read('stored', 'total'));
+    check('partial lines', read('partial', 'computed="line"') === '5.02 | 5.03', read('partial', 'computed="line"'));
+    check('partial total', read('partial', 'total') === 'RM 10.05', read('partial', 'total'));
+    const sums = [...document.querySelectorAll('#plain [data-grid-cell="price"]')].map((el) => el.value).join(' | ');
+    check('undeclared sums', sums === '1.005 | 0.0125', sums);
+    check('quantity total', read('plain', 'total="quantity"') === '3.0', read('plain', 'total="quantity"'));
     check('shown qty', qty.value === '2.00', qty.value);
     check('line', (line.textContent || '').trim() === '2,469.00', (line.textContent || '').trim());
     check('total', (total.textContent || '').trim() === 'RM 2,469.00', (total.textContent || '').trim());

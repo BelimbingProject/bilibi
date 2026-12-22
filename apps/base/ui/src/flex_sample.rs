@@ -496,8 +496,10 @@ fn cell(
         _ => (flex_table::category(&value.text()), Scale::Categorical),
     };
     let band = if scale == Scale::Sequential {
+        // money-rounding: a colour band, not money
         ((n * 5.0).trunc() as u8).min(4)
     } else {
+        // money-rounding: a colour band, not money
         (n * 7.0).round() as u8
     };
     let mut cell = base.at(n, band, scale);

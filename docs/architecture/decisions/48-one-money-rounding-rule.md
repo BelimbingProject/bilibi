@@ -24,13 +24,13 @@ Each module rounded money in its own way: some half to even, some half away from
 | Conversion | Each line's amount and each line's tax is converted and rounded, then added. An inverse rate divides by the entered rate; it never multiplies by a cut-off quotient. |
 | Split of a fixed total | Rounded down, then the units left over go to the largest remainders first. The parts add up to the total. |
 | Parts of a line over time (deliveries, returns) | The part that completes the line takes what is left. |
-| Decimals | From the currency (`core/currency`) or the company's book, never a typed 2: yen has none, dinar has three. |
+| Decimals | From the currency (`core/currency`) or the company's book, never a typed 2: yen has none, dinar has three. Only money takes them: a quantity, a rate or a non-money total keeps its own. |
 | Typed amount with too many decimals | Refused with the number allowed, never rounded. |
 | Shown | An amount at its currency's units with thousands groups. A unit price at least that, and up to 4. An issued figure in full. |
 
 **Where it lives.** `bilibi_locale::round_money` is the only rounding call, and `money`, `unit_price` and `money_in_full` show the result. `bilibi_currency::Places` holds the arithmetic: `line`, `tax`, `split`, `rest`, `check` and `convert`. Rounding sits in Base because Base prints documents and reports; the arithmetic sits in Core because the units come from the currency.
 
-**What stops another way.** `scripts/money-rounding.py` refuses other rounding calls, `{:.2}` and typed decimals in CI. A rate, a quantity or a score that rounds for its own reason says so in a comment. A mounted Domain or Extension only gets warnings until the change that fixes it adds it to `ENFORCED`.
+**What stops another way.** `scripts/money-rounding.py` refuses other rounding calls (`round()` and `trunc()` included), format precisions such as `{:.2}` and typed decimals in CI; it does not read SQL. A rate, a quantity or a score that rounds for its own reason says so in a comment. A mounted Domain or Extension only gets warnings until the change that fixes it adds it to `ENFORCED`.
 
 **Figures already posted or issued stay.** The rule applies to new work. No migration works an old amount out again, and a reprint shows the stored figure.
 

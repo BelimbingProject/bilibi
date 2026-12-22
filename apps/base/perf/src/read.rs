@@ -352,6 +352,7 @@ impl Recorder {
                         baseline_average_ms: row.get("baseline_average"),
                         current_average_ms: row.get("current_average"),
                         current_p95_ms: row.get("current_p95"),
+                        // money-rounding: a timing percentage, not money
                         delta_percent: (row.get::<_, f64>("delta") * 10.0).round() / 10.0,
                     })
                 })

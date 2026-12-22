@@ -113,6 +113,30 @@ fn arithmetic() {
             "3.34",
         ),
         (
+            "the first half of a -100.00 credit",
+            ringgit.rest(
+                money("-100"),
+                money("0"),
+                Share {
+                    done: money("-50"),
+                    of: money("-100"),
+                },
+            ),
+            "-50.00",
+        ),
+        (
+            "the rest of a -100.00 credit",
+            ringgit.rest(
+                money("-100"),
+                money("-50"),
+                Share {
+                    done: money("-100"),
+                    of: money("-100"),
+                },
+            ),
+            "-50.00",
+        ),
+        (
             "1.25 at an entered rate of 4.42",
             ringgit.convert(
                 money("1.25"),

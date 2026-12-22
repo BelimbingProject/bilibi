@@ -123,10 +123,11 @@ impl Places {
     /// The next part of a `whole` taken in parts over time (returns,
     /// deliveries, receipts): what is due up to and including this part, less
     /// what earlier parts took. The part that completes it takes what is left,
-    /// so the parts add up to the whole. Negative when earlier parts already
-    /// took more than is due.
+    /// so the parts add up to the whole. A credit's `done` and `of` may both be
+    /// negative. The result has the opposite sign to the whole when earlier
+    /// parts already took more than is due.
     pub fn rest(self, whole: Decimal, already_taken: Decimal, share: Share) -> Option<Decimal> {
-        let due = if share.done >= share.of {
+        let due = if share.done.abs() >= share.of.abs() {
             whole
         } else {
             let exact = whole.checked_mul(share.done)?.checked_div(share.of)?;

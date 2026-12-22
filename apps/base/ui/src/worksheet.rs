@@ -53,13 +53,16 @@ pub struct WorksheetColumn {
     /// Optional safe arithmetic formula using column keys (e.g.
     /// `"quantity * unit_price * tax_rate / 100"`). Evaluated in the browser
     /// on every keystroke for `Computed` columns, in column order, and rounded
-    /// half away from zero to `decimals` before a later formula uses it.
+    /// half away from zero to `decimals` before a later formula uses it. A
+    /// read-only worksheet calculates only a cell with no stored value.
     pub formula: String,
-    /// Decimal places of a computed cell (default: the worksheet currency's),
-    /// or of an in-cell sum such as `=12.5/1000` in a `Number` cell (default
-    /// 2; give a unit price 4). A `Number` cell drops zeros past the second
-    /// place and keeps every digit typed; the server refuses what it cannot
-    /// hold.
+    /// Decimal places of a computed cell (default: the worksheet currency's;
+    /// declare them for a figure that is not money), or of an in-cell sum such
+    /// as `=12.5/1000` in a `Number` cell. A `Number` cell with none declared
+    /// (the default) never rounds: give a money column the currency's places
+    /// and a unit price 4. It pads to the declared places, no further than the
+    /// currency's, and keeps every digit typed; the server refuses what it
+    /// cannot hold.
     pub decimals: Option<u8>,
     /// When true, renders an auto-growing `<textarea>` instead of `<input>`
     /// so long descriptions wrap cleanly and support `Shift+Enter` / `Alt+Enter`
@@ -93,7 +96,7 @@ impl WorksheetColumn {
             placeholder: "0".into(),
             default_value: "0".into(),
             formula: String::new(),
-            decimals: Some(2),
+            decimals: None,
             multiline: false,
         }
     }
@@ -192,13 +195,17 @@ impl WorksheetRow {
 pub struct WorksheetSummaryRow {
     pub id: String,
     pub label: String,
-    /// The stored total. A read-only worksheet shows this figure and never
-    /// works it out again; an editable one recalculates it while typing.
+    /// The stored total, or empty for none. A read-only worksheet shows this
+    /// figure and never works it out again, and calculates an empty one from
+    /// `row_formula`; an editable one recalculates it while typing.
     pub value: String,
     /// Formula summed across all non-empty rows, e.g. `"quantity * unit_price"`.
-    /// Each row is rounded to the worksheet currency's places before it is
-    /// added, so the total is the sum of the lines shown.
+    /// Each row is rounded to `decimals` before it is added, so the total is
+    /// the sum of the lines shown.
     pub row_formula: String,
+    /// Places of a total that is not money, such as a quantity or a weight.
+    /// `None` is money, at the worksheet currency's places.
+    pub decimals: Option<u8>,
     pub emphasize: bool,
 }
 
@@ -214,8 +221,14 @@ impl WorksheetSummaryRow {
             label: label.into(),
             value: value.into(),
             row_formula: row_formula.into(),
+            decimals: None,
             emphasize: false,
         }
+    }
+
+    pub fn decimals(mut self, decimals: u8) -> Self {
+        self.decimals = Some(decimals);
+        self
     }
 
     pub fn emphasize(mut self) -> Self {

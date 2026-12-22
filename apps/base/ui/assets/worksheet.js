@@ -160,15 +160,16 @@
   }
 
   // What a number cell holds, without grouping commas. A sum such as
-  // `=12.5/1000` becomes its result, to the column's places. Null means it
+  // `=12.5/1000` becomes its result, rounded only to places the column
+  // declares (ten otherwise, which drops binary float noise). Null means it
   // cannot be read: leave the text as typed, so the server can refuse it.
-  function cellNumber(text, col) {
+  function cellNumber(text, col, least) {
     const {ok, value} = ungroupValidCommas(text);
     if (!ok) return null;
     if (!value.startsWith('=') && !/[+\-*/()]/.test(value.slice(1))) return value;
-    const places = Math.min(20, col?.decimals ?? 2);
-    const result = roundTo(evalExpr(value, null), places);
-    return formatTyped(result.toFixed(places), Math.min(2, places), false);
+    const places = col?.decimals ?? null;
+    const result = roundTo(evalExpr(value, null), places === null ? 10 : Math.min(20, places));
+    return formatTyped(places === null ? String(result) : result.toFixed(Math.min(20, places)), least, false);
   }
 
   function normalizeRowMeta(meta) {
@@ -321,8 +322,14 @@
     colFormat(colKey) {
       if (this.colFormats[colKey]) return this.colFormats[colKey];
       const col = this.columns.find((c) => c.key === colKey);
-      const places = col?.decimals ?? this.places;
-      return {decimals: col?.kind === 'number' ? Math.min(2, places) : places, grouping: true};
+      const decimals = col?.kind === 'number' ? this.padding(col) : col?.decimals ?? this.places;
+      return {decimals, grouping: true};
+    },
+
+    // A number cell pads only to places its column declares, and no further
+    // than the currency's.
+    padding(col) {
+      return Math.min(this.places, col?.decimals ?? 0);
     },
 
     // Dock the sheet toolbar into the enclosing Card's title bar when present.
@@ -576,10 +583,16 @@
         vars[col.key] = parseNumber(raw);
       }
       for (const col of this.columns) {
-        if (col.kind !== 'computed' || !col.formula) continue;
+        if (col.kind !== 'computed') continue;
+        const stored = this.readonly
+          ? tr.querySelector(`[data-grid-computed="${col.key}"]`)?.textContent.trim()
+          : '';
+        if (!stored && !col.formula) continue;
         // Rounded before a later column or a total uses it, so figures that
         // are shown together add up.
-        const val = roundTo(evalExpr(col.formula, vars), col.decimals ?? this.places);
+        const val = stored
+          ? parseNumber(stored)
+          : roundTo(evalExpr(col.formula, vars), col.decimals ?? this.places);
         vars[col.key] = Number.isFinite(val) ? val : 0;
       }
       return vars;
@@ -592,15 +605,6 @@
     },
 
     recalcAll() {
-      // What was stored is what was agreed: a read-only sheet shows it and
-      // works nothing out again.
-      if (this.readonly) {
-        for (const s of this.summary) {
-          const {ok, value} = ungroupValidCommas(s.value);
-          this.setTotal(s, (ok && formatTyped(value, this.places)) || s.value);
-        }
-        return;
-      }
       const real = this.realRows();
       const totals = Object.fromEntries(this.summary.map((s) => [s.id, 0]));
 
@@ -616,6 +620,8 @@
         for (const col of this.columns) {
           if (col.kind !== 'computed') continue;
           const cell = tr.querySelector(`[data-grid-computed="${col.key}"]`);
+          // What was stored is what was agreed: never worked out again.
+          if (this.readonly && cell?.textContent.trim()) continue;
           const fmt = this.colFormat(col.key);
           this.setText(cell, formatNumber(vars[col.key] || 0, fmt.decimals, fmt.grouping));
         }
@@ -623,18 +629,25 @@
           if (!s.row_formula) continue;
           const v = evalExpr(s.row_formula, vars);
           // Rounded before it is added, so a total is the sum of its lines.
-          if (Number.isFinite(v)) totals[s.id] += roundTo(v, this.places);
+          if (Number.isFinite(v)) totals[s.id] += roundTo(v, s.decimals ?? this.places);
         }
       });
 
       for (const s of this.summary) {
-        this.setTotal(s, formatNumber(roundTo(totals[s.id] || 0, this.places), this.places));
+        const places = s.decimals ?? this.places;
+        if (s.row_formula && !(this.readonly && s.value)) {
+          this.setTotal(s, formatNumber(roundTo(totals[s.id] || 0, places), places));
+        } else {
+          const {ok, value} = ungroupValidCommas(s.value);
+          this.setTotal(s, (ok && formatTyped(value, places)) || s.value);
+        }
       }
     },
 
     formatCellText(raw, colKey) {
       const {decimals, grouping} = this.colFormat(colKey);
-      const held = cellNumber(raw, this.columns.find((c) => c.key === colKey));
+      const col = this.columns.find((c) => c.key === colKey);
+      const held = cellNumber(raw, col, this.padding(col));
       return held === null ? null : formatTyped(held, decimals, grouping);
     },
 
@@ -962,7 +975,8 @@
       if (!field || field.dataset.cellKind !== 'number') return;
       const raw = field.value.trim();
       if (!raw) return;
-      const held = cellNumber(raw, this.columns.find((c) => c.key === field.dataset.gridCell));
+      const col = this.columns.find((c) => c.key === field.dataset.gridCell);
+      const held = cellNumber(raw, col, this.padding(col));
       if (held === null) return;
       field.value = held;
       this.formatNumericCell(field);
@@ -1341,7 +1355,7 @@
         for (const col of this.editableCols) {
           const field = tr.querySelector(`[data-grid-cell="${col.key}"]`);
           let val = field ? field.value.trim() : '';
-          if (col.kind === 'number') val = cellNumber(val, col) ?? val;
+          if (col.kind === 'number') val = cellNumber(val, col, this.padding(col)) ?? val;
           obj[col.key] = val;
         }
         const meta = readRowMeta(tr);

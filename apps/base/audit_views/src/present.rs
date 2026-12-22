@@ -575,6 +575,7 @@ pub fn present(action: &ActionEntry) -> Presentation {
                 let milliseconds = match duration {
                     Value::Number(number) => number
                         .as_f64()
+                        // money-rounding: a float to a whole number, not money
                         .map_or(0, |value| value.round() as i64)
                         .to_string(),
                     Value::String(text) => text.clone(),
