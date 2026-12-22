@@ -11,6 +11,8 @@
 //!   the used code;
 //! - after a check that left the page (2FA setup), the address opens the same
 //!   choice again and the check covers one decision;
+//! - an approver whose only factor is company sign-in is sent there with the
+//!   choice in the return address and decides once after it;
 //! - an address for an older version, another choice or an account that may
 //!   not decide opens nothing.
 //!
@@ -29,6 +31,10 @@ mod live_two_factor;
 const DECIDE: &str = "approval.base.privacy.erasure.decide";
 /// The fixture's platform operator: ai@agent.my, grant-all in tenant 1.
 const APPROVER: i64 = 6;
+/// manager@example.test, who has a desk, so can hold company sign-in.
+const MANAGER: i64 = 1;
+/// The fixture's grant-all `admin` role.
+const ADMIN_ROLE: i64 = 4;
 /// admin@example.test, who receives and verifies, so may not decide.
 const RECEIVER: i64 = 4;
 
@@ -65,6 +71,16 @@ async fn session(db: &mut Db, user: i64) -> Result<(String, String)> {
     ).await?;
     db.release();
     Ok((token, id))
+}
+
+/// What a check given outside the page records on the session.
+async fn stepped_up(db: &mut Db, session: &str) -> Result<()> {
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=now(), step_up_used_at=now(), step_up_spent_at=NULL WHERE id=$1",
+        &[&session],
+    ).await?;
+    db.release();
+    Ok(())
 }
 
 /// The version part of the address the page gives an open decision.
@@ -146,6 +162,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let login = app.user.login(db, "admin@example.test", password).await?;
     let receiver = app.security.guard(db, &login.token).await?;
     let login = app.user.login(db, "ai@agent.my", password).await?;
+    let approver_session = bilibi_base::session::session_id(&login.token);
     let approver = app.security.guard(db, &login.token).await?;
 
     let boundary = app
@@ -176,7 +193,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     tx.commit().await?;
     let privacy = app.services.get::<Privacy>(bilibi_base::privacy::SERVICE)?;
     let mut rounds = Vec::new();
-    for person in [1, 2, 1, 2] {
+    for person in [1, 2, 1, 2, 2] {
         let client = &mut **db.get_mut().await?;
         let request = privacy
             .receive(
@@ -220,7 +237,49 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .confirm_two_factor(db, &approver, &totp(&enrollment.key, -1))
         .await
         .map_err(internal)?;
+    let users = app
+        .services
+        .get::<bilibi_user::UserService>("core/user.accounts")?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,$1,$2)",
+            &[&MANAGER, &ADMIN_ROLE],
+        )
+        .await?;
+    db.release();
+    stepped_up(db, &approver_session).await?;
+    let (_, connection) = users
+        .save_identity_configuration(
+            db,
+            &approver,
+            1,
+            None,
+            bilibi_user::IdentityConfiguration {
+                label: "Company sign-in".into(),
+                enabled: true,
+                protocol: json!({"issuer":"https://sso.example.com","client_id":"bilibi"}),
+                step_up_acr: Some("gold".into()),
+                ..Default::default()
+            },
+            Some("walkthrough".into()),
+        )
+        .await?;
+    stepped_up(db, &approver_session).await?;
+    users
+        .link_external_identity(
+            db,
+            &approver,
+            &connection,
+            MANAGER,
+            "https://sso.example.com",
+            "walkthrough-approver",
+        )
+        .await?;
+    let login = app.user.login(db, "manager@example.test", password).await?;
+    let manager_scope = app.security.guard(db, &login.token).await?;
     let (token, session_id) = session(db, APPROVER).await?;
+    let (manager_token, manager_session) = session(db, MANAGER).await?;
     let (other_token, _) = session(db, RECEIVER).await?;
     tokio::spawn(async move {
         let _ = axum::serve(
@@ -235,6 +294,48 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         socket: connect(&addr, &host, &token).await?,
         request_id: 0,
     };
+
+    let company = rounds[4];
+    let mut manager = Page {
+        socket: connect(&addr, &host, &manager_token).await?,
+        request_id: 0,
+    };
+    manager.open(company, json!({})).await?;
+    let open = manager
+        .event(json!({"type":"decision","seat":"approver"}))
+        .await?;
+    run.expect(
+        "company sign-in alone draws no code boxes",
+        dialog(&open) && !open.contains("name=\"step_up_code\""),
+        "open",
+    );
+    let sent = manager
+        .event(json!({"type":DECIDE,"reason":"Checked at the desk"}))
+        .await?;
+    run.expect(
+        "the submit goes to the 2FA prompt, which returns to the same choice",
+        sent.contains("data-step-up-return")
+            && sent.contains("decide=approve")
+            && !sent.contains("Checked at the desk")
+            && stored(db, company).await? == ("awaiting".into(), vec![]),
+        "prompt",
+    );
+    let back = address(db, company, "approve").await?;
+    stepped_up(db, &manager_session).await?;
+    manager.open(company, back).await?;
+    manager
+        .event(json!({"type":DECIDE,"reason":"Checked at the desk"}))
+        .await?;
+    let saved = stored(db, company).await?;
+    run.expect(
+        "after company sign-in the decision saves once",
+        saved
+            == (
+                "approved".into(),
+                vec![("approved".into(), "Checked at the desk".into())],
+            ),
+        format!("{saved:?}"),
+    );
 
     let first = rounds[0];
     page.open(first, json!({})).await?;
@@ -359,11 +460,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         !dialog(&foreign),
         "no dialog",
     );
-    db.get().await?.execute(
-        "UPDATE sessions SET stepped_up_at=now(), step_up_used_at=now(), step_up_spent_at=NULL WHERE id=$1",
-        &[&session_id],
-    ).await?;
-    db.release();
+    stepped_up(db, &session_id).await?;
     let back = page.open(third, reject).await?;
     run.expect(
         "after a check that left the page the same choice is open with no code to enter",
@@ -390,6 +487,29 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "and only that one",
         dialog(&open) && asks_code(&open),
         "asks again",
+    );
+
+    let enrolled = users
+        .begin_two_factor(db, &manager_scope, password)
+        .await
+        .map_err(internal)?;
+    users
+        .confirm_two_factor(db, &manager_scope, &totp(&enrolled.key, -1))
+        .await
+        .map_err(internal)?;
+    let (beside_token, _) = session(db, MANAGER).await?;
+    let mut beside = Page {
+        socket: connect(&addr, &host, &beside_token).await?,
+        request_id: 0,
+    };
+    beside.open(fourth, json!({})).await?;
+    let open = beside
+        .event(json!({"type":"decision","seat":"approver"}))
+        .await?;
+    run.expect(
+        "an authenticator beside company sign-in keeps the boxes",
+        dialog(&open) && asks_code(&open),
+        "open",
     );
 
     if run.failures > 0 {

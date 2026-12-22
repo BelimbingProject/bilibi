@@ -1493,7 +1493,7 @@ impl State {
                 );
                 return Ok(());
             }
-            let mut input = dialog.input;
+            let mut input = dialog.input.clone();
             input["reason"] = json!(self.reason.trim());
             let post = StepUpCode::posted(event);
             let presented = match (dialog.step_up, &self.pages.engine.approval.step_up) {
@@ -1533,6 +1533,16 @@ impl State {
                 }
                 Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                     return Err(Error::Unauthorized)
+                }
+                Err(bilibi_agent_api::Error::Backend(e @ Error::StepUpRequired { .. }))
+                    if dialog
+                        .confirms_elsewhere(
+                            self.pages.engine.approval.step_up.as_deref(),
+                            request.scope,
+                        )
+                        .await? =>
+                {
+                    return Err(e)
                 }
                 Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { reason, .. })) => {
                     self.step_up_error =

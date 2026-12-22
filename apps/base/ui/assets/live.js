@@ -420,6 +420,39 @@
     }
   }
 
+  // ---- Step-up drafts ------------------------------------------------------
+  // A check given on another site (company sign-in) reloads the page on the
+  // way back, so the text typed before it waits in this tab, for the same
+  // person at the same address, and is used once.
+  const draftKey = 'bilibi:step-up-draft';
+  const draftOwner = () => {
+    const shell = document.getElementById('app-shell');
+    return `${shell?.dataset.tenantId}:${shell?.dataset.userId}`;
+  };
+  function forgetStepUpDraft() {
+    try { sessionStorage.removeItem(draftKey); } catch { /* storage blocked */ }
+  }
+  function storeStepUpDraft(form, returnTo) {
+    const texts = [...form.querySelectorAll('textarea[name]')].map((field) => [field.name, field.value]);
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({owner: draftOwner(), returnTo, form: form.id, texts}));
+    } catch { /* storage blocked */ }
+  }
+  function restoreStepUpDraft() {
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(draftKey)); } catch { /* storage blocked */ }
+    if (!saved) return;
+    if (saved.owner === draftOwner()) {
+      if (saved.returnTo !== location.href) return;
+      const form = document.getElementById(saved.form);
+      for (const [name, value] of saved.texts) {
+        const field = form?.elements.namedItem(name);
+        if (field) field.value = value;
+      }
+    }
+    forgetStepUpDraft();
+  }
+
   // ---- Replies -------------------------------------------------------------
   function preserve(form, id) {
     preservedForms.set(form, Math.max(preservedForms.get(form) || 0, id));
@@ -671,6 +704,7 @@
         if (form && returnTo.origin === location.origin && returnTo.pathname === location.pathname) {
           clearTimeout(changeTimers.get(form));
           stepUpDraft = {form, returnTo: returnTo.href};
+          storeStepUpDraft(form, returnTo.href);
         }
       } else if (stepUpDraft) {
         const {form, returnTo} = stepUpDraft;
@@ -686,6 +720,7 @@
           if (form.hasAttribute('data-change')) setTimeout(() => { if (form.isConnected) sendChange(form); });
         }
         stepUpDraft = null;
+        forgetStepUpDraft();
       }
     }
     if (options.flash) next.insertAdjacentHTML('beforeend', options.flash);
@@ -1375,5 +1410,6 @@
     });
   }
 
+  restoreStepUpDraft();
   connect();
 })();

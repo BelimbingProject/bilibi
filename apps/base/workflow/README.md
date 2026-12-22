@@ -716,6 +716,7 @@ One entry decides. The dialog on `/workflow/approvals/{id}` takes the reason, th
 - **Wrong or missing code:** nothing is recorded; the dialog stays open with the reason and the choice, and only the code is asked again.
 - **Ask every time:** the code covers that one decision, so the next request asks again.
 - **No 2FA yet:** **Set up 2FA** leaves the page and returns to the same dialog, with the reason still filled. The address carries only `decide`, `seat` and `version`, never the reason. It opens the dialog and decides nothing. A request that changed meanwhile opens no dialog and says so.
+- **Company sign-in only:** its proof does not fit the six boxes, so the dialog shows none and the submit goes to the 2FA prompt. The return opens the same dialog. The reason waits in the browser tab (`sessionStorage`) for the same person at the same address and is used once.
 
 `cargo run -p bilibi-web --example approval-step-up-walkthrough` (run `seed` first) proves these on a disposable database.
 

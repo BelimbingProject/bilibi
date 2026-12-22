@@ -29,7 +29,7 @@ pub(crate) struct Code {
     html: Html,
     /// No code can be given yet, so the button waits.
     blocked: bool,
-    /// Setting 2FA up leaves the page, so the address must bring the dialog back.
+    /// Giving the check leaves the page, so the address must bring the dialog back.
     pub leaves_page: bool,
 }
 
@@ -131,6 +131,23 @@ impl Dialog {
         Self::decision(case, item, seat, approve).map(Some)
     }
 
+    /// Whether the check is given on a page of its own: this dialog has no
+    /// operation to take a code for, or no enrolled method's code fits its boxes.
+    pub async fn confirms_elsewhere(
+        &self,
+        step_up: Option<&StepUp>,
+        scope: &Scope,
+    ) -> Result<bool> {
+        if self.step_up.is_none() {
+            return Ok(true);
+        }
+        let methods = step_up
+            .ok_or(Error::Internal)?
+            .enrolled_methods(scope)
+            .await?;
+        Ok(!methods.is_empty() && !methods.iter().any(|m| m.numeric && m.code_length == 6))
+    }
+
     /// The 2FA the submit owes right now, on `id`'s page.
     pub async fn code(
         &self,
@@ -149,14 +166,19 @@ impl Dialog {
             }
             None => InlinePrompt::Hidden,
         };
-        let leaves_page = matches!(prompt, InlinePrompt::Setup { .. });
-        let blocked = leaves_page || matches!(prompt, InlinePrompt::Unavailable);
+        let setup = matches!(prompt, InlinePrompt::Setup { .. });
+        let blocked = setup || matches!(prompt, InlinePrompt::Unavailable);
+        let elsewhere = self.step_up.is_some() && self.confirms_elsewhere(step_up, scope).await?;
+        let slot = match prompt {
+            InlinePrompt::Code { .. } if elsewhere => InlinePrompt::Hidden,
+            prompt => prompt,
+        };
         Ok(Code {
-            html: step_up_slot(prompt)
+            html: step_up_slot(slot)
                 .render("approval-code", error)
                 .map_err(|_| Error::Internal)?,
             blocked,
-            leaves_page,
+            leaves_page: setup || elsewhere,
         })
     }
 
