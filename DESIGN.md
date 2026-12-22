@@ -462,7 +462,7 @@ How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
 
 ## Accessibility and resilience
 
-Shared shell and controls meet WCAG 2.2 AA, except target size (SC 2.5.8, 24px) for sidebar rows on a fine pointer, which the owner waived on 2026-12-11 for the compact sidebar; a coarse pointer keeps 40px. `scripts/contrast.py` checks the text and focus tokens after `./scripts/build-assets.sh --check` ensures asset dependencies are installed; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain. `scripts/rendered-page-checks.mjs` measures one running local page at desktop width and at phone width, and prints warnings for sideways scrolling, covered controls, cut-off text, small touch targets and unnamed icon buttons. It does not fail a build.
+Shared shell and controls meet WCAG 2.2 AA, except target size (SC 2.5.8, 24px) for sidebar rows on a fine pointer, which the owner waived on 2026-12-11 for the compact sidebar; a coarse pointer keeps 40px. `scripts/contrast.py` checks the text and focus tokens after `./scripts/build-assets.sh --check` ensures asset dependencies are installed; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain. For running local pages, `scripts/rendered-page-checks.mjs` measures desktop and phone widths and prints layout warnings without failing a build; see [Rendered page checks](docs/runtime-parity.md#rendered-page-checks).
 
 - Text, including `ink-faint`, is at least 4.5:1 on `surface`, `canvas`, the sidebar and a sunken row, in light and dark.
 - A section name and the current choice use `brand-ink`. The caret and the inset bar stay the lime marker.

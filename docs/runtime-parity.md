@@ -23,7 +23,7 @@ Use a fresh output directory for each run. Set `WALKTHROUGH_CHROMIUM` if Chromiu
 
 ## Rendered page checks
 
-With a disposable app running at the exact `APP_ORIGIN`, measure each page at desktop width (1280×900) and at phone width (390×844, coarse pointer). The command prints warnings and exits 0. It does not fail a build, and CI does not run it.
+With a disposable app running at the exact `APP_ORIGIN`, measure each page at desktop width (1280×900) and at phone width (390×844, coarse pointer). Layout warnings are printed and the command still exits 0; a bad invocation or a page that fails to load exits non-zero because nothing was measured. It does not fail a build, and CI does not run it.
 
 ```sh
 BILIBI_PROOF_PASSWORD=… node scripts/rendered-page-checks.mjs --origin https://task.localhost --email manager@example.test /companies /companies/1
@@ -33,10 +33,10 @@ Leave out `--email` for a page that needs no sign-in, such as `/login`. The pass
 
 | Warning | Meaning |
 | --- | --- |
-| sideways | The page is wider than the window. A wide table may still scroll inside the table frame. |
-| covered | The middle of a control is covered, so a click or a tap lands on something else. A sticky bar that only grazes the control is left alone. |
+| sideways | The page, main panel or open dialog scrolls sideways. A wide table may still scroll inside the table frame. |
+| covered | The middle of a control is covered, so a click or a tap lands on something else. A sticky or fixed bar that clears when the control scrolls into view is left alone. |
 | cut-off | Text is clipped, and the full words are not on a tooltip or an accessible name. An ellipsis in the sidebar, a chip, a table, a combobox or the `truncate` utility is left alone. |
-| touch | On a coarse pointer, an icon button, tab, choice, menu row or pager is under 40px, a text button is under 24px, or a row link or named header icon is under 44px. Text buttons stay 24px on a phone. |
+| touch | A fine-pointer shared control or phone text button is under 24px; on a coarse pointer, an icon button, tab, field, choice label, menu row or pager is under 40px; on a coarse pointer or below 640px, a row link or named header icon is under 44px. Text buttons stay 24px on a phone. |
 | unnamed | An icon-only button or link has no accessible name and no tooltip. |
 
 ## Walkthroughs in CI
