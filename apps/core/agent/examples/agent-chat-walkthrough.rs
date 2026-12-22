@@ -13,8 +13,9 @@
 //! that a live connection with no handle gets one from its app name
 //! (migration 026), and that a portable bot working in another of the
 //! person's tenants is reached from AI Chat with no manual switch: sending
-//! moves it here, a waiting `chat_next` answers `tenant_changed`, and
-//! `chat_next` and MCP answers name the tenant (`tenant_id`, `tenant_name`).
+//! moves it here and immediately ends queued messages in the old tenant, a
+//! waiting `chat_next` answers `tenant_changed`, and `chat_next` and MCP
+//! answers name the tenant (`tenant_id`, `tenant_name`).
 use bilibi_agent::{
     AgentAccess, Decision, OAuthError, CHAT_MAX_CONVERSATIONS, CHAT_MAX_QUEUED,
     CHAT_REPLIES_PER_MINUTE, CLIENT_ID, SWITCH_OFF_TENANT_AI,
@@ -2720,6 +2721,46 @@ async fn main() {
                 && html_t2_on.contains("data-state=\"on\""),
             "badge in Tenant 2 stays green (on) after the bot moved here",
         );
+        let queued_in_t2 = access
+            .send_chat_message(
+                &mut db,
+                &scope_t2,
+                &moved_conv,
+                "@studio-bot Summarize the open invoices for this tenant",
+            )
+            .await
+            .expect("queue a message in Tenant 2");
+        ensure(
+            queued_in_t2.status == "queued",
+            "Tenant 2 message starts queued",
+        );
+        access
+            .start_conversation(&mut db, &scope_t1, "@studio-bot List overdue invoices")
+            .await
+            .expect("sending from Tenant 1 moves the bot back");
+        // ADR 40 requires the move itself to end the message, not the orphan sweep.
+        let row = db
+            .get()
+            .await
+            .expect("db")
+            .query_one(
+                "SELECT status, failure_reason FROM core_agent_chat_messages WHERE id=$1 AND tenant_id=$2",
+                &[&queued_in_t2.id, &tenant_b],
+            )
+            .await
+            .expect("read the old tenant's queued message after the move");
+        let status: String = row.get(0);
+        let reason: Option<String> = row.get(1);
+        ensure(
+            status == "not_delivered" && reason.as_deref() == Some("The AI bot moved to another tenant."),
+            &format!("the chat-driven move must end the old tenant's queued message before cleanup: {status}, {reason:?}"),
+        );
+        println!("Tenant 2 message after sending from Tenant 1: {status}, {reason:?}");
+        access
+            .send_chat_message(&mut db, &scope_t2, &moved_conv, "@studio-bot Continue here")
+            .await
+            .expect("return the bot to Tenant 2 for the remaining states");
+
         let empty = std::collections::HashMap::new();
         let mut chat_t2 = pages
             .0
