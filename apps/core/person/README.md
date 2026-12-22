@@ -221,12 +221,19 @@ reads and writes, masks restricted contacts, and edits only personal email and
 phone. Never pass a company ID as a Person ID. K19 owns the company affiliation
 list/editor and work contacts; no guessed company-to-person link exists here.
 
-Person detail automatically mounts contributed embeds whose context is
-`Record { kind: "core/person" }`, except its own `person.contacts`. The path
-carries `panel`, `id` and `person_id`. These panels follow Personal contacts in the [record panel stack](../../../docs/live-pages.md#server-declared-panels-and-background-updates).
-Affiliation, Address, User and relationship owners can contribute their panels
-without Person importing them or requiring People. Each panel is separately
-guarded by the host. HTTP rendering leaves child anchors for live mounting.
+Person detail (`/contacts/{id}`) automatically mounts contributed embeds whose context is `Record { kind: "core/person" }`, except its own `person.contacts`, passing `panel` (`person-panel-<id>` with `.` and `/` replaced by `-`), `id`, `person_id`, and `kinds: "person"`. The header keeps the shared audit History embed (`person-record-history`) across all tabs. Each panel is separately guarded by the host, and HTTP rendering leaves child anchors for live mounting in the [record panel stack](../../../docs/live-pages.md#server-declared-panels-and-background-updates).
+
+Contributed panels are grouped into five addressable tabs (`?tab=<key>`, defaulting to `overview`). Empty non-default tabs stay hidden, and a hidden or unknown `?tab=` value falls back to `overview`. When only `Overview` has content, the tab strip is omitted.
+
+| Tab (`?tab=`) | Label | Slots |
+| --- | --- | --- |
+| `overview` | Overview | Identity, Personal contacts, `person.affiliations`, `person.addresses`, `person.overview.*` |
+| `activity` | Activity | `person.activities`, `person.documents`, `person.activity.*` |
+| `related` | Related | `record.relationships`, `person.related.*`, and any other `core/person` panel slot (default fallback) |
+| `access` | Access | `person.accounts`, `person.desks`, `person.portal-access`, `person.access.*` |
+| `consent` | Consent | `person.consent`, `person.consent.*` |
+
+Domains can place a `core/person` embed on a specific tab by naming its slot with one of the `person.<tab>.*` prefixes above; any other slot lands on `Related` automatically with no breaking changes.
 
 The manual `person-contact-panel` example serves an independent record host at
 `/person-contact-reference/{id}` so the shared contact embed can be tried outside
