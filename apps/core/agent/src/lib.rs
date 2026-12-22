@@ -306,7 +306,7 @@ pub(crate) fn end_reason_info(reason: Option<&str>) -> (&'static str, &'static s
         Some("password_reset") => ("password_reset", "you reset your password"),
         Some("password_changed") => ("password_changed", "you changed your password"),
         Some("signed_out") => ("signed_out", "you signed out"),
-        Some("turned_off") => ("revoked", "you turned it off"),
+        Some("turned_off") => ("revoked", "you revoked it"),
         Some("replaced") => ("replaced", "replaced by a newer connection"),
         Some("admin_action") => ("admin_action", "an administrator revoked it"),
         Some("account_change") => ("account_change", "your account was changed"),
@@ -318,9 +318,12 @@ pub(crate) fn end_reason_info(reason: Option<&str>) -> (&'static str, &'static s
     }
 }
 
-/// Revoked connection status text for the AI Connect page.
+/// Revoked connection status text for the AI Connect page. The person's own
+/// Revoke (stored as `turned_off`) reads "Revoked by you": the page also has a
+/// Switch off action, which pauses a connection and never ends it.
 pub(crate) fn end_reason_status(reason: Option<&str>) -> String {
     match reason {
+        Some("turned_off") => "Revoked by you".to_owned(),
         Some(raw) => format!("Revoked: {}", end_reason_info(Some(raw)).1),
         None => "Revoked".to_owned(),
     }

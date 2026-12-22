@@ -672,6 +672,16 @@ async fn main() -> Outcome {
     );
 
     println!("== AI Connect: log a call, find it, attach a file");
+    // An AI asked to log a call searches for those words and must land on the
+    // create, ahead of the guide and of every other activity operation.
+    for words in ["log a call", "log call"] {
+        let (found, _) = mcp(&addr, &token, "search", json!({"query": words})).await?;
+        checks.expect(
+            &format!("a search for \"{words}\" puts the create first"),
+            found["result"][0]["key"] == "core.activity.create",
+            &found["result"],
+        );
+    }
     // Log a call with only what the person said: no times, no status.
     let call = json!([{"key":"core.activity.create","input":{"tags":["call"],"title":"Called Mdm Tan","direction":"outbound"}}]);
     let (call_plan, _) = mcp(&addr, &token, "plan", json!({"operations": call})).await?;
