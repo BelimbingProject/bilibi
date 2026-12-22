@@ -158,15 +158,20 @@ def matrix(event, event_name, ref, domains_at):
                 'phase': phase,
             } for build, phase in phases)
     # A pull request's check build restores the build main saved for its own
-    # mount. Pull requests run no release build, so one release row saves the
-    # build every mount restores: a build per mount would not fit the
-    # repository's caches. Only Finance has a lint row, on every event.
+    # mount. Pull requests run no release build. Finance gets its own release
+    # cache (`domains-release-finance`) because its crate graph and unified
+    # features otherwise recompile ~128 crates (~27 min) on every push from the
+    # shared release build; the other mounts share `domains-release` to stay
+    # well under the 10 GB repository cache cap. Only Finance has a lint row,
+    # on every event.
     caches = set()
     for entry in entries:
         if entry['phase'] == 'lint':
             entry['cache'] = 'domains-lint'
         elif entry['build'] == 'check':
             entry['cache'] = f"domains-check-{entry['id']}"
+        elif entry['id'] == 'finance':
+            entry['cache'] = 'domains-release-finance'
         else:
             entry['cache'] = f"domains-{entry['build']}"
         entry['cache_saver'] = entry['cache'] not in caches
