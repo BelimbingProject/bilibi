@@ -26,52 +26,86 @@ import time
 
 ROOT = Path.cwd()
 MARKER = ROOT / 'target' / '.bilibi-cache-commit'
+MOUNT_MARKER = ROOT / 'target' / '.bilibi-cache-mounts'
 # Older than any build output, so an unchanged file never looks newer.
 LONG_AGO = 946684800  # 2000-01-01
 
 
-def git(*args, check=True):
-    result = subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True, check=False)
+def git(*args, cwd=None, check=True):
+    result = subprocess.run(['git', *args], cwd=cwd or ROOT, capture_output=True, text=True, check=False)
     if check and result.returncode != 0:
         raise SystemExit(f'rust-cache: git {" ".join(args)} failed: {result.stderr.strip()}')
     return result
+
+
+def mounted_repos():
+    """Return sorted (relative_posix_path, Path) for mounted Domain/Extension git repos."""
+    repos = []
+    for role in ('domains', 'extensions'):
+        base = ROOT / 'apps' / role
+        if not base.is_dir():
+            continue
+        for entry in sorted(base.iterdir()):
+            if entry.is_dir() and (entry / '.git').exists():
+                repos.append((f'apps/{role}/{entry.name}', entry))
+    return repos
+
+
+def settle_repo(repo_root, commit, label, include_refs=False):
+    if git('cat-file', '-e', f'{commit}^{{commit}}', cwd=repo_root, check=False).returncode != 0:
+        git('fetch', '--quiet', '--depth=1', 'origin', commit, cwd=repo_root, check=False)
+    changes = git('diff', '--no-renames', '--name-only', '-z', commit, 'HEAD', cwd=repo_root, check=False)
+    if changes.returncode != 0:
+        print(f'{label}: restored build was compiled from {commit[:12]}, which this checkout cannot compare: Cargo recompiles its crates')
+        return
+    files = [name for name in git('ls-files', '-z', cwd=repo_root).stdout.split('\0') if name]
+    folders = {str(Path(name).parent) for name in files}
+    refs = []
+    if include_refs and commit == git('rev-parse', 'HEAD', cwd=repo_root).stdout.strip():
+        for name in ('HEAD', 'refs/heads', 'packed-refs'):
+            path = repo_root / git('rev-parse', '--git-path', name, cwd=repo_root).stdout.strip()
+            refs += [path, *path.rglob('*')]
+    for name in [*files, *folders, *refs]:
+        path = repo_root / name
+        if path.exists() and not path.is_symlink():
+            os.utime(path, (LONG_AGO, LONG_AGO))
+    now = time.time()
+    changed = [name for name in changes.stdout.split('\0') if name]
+    for name in changed:
+        path = repo_root / name
+        while not path.exists():
+            path = path.parent
+        os.utime(path, (now, now))
+    print(f'{label}: restored build was compiled from {commit[:12]}; {len(changed)} file(s) changed since')
 
 
 def settle():
     if not MARKER.is_file():
         print('No restored build names its commit: Cargo compiles from the checkout as it is')
         return
-    commit = MARKER.read_text().strip()
-    if git('cat-file', '-e', f'{commit}^{{commit}}', check=False).returncode != 0:
-        git('fetch', '--quiet', '--depth=1', 'origin', commit, check=False)
-    changes = git('diff', '--no-renames', '--name-only', '-z', commit, 'HEAD', check=False)
-    if changes.returncode != 0:
-        print(f'The restored build was compiled from {commit[:12]}, which this checkout cannot compare: Cargo recompiles the Platform crates')
+    settle_repo(ROOT, MARKER.read_text().strip(), 'Platform', include_refs=True)
+    if not MOUNT_MARKER.is_file():
         return
-    files = [name for name in git('ls-files', '-z').stdout.split('\0') if name]
-    folders = {str(Path(name).parent) for name in files}
-    refs = []
-    if commit == git('rev-parse', 'HEAD').stdout.strip():
-        for name in ('HEAD', 'refs/heads', 'packed-refs'):
-            path = ROOT / git('rev-parse', '--git-path', name).stdout.strip()
-            refs += [path, *path.rglob('*')]
-    for name in [*files, *folders, *refs]:
-        path = ROOT / name
-        if path.exists() and not path.is_symlink():
-            os.utime(path, (LONG_AGO, LONG_AGO))
-    now = time.time()
-    changed = [name for name in changes.stdout.split('\0') if name]
-    for name in changed:
-        path = ROOT / name
-        while not path.exists():
-            path = path.parent
-        os.utime(path, (now, now))
-    print(f'The restored build was compiled from {commit[:12]}; {len(changed)} file(s) changed since')
+    saved_mounts = {}
+    for line in MOUNT_MARKER.read_text().splitlines():
+        rel, sep, commit = line.partition('\t')
+        if sep and rel and commit:
+            saved_mounts[rel] = commit.strip()
+    for rel, repo_root in mounted_repos():
+        commit = saved_mounts.get(rel)
+        if commit:
+            settle_repo(repo_root, commit, rel, include_refs=False)
 
 
 def mark():
     MARKER.parent.mkdir(parents=True, exist_ok=True)
     MARKER.write_text(git('rev-parse', 'HEAD').stdout.strip() + '\n')
+    mounts = [f"{rel}\t{git('rev-parse', 'HEAD', cwd=repo_root).stdout.strip()}"
+              for rel, repo_root in mounted_repos()]
+    if mounts:
+        MOUNT_MARKER.write_text('\n'.join(mounts) + '\n')
+    elif MOUNT_MARKER.exists():
+        MOUNT_MARKER.unlink()
 
 
 def save():
