@@ -117,7 +117,7 @@ Shared UI sizes follow the sidebar's 12 px text and tight row rhythm; pages do n
 | Part | Size |
 | --- | --- |
 | Body and button text | 12 / 16 px (`text-sm`); sidebar remains 12 / 14 px |
-| Hints, badges and table headings | 11 / 14 px (`text-xs`) |
+| Hints, badges, table headings and chart axis labels | 11 / 14 px (`text-xs`) |
 | Field values and record facts | 14 / 20 px |
 | Page title | 16 / 24 px; card and empty-state headings 12 / 16 px; dialog title 14 / 20 px |
 | Floating fields | 40 px minimum; toolbar and table fields 28 px (`.ui-compact-controls`) |

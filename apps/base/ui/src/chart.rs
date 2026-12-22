@@ -10,15 +10,20 @@
 //! - Every figure is labelled (its title names the SVG, and a sentence
 //!   describes it), every mark carries a `<title>`, and a "Data" fold holds the
 //!   exact numbers as a table: the fallback for a screen reader, for a value too
-//!   small to see and for a chart refused below.
-//! - A chart that would need more series, categories or slices than it can
-//!   draw honestly shows a note and the table instead. It never drops values.
-//!   A bar or line chart grows wider, up to 3,200 px, and thins date
-//!   labels that would collide. A short run of dates turns instead, when the
-//!   turned figure fits on one desktop (1,280 px). Past the widest chart it
-//!   says to filter or use fewer groups. The first and last date labels stay
-//!   inside the figure. [`MAX_CATEGORIES`] is the one-series bar cap; the real
-//!   cap depends on the kind and how many series share each category.
+//!   small to see and for every row when a chart windows or groups a tail into
+//!   `"Other"`.
+//! - An axis chart keeps 1:1 user units (one unit is one px) so `text-xs`
+//!   (11 px) labels never scale. The browser (`ChartFit` in `assets/hooks.js`)
+//!   fits the plot to its card width and turns or thins labels to avoid
+//!   overlap, scrolling horizontally only when categories need more width than
+//!   the container holds, up to 3,200 px. Past the category cap, a date axis
+//!   windows to the latest values and non-date categories keep the largest plus
+//!   `"Other"`; pies and donuts past [`MAX_SLICES`] and series past
+//!   [`MAX_SERIES`] likewise keep the largest plus `"Other"`. A quiet caption
+//!   names what is shown, while the Data table keeps every exact row. The first
+//!   and last flat date labels stay inside the figure. [`MAX_CATEGORIES`] is
+//!   the one-series bar cap; the real cap depends on the kind and how many
+//!   series share each category.
 //! - A category that is `YYYY-MM-DD`, `Week of YYYY-MM-DD` or `Sep 2025` is
 //!   written `6 Nov 2026`. An RFC3339 instant follows the viewer's mode
 //!   (`Chart::with_clock`): `utc` writes `6 Nov 2026, 16:00 UTC`, and
@@ -26,6 +31,10 @@
 //!   its text and the Data fold carry the DateTime hook, so the top bar can
 //!   switch. A mix of an instant and another word stays shortened and does
 //!   not take the hook. A calendar day is not moved into another zone.
+use crate::chart_window::{
+    finite_value, format_exact, format_number, indexes, layout_axis, window_axes, window_pie,
+    DateKey, PlottedCategory, PlottedSeries, Scale, MAX_DATE_CANDIDATES,
+};
 use askama::Template;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 
@@ -37,38 +46,33 @@ pub const MAX_CATEGORIES: usize = ((MAX_WIDTH - LEFT - RIGHT) / MIN_BAND) as usi
 /// Slices of a pie or donut; past this a bar chart reads better.
 pub const MAX_SLICES: usize = 8;
 
-const WIDTH: f64 = 640.0;
+/// Initial server-rendered width before `ChartFit` sizes to the card.
+/// Narrow enough to fit inside a 390 px phone card without scrolling.
+const SSR_WIDTH: f64 = 280.0;
 /// The widest a bar or line chart grows. Past this the reader filters.
 const MAX_WIDTH: f64 = 3200.0;
 /// The narrowest category on a bar chart, in user units (one unit is one px).
 const MIN_BAND: f64 = 6.0;
 /// The narrowest category on a line chart. Lines share the band.
 const MIN_LINE: f64 = 4.0;
-const HEIGHT: f64 = 240.0;
+pub(crate) const HEIGHT: f64 = 240.0;
 /// The narrowest value-axis margin; it widens to fit the longest tick label.
-const LEFT: f64 = 56.0;
-const RIGHT: f64 = 12.0;
+const LEFT: f64 = 44.0;
+pub(crate) const RIGHT: f64 = 12.0;
 const TOP: f64 = 12.0;
-const BOTTOM: f64 = 44.0;
-/// Category labels shown along the axis at most; the rest are in each mark's
-/// title and the table.
+pub(crate) const BOTTOM: f64 = 36.0;
+/// Category labels shown along a non-date axis at most; the rest are in each
+/// mark's title and the table.
 const AXIS_LABELS: usize = 12;
 const LABEL_CHARS: usize = 14;
-/// The width of one character of `text-base` (14px) label text, near enough
+/// The width of one character of `text-xs` (11px) label text, near enough
 /// to lay out by. The figure is not stretched, so one user unit is one px.
-const CHAR_W: f64 = 8.4;
-/// The line box of that same label, used as the pitch between turned labels.
-const LINE_H: f64 = 18.0;
+pub(crate) const CHAR_W: f64 = 6.6;
 /// Category labels that do not fit their spacing turn by this many degrees.
-const TURN: f64 = 40.0;
-/// A turned date run stays on one desktop. A wider run stays flat and thinned.
-/// About 31 week labels is the longest run that still fits here.
-const DESKTOP: f64 = 1280.0;
+pub(crate) const TURN: f64 = 40.0;
 /// Longest `timeZoneName: "short"` en-GB writes (`GMT+13:45`). Local can be
 /// that long after the figure is drawn, whichever mode the server used.
 const LOCAL_ZONE_CHARS: usize = 9;
-/// Clearance between a flat label and the edge of the figure.
-const LABEL_PAD: f64 = 4.0;
 /// Ticks on a value axis at most; a round step gives four to ten.
 const MAX_TICKS: f64 = 20.0;
 const TOO_LARGE: &str = "These values are beyond the scale a chart can draw. The data is below.";
@@ -152,16 +156,26 @@ pub struct Chart {
     id: String,
     title: String,
     kind: &'static str,
-    /// Why nothing is drawn (no data, or too much to draw honestly).
+    /// Why nothing is drawn (no data, negative pie values, or scale overflow).
     note: String,
+    /// Quiet note below the title when values were windowed or grouped into Other.
+    caption: String,
     /// What the SVG shows, in one sentence.
     summary: String,
     kpi: String,
     kpi_label: String,
     /// The SVG's height: taller when category labels turn.
     height: String,
-    /// The SVG's width. A crowded bar or line chart grows, up to [`MAX_WIDTH`].
+    /// The SVG's width. `ChartFit` widens it to fill the card when it fits.
     width: String,
+    /// Axis-layout inputs carried for `ChartFit` (`0` for KPI, pie and donut).
+    category_count: usize,
+    base_left: String,
+    min_width: String,
+    pitch: String,
+    date_axis: bool,
+    bar_slots: usize,
+    bar_coords: String,
     /// Where the value-axis gridlines end.
     axis_x: String,
     /// Where the plot starts, and where tick labels end, on the x axis.
@@ -189,6 +203,9 @@ struct Tick {
     label: String,
 }
 struct AxisLabel {
+    cat: usize,
+    chars: usize,
+    hidden: bool,
     x: String,
     text: String,
     /// The label's `transform` when labels turn, else empty.
@@ -218,19 +235,25 @@ struct Mark {
     d: String,
     class: &'static str,
     title: String,
-    /// Which series and category the mark draws.
-    at: (usize, usize),
+    /// Which original series and category the mark draws; `None` for `"Other"`.
+    at: Option<(usize, usize)>,
     /// What the mark raises when [`Chart::drill`] makes it a control.
     drill: String,
 }
 struct Line {
     /// One polyline per unbroken run of values.
-    runs: Vec<String>,
+    runs: Vec<LineRun>,
     class: &'static str,
     dots: Vec<Dot>,
     dot_class: &'static str,
 }
+struct LineRun {
+    points: String,
+    /// Category index and fixed y (`"0:120.4 1:95.2"`) so `ChartFit` can reflow x.
+    coords: String,
+}
 struct Dot {
+    cat: usize,
     x: String,
     y: String,
     title: String,
@@ -252,7 +275,7 @@ impl Chart {
     ) -> Self {
         self.drill_event = event;
         for mark in self.rects.iter_mut().chain(self.slices.iter_mut()) {
-            mark.drill = pick(mark.at.0, mark.at.1).unwrap_or_default();
+            mark.drill = mark.at.and_then(|(s, c)| pick(s, c)).unwrap_or_default();
         }
         self
     }
@@ -384,15 +407,23 @@ impl Chart {
             title: title.into(),
             kind: kind.key(),
             note: String::new(),
+            caption: String::new(),
             summary: String::new(),
             kpi: String::new(),
             kpi_label: String::new(),
             height: num(HEIGHT),
-            width: num(WIDTH),
-            axis_x: num(WIDTH - RIGHT),
+            width: num(SSR_WIDTH),
+            category_count: 0,
+            base_left: String::new(),
+            min_width: String::new(),
+            pitch: String::new(),
+            date_axis: false,
+            bar_slots: 0,
+            bar_coords: String::new(),
+            axis_x: num(SSR_WIDTH - RIGHT),
             left: num(LEFT),
             tick_x: num(LEFT - 6.0),
-            label_y: num(HEIGHT - 14.0),
+            label_y: num(HEIGHT - 16.0),
             turned: false,
             ticks: Vec::new(),
             labels: Vec::new(),
@@ -440,59 +471,36 @@ impl Chart {
                 })
                 .collect(),
         };
-        let value =
-            |s: &Series, i: usize| s.values.get(i).copied().flatten().filter(|v| v.is_finite());
         let any = series
             .iter()
-            .any(|s| (0..categories.len().max(1)).any(|i| value(s, i).is_some()));
+            .any(|s| (0..categories.len().max(1)).any(|i| finite_value(s, i).is_some()));
         if kind == ChartKind::Kpi {
             let first = series.first();
             chart.kpi = first
-                .and_then(|s| value(s, 0))
+                .and_then(|s| finite_value(s, 0))
                 .map_or("—".into(), |v| display(0, 0, v));
-            chart.kpi_label = first.map(|s| s.name.clone()).unwrap_or_default();
-            chart.summary = format!("{}: {}", chart.kpi_label, chart.kpi);
+            let raw_label = first.map(|s| s.name.trim()).unwrap_or_default();
+            let summary_label = if raw_label.is_empty() {
+                chart.title.as_str()
+            } else {
+                raw_label
+            };
+            chart.summary = format!("{summary_label}: {}", chart.kpi);
+            if !raw_label.is_empty() && !raw_label.eq_ignore_ascii_case(chart.title.trim()) {
+                chart.kpi_label = raw_label.to_owned();
+            }
             return chart;
         }
         if !any || categories.is_empty() {
             chart.note = "No data to chart.".into();
             return chart;
         }
-        if series.len() > MAX_SERIES {
-            chart.note = format!(
-                "Too many series to chart ({}, at most {MAX_SERIES}). The data is below.",
-                series.len()
-            );
-            return chart;
-        }
         match kind {
             ChartKind::Pie | ChartKind::Donut => {
-                chart.pie(
-                    &categories,
-                    &series[0],
-                    kind == ChartKind::Donut,
-                    value,
-                    &display,
-                );
+                chart.pie(&categories, &series[0], kind == ChartKind::Donut, &display);
             }
             _ => {
-                let cap = category_cap(kind, series.len());
-                if categories.len() > cap {
-                    chart.note = format!(
-                        "Filter this or use fewer groups: a chart fits {cap} values and this has {}.",
-                        categories.len()
-                    );
-                    return chart;
-                }
-                chart.legend = series
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| Legend {
-                        class: SWATCH[i],
-                        label: s.name.clone(),
-                    })
-                    .collect();
-                chart.axes(kind, &categories, &series, &read, value, &display);
+                chart.axes(kind, &categories, &series, &read, &display);
             }
         }
         chart
@@ -505,34 +513,41 @@ impl Chart {
         categories: &[String],
         series: &[Series],
         read: &[Read],
-        value: impl Fn(&Series, usize) -> Option<f64>,
         display: &impl Fn(usize, usize, f64) -> String,
     ) {
-        let n = categories.len();
         let date_axis =
             read.iter().any(|item| !item.blank) && read.iter().all(|item| item.blank || item.date);
+        let date_order: Vec<Option<DateKey>> = read.iter().map(|item| item.order).collect();
+        let window = window_axes(
+            kind,
+            series,
+            categories.len(),
+            date_axis,
+            &date_order,
+            |n_series| category_cap(kind, n_series),
+        );
+        let n = window.categories.len();
+        let n_series = window.series.len();
         let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
         for i in 0..n {
             if kind == ChartKind::StackedBar {
-                let (up, down) =
-                    series
-                        .iter()
-                        .filter_map(|s| value(s, i))
-                        .fold(
-                            (0.0, 0.0),
-                            |(u, d), v| {
-                                if v >= 0.0 {
-                                    (u + v, d)
-                                } else {
-                                    (u, d + v)
-                                }
-                            },
-                        );
+                let (up, down) = (0..n_series)
+                    .filter_map(|si| window.value(series, si, i))
+                    .fold(
+                        (0.0, 0.0),
+                        |(u, d), v| {
+                            if v >= 0.0 {
+                                (u + v, d)
+                            } else {
+                                (u, d + v)
+                            }
+                        },
+                    );
                 hi = hi.max(up);
                 lo = lo.min(down);
             } else {
-                for s in series {
-                    if let Some(v) = value(s, i) {
+                for si in 0..n_series {
+                    if let Some(v) = window.value(series, si, i) {
                         hi = hi.max(v);
                         lo = lo.min(v);
                     }
@@ -554,6 +569,15 @@ impl Chart {
             self.note = TOO_LARGE.into();
             return;
         }
+        self.legend = window
+            .series
+            .iter()
+            .enumerate()
+            .map(|(si, s)| Legend {
+                class: SWATCH[si],
+                label: s.name().to_owned(),
+            })
+            .collect();
         let scale = Scale::new(lo.abs().max(hi.abs()), step);
         let ticks: Vec<(f64, String)> = (0..=steps as u32)
             .map(|k| {
@@ -566,96 +590,68 @@ impl Chart {
             .map(|(_, l)| l.chars().count())
             .max()
             .unwrap_or(0);
-        let mut left = LEFT.max(widest as f64 * CHAR_W + 12.0);
-        let mut right = RIGHT;
-        let each = pitch(kind, series.len());
-        // Dates stay whole. A long run is thinned until flat labels fit, and
-        // the first and last stay inside the figure even when it is already
-        // at its widest. A short run turns at the pitch of one line when that
-        // wider figure fits on one desktop, so a run of weeks or hours keeps
-        // each label. Instant labels leave room for the browser's Local zone
-        // name. Other labels still turn when they do not fit. Margins are
-        // capped so the plot cannot fold backwards.
-        let (shown, longest, width) = if date_axis {
-            let longest = read.iter().map(layout_chars).max().unwrap_or(0);
-            let half = longest as f64 * CHAR_W / 2.0;
-            let mut width;
-            for _ in 0..2 {
-                width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
-                let (fit_left, fit_right) = fit_plot(left, right, width, n as f64 * each);
-                let band = (width - fit_left - fit_right) / n as f64;
-                left = left.max(half - band / 2.0 + LABEL_PAD);
-                right = right.max(half - band / 2.0 + LABEL_PAD);
+        let base_left = LEFT.max(widest as f64 * CHAR_W + 12.0);
+        let each = pitch(kind, n_series);
+        let min_width = (base_left + RIGHT + n as f64 * each).min(MAX_WIDTH);
+        let width = min_width.clamp(SSR_WIDTH, MAX_WIDTH);
+        let cat_label = |i: usize| -> &str {
+            match &window.categories[i] {
+                PlottedCategory::Original(orig) => categories[*orig].as_str(),
+                PlottedCategory::Other(_) => "Other",
             }
-            width = WIDTH.max(left + right + n as f64 * each).min(MAX_WIDTH);
-            let (fit_left, fit_right) = fit_plot(left, right, width, n as f64 * each);
-            let band = (width - fit_left - fit_right) / n as f64;
-            let first_x = fit_left + band / 2.0;
-            let last_x = width - fit_right - band / 2.0;
-            let min_x = LABEL_PAD + half;
-            let max_x = width - LABEL_PAD - half;
-            let inset = if max_x >= min_x {
-                (min_x - first_x).max(0.0).max((last_x - max_x).max(0.0))
+        };
+        let cat_read = |i: usize| -> Option<&Read> {
+            match &window.categories[i] {
+                PlottedCategory::Original(orig) => read.get(*orig),
+                PlottedCategory::Other(_) => None,
+            }
+        };
+        let candidates: Vec<(usize, String, usize)> = if date_axis {
+            let picks = if n <= MAX_DATE_CANDIDATES {
+                (0..n).collect()
             } else {
-                0.0
+                indexes(n, n.div_ceil(MAX_DATE_CANDIDATES))
             };
-            let step = ((longest as f64 * CHAR_W + 8.0 + inset) / band.max(1.0))
-                .ceil()
-                .max(1.0) as usize;
-            // The gap between turned labels is one line measured along the
-            // diagonal, not the label's full horizontal reach.
-            let reach = longest as f64 * CHAR_W * TURN.to_radians().cos();
-            let turned_band = (LINE_H / TURN.to_radians().sin() + LABEL_PAD).max(each);
-            let turned_left = left.max(reach - turned_band / 2.0 + LABEL_PAD);
-            let natural = turned_left + RIGHT + n as f64 * turned_band;
-            if step > 1 && natural <= DESKTOP {
-                self.turned = true;
-                right = RIGHT;
-                left = turned_left;
-                let shown = categories.iter().cloned().enumerate().collect();
-                (shown, longest, WIDTH.max(natural))
-            } else {
-                self.turned = false;
-                left = fit_left;
-                right = fit_right;
-                let shown = indexes(n, step)
-                    .into_iter()
-                    .filter_map(|i| categories.get(i).map(|text| (i, text.clone())))
-                    .collect();
-                (shown, longest, width)
-            }
+            picks
+                .into_iter()
+                .map(|i| {
+                    let chars = cat_read(i).map(layout_chars).unwrap_or(0);
+                    (i, cat_label(i).to_owned(), chars)
+                })
+                .collect()
         } else {
             let every = n.div_ceil(AXIS_LABELS);
-            let shown: Vec<(usize, String)> = categories
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| i % every == 0)
-                .map(|(i, text)| (i, short(text)))
-                .collect();
-            let longest = shown
-                .iter()
-                .map(|(_, text)| text.chars().count())
-                .max()
-                .unwrap_or(0);
-            let mut width = WIDTH.max(left + RIGHT + n as f64 * each).min(MAX_WIDTH);
-            let band = (width - left - RIGHT) / n as f64;
-            self.turned = longest as f64 * CHAR_W > band * every as f64 - 4.0;
-            if self.turned {
-                let first = shown.first().map_or(0, |(_, text)| text.chars().count());
-                let reach = first as f64 * CHAR_W * TURN.to_radians().cos();
-                left = left.max(reach - band / 2.0 + 4.0);
-                width = WIDTH.max(left + RIGHT + n as f64 * each).min(MAX_WIDTH);
-            }
-            (shown, longest, width)
+            (0..n)
+                .filter(|i| i.is_multiple_of(every))
+                .map(|i| {
+                    let text = short(cat_label(i));
+                    let chars = text.chars().count();
+                    (i, text, chars)
+                })
+                .collect()
         };
-        let (left, right) = fit_plot(left, right, width, n as f64 * each);
+        let slots: Vec<(usize, usize)> = candidates
+            .iter()
+            .map(|&(cat, _, chars)| (cat, chars))
+            .collect();
+        let layout = layout_axis(width, n, base_left, each, date_axis, &slots);
+        let left = layout.left;
+        let right = layout.right;
         let plot_w = width - left - right;
         let plot_h = HEIGHT - TOP - BOTTOM;
         let y = |v: f64| TOP + (hi - v) / (hi - lo) * plot_h;
+        self.category_count = n;
+        self.base_left = num(base_left);
+        self.min_width = num(min_width);
+        self.pitch = num(each);
+        self.date_axis = date_axis;
         self.left = num(left);
         self.tick_x = num(left - 6.0);
         self.width = num(width);
         self.axis_x = num(width - right);
+        self.height = num(layout.height);
+        self.label_y = num(layout.label_y);
+        self.turned = layout.turned;
         self.ticks = ticks
             .into_iter()
             .map(|(v, label)| Tick {
@@ -664,27 +660,10 @@ impl Chart {
             })
             .collect();
         let band = plot_w / n as f64;
-        let plot_bottom = TOP + plot_h;
-        if self.turned {
-            let rise = longest as f64 * CHAR_W * TURN.to_radians().sin() + 12.0;
-            self.label_y = num(plot_bottom + 12.0);
-            self.height = num(HEIGHT.max(plot_bottom + 12.0 + rise + 6.0));
-        }
-        self.labels = shown
+        self.labels = candidates
             .into_iter()
-            .map(|(i, text)| {
-                let mut x = left + (i as f64 + 0.5) * band;
-                // Flat date labels move inward when the cap has already spent
-                // the margin. The reserved width includes a Local zone name.
-                if date_axis && !self.turned {
-                    let chars = read.get(i).map(layout_chars).unwrap_or(0);
-                    let half = chars as f64 * CHAR_W / 2.0;
-                    let min_x = LABEL_PAD + half;
-                    let max_x = width - LABEL_PAD - half;
-                    if max_x >= min_x {
-                        x = x.clamp(min_x, max_x);
-                    }
-                }
+            .zip(layout.labels)
+            .map(|((i, text, chars), (x, hidden))| {
                 let x = num(x);
                 let turn = if self.turned {
                     format!("rotate(-{TURN} {x} {})", self.label_y)
@@ -694,11 +673,14 @@ impl Chart {
                 // A mixed axis is shortened with `short`. The hook would
                 // replace that with the full instant as soon as it mounts.
                 let instant = if date_axis {
-                    read.get(i).and_then(|item| item.instant.as_ref())
+                    cat_read(i).and_then(|item| item.instant.as_ref())
                 } else {
                     None
                 };
                 AxisLabel {
+                    cat: i,
+                    chars,
+                    hidden,
                     x,
                     text,
                     turn,
@@ -716,38 +698,51 @@ impl Chart {
                 }
             })
             .collect();
-        let title = |category: &str, s: &Series, si: usize, i: usize, v: f64| {
-            if series.len() == 1 {
-                format!("{category}: {}", display(si, i, v))
+        let title = |si: usize, i: usize, v: f64| {
+            let shown = match window.origin(si, i) {
+                Some((orig_si, orig_ci)) => display(orig_si, orig_ci, v),
+                None => format_number(v),
+            };
+            let category = cat_label(i);
+            if n_series == 1 {
+                format!("{category}: {shown}")
             } else {
-                format!("{category} · {}: {}", s.name, display(si, i, v))
+                format!("{category} · {}: {shown}", window.series[si].name())
             }
         };
         match kind {
             ChartKind::Line => {
-                for (si, s) in series.iter().enumerate() {
+                for si in 0..n_series {
                     let mut runs = Vec::new();
-                    let mut run = Vec::new();
+                    let mut run_points = Vec::new();
+                    let mut run_coords = Vec::new();
                     let mut dots = Vec::new();
-                    for (i, category) in categories.iter().enumerate() {
+                    for i in 0..n {
                         let x = left + (i as f64 + 0.5) * band;
-                        match value(s, i) {
+                        match window.value(series, si, i) {
                             Some(v) => {
-                                run.push(format!("{},{}", num(x), num(y(v))));
+                                let py = num(y(v));
+                                run_points.push(format!("{},{}", num(x), py));
+                                run_coords.push(format!("{i}:{py}"));
                                 dots.push(Dot {
+                                    cat: i,
                                     x: num(x),
-                                    y: num(y(v)),
-                                    title: title(category, s, si, i, v),
+                                    y: py,
+                                    title: title(si, i, v),
                                 });
                             }
-                            None if !run.is_empty() => {
-                                runs.push(std::mem::take(&mut run).join(" "))
-                            }
+                            None if !run_points.is_empty() => runs.push(LineRun {
+                                points: std::mem::take(&mut run_points).join(" "),
+                                coords: std::mem::take(&mut run_coords).join(" "),
+                            }),
                             None => {}
                         }
                     }
-                    if !run.is_empty() {
-                        runs.push(run.join(" "));
+                    if !run_points.is_empty() {
+                        runs.push(LineRun {
+                            points: run_points.join(" "),
+                            coords: run_coords.join(" "),
+                        });
                     }
                     self.lines.push(Line {
                         runs,
@@ -756,14 +751,17 @@ impl Chart {
                         dot_class: FILL[si],
                     });
                 }
-                self.summary = format!("Line chart of {} over {n} values.", names(series));
+                self.summary = format!("Line chart of {} over {n} values.", names(&window.series));
             }
             ChartKind::StackedBar => {
                 let w = band * 0.7;
-                for (i, category) in categories.iter().enumerate() {
+                let mut coords = Vec::new();
+                for i in 0..n {
                     let (mut up, mut down) = (0.0, 0.0);
-                    for (si, s) in series.iter().enumerate() {
-                        let Some(v) = value(s, i) else { continue };
+                    for (si, &fill) in FILL.iter().enumerate().take(n_series) {
+                        let Some(v) = window.value(series, si, i) else {
+                            continue;
+                        };
                         let (from, to) = if v >= 0.0 {
                             (up, up + v)
                         } else {
@@ -779,35 +777,48 @@ impl Chart {
                             w,
                             y(to),
                             y(from),
-                            FILL[si],
-                            title(category, s, si, i, v),
-                            (si, i),
+                            fill,
+                            title(si, i, v),
+                            window.origin(si, i),
                         ));
+                        coords.push(format!("{i}:0"));
                     }
                 }
-                self.summary = format!("Stacked bar chart of {} across {n} values.", names(series));
+                self.bar_slots = 1;
+                self.bar_coords = coords.join(" ");
+                self.summary = format!(
+                    "Stacked bar chart of {} across {n} values.",
+                    names(&window.series)
+                );
             }
             _ => {
                 let inner = band * 0.7;
-                let w = inner / series.len() as f64;
-                for (i, category) in categories.iter().enumerate() {
-                    for (si, s) in series.iter().enumerate() {
-                        let Some(v) = value(s, i) else { continue };
+                let w = inner / n_series as f64;
+                let mut coords = Vec::new();
+                for i in 0..n {
+                    for (si, &fill) in FILL.iter().enumerate().take(n_series) {
+                        let Some(v) = window.value(series, si, i) else {
+                            continue;
+                        };
                         let x = left + i as f64 * band + (band - inner) / 2.0 + si as f64 * w;
                         self.rects.push(bar(
                             x,
                             w,
                             y(v.max(0.0)),
                             y(v.min(0.0)),
-                            FILL[si],
-                            title(category, s, si, i, v),
-                            (si, i),
+                            fill,
+                            title(si, i, v),
+                            window.origin(si, i),
                         ));
+                        coords.push(format!("{i}:{si}"));
                     }
                 }
-                self.summary = format!("Bar chart of {} across {n} values.", names(series));
+                self.bar_slots = n_series;
+                self.bar_coords = coords.join(" ");
+                self.summary = format!("Bar chart of {} across {n} values.", names(&window.series));
             }
         }
+        self.caption = window.caption;
     }
 
     /// Slices of the first series' positive values, clockwise from the top.
@@ -816,11 +827,10 @@ impl Chart {
         categories: &[String],
         series: &Series,
         donut: bool,
-        value: impl Fn(&Series, usize) -> Option<f64>,
         display: &impl Fn(usize, usize, f64) -> String,
     ) {
         let parts: Vec<(usize, f64)> = (0..categories.len())
-            .filter_map(|i| value(series, i).map(|v| (i, v)))
+            .filter_map(|i| finite_value(series, i).map(|v| (i, v)))
             .collect();
         if parts.iter().any(|(_, v)| *v < 0.0) {
             self.note = "A pie cannot show negative values. The data is below.".into();
@@ -836,16 +846,14 @@ impl Chart {
             self.note = "No data to chart.".into();
             return;
         }
-        if parts.len() > MAX_SLICES {
-            self.note = format!("Too many slices for a pie ({}, at most {MAX_SLICES}). A bar chart reads better; the data is below.", parts.len());
-            return;
-        }
-        let (cx, cy, r) = (WIDTH / 2.0, HEIGHT / 2.0, 100.0);
+        let window = window_pie(parts, categories, display);
+        self.width = num(HEIGHT);
+        let (cx, cy, r) = (HEIGHT / 2.0, HEIGHT / 2.0, 100.0);
         let inner = if donut { r * 0.6 } else { 0.0 };
         let mut start = -std::f64::consts::FRAC_PI_2;
-        for (slot, (i, v)) in parts.iter().enumerate() {
-            let sweep = v / total * std::f64::consts::TAU;
-            let percent = v / total * 100.0;
+        for (slot, slice) in window.slices.iter().enumerate() {
+            let sweep = slice.value / total * std::f64::consts::TAU;
+            let percent = slice.value / total * 100.0;
             self.slices.push(Mark {
                 x: String::new(),
                 y: String::new(),
@@ -853,18 +861,13 @@ impl Chart {
                 h: String::new(),
                 d: arc(cx, cy, r, inner, start, start + sweep),
                 class: FILL[slot],
-                title: format!(
-                    "{}: {} ({:.1}%)",
-                    categories[*i],
-                    display(0, *i, *v),
-                    percent
-                ),
-                at: (0, *i),
+                title: format!("{}: {} ({:.1}%)", slice.label, slice.display, percent),
+                at: slice.at,
                 drill: String::new(),
             });
             self.legend.push(Legend {
                 class: SWATCH[slot],
-                label: categories[*i].clone(),
+                label: slice.label.clone(),
             });
             start += sweep;
         }
@@ -875,9 +878,10 @@ impl Chart {
             "{} chart of {} in {} parts, totalling {}.",
             if donut { "Donut" } else { "Pie" },
             series.name,
-            parts.len(),
+            window.slices.len(),
             format_number(total)
         );
+        self.caption = window.caption;
     }
 }
 
@@ -888,7 +892,7 @@ fn bar(
     bottom: f64,
     class: &'static str,
     title: String,
-    at: (usize, usize),
+    at: Option<(usize, usize)>,
 ) -> Mark {
     Mark {
         x: num(x),
@@ -966,10 +970,10 @@ fn nice(value: f64) -> f64 {
     nice * power
 }
 
-fn names(series: &[Series]) -> String {
+fn names(series: &[PlottedSeries<'_>]) -> String {
     series
         .iter()
-        .map(|s| s.name.as_str())
+        .map(PlottedSeries::name)
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1000,6 +1004,8 @@ struct Read {
     instant: Option<InstantLabel>,
     /// A calendar day, a week, a month-year or an instant.
     date: bool,
+    /// Sortable chronological key when `date` is true.
+    order: Option<DateKey>,
     /// An empty bucket or `(none)`, ignored when deciding the axis is dates.
     blank: bool,
 }
@@ -1064,15 +1070,18 @@ fn is_blank(text: &str) -> bool {
     text.is_empty() || text == "(none)"
 }
 
-/// `Sep 2025`: a month word and a year, and nothing else.
-fn month_year(text: &str) -> bool {
+/// `Sep 2025`: a month word and a year, returning `(year, month)` for ordering.
+fn parse_month_year(text: &str) -> Option<(i16, i8)> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let Some((month, year)) = text.split_once(' ') else {
-        return false;
-    };
-    year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && MONTHS.contains(&month)
+    let (month, year) = text.split_once(' ')?;
+    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let month_idx = MONTHS.iter().position(|&m| m == month)?;
+    let year_num: i16 = year.parse().ok()?;
+    Some((year_num, (month_idx + 1) as i8))
 }
 
 /// `YYYY-MM-DD` as `6 Nov 2026`. The day is the calendar day, not a zone shift.
@@ -1093,6 +1102,7 @@ fn read_category(text: &str, zone: &TimeZone, mode: &'static str, precision: &'s
             text: text.trim().to_owned(),
             instant: None,
             date: false,
+            order: None,
             blank: true,
         };
     }
@@ -1102,6 +1112,7 @@ fn read_category(text: &str, zone: &TimeZone, mode: &'static str, precision: &'s
                 text: format!("Week of {}", date_text(day)),
                 instant: None,
                 date: true,
+                order: Some((day.year(), day.month(), day.day(), 0, 0)),
                 blank: false,
             };
         }
@@ -1111,24 +1122,36 @@ fn read_category(text: &str, zone: &TimeZone, mode: &'static str, precision: &'s
             text: date_text(day),
             instant: None,
             date: true,
+            order: Some((day.year(), day.month(), day.day(), 0, 0)),
             blank: false,
         };
     }
-    if month_year(text) {
+    if let Some((year, month)) = parse_month_year(text) {
         return Read {
             text: text.to_owned(),
             instant: None,
             date: true,
+            order: Some((year, month, 1, 0, 0)),
             blank: false,
         };
     }
     if let Ok(instant) = text.parse::<Timestamp>() {
         let label = instant_label(instant, zone, mode, precision);
         let text = label.text.clone();
+        let utc = instant.to_zoned(TimeZone::UTC);
+        let secs =
+            i32::from(utc.hour()) * 3600 + i32::from(utc.minute()) * 60 + i32::from(utc.second());
         return Read {
             text,
             instant: Some(label),
             date: true,
+            order: Some((
+                utc.year(),
+                utc.month(),
+                utc.day(),
+                secs,
+                utc.subsec_nanosecond(),
+            )),
             blank: false,
         };
     }
@@ -1136,6 +1159,7 @@ fn read_category(text: &str, zone: &TimeZone, mode: &'static str, precision: &'s
         text: text.to_owned(),
         instant: None,
         date: false,
+        order: None,
         blank: false,
     }
 }
@@ -1169,47 +1193,6 @@ fn instant_label(
     }
 }
 
-/// Keeps `left + right` from eating the plot. `floor` is the width the marks need.
-fn fit_plot(mut left: f64, mut right: f64, width: f64, floor: f64) -> (f64, f64) {
-    let floor = floor.min((width - 1.0).max(1.0));
-    let spare = (width - floor).max(0.0);
-    let used = left + right;
-    if used <= spare {
-        return (left, right);
-    }
-    let overflow = used - spare;
-    let from_right = overflow.min(right.max(0.0));
-    right -= from_right;
-    left = (left - (overflow - from_right)).max(0.0);
-    (left, right)
-}
-
-/// Indexes to label, `step` apart, keeping the first and the last when the
-/// gap between them is at least one step. A step that cannot separate the
-/// ends keeps the last point only.
-fn indexes(n: usize, step: usize) -> Vec<usize> {
-    if n == 0 {
-        return Vec::new();
-    }
-    if n == 1 {
-        return vec![0];
-    }
-    let step = step.max(1);
-    if n - 1 < step {
-        return vec![n - 1];
-    }
-    let mut out = vec![0];
-    let mut i = step;
-    while i < n - 1 {
-        if n - 1 - i >= step {
-            out.push(i);
-        }
-        i += step;
-    }
-    out.push(n - 1);
-    out
-}
-
 /// An axis label, shortened; the full text is in the table and each title.
 fn short(text: &str) -> String {
     if text.chars().count() <= LABEL_CHARS {
@@ -1223,94 +1206,6 @@ fn short(text: &str) -> String {
 /// An SVG coordinate: one decimal, so markup stays small and stable.
 fn num(value: f64) -> String {
     format!("{:.1}", (value * 10.0).round() / 10.0)
-}
-
-/// How a value axis writes its ticks: in thousands, millions, billions or
-/// trillions when the axis reaches that far, with just the decimals its step
-/// needs, so `0.0001` steps and trillion-scale axes both read in a few
-/// characters. Past a quadrillion, or below a millionth, in scientific form.
-struct Scale {
-    unit: f64,
-    suffix: &'static str,
-    decimals: usize,
-    scientific: bool,
-    /// A tick this close to zero is zero (float error from adding steps).
-    zero: f64,
-}
-impl Scale {
-    fn new(reach: f64, step: f64) -> Self {
-        let (unit, suffix) = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e4, "K")]
-            .into_iter()
-            .find(|(unit, _)| reach >= *unit)
-            .map_or((1.0, ""), |(unit, suffix)| (unit, suffix));
-        let unit = if suffix == "K" { 1e3 } else { unit };
-        let scaled = step / unit;
-        let decimals = (0..=6)
-            .find(|d| {
-                let s = scaled * 10f64.powi(*d as i32);
-                (s - s.round()).abs() < 1e-6 * s.abs().max(1.0)
-            })
-            .unwrap_or(6);
-        Scale {
-            unit,
-            suffix,
-            decimals,
-            scientific: reach >= 1e15 || step < 1e-6,
-            zero: step * 1e-9,
-        }
-    }
-    fn label(&self, value: f64) -> String {
-        if value.abs() <= self.zero {
-            return "0".into();
-        }
-        if self.scientific {
-            return format!("{value:.1e}");
-        }
-        let text = format!("{:.*}", self.decimals, (value / self.unit).abs());
-        format!("{}{}", grouped(value < 0.0, &text), self.suffix)
-    }
-}
-
-/// A value as the table, a mark's title and a KPI give it: exact (the
-/// shortest text that reads back as the same float), thousands grouped, so
-/// `0.004` and `1,234.567` keep every digit. Scientific past a quadrillion
-/// or below a millionth.
-fn format_exact(value: f64) -> String {
-    if !value.is_finite() {
-        return "—".into();
-    }
-    let abs = value.abs();
-    if abs != 0.0 && !(1e-6..1e15).contains(&abs) {
-        return format!("{value:e}");
-    }
-    grouped(value < 0.0, &abs.to_string())
-}
-
-/// Plain digits with thousands grouped by commas, and a minus only where a
-/// digit other than zero is shown (`-0.00` is `0.00`).
-fn grouped(negative: bool, text: &str) -> String {
-    let (int, frac) = text.split_once('.').unwrap_or((text, ""));
-    let mut out = String::new();
-    if negative && text.bytes().any(|b| b.is_ascii_digit() && b != b'0') {
-        out.push('-');
-    }
-    for (i, digit) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    if !frac.is_empty() {
-        out.push('.');
-        out.push_str(frac);
-    }
-    out
-}
-
-/// Round away floating-point summation noise while retaining small totals.
-fn format_number(value: f64) -> String {
-    let rounded = format!("{value:.14e}").parse::<f64>().unwrap_or(value);
-    format_exact(rounded)
 }
 
 /// The points of a sparkline polyline for a series, in a 60 by 16 box, for

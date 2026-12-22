@@ -17,6 +17,7 @@ mod auth;
 pub mod board;
 pub mod calendar;
 mod chart;
+mod chart_window;
 mod colour;
 pub use colour::{ColourChoice, ColourInput, ColourRole};
 mod components;
