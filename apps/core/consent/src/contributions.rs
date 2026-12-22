@@ -89,7 +89,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, DEFAULT_NEW
 // The consent panel on the Core person page. Person discovers record embeds
 // by kind and passes its id as `person_id`; it never imports us.
 inventory::submit! { Contribution::new(EMBEDS, "core/consent.person", provenance!(), &Embed {
-    slot: "core/consent.person", context: EmbedContext::Record { kind: "core/person" },
+    slot: "person.consent", context: EmbedContext::Record { kind: "core/person" },
     service: crate::web::SERVICE, operation: "person",
     access: Access::Capability(VIEW),
 }) }

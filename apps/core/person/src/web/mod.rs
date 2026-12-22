@@ -2,6 +2,7 @@
 mod create;
 mod custom;
 mod detail;
+mod detail_tabs;
 mod index;
 mod panels;
 
@@ -27,9 +28,12 @@ inventory::submit! { bilibi_module_registry::Contribution::new(PAGE_WRITES, SERV
         ("reveal", "base.privacy.field.reveal"), ("export", "base.bulk_data.export.start"), ("export_selected", "base.bulk_data.export.start"), ("bulk_update", "base.bulk_data.update.start")],
     pending: Pending::None,
 }) }
+pub(super) const HISTORY_ANCHOR: &str = "person-record-history";
+
 #[derive(Clone)]
 pub struct RecordPanel {
     anchor: String,
+    slot: &'static str,
     embed: String,
     access: bilibi_module_registry::contributions::Access,
 }
@@ -117,6 +121,7 @@ impl Pages {
             "detail" => Box::new(detail::Detail::new(
                 self.clone(),
                 id(request.path)?,
+                request.query,
                 request.framed,
             )),
             "contact" => Box::new(panels::Contact::new(
@@ -225,10 +230,11 @@ pub fn person_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
         if (person && entry.id != "person.contacts") || history {
             panels.push(RecordPanel {
                 anchor: if history {
-                    "person-record-history".into()
+                    HISTORY_ANCHOR.into()
                 } else {
                     format!("person-panel-{}", entry.id.replace(['.', '/'], "-"))
                 },
+                slot: embed.slot,
                 embed: entry.id.into(),
                 access: embed.access,
             });

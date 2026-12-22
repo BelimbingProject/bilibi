@@ -1,3 +1,4 @@
+use super::detail_tabs::Reveal;
 use super::*;
 use crate::{
     contributions::{RETIRE, UPDATE},
@@ -6,18 +7,11 @@ use crate::{
 };
 use bilibi_agent_api::Error as ContractError;
 use bilibi_ui::{
-    BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, CommitStates, CommitStatus,
-    ConfirmDialog, Fact, Facts, Field, Header, InlineChoice, InlineEdit, InlineField, InputKind,
-    LivePanelStack, PageVariant, Restricted, SectionHeading,
+    BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, CommitStates, CommitStatus, Fact,
+    Facts, Field, Header, InlineChoice, InlineEdit, InlineField, InputKind, LivePanelStack,
+    PageVariant, Restricted, SectionHeading,
 };
 use std::collections::BTreeMap;
-
-/// The reveal dialog of one masked contact: the reason typed so far and its errors.
-struct Reveal {
-    field: String,
-    reason: String,
-    errors: Vec<String>,
-}
 
 #[derive(Template)]
 #[template(path = "person_detail.html")]
@@ -36,6 +30,7 @@ struct Actions {
 pub(super) struct Detail {
     pub pages: Pages,
     pub id: PersonId,
+    tab: detail_tabs::DetailTab,
     active_panels: Vec<PanelSpec>,
     statuses: CommitStates,
     /// The person's name and reviewed input.
@@ -52,12 +47,13 @@ pub(super) struct Detail {
     picking: BTreeMap<String, String>,
 }
 impl Detail {
-    pub fn new(pages: Pages, id: PersonId, framed: bool) -> Self {
+    pub fn new(pages: Pages, id: PersonId, query: &HashMap<String, String>, framed: bool) -> Self {
         Self {
             framed,
             picking: BTreeMap::new(),
             pages,
             id,
+            tab: detail_tabs::DetailTab::parse(query),
             active_panels: Vec::new(),
             statuses: CommitStates::default(),
             pending_retire: None,
@@ -166,66 +162,19 @@ impl Detail {
             ..Card::default()
         })
     }
-    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+    async fn overview_cards(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        person: &Person,
+    ) -> Result<[Html; 2]> {
         let client = db.get().await?;
         let words = bilibi_grid::RecordWords::load(&**client, scope, "persons").await?;
         db.release();
-        let person = self.pages.persons.read(db, scope, self.id).await?;
-        self.active_panels.clear();
-        for panel in &self.pages.person_panels {
-            if self.pages.embed_allowed(db, scope, panel.access).await? {
-                let mut path = HashMap::from([
-                    ("panel".into(), panel.anchor.clone()),
-                    ("id".into(), self.id.get().to_string()),
-                    ("kinds".into(), "person".into()),
-                ]);
-                // The record-history panel accepts exactly panel/kinds/id
-                // (`bilibi_audit_views::history`); the Person panels also
-                // read the person under their own name.
-                if panel.anchor != "person-record-history" {
-                    path.insert("person_id".into(), self.id.get().to_string());
-                }
-                self.active_panels.push(PanelSpec {
-                    id: panel.anchor.clone(),
-                    embed: panel.embed.clone(),
-                    path,
-                    query: HashMap::new(),
-                });
-            }
-        }
         let editable = person.retired_at.is_none() && self.pages.allowed(db, scope, UPDATE).await?;
-        let mut actions = Html::EMPTY;
-        if person.retired_at.is_none()
-            && person.system_key.is_none()
-            && self.pages.allowed(db, scope, RETIRE).await?
-        {
-            actions.push(&render(Button {
-                id: "person-retire",
-                button_type: "button",
-                event: "request_retire",
-                variant: ButtonVariant::Danger,
-                body: Html::text("Retire contact"),
-                ..Button::default()
-            })?);
-        }
-        let back = render(BackLink {
-            href: "/contacts",
-            id: "person-back",
-            title: "Back to contacts",
-            ..BackLink::default()
-        })?;
-        let actions = render(Actions {
-            retire: actions,
-            back,
-        })?;
-        let header = render(Header {
-            title: Html::text(&person.name),
-            actions,
-            ..Header::default()
-        })?;
         let kind = kind_key(person.kind);
         let kind_field = self.inline(
-            &person,
+            person,
             "kind",
             words.get(&super::fields::KIND),
             kind,
@@ -254,7 +203,7 @@ impl Detail {
                 title: words.get(&super::fields::NAME),
                 value: render(InlineEdit {
                     field: self.inline(
-                        &person,
+                        person,
                         "name",
                         words.get(&super::fields::NAME),
                         &person.name,
@@ -318,7 +267,7 @@ impl Detail {
             let stored = person.custom.get(&definition.key);
             let value = super::custom::inline_value(definition, stored);
             let mut field = self.inline(
-                &person,
+                person,
                 &name,
                 &definition.label,
                 &value,
@@ -364,79 +313,66 @@ impl Detail {
             body: identity,
             ..Card::default()
         })?;
-        let dialog = if let Some(reveal) = &self.reveal {
-            let mut actions = render(Button {
-                button_type: "button",
-                event: "close_reveal",
-                body: Html::text("Cancel"),
-                ..Button::default()
-            })?;
+        let contacts = self
+            .contacts(db, scope, &words, person, "person-contact", true)
+            .await?;
+        Ok([identity, contacts])
+    }
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
+        let person = self.pages.persons.read(db, scope, self.id).await?;
+        let plan = detail_tabs::plan_panels(&self.pages, db, scope, self.id, self.tab).await?;
+        self.tab = plan.active_tab;
+        self.active_panels = plan.mounted_panels;
+        let mut actions = Html::EMPTY;
+        if person.retired_at.is_none()
+            && person.system_key.is_none()
+            && self.pages.allowed(db, scope, RETIRE).await?
+        {
             actions.push(&render(Button {
-                button_type: "submit",
-                variant: ButtonVariant::Primary,
-                body: Html::text("Reveal"),
+                id: "person-retire",
+                button_type: "button",
+                event: "request_retire",
+                variant: ButtonVariant::Danger,
+                body: Html::text("Retire contact"),
                 ..Button::default()
             })?);
-            let field = Field::in_form("reveal", "reason")
-                .id("person-reveal-reason")
-                .label("Why you need the full value")
-                .hint("Case or ticket reference recorded with this reveal.")
-                .value(reveal.reason.clone())
-                .errors(reveal.errors.clone())
-                .required();
-            let title = format!(
-                "Reveal {}",
-                if reveal.field == "email" {
-                    "personal email"
-                } else {
-                    "personal phone"
-                }
-            );
-            render(bilibi_ui::Modal {
-                id: "person-reveal-modal",
-                title: &title,
-                cancel_event: "close_reveal",
-                description: "Revealing shows the full masked contact temporarily here.",
-                body: render(bilibi_ui::Form {
-                    id: "person-reveal-form",
-                    event: "reveal",
-                    body: render(field)?,
-                    actions,
-                    ..bilibi_ui::Form::default()
-                })?,
-                ..bilibi_ui::Modal::default()
-            })?
-        } else if let Some((name, _)) = &self.pending_retire {
-            render(
-                ConfirmDialog {
-                    id: "person-retire-confirm",
-                    consequence: &format!("{name} will be retired."),
-                    detail:
-                        "Nothing is deleted, but the contact can never be edited or linked again.",
-                    confirm: "Retire",
-                    working: "Retiring…",
-                    confirm_event: "retire",
-                    cancel_event: "cancel_retire",
-                }
-                .destructive(),
-            )?
-        } else {
-            Html::EMPTY
-        };
-        let panels = self.panels();
-        let panel_ids: Vec<_> = panels
-            .iter()
-            .filter(|panel| panel.id != "person-record-history")
-            .map(|panel| panel.id.as_str())
-            .collect();
-        let contacts = self
-            .contacts(db, scope, &words, &person, "person-contact", true)
-            .await?;
+        }
+        let back = render(BackLink {
+            href: "/contacts",
+            id: "person-back",
+            title: "Back to contacts",
+            ..BackLink::default()
+        })?;
+        let actions = render(Actions {
+            retire: actions,
+            back,
+        })?;
+        let header = render(Header {
+            title: Html::text(&person.name),
+            actions,
+            ..Header::default()
+        })?;
+        let mut parts = Vec::new();
+        if plan.available_tabs.len() > 1 {
+            parts.push(detail_tabs::render_tabs(
+                self.id,
+                &plan.available_tabs,
+                plan.active_tab,
+            )?);
+        }
+        if plan.active_tab == detail_tabs::DetailTab::Overview {
+            parts.extend(self.overview_cards(db, scope, &person).await?);
+        }
+        let dialog = detail_tabs::detail_dialog(
+            self.reveal.as_ref(),
+            self.pending_retire.as_ref().map(|(name, _)| name.as_str()),
+        )?;
+        let panel_ids: Vec<_> = plan.tab_panel_ids.iter().map(String::as_str).collect();
         let body = render(View {
             person: &person,
             header,
             sections: render(LivePanelStack {
-                parts: &[identity, contacts],
+                parts: &parts,
                 panel_ids: &panel_ids,
             })?,
             dialog,
@@ -449,6 +385,7 @@ impl Detail {
                 ..bilibi_ui::Page::default()
             })?
             .to_string(),
+            query: plan.active_tab.query(),
             notice: self.notice.take(),
             rows: 1,
             ..LiveBody::default()
@@ -906,7 +843,15 @@ impl LiveState<Scope, Error> for Detail {
                     self.handle(request.db, request.scope, request.credential, value)
                         .await?;
                 }
-                LiveInput::Params(_) => {}
+                LiveInput::Params(values) => {
+                    let next_tab = detail_tabs::DetailTab::parse(values);
+                    if next_tab != self.tab {
+                        self.tab = next_tab;
+                        self.statuses = CommitStates::default();
+                        self.reveal = None;
+                        self.picking.clear();
+                    }
+                }
             }
             self.view(request.db, request.scope).await
         })

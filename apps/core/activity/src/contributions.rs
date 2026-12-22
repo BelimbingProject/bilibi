@@ -293,7 +293,7 @@ inventory::submit! { Contribution::new(EMBEDS, "core/activity.company", provenan
     access: Access::Capability(VIEW),
 }) }
 inventory::submit! { Contribution::new(EMBEDS, "core/activity.person", provenance!(), &Embed {
-    slot: "core/activity.person", context: EmbedContext::Record { kind: "core/person" },
+    slot: "person.activities", context: EmbedContext::Record { kind: "core/person" },
     service: crate::web::SERVICE, operation: "person",
     access: Access::Capability(VIEW),
 }) }

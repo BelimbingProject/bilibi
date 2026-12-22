@@ -21,7 +21,7 @@ pub(super) struct Contact {
 impl Contact {
     pub fn new(pages: Pages, id: PersonId, anchor: String, framed: bool) -> Self {
         Self {
-            detail: detail::Detail::new(pages, id, framed),
+            detail: detail::Detail::new(pages, id, &HashMap::new(), framed),
             anchor,
             framed,
         }
