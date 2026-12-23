@@ -379,7 +379,7 @@ impl Index {
                             }
                             WriteError::NotFound => "That address no longer exists.".into(),
                             WriteError::Access(Error::Forbidden) => {
-                                "You do not have permission to delete addresses.".into()
+                                bilibi_ui::forbidden("delete addresses")
                             }
                             _ => format!("{name} was not deleted. Reload the page and try again."),
                         };
@@ -423,10 +423,9 @@ impl Index {
             Err(WriteError::NotFound) => self
                 .flash
                 .put(StatusKind::Error, "That address no longer exists."),
-            Err(WriteError::Access(Error::Forbidden)) => self.flash.put(
-                StatusKind::Error,
-                "You do not have permission to delete addresses.",
-            ),
+            Err(WriteError::Access(Error::Forbidden)) => self
+                .flash
+                .put(StatusKind::Error, bilibi_ui::forbidden("delete addresses")),
             Err(_) => self.flash.put(
                 StatusKind::Error,
                 format!("{name} was not deleted. Reload the page and try again."),
@@ -740,10 +739,8 @@ impl LiveState<Scope, Error> for Index {
                             )
                             .await?;
                         } else {
-                            self.flash.put(
-                                StatusKind::Error,
-                                "You do not have permission to delete addresses.",
-                            );
+                            self.flash
+                                .put(StatusKind::Error, bilibi_ui::forbidden("delete addresses"));
                         }
                     }
                     "cancel_delete" => {

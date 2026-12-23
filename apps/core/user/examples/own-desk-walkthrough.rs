@@ -22,7 +22,7 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 type Error = Box<dyn std::error::Error>;
 type Pages = PageService<Scope, bilibi_database::Error>;
 
-const OWN_REMOVAL: &str = "You cannot remove your own desk; ask another desk manager.";
+const OWN_REMOVAL: &str = "You cannot remove your own desk. Ask your administrator.";
 
 /// Mounts a `core/user.pages` operation (record 1) and sends the events.
 async fn page(

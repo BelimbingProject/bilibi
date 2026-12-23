@@ -254,7 +254,7 @@ pub(crate) async fn no_desk_alert(db: &Db, scope: &Scope, id: &str) -> Result<Ht
             ..ActionLink::default()
         })?);
     } else {
-        body.push(&Html::text("Ask an administrator to give you a desk."));
+        body.push(&Html::text("Ask your administrator to give you a desk."));
     }
     render(Alert {
         kind: StatusKind::Info,
@@ -392,12 +392,11 @@ pub(crate) fn sentences(fields: &std::collections::BTreeMap<String, Vec<String>>
 }
 
 /// What a stale version says on a page.
-pub(crate) const STALE: &str =
-    "The activity changed since this page loaded. Reload before trying again.";
+pub(crate) const STALE: &str = bilibi_ui::stale_record();
 
 /// What a refused contract call says on the page. `Unauthorized` and a
 /// step-up request go back to the host unchanged.
-const DONE_FORBIDDEN: &str = "You do not have permission to mark this activity done.";
+const DONE_FORBIDDEN: &str = "mark this activity done";
 const DONE_FAILED: &str = "The activity was not marked done. Try again.";
 
 pub(crate) enum Refusal {
@@ -414,7 +413,9 @@ pub(crate) fn refusal(
         E::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
             return Err(error)
         }
-        E::Forbidden | E::Backend(Error::Forbidden) => Refusal::Message(forbidden.into()),
+        E::Forbidden | E::Backend(Error::Forbidden) => {
+            Refusal::Message(bilibi_ui::forbidden(forbidden))
+        }
         E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_) => {
             Refusal::Message(STALE.into())
         }

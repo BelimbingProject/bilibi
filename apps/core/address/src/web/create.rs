@@ -177,10 +177,9 @@ impl Create {
             },
             Err(error) if fatal(&error) => return Err(Error::Unauthorized),
             Err(WriteError::Invalid(errors)) => self.errors = errors,
-            Err(WriteError::Access(Error::Forbidden)) => self.flash.put(
-                StatusKind::Error,
-                "You do not have permission to create addresses or write these fields.",
-            ),
+            Err(WriteError::Access(Error::Forbidden)) => self
+                .flash
+                .put(StatusKind::Error, bilibi_ui::forbidden("create addresses")),
             Err(_) => self
                 .flash
                 .put(StatusKind::Error, "The address was not created. Try again."),

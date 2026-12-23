@@ -316,7 +316,7 @@ impl State {
         {
             Ok(hits) => hits,
             Err(Error::Forbidden) => {
-                self.refuse("You do not have permission to choose staff for a team.");
+                self.refuse(&bilibi_ui::forbidden("choose staff for a team"));
                 return Ok(());
             }
             Err(e) => return Err(e),
@@ -391,7 +391,7 @@ impl State {
             "confirm_remove_role",
         ];
         if writes.contains(&event) && !self.can_create {
-            self.refuse("You do not have permission to change teams.");
+            self.refuse(&bilibi_ui::forbidden("change teams"));
             return Ok(());
         }
         match event {

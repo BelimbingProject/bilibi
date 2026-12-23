@@ -32,7 +32,6 @@ bilibi_table_columns::table_columns! { "core/address",
         .exclude(&[("address_id", "Every row is of the address this page shows")]);
 }
 
-const FORBIDDEN: &str = "You do not have permission to update addresses.";
 const IDS: Ids = Ids {
     prefix: "address-location",
     country: "address-location-country",
@@ -247,14 +246,10 @@ impl Detail {
                 let reasons: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
                 CommitStatus::refusal(label, submitted, &reasons)
             }
-            Err(WriteError::Stale) => CommitStatus::refusal(
-                label,
-                submitted,
-                &["has changed since this edit began; reload before trying again"],
-            ),
+            Err(WriteError::Stale) => CommitStatus::Error(bilibi_ui::stale_record().into()),
             Err(WriteError::Access(Error::Forbidden)) => {
                 self.statuses.clear_saved();
-                CommitStatus::Error(FORBIDDEN.into())
+                CommitStatus::Error(bilibi_ui::forbidden("update addresses"))
             }
             Err(error) => failure(&error),
         };
@@ -313,15 +308,14 @@ impl Detail {
             }
             Err(WriteError::Stale) => self.statuses.put(
                 "location",
-                CommitStatus::Error(
-                    "The address changed while you edited its location. Cancel and apply again."
-                        .into(),
-                ),
+                CommitStatus::Error(bilibi_ui::stale_record().into()),
             ),
             Err(WriteError::Access(Error::Forbidden)) => {
                 self.editing = None;
-                self.statuses
-                    .put("location", CommitStatus::Error(FORBIDDEN.into()));
+                self.statuses.put(
+                    "location",
+                    CommitStatus::Error(bilibi_ui::forbidden("update addresses")),
+                );
             }
             Err(error) => self.statuses.put("location", failure(&error)),
         }
@@ -352,8 +346,10 @@ impl Detail {
                     self.save_fact(db, scope, credential, name, submitted, version)
                         .await?;
                 } else {
-                    self.statuses
-                        .put(name, CommitStatus::Error(FORBIDDEN.into()));
+                    self.statuses.put(
+                        name,
+                        CommitStatus::Error(bilibi_ui::forbidden("update addresses")),
+                    );
                 }
             }
             "edit_location" => {
@@ -374,8 +370,10 @@ impl Detail {
                     });
                     self.statuses.put("location", CommitStatus::None);
                 } else {
-                    self.statuses
-                        .put("location", CommitStatus::Error(FORBIDDEN.into()));
+                    self.statuses.put(
+                        "location",
+                        CommitStatus::Error(bilibi_ui::forbidden("update addresses")),
+                    );
                 }
             }
             "cancel_edit_location" => self.editing = None,
@@ -396,8 +394,10 @@ impl Detail {
                     self.save_location(db, scope, credential, value).await?;
                 } else {
                     self.editing = None;
-                    self.statuses
-                        .put("location", CommitStatus::Error(FORBIDDEN.into()));
+                    self.statuses.put(
+                        "location",
+                        CommitStatus::Error(bilibi_ui::forbidden("update addresses")),
+                    );
                 }
             }
             "grid" => match self.columns.handle(

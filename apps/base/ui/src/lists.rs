@@ -649,7 +649,7 @@ impl EmptyState {
     pub fn heading(&self) -> String {
         match &self.mode {
             EmptyMode::Missing { title, .. } => title.clone(),
-            EmptyMode::Forbidden(action) => format!("You do not have permission to {action}."),
+            EmptyMode::Forbidden(action) => crate::feedback::forbidden_sentence(action),
         }
     }
 
@@ -657,7 +657,7 @@ impl EmptyState {
         match &self.mode {
             EmptyMode::Missing { reason, .. } if reason.is_empty() => vec![],
             EmptyMode::Missing { reason, .. } => vec![reason],
-            EmptyMode::Forbidden(_) => vec!["Ask your administrator if you need access."],
+            EmptyMode::Forbidden(_) => vec![crate::feedback::ASK_ADMINISTRATOR],
         }
     }
 }

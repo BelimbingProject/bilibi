@@ -48,12 +48,12 @@ pub enum Error {
     /// A temporary capacity limit; the caller may retry shortly.
     #[error("Busy. Try again shortly.")]
     Busy,
-    #[error("The record changed. Reload before saving")]
+    #[error("Someone else changed this. Reload and try again.")]
     Conflict,
     /// Optimistic-concurrency conflict carrying the authorized record's live
     /// revision so callers can reload or retry without guessing. Construct via
     /// [`Error::stale`] only after tenant scoping and authorization succeed.
-    #[error("The record changed. Reload before saving")]
+    #[error("Someone else changed this. Reload and try again.")]
     Stale { current_revision: serde_json::Value },
     #[error("Database unavailable")]
     Database(#[source] Traced<tokio_postgres::Error>),

@@ -484,7 +484,7 @@ fn render(
             html.push(&Html::text(" to work in a company."));
             html
         } else {
-            Html::text("Your account has no desk yet. Ask an administrator for a desk.")
+            Html::text("Your account has no desk yet. Ask your administrator for a desk.")
         };
         Html::render(&Alert {
             id: "dashboard-no-desk-notice",
@@ -595,7 +595,8 @@ impl LiveState<Scope, Error> for Dash {
                     match self.event(&mut request, &mut arrangement, event).await {
                         Ok(()) => {}
                         Err(error) if error.is_conflict() => {
-                            self.flash = Some((StatusKind::Error, "The dashboard changed. Review the current arrangement and try again.".into()));
+                            self.flash =
+                                Some((StatusKind::Error, bilibi_ui::stale_record().into()));
                         }
                         Err(Error::Forbidden) if scope.impersonator().is_some() => {
                             self.flash = Some((

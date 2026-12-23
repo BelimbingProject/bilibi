@@ -72,7 +72,6 @@ bilibi_table_columns::table_columns! { "base/media",
 pub const PATH: &str = "/system/media/quarantine";
 pub(crate) const PAGES: &str = "base/media.pages";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const DENIED: &str = "You do not have permission to manage quarantined files.";
 const STATES: [&str; 7] = [
     "attention",
     "infected",
@@ -343,7 +342,7 @@ impl Index {
                 return Err(error)
             }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.flash(StatusKind::Error, DENIED)
+                self.flash(StatusKind::Error, bilibi_ui::forbidden("manage quarantined files"))
             }
             Err(ContractError::InvalidInput(fields)) => {
                 let reason = fields

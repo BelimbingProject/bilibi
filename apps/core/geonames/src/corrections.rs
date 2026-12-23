@@ -112,7 +112,7 @@ pub(crate) type FieldError = bilibi_agent_api::FieldError;
 pub enum PostcodeWriteError {
     #[error("Not found")]
     NotFound,
-    #[error("The record changed. Reload before saving")]
+    #[error("Someone else changed this. Reload and try again.")]
     Stale,
     #[error("Invalid input")]
     Invalid(Vec<FieldError>),

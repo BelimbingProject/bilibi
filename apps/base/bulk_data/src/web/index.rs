@@ -345,7 +345,7 @@ impl Index {
                 error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
             )) => Err(error),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.say(StatusKind::Error, "You do not have permission to do that.");
+                self.say(StatusKind::Error, bilibi_ui::forbidden("change imports"));
                 Ok(false)
             }
             Err(ContractError::InvalidInput(fields)) => {
@@ -366,10 +366,7 @@ impl Index {
                 Ok(false)
             }
             Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
-                self.say(
-                    StatusKind::Error,
-                    "This import changed since the list loaded. Its current state is shown; try again.",
-                );
+                self.say(StatusKind::Error, bilibi_ui::stale_record());
                 Ok(false)
             }
             Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {

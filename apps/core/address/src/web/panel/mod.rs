@@ -50,7 +50,7 @@ fn profile(owner: PartyId) -> Profile {
             noun: "company",
             caption: "Company addresses",
             query: "company",
-            forbidden: "You do not have permission to edit companies.",
+            forbidden: "edit companies",
             empty_manage: "Attach an existing address, or create one and attach it.",
             empty_read: "Ask someone who can edit companies to attach one.",
             empty_read_only:
@@ -62,7 +62,7 @@ fn profile(owner: PartyId) -> Profile {
             noun: "person",
             caption: "Person addresses",
             query: "person",
-            forbidden: "You do not have permission to edit people.",
+            forbidden: "edit people",
             empty_manage: "Attach an existing address, or create one and attach it.",
             empty_read: "Ask someone who can edit people to attach one.",
             empty_read_only: "This person is retired and read-only, so no address can be attached.",
@@ -198,7 +198,10 @@ impl Panel {
     /// A write the owner refused: say so, and stop offering controls.
     fn forbidden(&mut self) {
         self.can_manage = false;
-        self.notice(NoticeKind::Error, self.profile.forbidden);
+        self.notice(
+            NoticeKind::Error,
+            bilibi_ui::forbidden(self.profile.forbidden),
+        );
     }
     /// The sentence for a refused attachment write.
     fn refusal(&self, error: &WriteError, fallback: &str) -> String {
@@ -210,11 +213,8 @@ impl Panel {
                     self.profile.noun
                 )
             }
-            WriteError::Stale => {
-                "The address link changed while you were editing it. Review it and try again."
-                    .into()
-            }
-            WriteError::Access(Error::Forbidden) => self.profile.forbidden.into(),
+            WriteError::Stale => bilibi_ui::stale_record().into(),
+            WriteError::Access(Error::Forbidden) => bilibi_ui::forbidden(self.profile.forbidden),
             _ => fallback.into(),
         }
     }

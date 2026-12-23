@@ -35,7 +35,7 @@ pub(crate) const DEFINITION: &str = "core/activity.reminders";
 /// off, or a tenant that denied the principal, is the reason it cannot, so the
 /// message names the fix.
 pub(crate) const SITE_OFF: &str =
-    "Reminders are off for this site. Ask an owner to turn them on in Schedules.";
+    "Reminders are off for this site. Ask your administrator to turn them on in Schedules.";
 
 /// An open task, call or meeting with a time, whose own offsets were not
 /// set to none. The page says [`SITE_OFF`] when the sweep cannot run.

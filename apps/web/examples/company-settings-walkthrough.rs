@@ -680,19 +680,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (bad_query, expected_error) in [
         (
             "company=global",
-            "You do not have permission to manage platform settings.",
+            "You do not have permission to manage platform settings. Ask the server owner if you need access.",
         ),
         (
             "company=tenant",
-            "You do not have permission to manage platform settings.",
+            "You do not have permission to manage platform settings. Ask the server owner if you need access.",
         ),
         (
             "company=101",
-            "You do not have permission to manage this company&#39;s settings.",
+            "You do not have permission to manage this company&#39;s settings. Ask your administrator if you need access.",
         ),
         (
             "company=1",
-            "You do not have permission to manage this company&#39;s settings.",
+            "You do not have permission to manage this company&#39;s settings. Ask your administrator if you need access.",
         ),
         (
             "company=102",

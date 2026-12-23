@@ -520,7 +520,7 @@ impl LiveState<Scope, Error> for Invite {
                         ) => {
                             self.notice = Some((
                                 StatusKind::Error,
-                                "You do not have permission to send this invitation.".into(),
+                                bilibi_ui::forbidden("send this invitation"),
                             ));
                         }
                         Err(ContractError::Backend(Error::Refused(reason))) => {

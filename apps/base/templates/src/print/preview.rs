@@ -102,7 +102,7 @@ impl Previews {
         unit.try_get().await?;
         let client = unit.get_mut().await?;
         let company = scope.current_company().ok_or_else(|| {
-            Error::refused("You have no desk. Ask a tenant owner for one to preview a print.")
+            Error::refused("You have no desk. Ask your administrator for one to preview a print.")
         })?;
         let reference = Reference {
             subject: scope.user().to_string(),

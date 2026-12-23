@@ -5,4 +5,4 @@
 <div>{% call forms::input(field=field) %}{% endcall %}</div>
 {{ save|safe }}
 </form>
-{% else %}<p id="schedule-retention-read-only" class="ui-before text-xs text-ink-muted">You do not have permission to change this.</p>{% endif %}
+{% else %}<p id="schedule-retention-read-only" class="ui-before text-xs text-ink-muted">{{ bilibi_ui::forbidden("change retention") }}</p>{% endif %}

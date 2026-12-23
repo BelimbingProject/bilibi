@@ -1486,10 +1486,10 @@ impl Panel {
                             Err(
                                 ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
                             ) => {
-                                let message = "You do not have permission to edit this affiliation, or the field is hidden from you.";
-                                self.notice = Some((bilibi_ui::StatusKind::Error, message.into()));
+                                let message = bilibi_ui::forbidden("edit this affiliation");
+                                self.notice = Some((bilibi_ui::StatusKind::Error, message.clone()));
                                 self.statuses.clear_saved();
-                                CommitStatus::Error(message.into())
+                                CommitStatus::Error(message)
                             }
                             Err(error)
                                 if !changed(&error)
@@ -1501,11 +1501,9 @@ impl Panel {
                                     &["is not in the accepted shape"],
                                 )
                             }
-                            Err(error) if changed(&error) => CommitStatus::refusal(
-                                field_label,
-                                echoed,
-                                &["has changed since this edit began; reload before trying again"],
-                            ),
+                            Err(error) if changed(&error) => {
+                                CommitStatus::Error(bilibi_ui::stale_record().into())
+                            }
                             Err(_) => CommitStatus::failure(),
                         }
                     }
@@ -1534,7 +1532,7 @@ impl Panel {
                 } else {
                     self.notice = Some((
                         bilibi_ui::StatusKind::Error,
-                        "You do not have permission to end this affiliation.".into(),
+                        bilibi_ui::forbidden("end this affiliation"),
                     ));
                 }
             }
@@ -1565,17 +1563,19 @@ impl Panel {
                             "Affiliation ended. The dated record is kept.".into(),
                         ));
                     }
-                    Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
+                    Err(ContractError::Backend(
+                        error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                    )) => return Err(error),
                     Err(error) if changed(&error) => {
-                        pending.error =
-                            "The affiliation changed while this was open. Review it before trying again.".into()
+                        pending.error = bilibi_ui::stale_record().into()
                     }
                     Err(ContractError::InvalidInput(_)) => {
                         pending.error = "must be on or after the from date".into()
                     }
                     Err(_) => {
                         pending.error =
-                            "The affiliation was not ended. Review your permission and try again.".into()
+                            "The affiliation was not ended. Review your permission and try again."
+                                .into()
                     }
                 }
             }
@@ -1598,7 +1598,7 @@ impl Panel {
                 } else {
                     self.notice = Some((
                         bilibi_ui::StatusKind::Error,
-                        "You do not have permission to unlink this affiliation.".into(),
+                        bilibi_ui::forbidden("unlink this affiliation"),
                     ));
                 }
             }
@@ -1623,7 +1623,7 @@ impl Panel {
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
                         Err(error) if changed(&error) => (
                             bilibi_ui::StatusKind::Error,
-                            "The affiliation changed while confirmation was open. Review it before trying again.".into(),
+                            bilibi_ui::stale_record().into(),
                         ),
                         Err(_) => (
                             bilibi_ui::StatusKind::Error,

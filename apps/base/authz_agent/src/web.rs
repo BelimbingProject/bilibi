@@ -37,7 +37,6 @@ use std::{
 
 pub const PAGES: &str = "base/authz_agent.automation-pages";
 pub const PATH: &str = "/authz/automation";
-const DENIED: &str = "You do not have permission to change automation access.";
 /// The standard History control the page mounts in its header.
 const HISTORY_PANEL: &str = "automation-history";
 const HISTORY_EMBED: &str = "audit.record-history";
@@ -267,7 +266,10 @@ impl State {
                     });
                     self.flash = None;
                 } else {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(
+                        StatusKind::Error,
+                        bilibi_ui::forbidden("change automation access"),
+                    );
                 }
             }
             "cancel-consent" => self.pending = None,
@@ -311,7 +313,10 @@ impl State {
                         error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
                     )) => return Err(error),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.flash(StatusKind::Error, DENIED)
+                        self.flash(
+                            StatusKind::Error,
+                            bilibi_ui::forbidden("change automation access"),
+                        )
                     }
                     Err(_) => self.flash(
                         StatusKind::Error,

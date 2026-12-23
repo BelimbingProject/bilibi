@@ -244,7 +244,7 @@ impl LiveState<Scope, Error> for CurrentCompany {
                         if can_manage_desks {
                             "Assign yourself a desk in Users to work in a company."
                         } else {
-                            "Ask an administrator for a desk to see a company here."
+                            "Ask your administrator for a desk to see a company here."
                         },
                     )
                     .id("dashboard-current-company-none");

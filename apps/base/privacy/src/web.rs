@@ -264,13 +264,11 @@ fn refusal(error: ContractError, denied: &str, failed: &str) -> Result<(StatusKi
             Err(error)
         }
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-            Ok((StatusKind::Error, denied.into()))
+            Ok((StatusKind::Error, bilibi_ui::forbidden(denied)))
         }
-        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => Ok((
-            StatusKind::Error,
-            "The record changed while you were looking at it. It now shows its latest state."
-                .into(),
-        )),
+        ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
+            Ok((StatusKind::Error, bilibi_ui::stale_record().into()))
+        }
         ContractError::InvalidInput(_) => Ok((
             StatusKind::Error,
             "Check the highlighted fields and try again.".into(),
@@ -518,7 +516,7 @@ impl Requests {
                         dialog.errors = field_errors(&error);
                         self.flash = Some(refusal(
                             error,
-                            "You do not have permission to record requests.",
+                            "record requests",
                             "The request could not be recorded.",
                         )?);
                     }
@@ -1178,7 +1176,7 @@ impl RequestPage {
                         });
                         self.flash = Some(refusal(
                             error,
-                            "You do not have permission to change this request.",
+                            "change this request",
                             "The request could not be changed.",
                         )?);
                     }
@@ -1209,7 +1207,7 @@ impl RequestPage {
                     Err(error) => {
                         self.flash = Some(refusal(
                             error,
-                            "You cannot approve this request.",
+                            "approve this request",
                             "The request could not be approved.",
                         )?)
                     }
@@ -1245,7 +1243,7 @@ impl RequestPage {
                     Err(error) => {
                         self.flash = Some(refusal(
                             error,
-                            "You cannot run this request again.",
+                            "run this request again",
                             "The request could not be run again.",
                         )?)
                     }
@@ -1261,7 +1259,7 @@ impl RequestPage {
                     Err(error) => {
                         self.flash = Some(refusal(
                             error,
-                            "You cannot send this erasure for approval.",
+                            "send this erasure for approval",
                             "The erasure could not be sent. Check that its approval rules are published on Approval rules.",
                         )?)
                     }
@@ -2178,7 +2176,7 @@ impl Holds {
                         }
                         self.flash = Some(refusal(
                             error,
-                            "You do not have permission to place legal holds.",
+                            "place legal holds",
                             "The hold could not be placed.",
                         )?);
                     }
@@ -2227,7 +2225,7 @@ impl Holds {
                         }
                         self.flash = Some(refusal(
                             error,
-                            "You do not have permission to release legal holds.",
+                            "release legal holds",
                             "The hold could not be released.",
                         )?);
                         self.dialog = Some(HoldDialog::Release {

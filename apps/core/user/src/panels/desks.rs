@@ -156,10 +156,7 @@ impl Desks {
                     .is_ok()
         };
         if !allowed {
-            self.notice = Some((
-                NoticeKind::Error,
-                "You do not have permission to change desks.".into(),
-            ));
+            self.notice = Some((NoticeKind::Error, bilibi_ui::forbidden("change desks")));
             return Ok(());
         }
         let dropped = match self

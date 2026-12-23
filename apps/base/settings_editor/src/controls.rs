@@ -607,7 +607,7 @@ pub(super) async fn scope_options(
                 render(Withheld {
                     state: EmptyState::missing(
                         "No companies are available to manage.",
-                        "Ask an administrator for access to a company.",
+                        "Ask your administrator for access to a company.",
                     )
                     .id("company-settings-no-targets"),
                 })?

@@ -956,7 +956,7 @@ impl Currencies {
                 "is needed: a rate for this pair and date already exists; read it and change it with its version",
             )),
             (Some(rate), Some(version)) if rate.version != version => {
-                errors.push(FieldError::new("version", "the rate changed; reload before saving"))
+                errors.push(FieldError::new("version", bilibi_ui::stale_record()))
             }
             (None, Some(_)) => errors.push(FieldError::new(
                 "version",
@@ -1078,7 +1078,7 @@ impl Currencies {
         if rate.version != version {
             return Ok(Err(vec![FieldError::new(
                 "version",
-                "the rate changed; reload before deleting",
+                bilibi_ui::stale_record(),
             )]));
         }
         Ok(Ok(rate))

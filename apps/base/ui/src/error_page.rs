@@ -41,66 +41,66 @@ const HOME: &str = "Return to the workspace";
 /// The words for `status`. Internals never appear here: a production error
 /// says that the page could not be shown and nothing more.
 pub fn copy_for(status: u16) -> ErrorCopy {
-    let (slug, heading, message) = match status {
+    let (slug, heading, message): (&'static str, &'static str, Cow<'static, str>) = match status {
         400 => (
             "bad-request",
             "Request not understood",
-            "That request could not be processed. Check the address and try again.",
+            Cow::Borrowed("That request could not be processed. Check the address and try again."),
         ),
         401 => (
             "unauthorized",
             "Sign in required",
-            "Your session has ended. Sign in again to continue.",
+            Cow::Borrowed("Your session has ended. Sign in again to continue."),
         ),
         403 => (
             "forbidden",
             "Access denied",
-            "You do not have access to this page. Ask an administrator if you need it.",
+            Cow::Owned(crate::forbidden("open this page")),
         ),
         404 => (
             "not-found",
             "Page not found",
-            "That address is not a page in this workspace.",
+            Cow::Borrowed("That address is not a page in this workspace."),
         ),
         405 => (
             "method-not-allowed",
             "Request not supported",
-            "That address does not accept this kind of request.",
+            Cow::Borrowed("That address does not accept this kind of request."),
         ),
         409 => (
             "conflict",
             "The record changed",
-            "Someone else updated it first. Reload the page and try again.",
+            Cow::Borrowed(crate::stale_record()),
         ),
         413 => (
             "too-large",
             "Request too large",
-            "That request was larger than this workspace accepts.",
+            Cow::Borrowed("That request was larger than this workspace accepts."),
         ),
         423 => (
             "file-held",
             "File not available",
-            "This file is being checked for malware, or it failed the check. Try again in a moment; if it stays unavailable, ask an administrator.",
+            Cow::Borrowed("This file is being checked for malware, or it failed the check. Try again in a moment; if it stays unavailable, ask your administrator."),
         ),
         429 => (
             "rate-limited",
             "Too many requests",
-            "Slow down for a moment, then try again.",
+            Cow::Borrowed("Slow down for a moment, then try again."),
         ),
         503 => (
             "temporarily-unavailable",
             "Temporarily unavailable",
-            "This request cannot be completed right now. Try again in a moment.",
+            Cow::Borrowed("This request cannot be completed right now. Try again in a moment."),
         ),
         status if (400..500).contains(&status) => (
             "request-failed",
             "Request could not be completed",
-            "That request could not be completed. Check the address and try again.",
+            Cow::Borrowed("That request could not be completed. Check the address and try again."),
         ),
         _ => (
             "unavailable",
             "Something went wrong",
-            "This page could not be shown. Try again in a moment.",
+            Cow::Borrowed("This page could not be shown. Try again in a moment."),
         ),
     };
     let (action, href) = if status == 401 {
@@ -111,7 +111,7 @@ pub fn copy_for(status: u16) -> ErrorCopy {
     ErrorCopy {
         slug,
         heading,
-        message: Cow::Borrowed(message),
+        message,
         action,
         href: Cow::Borrowed(href),
     }
@@ -146,7 +146,7 @@ pub fn desk_required_copy(can_manage_desks: bool) -> ErrorCopy {
         )
     } else {
         (
-            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Ask an administrator to assign you a desk.",
+            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Ask your administrator to assign you a desk.",
             HOME,
             "/",
         )

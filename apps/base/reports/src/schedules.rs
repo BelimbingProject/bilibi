@@ -251,7 +251,7 @@ impl Reports {
         check(plan)?;
         let company = scope.current_company().ok_or_else(|| {
             ReportError::Refused(
-                "Scheduled reports are kept with a desk, and you have none. Ask a tenant owner for one."
+                "Scheduled reports are kept with a desk, and you have none. Ask your administrator for one."
                     .into(),
             )
         })?;

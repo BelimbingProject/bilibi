@@ -1757,7 +1757,7 @@ pub async fn sso_callback(
             card(db, &app,"Security check",bilibi_ui::Card{body,..Default::default()},None,FlashMap::default(),StatusCode::OK).await?
         },
         Ok(bilibi_user::IdentityOutcome::Linked(back)|bilibi_user::IdentityOutcome::StepUp(back))=>Redirect::to(&back).into_response(),
-        Err(_)=>login_card(db, &app,LoginForm{form_error:"Company sign-in was refused or expired. Start again, or ask your company administrator for help.".into(),..LoginForm::default()},FlashMap::default(),StatusCode::UNAUTHORIZED).await?,
+        Err(_)=>login_card(db, &app,LoginForm{form_error:"Company sign-in was refused or expired. Start again, or ask your administrator for help.".into(),..LoginForm::default()},FlashMap::default(),StatusCode::UNAUTHORIZED).await?,
     };
     response.headers_mut().append(
         header::SET_COOKIE,

@@ -26,10 +26,10 @@ use bilibi_ui::page::{
     PageFuture, PageRequest,
 };
 use bilibi_ui::{
-    params, Badge, BadgeKind, BuiltinColumn, Choice, ColumnType, ColumnsOutcome, CommitStates,
-    CommitStatus, CreateButton, Field, FlashMap, FlexRow, FlexTable, Form, Html, IconButton,
-    IconContext, IconKind, InlineEdit, InlineField, InputKind, ListColumns, ListSpec, ListState,
-    SortDir, StatusKind, TableEmpty, NO_FLASH,
+    forbidden, forbidden_server_owner, params, stale_record, Badge, BadgeKind, BuiltinColumn,
+    Choice, ColumnType, ColumnsOutcome, CommitStates, CommitStatus, CreateButton, Field, FlashMap,
+    FlexRow, FlexTable, Form, Html, IconButton, IconContext, IconKind, InlineEdit, InlineField,
+    InputKind, ListColumns, ListSpec, ListState, SortDir, StatusKind, TableEmpty, NO_FLASH,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -52,7 +52,7 @@ bilibi_table_columns::table_columns! { "core/tenant",
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "A tenant is a separate customer with separate data.";
-const DENIED: &str = "You do not have permission to create a tenant.";
+const DENIED: &str = "create a tenant";
 /// The address parameter that says the Add Tenant dialog is open. The dialog
 /// lives in the mounted state, which a dropped socket's remount and a step-up
 /// return rebuild from the address: without it the dialog closed under the
@@ -61,8 +61,8 @@ const NEW: &str = "new";
 /// The address parameter that names the tenant whose Choose owner dialog is
 /// open, for the same remount and step-up return as `new`.
 const OWNER: &str = "owner";
-const MOVE_DENIED: &str = "You do not have permission to change a tenant's status.";
-const OWNER_DENIED: &str = "You do not have permission to choose a tenant's owner.";
+const MOVE_DENIED: &str = "change a tenant's status";
+const OWNER_DENIED: &str = "choose a tenant's owner";
 
 /// The source sorts in memory from `id` ascending; the URL carries a changed
 /// sort so Back and reload restore it. There is no paging: every tenant shows.
@@ -492,9 +492,9 @@ impl TenantsPage {
         db: &mut Db,
         scope: &Scope,
         id: i64,
-    ) -> Result<std::result::Result<OwnerDialogDraft, &'static str>> {
+    ) -> Result<std::result::Result<OwnerDialogDraft, std::borrow::Cow<'static, str>>> {
         if self.create_proof(db, scope).await?.is_none() {
-            return Ok(Err(OWNER_DENIED));
+            return Ok(Err(forbidden_server_owner(OWNER_DENIED).into()));
         }
         let tenant = match self
             .pages
@@ -503,12 +503,12 @@ impl TenantsPage {
             .await
         {
             Ok(value) => value["result"].clone(),
-            Err(ContractError::NotFound) => return Ok(Err("That tenant no longer exists.")),
+            Err(ContractError::NotFound) => return Ok(Err("That tenant no longer exists.".into())),
             Err(error) => return Err(contract_error(error)),
         };
         if tenant["needs_owner"] != true || tenant["status"] != "active" {
             return Ok(Err(
-                "This tenant already has accounts. Its people are invited from inside it.",
+                "This tenant already has accounts. Its people are invited from inside it.".into(),
             ));
         }
         Ok(Ok(OwnerDialogDraft {
@@ -1056,17 +1056,13 @@ impl TenantsPage {
                         CommitStatus::refusal("Name", submitted, &messages)
                     }
                     Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
-                        CommitStatus::refusal(
-                            "Name",
-                            submitted,
-                            &["has changed since this edit began; cancel and try again"],
-                        )
+                        CommitStatus::Error(stale_record().into())
                     }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        let message = "You do not have permission to rename this tenant.";
-                        self.notice = Some((StatusKind::Error, message.into()));
+                        let message = forbidden("rename this tenant");
+                        self.notice = Some((StatusKind::Error, message.clone()));
                         self.statuses.clear_saved();
-                        CommitStatus::Error(message.into())
+                        CommitStatus::Error(message)
                     }
                     Err(ContractError::Backend(
                         error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -1117,7 +1113,7 @@ impl TenantsPage {
                 if self.create_proof(db, scope).await?.is_some() {
                     self.create = Some(Draft::default());
                 } else {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden_server_owner(DENIED));
                 }
                 Ok(false)
             }
@@ -1201,7 +1197,7 @@ impl TenantsPage {
                     }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.owning = None;
-                        self.flash(StatusKind::Error, OWNER_DENIED);
+                        self.flash(StatusKind::Error, forbidden_server_owner(OWNER_DENIED));
                         Ok(false)
                     }
                     Err(ContractError::NotFound) => {
@@ -1220,7 +1216,7 @@ impl TenantsPage {
                 };
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
                 if !self.may(db, scope, change.capability()).await? {
-                    self.flash(StatusKind::Error, MOVE_DENIED);
+                    self.flash(StatusKind::Error, forbidden_server_owner(MOVE_DENIED));
                     return Ok(false);
                 }
                 // The name and standing come from the directory, never from the
@@ -1242,10 +1238,7 @@ impl TenantsPage {
                 if status.and_then(|status| status.after(change)).is_none()
                     || (change == Move::Suspend && tenant["is_platform_operator"] == true)
                 {
-                    self.flash(
-                        StatusKind::Error,
-                        "This tenant's status changed. Review it and try again.",
-                    );
+                    self.flash(StatusKind::Error, stale_record());
                     return Ok(true);
                 }
                 self.moving = Some(MoveDraft {
@@ -1318,7 +1311,7 @@ impl TenantsPage {
                     }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.moving = None;
-                        self.flash(StatusKind::Error, MOVE_DENIED);
+                        self.flash(StatusKind::Error, forbidden_server_owner(MOVE_DENIED));
                         Ok(false)
                     }
                     Err(ContractError::NotFound) => {
@@ -1331,7 +1324,7 @@ impl TenantsPage {
             }
             "create" => {
                 let Some(_) = self.create_proof(db, scope).await? else {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden_server_owner(DENIED));
                     return Ok(false);
                 };
                 let posted = params::form_values_checked(value, "tenant", params::FIELD_LIMIT)
@@ -1435,7 +1428,7 @@ impl TenantsPage {
                         Ok(false)
                     }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.flash(StatusKind::Error, DENIED);
+                        self.flash(StatusKind::Error, forbidden_server_owner(DENIED));
                         Ok(false)
                     }
                     Err(error) => Err(contract_error(error)),

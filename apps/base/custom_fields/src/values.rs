@@ -402,7 +402,7 @@ impl CustomFields {
                 // Refuse on the parent without naming the hidden field.
                 errors.push(FieldError::new(
                     parent_key.unwrap_or(key),
-                    "A field you cannot see depends on this choice. Ask an administrator to change it.",
+                    "A field you cannot see depends on this choice. Ask your administrator to change it.",
                 ));
             }
         }

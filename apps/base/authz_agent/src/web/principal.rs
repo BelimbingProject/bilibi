@@ -230,14 +230,31 @@ impl State {
                     event,
                     contract: SET,
                 };
-                match self.pages.contracts.preview(request.db, &call, input.clone()).await {
+                match self
+                    .pages
+                    .contracts
+                    .preview(request.db, &call, input.clone())
+                    .await
+                {
                     Ok(reply) if reply["valid"] == true => {
                         let facts = reply["results"][0]["preview"]["result"].clone();
                         self.pending = None;
-                        self.principals.pending = Some(Review { input, facts, error:String::new() });
+                        self.principals.pending = Some(Review {
+                            input,
+                            facts,
+                            error: String::new(),
+                        });
                     }
-                    Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                    _ => self.flash(StatusKind::Error, "Access changed or you do not have permission. Refresh and review it again."),
+                    Err(ContractError::Backend(
+                        error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                    )) => return Err(error),
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                        self.flash(
+                            StatusKind::Error,
+                            bilibi_ui::forbidden("change automation access"),
+                        );
+                    }
+                    _ => self.flash(StatusKind::Error, bilibi_ui::stale_record()),
                 }
             }
             "cancel-principal" => self.principals.pending = None,
@@ -265,9 +282,14 @@ impl State {
                     Err(ContractError::Backend(
                         error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
                     )) => return Err(error),
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                        if let Some(review) = self.principals.pending.as_mut() {
+                            review.error = bilibi_ui::forbidden("change automation access");
+                        }
+                    }
                     Err(_) => {
                         if let Some(review) = self.principals.pending.as_mut() {
-                            review.error = "Access changed or you do not have permission. Cancel and review the current access again.".into();
+                            review.error = bilibi_ui::stale_record().into();
                         }
                     }
                 }

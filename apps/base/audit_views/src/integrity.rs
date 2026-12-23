@@ -58,7 +58,7 @@ pub(crate) struct Pages {
 }
 struct Integrity {
     pages: Pages,
-    flash: Option<(StatusKind, &'static str)>,
+    flash: Option<(StatusKind, String)>,
 }
 fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
@@ -198,18 +198,18 @@ impl Integrity {
         self.flash = Some(match started {
             Ok(_) => (
                 StatusKind::Success,
-                "Verification started. The result appears here when it finishes.",
+                "Verification started. The result appears here when it finishes.".into(),
             ),
             // Only a running verification is reported as one; any other
             // conflict (a change that raced this press) asks for another try.
             Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
                 if bilibi_audit::verification_running(&**db.get().await?).await? {
-                    (StatusKind::Error, "A verification is already running.")
-                } else {
                     (
                         StatusKind::Error,
-                        "The verification could not start because something changed. Try again.",
+                        "A verification is already running.".into(),
                     )
+                } else {
+                    (StatusKind::Error, bilibi_ui::stale_record().into())
                 }
             }
             Err(
@@ -218,9 +218,9 @@ impl Integrity {
             ) => (
                 StatusKind::Error,
                 if scope.impersonator().is_some() {
-                    "A verification cannot be started while acting as someone else."
+                    "A verification cannot be started while acting as someone else.".into()
                 } else {
-                    "You do not have permission to verify the audit log."
+                    bilibi_ui::forbidden_server_owner("verify the audit log")
                 },
             ),
             Err(bilibi_agent_api::Error::Backend(error)) => return Err(error),
@@ -336,8 +336,8 @@ impl Integrity {
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
-                StatusKind::Success => flash.success = *message,
-                _ => flash.error = *message,
+                StatusKind::Success => flash.success = message,
+                _ => flash.error = message,
             }
         }
         View {

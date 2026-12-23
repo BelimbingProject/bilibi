@@ -52,8 +52,8 @@ bilibi_table_columns::table_columns! { "core/geonames",
         .unscoped("Place names are one list for the whole installation; every tenant reads them");
 }
 
-const DENIED: &str = "You do not have permission to update postcodes.";
-const IMPORT_DENIED: &str = "You do not have permission to import postcodes.";
+const DENIED: &str = "update postcodes";
+const IMPORT_DENIED: &str = "import postcodes";
 const NONE_SELECTED: &str = "Select at least one country to import.";
 /// The picker's checkboxes post `country[MY]=true|false`; the search box
 /// posts `country_search`.
@@ -607,7 +607,8 @@ impl Postcodes {
             shown.reader.can_update = false;
         }
         self.draft = None;
-        self.flash.put(StatusKind::Error, DENIED);
+        self.flash
+            .put(StatusKind::Error, bilibi_ui::forbidden(DENIED));
     }
 
     /// Returns whether the list must be read again.
@@ -671,10 +672,7 @@ impl Postcodes {
             }
             Err(PostcodeWriteError::Stale) => {
                 self.draft = None;
-                self.flash.put(
-                    StatusKind::Error,
-                    "Postcode changed while you were editing. Review the current values and try again.",
-                );
+                self.flash.put(StatusKind::Error, bilibi_ui::stale_record());
                 Ok(true)
             }
             Err(PostcodeWriteError::NotFound) => {
@@ -747,10 +745,7 @@ impl Postcodes {
                 Ok(false)
             }
             Err(PostcodeWriteError::Stale) => {
-                self.flash.put(
-                    StatusKind::Error,
-                    "Postcode changed elsewhere. Review the current value and try again.",
-                );
+                self.flash.put(StatusKind::Error, bilibi_ui::stale_record());
                 Ok(true)
             }
             Err(PostcodeWriteError::Access(
@@ -797,7 +792,8 @@ impl Postcodes {
             .as_ref()
             .is_some_and(|shown| shown.reader.can_update);
         if !can_update {
-            self.flash.put(StatusKind::Error, IMPORT_DENIED);
+            self.flash
+                .put(StatusKind::Error, bilibi_ui::forbidden(IMPORT_DENIED));
             return Ok(());
         }
         if self.picker.is_some() {
@@ -924,7 +920,8 @@ impl Postcodes {
             Started::Busy => {}
             Started::Denied => {
                 self.write_forbidden();
-                self.flash.put(StatusKind::Error, denied);
+                self.flash
+                    .put(StatusKind::Error, bilibi_ui::forbidden(denied));
             }
         }
         Ok(())
@@ -938,7 +935,8 @@ impl Postcodes {
             .any(|outcome| matches!(outcome.result, Err(ImportError::Access(Error::Forbidden))))
         {
             self.write_forbidden();
-            self.flash.put(StatusKind::Error, IMPORT_DENIED);
+            self.flash
+                .put(StatusKind::Error, bilibi_ui::forbidden(IMPORT_DENIED));
             return;
         }
         let verb = self.run_kind.verb();

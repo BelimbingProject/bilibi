@@ -29,8 +29,7 @@ pub(crate) struct Open {
 /// changed while the dialog was open, and opening it again reads the new one.
 pub(crate) fn refused(message: String) -> String {
     if message == super::STALE {
-        "The activity changed while this dialog was open. Close it and open it again to delete."
-            .into()
+        bilibi_ui::stale_record().into()
     } else {
         message
     }

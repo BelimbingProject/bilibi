@@ -165,10 +165,8 @@ impl Index {
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
                 if !self.pages.consent.may(db, scope, MANAGE).await? {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "You do not have permission to lift suppressions.".into(),
-                    ));
+                    self.flash =
+                        Some((StatusKind::Error, bilibi_ui::forbidden("lift suppressions")));
                     return Ok(());
                 }
                 let suppression = self.pages.consent.suppression_held(db, scope, id).await?;
@@ -444,7 +442,7 @@ impl Index {
                     if can_manage_desks {
                         "Assign a desk in Users to view company suppressions."
                     } else {
-                        "Ask an administrator for a desk to view company suppressions."
+                        "Ask your administrator for a desk to view company suppressions."
                     },
                 )
                 .id("consent-suppressions-no-desk");

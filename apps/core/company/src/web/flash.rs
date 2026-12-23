@@ -1,6 +1,10 @@
 //! Single-slot flash message for Company pages.
 use bilibi_ui::{FlashMap, StatusKind, NO_FLASH};
 
+pub(crate) fn admin_denied() -> String {
+    bilibi_ui::forbidden("change company administration data")
+}
+
 /// The page's one flash message, by kind,
 /// rendered by the page's own `flash_group`.
 #[derive(Default)]

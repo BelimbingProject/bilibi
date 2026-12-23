@@ -223,7 +223,7 @@ impl Index {
             Err(error) => Ok(Err(
                 match refusal(
                     error,
-                    "You do not have permission to move this task.",
+                    "move this task",
                     "The task was not moved. Try again.",
                 )? {
                     Refusal::Message(message) => message,

@@ -61,7 +61,7 @@ pub(crate) fn refusal(status: u16, body: &Value) -> Problem {
             &code,
             described.unwrap_or("An administrator turned AI Connect off in this tenant"),
         )
-        .help("Ask a tenant administrator to turn AI Connect back on in AI Connect settings"),
+        .help("Ask your administrator to turn AI Connect back on in AI Connect settings"),
         (_, "step_up_required") => Problem::new(
             &code,
             described.unwrap_or("This write needs the person's current 2FA code"),

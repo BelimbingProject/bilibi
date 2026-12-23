@@ -588,7 +588,7 @@ impl PickLists {
         if version.is_some_and(|version| version != value.version) {
             return Ok(Err(vec![FieldError::new(
                 "version",
-                "the value changed; reload before saving",
+                bilibi_ui::stale_record(),
             )]));
         }
         Ok(Ok(value))

@@ -115,10 +115,7 @@ impl Index {
         value: &Value,
     ) -> Result<()> {
         if !self.pages.documents.may_manage(db, scope).await? {
-            self.flash = Some((
-                StatusKind::Error,
-                "You do not have permission to delete documents.".into(),
-            ));
+            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("delete documents")));
             return Ok(());
         }
         let one = value["id"]
@@ -206,10 +203,7 @@ impl Index {
             return Ok(());
         };
         if !self.pages.documents.may_manage(db, scope).await? {
-            self.flash = Some((
-                StatusKind::Error,
-                "You do not have permission to delete documents.".into(),
-            ));
+            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("delete documents")));
             return Ok(());
         }
         let ids = match self.targets(db, scope, &what).await? {

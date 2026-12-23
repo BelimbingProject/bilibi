@@ -5,7 +5,7 @@
 {% macro method_card(choices, confirm) %}
 {% call ui::card() %}
 <div{% if confirm %} data-step-up-methods{% endif %}>{% for choice in choices %}{{ choice }}{% endfor %}</div>
-{% if choices.is_empty() %}{% call fb::alert(kind=bilibi_ui::StatusKind::Warning, id="factor-unavailable") %}{% if confirm %}2FA is unavailable. Ask a server administrator for help.{% else %}2FA is unavailable. Ask your admin for help.{% endif %}{% endcall %}{% endif %}
+{% if choices.is_empty() %}{% call fb::alert(kind=bilibi_ui::StatusKind::Warning, id="factor-unavailable") %}{% if confirm %}2FA is unavailable. Ask the server owner for help.{% else %}2FA is unavailable. Ask your administrator for help.{% endif %}{% endcall %}{% endif %}
 {% endcall %}
 {% endmacro %}
 {% call ui::page(variant=bilibi_ui::PageVariant::Form) %}

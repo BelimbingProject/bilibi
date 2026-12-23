@@ -219,7 +219,7 @@ pub fn record_changed(current_revision: impl Into<Value>) -> Error {
 }
 
 /// Wire description returned with every `403 ai_tenant_off` refusal.
-pub const TENANT_OFF_MESSAGE: &str = "An administrator turned AI Connect off in this tenant. Nothing was done. Ask a tenant administrator to turn AI Connect back on.";
+pub const TENANT_OFF_MESSAGE: &str = "An administrator turned AI Connect off in this tenant. Nothing was done. Ask your administrator to turn AI Connect back on.";
 
 /// Wire guidance returned with a `commit` whose write outcome is unknown
 /// (a lost response or an unrecovered transaction): check before retrying so

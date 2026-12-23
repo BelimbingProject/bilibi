@@ -46,7 +46,6 @@ bilibi_table_columns::table_columns! { "base/events",
 
 pub const PATH: &str = "/system/events";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const DENIED: &str = "You do not have permission to replay events.";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -280,7 +279,7 @@ impl Index {
                         error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
                     )) => return Err(error),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.flash(StatusKind::Error, DENIED)
+                        self.flash(StatusKind::Error, bilibi_ui::forbidden("replay events"))
                     }
                     Err(ContractError::InvalidInput(fields)) if fields.contains_key("subscriber") => {
                         let message = if self.pages.events.switched_off(&key).is_some() {

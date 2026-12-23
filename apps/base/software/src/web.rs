@@ -60,7 +60,6 @@ mod modules;
 
 pub const PATH: &str = "/system/software";
 pub(crate) const PAGES: &str = "base/software.pages";
-const DENIED: &str = "You do not have permission to change the software.";
 const UNAVAILABLE: &str = "The software service did not answer. Nothing was queued; try again.";
 /// How long a read catalogue is shown before it is read again.
 const CATALOGUE_KEEP: Duration = Duration::from_secs(300);
@@ -472,7 +471,7 @@ impl View {
                         )
                     }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.flash(StatusKind::Error, DENIED)
+                        self.flash(StatusKind::Error, modules::denied())
                     }
                     Err(ContractError::InvalidInput(fields)) => {
                         self.flash(StatusKind::Error, first_message(&fields))
@@ -543,7 +542,7 @@ impl View {
                             .unwrap_or_default();
                     let message = if fields.is_empty() {
                         match text(&result["error"]["code"]) {
-                            "missing_capability" => DENIED.to_owned(),
+                            "missing_capability" => modules::denied(),
                             _ => "The request was not accepted.".to_owned(),
                         }
                     } else {
@@ -562,7 +561,7 @@ impl View {
                 )
             }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.flash(StatusKind::Error, DENIED)
+                self.flash(StatusKind::Error, modules::denied())
             }
             Err(ContractError::InvalidInput(fields)) => refused(self, first_message(&fields)),
             Err(_) => self.flash(StatusKind::Error, UNAVAILABLE),
@@ -628,7 +627,7 @@ impl View {
             Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.dialog = None;
-                self.flash(StatusKind::Error, DENIED);
+                self.flash(StatusKind::Error, modules::denied());
             }
             Err(ContractError::InvalidInput(fields)) => {
                 review.step_up_error.clear();

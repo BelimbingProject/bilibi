@@ -225,7 +225,7 @@ impl Update {
                 true
             }
             Some(Err(ImportError::Access(Error::Forbidden))) => {
-                flash.put(StatusKind::Error, self.spec.denied);
+                flash.put(StatusKind::Error, bilibi_ui::forbidden(self.spec.denied));
                 false
             }
             Some(Err(error)) => {
@@ -256,7 +256,7 @@ impl Update {
             )
             .await?
         {
-            flash.put(StatusKind::Error, self.spec.denied);
+            flash.put(StatusKind::Error, bilibi_ui::forbidden(self.spec.denied));
         }
         Ok(())
     }

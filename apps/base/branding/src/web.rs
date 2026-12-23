@@ -31,7 +31,9 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const INDEX: &str = "/admin/brand";
 pub(crate) const PAGES: &str = "base/branding.pages";
-const DENIED: &str = "You do not have permission to change the brand.";
+fn denied() -> String {
+    bilibi_ui::forbidden_server_owner("change the brand")
+}
 const SAVED: &str = "Saved.";
 /// The element the logo panel is mounted on.
 const LOGO_PANEL: &str = "brand-logo-panel";
@@ -67,9 +69,7 @@ fn outcome(
         Err(ContractError::Backend(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
         )) => return Err(error),
-        Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-            Err(DENIED.into())
-        }
+        Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => Err(denied()),
         Err(ContractError::InvalidInput(fields)) => Err(fields
             .into_values()
             .flatten()
@@ -142,7 +142,7 @@ impl Editor {
         };
         if !allowed {
             self.statuses.clear_saved();
-            self.refuse(DENIED);
+            self.refuse(denied());
             return Ok(false);
         }
         self.flash = None;
@@ -171,8 +171,8 @@ impl Editor {
                 };
                 // A refused name stays beside its fact, with the draft kept.
                 if let Err(message) = &result {
-                    let status = if message == DENIED {
-                        CommitStatus::Error(DENIED.into())
+                    let status = if *message == denied() {
+                        CommitStatus::Error(message.clone())
                     } else {
                         CommitStatus::refusal("name", submitted, &[message])
                     };

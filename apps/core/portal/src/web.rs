@@ -86,7 +86,6 @@ const DESCRIPTION: &str = "Where your customers sign in, and who has been invite
 const PERSON_KIND: &str = "person";
 /// The drop target of the invite review (`lib.rs`, `bilibi_records::drop_target!`).
 pub(crate) const INVITE_TARGET: &str = "portal.invite";
-const DENIED: &str = "You do not have permission to manage the customer portal.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 
 /// Newest first, paged; no sort or search.
@@ -246,6 +245,7 @@ fn approval(field: Field, draft: &InviteDraft) -> Field {
     }
 }
 
+type SubmitOutcome = Option<std::result::Result<(), BTreeMap<String, Vec<String>>>>;
 impl PortalPage {
     fn new(pages: &Pages, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
@@ -286,11 +286,14 @@ impl PortalPage {
     fn flash(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.flash = Some((kind, message.into()));
     }
-    async fn can_manage(&self, db: &Db, scope: &Scope) -> Result<bool> {
+    async fn require_manage(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
         let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, MANAGE).await {
             Ok(()) => Ok(true),
-            Err(Error::Forbidden) => Ok(false),
+            Err(Error::Forbidden) => {
+                self.flash(StatusKind::Error, crate::panel::denied());
+                Ok(false)
+            }
             Err(error) => Err(error),
         }
     }
@@ -1065,7 +1068,7 @@ impl PortalPage {
         event: &'static str,
         contract: &'static str,
         input: Value,
-    ) -> Result<Option<std::result::Result<(), BTreeMap<String, Vec<String>>>>> {
+    ) -> Result<SubmitOutcome> {
         let call = Call {
             scope,
             credential,
@@ -1077,11 +1080,23 @@ impl PortalPage {
             Ok(_) => Ok(Some(Ok(()))),
             Err(ContractError::InvalidInput(fields)) => Ok(Some(Err(fields))),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.flash(StatusKind::Error, DENIED);
+                self.flash(StatusKind::Error, crate::panel::denied());
                 Ok(None)
             }
             Err(error) => Err(contract_error(error)),
         }
+    }
+
+    fn finish_stale_write(&mut self, outcome: Result<SubmitOutcome>, done: &str) -> Result<()> {
+        match outcome {
+            Ok(Some(Ok(()))) => self.flash(StatusKind::Success, done),
+            Ok(Some(Err(_))) | Err(Error::NotFound) => {
+                self.flash(StatusKind::Error, bilibi_ui::stale_record())
+            }
+            Ok(None) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     /// The "Non-local actions" link's records (`?drop=person:42`), opened as a drop.
@@ -1160,8 +1175,7 @@ impl PortalPage {
     /// and the review commits `core.portal.invitation.create`, which
     /// decides again.
     async fn receive_drop(&mut self, db: &mut Db, scope: &Scope, text: &str) -> Result<()> {
-        if !self.can_manage(db, scope).await? {
-            self.flash(StatusKind::Error, DENIED);
+        if !self.require_manage(db, scope).await? {
             return Ok(());
         }
         if !self.site(db, scope).await?.is_some_and(|site| site.enabled) {
@@ -1334,8 +1348,7 @@ impl PortalPage {
                 columns.handle(&params);
             }
             "edit_options" => {
-                if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                if !self.require_manage(db, scope).await? {
                     return Ok(());
                 }
                 let site = self.site(db, scope).await?;
@@ -1383,10 +1396,8 @@ impl PortalPage {
                 }
             }
             "show_invite" => {
-                if self.can_manage(db, scope).await? {
+                if self.require_manage(db, scope).await? {
                     self.invite = Some(InviteDraft::default());
-                } else {
-                    self.flash(StatusKind::Error, DENIED);
                 }
             }
             "cancel_invite" => self.invite = None,
@@ -1494,8 +1505,7 @@ impl PortalPage {
                 }
             }
             "revoke" => {
-                if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                if !self.require_manage(db, scope).await? {
                     return Ok(());
                 }
                 self.revoke = Some(params::positive_id(get("id")).ok_or(Error::Invalid)?);
@@ -1521,8 +1531,7 @@ impl PortalPage {
             // A new link to the invitation's person and address, through
             // the same contract as a new invitation, which replaces the old.
             "resend" => {
-                if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                if !self.require_manage(db, scope).await? {
                     return Ok(());
                 }
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
@@ -1559,8 +1568,7 @@ impl PortalPage {
             // Approving opens the invite dialog for the request: staff choose
             // the Person (matching or creating it first) and its company.
             "approve" => {
-                if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                if !self.require_manage(db, scope).await? {
                     return Ok(());
                 }
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
@@ -1579,8 +1587,7 @@ impl PortalPage {
                 });
             }
             "reject" => {
-                if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                if !self.require_manage(db, scope).await? {
                     return Ok(());
                 }
                 self.reject = Some(params::positive_id(get("id")).ok_or(Error::Invalid)?);
@@ -1611,8 +1618,7 @@ impl PortalPage {
                 }
             }
             "revoke_access" => {
-                if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                if !self.require_manage(db, scope).await? {
                     return Ok(());
                 }
                 self.revoke_access = Some(params::positive_id(get("id")).ok_or(Error::Invalid)?);
@@ -1637,22 +1643,13 @@ impl PortalPage {
                         "Portal access revoked. The customer was signed out.",
                     )
                 };
-                match self
+                let outcome = self
                     .submit(db, scope, credential, event, contract, json!({"id": id}))
-                    .await
-                {
-                    Ok(Some(Ok(()))) => self.flash(StatusKind::Success, done),
-                    Ok(Some(Err(_))) | Err(Error::NotFound) => self.flash(
-                        StatusKind::Error,
-                        "Nothing changed. The account may have changed already; reload to see it.",
-                    ),
-                    Ok(None) => {}
-                    Err(error) => return Err(error),
-                }
+                    .await;
+                self.finish_stale_write(outcome, done)?;
             }
             "open_roles" => {
-                if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                if !self.require_manage(db, scope).await? {
                     return Ok(());
                 }
                 self.roles_account = Some(params::positive_id(get("id")).ok_or(Error::Invalid)?);
@@ -1667,12 +1664,11 @@ impl PortalPage {
                     return Err(Error::Invalid);
                 }
                 let (event, contract, done) = role_event_spec(action, &role);
-                match self.submit(db, scope, credential, event, contract, json!({"id": id, "role": role})).await {
-                    Ok(Some(Ok(()))) => self.flash(StatusKind::Success, done),
-                    Ok(Some(Err(_))) | Err(Error::NotFound) => self.flash(StatusKind::Error, "Nothing changed. The account or role may have changed already; reload to see it."),
-                    Ok(None) => {}
-                    Err(error) => return Err(error),
-                }
+                let payload = json!({"id": id, "role": role});
+                let outcome = self
+                    .submit(db, scope, credential, event, contract, payload)
+                    .await;
+                self.finish_stale_write(outcome, &done)?;
             }
             _ => return Err(Error::Invalid),
         }

@@ -42,8 +42,6 @@ bilibi_table_columns::table_columns! { "core/company",
         .unscoped("The types are one list for the whole installation; every tenant reads them");
 }
 
-const DENIED: &str = "You do not have permission to change company administration data.";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     LegalEntityType,
@@ -351,7 +349,7 @@ impl ReferenceTypes {
     fn write_forbidden(&mut self) {
         self.draft = None;
         self.pending_delete = None;
-        self.flash.put(StatusKind::Error, DENIED);
+        self.flash.put(StatusKind::Error, super::admin_denied());
     }
 
     fn open_new(&mut self) {
@@ -555,10 +553,7 @@ impl ReferenceTypes {
                     }
                     Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                         self.draft = None;
-                        self.flash.put(
-                            StatusKind::Error,
-                            "The record changed while you were editing. Review the current values and try again.",
-                        );
+                        self.flash.put(StatusKind::Error, bilibi_ui::stale_record());
                         Ok(true)
                     }
                     Err(ContractError::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
@@ -620,10 +615,9 @@ impl ReferenceTypes {
                 self.flash
                     .put(StatusKind::Error, format!("{name}{}", self.spec.in_use));
             }
-            ContractError::Backend(Error::Conflict | Error::Stale { .. }) => self.flash.put(
-                StatusKind::Error,
-                "The record changed before deletion. Review the current values and try again.",
-            ),
+            ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
+                self.flash.put(StatusKind::Error, bilibi_ui::stale_record())
+            }
             ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
                 self.flash.put(StatusKind::Error, self.spec.not_found);
             }

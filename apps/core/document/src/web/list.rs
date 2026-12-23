@@ -319,10 +319,8 @@ impl Index {
             }
             "quick" => {
                 if !self.pages.documents.may_manage(db, scope).await? {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "You do not have permission to create documents.".into(),
-                    ));
+                    self.flash =
+                        Some((StatusKind::Error, bilibi_ui::forbidden("create documents")));
                 } else if scope.current_company().is_none() {
                     self.flash = Some((StatusKind::Error, crate::model::NO_DESK.into()));
                 } else {

@@ -39,7 +39,6 @@ use std::sync::Arc;
 /// The embed's contribution id, which a host names in its `PanelSpec`.
 pub const EMBED: &str = "base/settings_editor.image-setting";
 const SAVED: &str = "Saved.";
-const DENIED: &str = "You do not have permission to change this image.";
 
 /// Stores a chosen file in Media as `image`'s asset, or says why it was not
 /// stored. Shared by a settings image row and the embed.
@@ -85,7 +84,7 @@ struct Panel {
     key: &'static str,
     setting: &'static ImagePanel,
     back: String,
-    notice: Option<&'static str>,
+    notice: Option<String>,
     uploads: Uploads,
 }
 
@@ -191,7 +190,7 @@ impl Panel {
         match authorize_operator(&**client, scope, self.setting.capability).await {
             Ok(_) => Ok(true),
             Err(Error::Forbidden) => {
-                self.notice = Some(DENIED);
+                self.notice = Some(bilibi_ui::forbidden("change this image"));
                 Ok(false)
             }
             Err(error) => Err(error),
@@ -204,14 +203,14 @@ impl Panel {
             return Ok(false);
         }
         let Some(file) = self.uploads.consume(IMAGE_UPLOAD).into_iter().next() else {
-            self.notice = Some("Choose a PNG, JPEG or WebP image first.");
+            self.notice = Some("Choose a PNG, JPEG or WebP image first.".into());
             return Ok(false);
         };
         let asset = store(&self.core, db, scope, &self.setting.image, file).await;
         let asset = match asset {
             Ok(asset) => asset,
             Err(message) => {
-                self.notice = Some(message);
+                self.notice = Some(message.into());
                 return Ok(false);
             }
         };
@@ -254,18 +253,18 @@ impl Panel {
             Ok(_) => Ok(true),
             Err(Error::Unauthorized) => Err(Error::Unauthorized),
             Err(Error::Forbidden) => {
-                self.notice = Some(DENIED);
+                self.notice = Some(bilibi_ui::forbidden("change this image"));
                 Ok(false)
             }
             Err(_) => {
-                self.notice = Some("Could not save the image, so try again.");
+                self.notice = Some("Could not save the image, so try again.".into());
                 Ok(false)
             }
         }
     }
 
     async fn html(&self, db: &Db, scope: &Scope) -> Result<String> {
-        let notice = match self.notice {
+        let notice = match &self.notice {
             Some(message) => render(PanelNotice {
                 id: &format!("{}-notice", self.id),
                 kind: NoticeKind::Error,
@@ -383,6 +382,7 @@ impl LiveState<Scope, Error> for Panel {
                 }
                 announced = self
                     .notice
+                    .as_deref()
                     .map(|message| (StatusKind::Error, message.to_owned()));
             }
             Ok(LiveBody {

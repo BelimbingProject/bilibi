@@ -295,7 +295,7 @@ impl Profile {
                 html.push(&Html::text(" to work in a company."));
                 html
             } else {
-                Html::text("Your account has no desk yet. Ask an administrator for a desk.")
+                Html::text("Your account has no desk yet. Ask your administrator for a desk.")
             };
             render(&Alert {
                 id: "profile-no-desk-notice",
@@ -480,10 +480,10 @@ impl Profile {
                 self.flash.error("That image is empty or too large.")
             }
             Err(bilibi_media::Error::StorageNotConfigured) => self.flash.error(
-                "Your profile picture was not saved. Ask an administrator to configure the private attachment disk under Media storage disks in Administration → System → Settings.",
+                "Your profile picture was not saved. Ask your administrator to configure the private attachment disk under Media storage disks in Administration → System → Settings.",
             ),
             Err(bilibi_media::Error::UnsafeStorageRoot) => self.flash.error(
-                "Your profile picture was not saved. Ask an administrator to check the private folder and its permissions under Media storage disks in Administration → System → Settings.",
+                "Your profile picture was not saved. Ask your administrator to check the private folder and its permissions under Media storage disks in Administration → System → Settings.",
             ),
             Err(bilibi_media::Error::Database(Error::Unauthorized)) => {
                 return Err(Error::Unauthorized)
@@ -550,9 +550,7 @@ impl LiveState<Scope, Error> for Profile {
                         {
                             self.load(request.db, request.scope).await?;
                             self.errors.clear();
-                            self.flash.error(
-                                "Your settings changed. Review the current values and try again.",
-                            );
+                            self.flash.error(bilibi_ui::stale_record());
                             return self.view(request.db, request.scope).await;
                         }
                         self.name = fields.get("name").cloned().unwrap_or_default();

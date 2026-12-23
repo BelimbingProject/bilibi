@@ -108,7 +108,7 @@ pub(super) async fn save(
         Err(error) => {
             let message = match refusal(
                 error,
-                "You do not have permission to change reminder defaults.",
+                "change reminder defaults",
                 "The defaults were not saved. Try again.",
             )? {
                 Refusal::Message(message) => message,

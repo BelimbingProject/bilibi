@@ -315,9 +315,9 @@ impl Index {
                         "Calendar time zone changed, so pick the slot again.".into(),
                     ));
                 } else if !self.pages.activities.may_create(db, scope).await? {
-                    self.notice = Some(CalendarNotice::Error(
-                        "You do not have permission to create activities.".into(),
-                    ));
+                    self.notice = Some(CalendarNotice::Error(bilibi_ui::forbidden(
+                        "create activities",
+                    )));
                 } else if !super::has_filing_company(scope) {
                     self.notice = Some(CalendarNotice::Error(super::NO_DESK.into()));
                 } else {
@@ -345,9 +345,9 @@ impl Index {
                     slot.follows = None;
                 }
                 if !self.pages.activities.may_create(db, scope).await? {
-                    self.notice = Some(CalendarNotice::Error(
-                        "You do not have permission to create activities.".into(),
-                    ));
+                    self.notice = Some(CalendarNotice::Error(bilibi_ui::forbidden(
+                        "create activities",
+                    )));
                     return Ok(None);
                 }
                 if !super::has_filing_company(scope) {
@@ -516,10 +516,8 @@ impl Index {
             }
             "new" => {
                 if !self.pages.activities.may_create(db, scope).await? {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "You do not have permission to create activities.".into(),
-                    ));
+                    self.flash =
+                        Some((StatusKind::Error, bilibi_ui::forbidden("create activities")));
                 } else if !super::has_filing_company(scope) {
                     self.flash = Some((StatusKind::Error, super::NO_DESK.into()));
                 } else {
@@ -771,7 +769,7 @@ impl Index {
             Err(error) => Ok(Err(
                 match refusal(
                     error,
-                    "You do not have permission to move this activity.",
+                    "move this activity",
                     "The activity was not moved. Try again.",
                 )? {
                     Refusal::Message(message) => message,

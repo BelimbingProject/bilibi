@@ -14,6 +14,10 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
+pub(super) fn denied() -> String {
+    bilibi_ui::forbidden_server_owner("change the software")
+}
+
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 /// The address keys this list owns on the page's shared query.
 const QUERY_KEYS: [&str; 5] = ["search", "page", "page_size", "status", "kind"];

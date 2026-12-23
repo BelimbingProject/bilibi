@@ -355,7 +355,7 @@ impl Grants {
             .is_some();
         if own {
             return Err(Error::refused(
-                "This is your own account in that tenant. Ask its Tenant Owner to change what you may do there.",
+                "This is your own account in that tenant. Ask its administrator to change what you may do there.",
             ));
         }
         Ok(())

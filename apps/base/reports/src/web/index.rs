@@ -39,7 +39,6 @@ bilibi_table_columns::table_columns! { "base/reports",
 pub(super) const DESCRIPTION: &str =
     "People who run a report see only the records they already have access to.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const DENIED: &str = "You do not have permission to build reports.";
 /// Own columns a new rows report starts with.
 const STARTER_COLUMNS: usize = 5;
 
@@ -268,7 +267,7 @@ impl Index {
                 Ok(Some(format!("{}?tab=definition", report_path(id))))
             }
             Err(error) => {
-                match refusal(error, DENIED)? {
+                match refusal(error, "build reports")? {
                     Refusal::Fields(fields) => {
                         for (path, messages) in fields {
                             let key = ["name", "record_type", "kind"]

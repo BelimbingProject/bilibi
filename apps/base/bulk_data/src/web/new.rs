@@ -262,7 +262,7 @@ impl Upload {
             Err(Error::Forbidden) => {
                 self.flash = Some((
                     StatusKind::Error,
-                    "You do not have permission to import these records.".into(),
+                    bilibi_ui::forbidden("import these records"),
                 ));
                 Ok(None)
             }

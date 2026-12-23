@@ -1573,10 +1573,7 @@ fn specimen_calendars() -> askama::Result<Vec<Html>> {
         CalendarView::Week,
         date(2026, 3, 25),
     );
-    refused.notice = Some((
-        StatusKind::Error,
-        Html::text("Prepare quote was changed by someone else. Reload it and try again."),
-    ));
+    refused.notice = Some((StatusKind::Error, Html::text(crate::stale_record())));
     let mut moving = make(
         "specimen-calendar-move",
         CalendarView::Week,
@@ -1754,10 +1751,7 @@ fn specimen_boards() -> askama::Result<Vec<Html>> {
         )
         .collect();
     let mut refused = make("specimen-board-refused", [2, 1, 1], true);
-    refused.notice = Some((
-        StatusKind::Error,
-        "Assemble frame 77 was changed by someone else. It is shown as it now stands.".into(),
-    ));
+    refused.notice = Some((StatusKind::Error, crate::stale_record().into()));
     let mut empty = make("specimen-board-empty", [0, 0, 0], true);
     empty.cards.clear();
     [

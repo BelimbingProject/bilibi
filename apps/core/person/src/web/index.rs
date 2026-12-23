@@ -671,7 +671,7 @@ impl Index {
             Err(
                 bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden),
-            ) => "You do not have permission to export contacts.".to_owned(),
+            ) => bilibi_ui::forbidden("export contacts"),
             // The person's company is a sentence of its own (a switched
             // session, no company), not a fault of the columns or filters.
             Err(bilibi_agent_api::Error::InvalidInput(fields))
@@ -821,7 +821,7 @@ impl Index {
             Err(
                 bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden),
-            ) => "You do not have permission to change these contacts.".to_owned(),
+            ) => bilibi_ui::forbidden("change these contacts"),
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => fields
                 .values()
                 .flatten()

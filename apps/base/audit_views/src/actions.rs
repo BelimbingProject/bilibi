@@ -79,7 +79,6 @@ const DESCRIPTION: &str = "See what people and systems did in a period, newest f
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 /// The recorded AI Connect fields, an actor type filter beside the recorded types.
 const AI: &str = "ai";
-const FORBIDDEN: &str = "You do not have permission to manage audit logs.";
 const NOT_UPDATED: &str = "Could not update retention status.";
 
 /// `occurred_at` is the only order (newest first, or oldest first); the
@@ -311,7 +310,7 @@ impl Actions {
             Err(
                 bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden),
-            ) => self.flash = Some(FORBIDDEN.into()),
+            ) => self.flash = Some(bilibi_ui::forbidden("manage audit logs")),
             Err(_) => self.flash = Some(NOT_UPDATED.into()),
         }
         Ok(())

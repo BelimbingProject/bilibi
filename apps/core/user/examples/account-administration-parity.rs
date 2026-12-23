@@ -836,9 +836,7 @@ async fn main() -> Result<(), Error> {
         "a stale Contact confirmation reports a conflict and leaves the replacement link intact",
         replacement == Some(201)
             && version(&client, tenant, 2).await? == linked_version + 1
-            && outcome
-                .html
-                .contains("That account has changed. Review the link and try again."),
+            && outcome.html.contains(bilibi_ui::stale_record()),
         replacement,
     );
     send(

@@ -1216,8 +1216,8 @@ struct ConnectionStatus<'a> {
 
 #[derive(Template)]
 #[template(path = "connections.html")]
-struct ConnectionsView {
-    flash: FlashMap<'static>,
+struct ConnectionsView<'a> {
+    flash: FlashMap<'a>,
     header: Html,
     table: Html,
     history: Html,
@@ -1669,7 +1669,7 @@ impl ConnectionsPage {
         let prompt = setup.as_ref().map(|setup| setup.prompt.clone());
         let show_setup = prompt.is_some();
         html(ConnectionsView {
-            flash: flash_map(self.flash),
+            flash: flash_map(self.flash.as_ref()),
             header: render(Html::render(&bilibi_ui::Header {
                 title: Html::text("My settings"),
                 ..bilibi_ui::Header::default()
@@ -1719,14 +1719,11 @@ impl ConnectionsPage {
         };
         self.flash = Some(
             match crate::connections_ops::revoke_from_page(db, scope, credential, id).await {
-                Ok(()) => Flash {
-                    kind: StatusKind::Success,
-                    message: "Connection revoked.",
-                },
-                Err(Error::NotFound) => Flash {
-                    kind: StatusKind::Error,
-                    message: "Could not revoke the connection, which may already be revoked.",
-                },
+                Ok(()) => Flash::new(StatusKind::Success, "Connection revoked."),
+                Err(Error::NotFound) => Flash::new(
+                    StatusKind::Error,
+                    "Could not revoke the connection, which may already be revoked.",
+                ),
                 Err(error) => return Err(error),
             },
         );
@@ -1852,20 +1849,20 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .await?
                                 {
                                     crate::chat_push_ui::SavePushOutcome::Saved => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Success,
-                                            message: "AI Chat delivery saved.",
-                                        });
+                                        self.flash = Some(Flash::new(
+                                            StatusKind::Success,
+                                            "AI Chat delivery saved.",
+                                        ));
                                     }
                                     crate::chat_push_ui::SavePushOutcome::ShowSecret
                                     | crate::chat_push_ui::SavePushOutcome::Retry => {
                                         self.pending_chat_push = Some(pending);
                                     }
                                     crate::chat_push_ui::SavePushOutcome::Gone => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Error,
-                                            message: "That connection is no longer active.",
-                                        });
+                                        self.flash = Some(Flash::new(
+                                            StatusKind::Error,
+                                            "That connection is no longer active.",
+                                        ));
                                     }
                                 }
                             }
@@ -1882,10 +1879,10 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .await?
                                 {
                                     crate::save_without_asking_ui::ConfirmOutcome::Applied => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Success,
-                                            message: "Permission changed.",
-                                        });
+                                        self.flash = Some(Flash::new(
+                                            StatusKind::Success,
+                                            "Permission changed.",
+                                        ));
                                     }
                                     crate::save_without_asking_ui::ConfirmOutcome::Confirm(url) => {
                                         redirect = Some(url)
@@ -1894,10 +1891,10 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                         self.pending_permission = Some(pending);
                                     }
                                     crate::save_without_asking_ui::ConfirmOutcome::Gone => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Error,
-                                            message: "That connection is no longer active.",
-                                        });
+                                        self.flash = Some(Flash::new(
+                                            StatusKind::Error,
+                                            "That connection is no longer active.",
+                                        ));
                                     }
                                 }
                             }
@@ -1938,11 +1935,10 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                         value: Html::text(&current),
                                     },
                                     Err(OAuthError::NotFound | OAuthError::InvalidGrant) => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Error,
-                                            message:
-                                                "This connection is no longer available to rename.",
-                                        });
+                                        self.flash = Some(Flash::new(
+                                            StatusKind::Error,
+                                            "This connection is no longer available to rename.",
+                                        ));
                                         CommitStatus::failure()
                                     }
                                     Err(_) => CommitStatus::failure(),
@@ -1990,11 +1986,10 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                     &["is already used by another live connection"],
                                 ),
                                 Err(OAuthError::NotFound | OAuthError::InvalidGrant) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Error,
-                                        message:
-                                            "This connection is no longer available to rename.",
-                                    });
+                                    self.flash = Some(Flash::new(
+                                        StatusKind::Error,
+                                        "This connection is no longer available to rename.",
+                                    ));
                                     CommitStatus::failure()
                                 }
                                 Err(_) => CommitStatus::failure(),
@@ -2027,18 +2022,15 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                             Some(crate::role_caps_ui::PendingRoleCap::open(&role));
                                     }
                                     None => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Error,
-                                            message: "Role not found.",
-                                        });
+                                        self.flash =
+                                            Some(Flash::new(StatusKind::Error, "Role not found."));
                                     }
                                 }
                             } else {
-                                self.flash = Some(Flash {
-                                    kind: StatusKind::Error,
-                                    message:
-                                        "You do not have permission to change AI Connect role caps.",
-                                });
+                                self.flash = Some(Flash::new(
+                                    StatusKind::Error,
+                                    bilibi_ui::forbidden("change AI Connect role caps"),
+                                ));
                             }
                         }
                         ConnectionsEvent::CancelRoleCap => self.pending_role_cap = None,
@@ -2054,19 +2046,19 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .await?
                                 {
                                     crate::role_caps_ui::SaveRoleCapOutcome::Saved => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Success,
-                                            message: "Role cap saved.",
-                                        });
+                                        self.flash = Some(Flash::new(
+                                            StatusKind::Success,
+                                            "Role cap saved.",
+                                        ));
                                     }
                                     crate::role_caps_ui::SaveRoleCapOutcome::Retry => {
                                         self.pending_role_cap = Some(pending);
                                     }
                                     crate::role_caps_ui::SaveRoleCapOutcome::Forbidden => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Error,
-                                            message: "You do not have permission to change AI Connect role caps.",
-                                        });
+                                        self.flash = Some(Flash::new(
+                                            StatusKind::Error,
+                                            bilibi_ui::forbidden("change AI Connect role caps"),
+                                        ));
                                     }
                                 }
                             }
@@ -2084,10 +2076,10 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                             {
                                 self.pending_tenant_ai_off = true;
                             } else {
-                                self.flash = Some(Flash {
-                                    kind: StatusKind::Error,
-                                    message: "You do not have permission to change AI Connect for this tenant.",
-                                });
+                                self.flash = Some(Flash::new(
+                                    StatusKind::Error,
+                                    bilibi_ui::forbidden("change AI Connect for this tenant"),
+                                ));
                             }
                         }
                         ConnectionsEvent::CancelTenantAiOff => {
@@ -2103,26 +2095,26 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                             .await
                             {
                                 Ok(()) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Success,
-                                        message: "AI Connect turned off in this tenant.",
-                                    });
+                                    self.flash = Some(Flash::new(
+                                        StatusKind::Success,
+                                        "AI Connect turned off in this tenant.",
+                                    ));
                                 }
                                 Err(
                                     bilibi_agent_api::Error::Forbidden
                                     | bilibi_agent_api::Error::ChannelNotAllowed,
                                 ) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Error,
-                                        message: "You do not have permission to change AI Connect for this tenant.",
-                                    });
+                                    self.flash = Some(Flash::new(
+                                        StatusKind::Error,
+                                        bilibi_ui::forbidden("change AI Connect for this tenant"),
+                                    ));
                                 }
                                 Err(bilibi_agent_api::Error::Backend(error)) => return Err(error),
                                 Err(_) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Error,
-                                        message: "AI Connect could not be turned off.",
-                                    });
+                                    self.flash = Some(Flash::new(
+                                        StatusKind::Error,
+                                        "AI Connect could not be turned off.",
+                                    ));
                                 }
                             }
                         }
@@ -2135,23 +2127,23 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .await
                             {
                                 Ok(_) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Success,
-                                        message: "AI Connect turned on in this tenant.",
-                                    });
+                                    self.flash = Some(Flash::new(
+                                        StatusKind::Success,
+                                        "AI Connect turned on in this tenant.",
+                                    ));
                                 }
                                 Err(OAuthError::AccessDenied) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Error,
-                                        message: "You do not have permission to change AI Connect for this tenant.",
-                                    });
+                                    self.flash = Some(Flash::new(
+                                        StatusKind::Error,
+                                        bilibi_ui::forbidden("change AI Connect for this tenant"),
+                                    ));
                                 }
                                 Err(OAuthError::Other(error)) => return Err(error),
                                 Err(_) => {
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Error,
-                                        message: "AI Connect could not be turned on.",
-                                    });
+                                    self.flash = Some(Flash::new(
+                                        StatusKind::Error,
+                                        "AI Connect could not be turned on.",
+                                    ));
                                 }
                             }
                         }

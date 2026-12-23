@@ -18,12 +18,13 @@ use bilibi_database::{Error, Result};
 use bilibi_step_up::{Mode, Rule, Window, CAP_RANGE, WINDOW_RANGE};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    forbidden,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BadgeKind, BuiltinColumn, Button, Card, ColumnsOutcome, CommitStates, CommitStatus,
-    ConfirmDialog, Fact, Facts, FilterToolbar, FlashGroup, FlashMap, FlexRow, FlexTable, Header,
-    Html, InlineEdit, InlineField, ListColumns, ListSpec, ListState, Pagination, SectionHeading,
-    SortDir, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
+    params, stale_record, BadgeKind, BuiltinColumn, Button, Card, ColumnsOutcome, CommitStates,
+    CommitStatus, ConfirmDialog, Fact, Facts, FilterToolbar, FlashGroup, FlashMap, FlexRow,
+    FlexTable, Header, Html, InlineEdit, InlineField, ListColumns, ListSpec, ListState, Pagination,
+    SectionHeading, SortDir, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
 };
 use std::{
     collections::HashMap,
@@ -320,7 +321,7 @@ impl StepUpPolicy {
                         .await?
                 };
                 let message = if current != expected {
-                    "Someone else changed this requirement. Check it and try again."
+                    stale_record()
                 } else {
                     "This action requires 2FA for all organisations and cannot be turned off here."
                 };
@@ -371,10 +372,7 @@ impl StepUpPolicy {
         let step_up = self.pages.step_up.clone();
         let window = step_up.window(scope).await?;
         if version != window.review_version() {
-            return Ok(CommitStatus::Error(
-                "Someone else changed this setting meanwhile. Check the value shown and enter yours again."
-                    .into(),
-            ));
+            return Ok(CommitStatus::Error(stale_record().into()));
         }
         let Ok(value) = submitted.parse::<i64>() else {
             return Ok(refusal(if setting.minutes() {
@@ -412,8 +410,8 @@ impl StepUpPolicy {
             });
         match written {
             Ok(()) => Ok(CommitStatus::Saved),
-            Err(Error::Forbidden) => Ok(CommitStatus::Error("You do not have permission to change 2FA settings.".into())),
-            Err(error) if error.is_conflict() => Ok(CommitStatus::Error("Someone else changed this setting meanwhile. Check the value shown and enter yours again.".into())),
+            Err(Error::Forbidden) => Ok(CommitStatus::Error(forbidden("change 2FA settings"))),
+            Err(error) if error.is_conflict() => Ok(CommitStatus::Error(stale_record().into())),
             // A pair stored before the server's longest was lowered.
             Err(Error::Invalid) => Ok(refusal(
                 "does not fit the other setting and the longest this server allows",

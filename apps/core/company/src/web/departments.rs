@@ -34,7 +34,6 @@ bilibi_table_columns::table_columns! { "core/company",
         .exclude(&[("company_id", "Every row is of the company this page shows")]);
 }
 
-const DENIED: &str = "You do not have permission to change company administration data.";
 const ARCHIVED: &str = "This company is archived and read-only, so nothing was changed.";
 const NOT_FOUND: &str = "Department not found.";
 const FORM: &str = "department";
@@ -231,7 +230,7 @@ impl Departments {
     async fn may_write(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
         let client = db.get().await?;
         if !allowed(&**client, scope, crate::UPDATE).await? {
-            self.flash.put(StatusKind::Error, DENIED);
+            self.flash.put(StatusKind::Error, super::admin_denied());
             self.dialog = None;
             self.pending_delete = None;
             return Ok(false);
@@ -260,7 +259,7 @@ impl Departments {
                 return Ok(());
             }
             Err(WriteError::Access(Error::Forbidden)) => {
-                self.flash.put(StatusKind::Error, DENIED);
+                self.flash.put(StatusKind::Error, super::admin_denied());
                 return Ok(());
             }
             Err(WriteError::NotFound) => return Err(Error::NotFound),
@@ -382,7 +381,7 @@ impl Departments {
             Err(ContractError::InvalidInput(refused)) => *errors = contract_fields(refused),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.dialog = None;
-                self.flash.put(StatusKind::Error, DENIED);
+                self.flash.put(StatusKind::Error, super::admin_denied());
             }
             Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
                 return Err(Error::NotFound);
@@ -442,7 +441,7 @@ impl Departments {
                 self.flash.put(StatusKind::Error, ARCHIVED)
             }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.flash.put(StatusKind::Error, DENIED)
+                self.flash.put(StatusKind::Error, super::admin_denied())
             }
             Err(_) => self
                 .flash
@@ -495,7 +494,7 @@ impl Departments {
                 self.flash.put(StatusKind::Error, ARCHIVED)
             }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.flash.put(StatusKind::Error, DENIED)
+                self.flash.put(StatusKind::Error, super::admin_denied())
             }
             Err(_) => self.flash.put(
                 StatusKind::Error,
@@ -588,7 +587,7 @@ impl Departments {
             Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.dialog = None;
-                self.flash.put(StatusKind::Error, DENIED);
+                self.flash.put(StatusKind::Error, super::admin_denied());
             }
             Err(_) => self
                 .flash

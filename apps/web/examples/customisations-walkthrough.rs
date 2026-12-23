@@ -664,7 +664,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .update(request(db, &one, &token1, LiveInput::Event(&commit)))
         .await?
         .html;
-    assert!(rejected.contains("The customisation changed. Review again before trying."));
+    assert!(rejected.contains(bilibi_ui::stale_record()));
     assert!(!rejected.contains("Archived custom fields") && rejected.contains("Renamed field"));
     let fields = contracts
         .read(db, &one, "base.custom_fields.list", &json!({}))

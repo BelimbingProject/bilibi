@@ -131,9 +131,11 @@ pub(crate) fn refusal(
         E::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
             return Err(error)
         }
-        E::Forbidden | E::Backend(Error::Forbidden) => Refusal::Message(forbidden.into()),
+        E::Forbidden | E::Backend(Error::Forbidden) => {
+            Refusal::Message(bilibi_ui::forbidden(forbidden))
+        }
         E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_) => {
-            Refusal::Message("Someone updated this record, so reload before trying again.".into())
+            Refusal::Message(bilibi_ui::stale_record().into())
         }
         E::NotFound => Refusal::Message(WriteError::NotFound.to_string()),
         E::InvalidInput(fields) if fields.contains_key("lifted") => {
@@ -275,7 +277,7 @@ pub(crate) async fn lift(
         Err(error) => Ok(Err(
             match refusal(
                 error,
-                "You do not have permission to lift suppressions.",
+                "lift suppressions",
                 "The suppression was not lifted. Try again.",
             )? {
                 Refusal::Message(message) => message,

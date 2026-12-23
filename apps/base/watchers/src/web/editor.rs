@@ -524,7 +524,7 @@ impl Editor {
             Ok(vocab) => vocab.observing(&current.trigger, current.observe.as_ref()),
             Err(ContractError::Backend(error)) => return Err(error),
             Err(_) => {
-                current.flash = Some((StatusKind::Error, DENIED_DRAFT.into()));
+                current.flash = Some((StatusKind::Error, super::denied_draft()));
                 return Ok(Outcome::Open);
             }
         };
@@ -682,7 +682,7 @@ impl Editor {
                             }
                             current.reviewed = Some(Reviewed::Problems(problems));
                         } else {
-                            current.flash = Some((StatusKind::Error, DENIED_DRAFT.into()));
+                            current.flash = Some((StatusKind::Error, super::denied_draft()));
                         }
                     }
                     Err(error) => current.answer(error)?,
@@ -745,7 +745,7 @@ impl Editor {
                 error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
             ) => return Err(error),
             ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-                self.flash = Some((StatusKind::Error, DENIED_DRAFT.into()))
+                self.flash = Some((StatusKind::Error, super::denied_draft()))
             }
             _ => {
                 self.flash = Some((

@@ -237,10 +237,7 @@ impl Editor {
             Refusal::Invalid(fields) => self.problems = problems_of(fields),
             Refusal::Stale => {
                 self.stale = self.dirty;
-                self.notice = Some((
-                    StatusKind::Error,
-                    "Someone else changed this first. Nothing was saved.".into(),
-                ));
+                self.notice = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
             }
             Refusal::Message(message) => self.notice = Some((StatusKind::Error, message.into())),
             Refusal::StepUp(reason) => {
@@ -430,7 +427,7 @@ impl Editor {
         if !self.may_manage() {
             self.notice = Some((
                 StatusKind::Error,
-                "You do not have permission to change this process.".into(),
+                bilibi_ui::forbidden("change this process"),
             ));
             return Ok(());
         }

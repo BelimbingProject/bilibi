@@ -149,7 +149,7 @@ pub enum WriteError {
     Archived,
     #[error("In use")]
     InUse,
-    #[error("The record changed. Reload before saving")]
+    #[error("Someone else changed this. Reload and try again.")]
     Stale,
     #[error("Invalid input")]
     Invalid(Vec<FieldError>),

@@ -54,8 +54,12 @@ mod words;
 pub const INDEX: &str = "/watchers";
 pub const SHOW: &str = "/watchers/{id}";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const DENIED: &str = "You do not have permission to approve or switch watchers.";
-const DENIED_DRAFT: &str = "You do not have permission to draft watchers.";
+fn denied() -> String {
+    bilibi_ui::forbidden("approve or switch watchers")
+}
+fn denied_draft() -> String {
+    bilibi_ui::forbidden("draft watchers")
+}
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {

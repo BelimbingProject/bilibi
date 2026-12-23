@@ -328,10 +328,7 @@ impl Products {
         authorize_key(client, scope, MANAGE).await?;
         let mut after = self.load(client, scope, id, false).await?;
         if after.version != version {
-            return Ok(Err(invalid(
-                "version",
-                "This product changed. Reload before saving.",
-            )));
+            return Ok(Err(invalid("version", bilibi_ui::stale_record())));
         }
         let Some(fields) = patch.as_object() else {
             return Ok(Err(invalid("patch", "Use an object of product fields.")));

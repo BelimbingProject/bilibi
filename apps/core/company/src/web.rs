@@ -24,7 +24,7 @@ use bilibi_ui::{
     page::*, CommitStates, CommitStatus, Filter, ListColumns, ListSpec, ListState, SortDir,
     StatusKind,
 };
-pub(crate) use flash::Flash;
+pub(crate) use flash::{admin_denied, Flash};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -540,7 +540,7 @@ impl CompanyPage {
                 | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
             ) => self.set_edit_denied(),
             Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
-                CommitStatus::stale("The record changed. Your draft is kept; reload before saving.")
+                CommitStatus::stale(bilibi_ui::stale_record())
             }
             Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
                 Self::refusal_from_errors(label, submitted, errors)
@@ -672,7 +672,7 @@ impl CompanyPage {
                 "You may not set that parent, or this company is archived.".into(),
             ),
             Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
-                CommitStatus::Error("The record changed. Reload before changing its parent.".into())
+                CommitStatus::Error(bilibi_ui::stale_record().into())
             }
             Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
                 Self::refusal_from_errors("Parent company", "", errors)
@@ -1213,10 +1213,9 @@ impl CompanyPage {
     }
 
     fn set_edit_denied(&mut self) -> CommitStatus {
-        const DENIED: &str =
-            "You no longer have permission to change this company, or the company is archived.";
-        self.set_notice(StatusKind::Error, DENIED);
-        CommitStatus::Error(DENIED.into())
+        let denied = bilibi_ui::forbidden("change this company");
+        self.set_notice(StatusKind::Error, denied.clone());
+        CommitStatus::Error(denied)
     }
 
     async fn event(
@@ -1694,9 +1693,7 @@ impl CompanyPage {
                         }
                         Err(bilibi_agent_api::Error::Backend(
                             Error::Conflict | Error::Stale { .. },
-                        )) => CommitStatus::stale(
-                            "The record changed. Reload before changing its activities.",
-                        ),
+                        )) => CommitStatus::stale(bilibi_ui::stale_record()),
                         Err(
                             bilibi_agent_api::Error::Forbidden
                             | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),

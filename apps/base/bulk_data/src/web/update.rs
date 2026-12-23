@@ -475,7 +475,7 @@ impl UpdatePage {
             )) => return Err(error),
             Err(WriteError::Access | WriteError::Backend(Error::Forbidden)) => Some((
                 StatusKind::Error,
-                "You do not have permission to resume this update.".into(),
+                bilibi_ui::forbidden("resume this update"),
             )),
             Err(_) => Some((
                 StatusKind::Error,
@@ -509,10 +509,9 @@ impl UpdatePage {
             Err(ContractError::Backend(
                 error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
             )) => return Err(error),
-            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => Some((
-                StatusKind::Error,
-                "You do not have permission to stop this update.".into(),
-            )),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                Some((StatusKind::Error, bilibi_ui::forbidden("stop this update")))
+            }
             Err(_) => Some((
                 StatusKind::Error,
                 "The update could not be stopped; it may have just ended. Reload to see.".into(),

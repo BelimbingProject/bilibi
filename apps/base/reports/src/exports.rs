@@ -204,7 +204,7 @@ impl Reports {
             .ok_or_else(|| {
                 // TODO(copy): several reachable companies and no current company.
                 ReportError::Refused(
-                    "Prepared exports are kept with a desk, and you have none. Ask a tenant owner for one."
+                    "Prepared exports are kept with a desk, and you have none. Ask your administrator for one."
                         .into(),
                 )
             })?;
@@ -610,7 +610,7 @@ impl Reports {
         }
         let message = match code {
             "store_failed" => {
-                "The file could not be stored. Ask an administrator to check the private document folder setting."
+                "The file could not be stored. Ask your administrator to check the private document folder setting."
             }
             _ => "The export could not be prepared after several tries. Try again later.",
         };

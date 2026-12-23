@@ -326,7 +326,7 @@ pub(super) async fn is_own_first_staff(
 pub(super) fn write_refusal(error: ContractError) -> String {
     match error {
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-            "You do not have permission to assign desks.".into()
+            bilibi_ui::forbidden("assign desks")
         }
         ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
             "That record is no longer available. Reload the page and try again.".into()

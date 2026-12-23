@@ -454,7 +454,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let stale = page.open(third, old).await?;
     run.expect(
         "an address for another version opens nothing and says why",
-        !dialog(&stale) && stale.contains("This request changed. Check it before deciding."),
+        !dialog(&stale) && stale.contains(bilibi_ui::stale_record()),
         "stale",
     );
     let closed = page
@@ -462,7 +462,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     run.expect(
         "so does an address for a request that is already decided",
-        !dialog(&closed) && closed.contains("This request changed. Check it before deciding."),
+        !dialog(&closed) && closed.contains(bilibi_ui::stale_record()),
         "closed",
     );
     let mut other = Page {

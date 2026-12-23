@@ -751,11 +751,11 @@ impl Show {
             payload: self.payload.as_deref(),
             payload_restricted: EmptyState::missing(
                 "Payload inspection restricted",
-                "Ask an administrator for the payload inspection permission.",
+                "Ask your administrator for the payload inspection permission.",
             ),
             delete_restricted: EmptyState::missing(
                 "Deletion restricted",
-                "Ask an administrator for the exchange deletion permission.",
+                "Ask your administrator for the exchange deletion permission.",
             ),
             dialog,
         }
