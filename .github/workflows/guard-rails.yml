@@ -7,8 +7,9 @@
 # request body must explain under "## Exceptions" (scripts/exceptions.py). Its own
 # workflow so it
 # re-runs when the body is edited. Interface copy (scripts/interface-copy.py)
-# only warns about likely AI-speak in the text a change adds, and the pull
-# request answers each warning under "## Interface copy". Clippy rules are
+# warns about likely AI-speak, jargon, glossary drift, Title Case and US
+# spelling in added text (answered under "## Interface copy") and fails on
+# hand-typed "You do not have permission" strings outside the shared UI helpers. Clippy rules are
 # clippy.toml and Cargo.toml.
 name: Guard rails
 
@@ -45,7 +46,7 @@ jobs:
         run: python3 scripts/exceptions.py --base "origin/${{ github.base_ref }}"
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-      - name: Interface copy warns, never fails
+      - name: Interface copy (warns; fails on hand-typed refusals)
         run: python3 scripts/interface-copy.py --base "origin/${{ github.base_ref }}"
         env:
           PR_BODY: ${{ github.event.pull_request.body }}

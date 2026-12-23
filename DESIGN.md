@@ -455,7 +455,7 @@ The rest of the standard:
 | Version 0.2.0 supports Bilibi 0.2.1. There is no test record for the exact code running here. Ask your developer to test it first. | Works with Bilibi 0.2.1 |
 | Run these in your local Bilibi code folder, then test it in the browser. | *(removed: the commands say it)* |
 
-The Interface copy check (`scripts/interface-copy.py`) warns on these tells in the text a change adds; answer each warning in the pull request. `python3 scripts/interface-copy.py --whole-tree` reports the same tells for every user-visible string in the checkout, including a mounted Domain or Extension, grouped by file. It only warns.
+The Interface copy check (`scripts/interface-copy.py`) warns on these tells in the text a change adds (answer each warning under `## Interface copy` in the pull request) and fails on newly added hand-typed `"You do not have permission"` strings outside `apps/base/ui/src/feedback.rs` and `apps/base/ui/src/lists.rs` unless `--warn-only` is passed. `python3 scripts/interface-copy.py --whole-tree` reports all tells for every user-visible string in the checkout, including a mounted Domain or Extension, grouped by file, and exits 0.
 
 ## Page review checklist
 
