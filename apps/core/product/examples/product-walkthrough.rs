@@ -428,7 +428,7 @@ async fn main() -> Result<(), Error> {
     }
     let html = product_html(&app, db, &no_desk, product.id).await?;
     if !html.contains("product-selling-company")
-        || !html.contains("You have no desk yet. Ask a tenant owner for a desk in a company.")
+        || !html.contains("You have no desk yet. Ask an administrator for a desk in a company.")
     {
         return Err("the selling prices section does not say how to get a company".into());
     }
