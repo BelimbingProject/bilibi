@@ -231,10 +231,10 @@ fn write_message(error: AgentError, action: &str) -> Result<String> {
             .collect::<Vec<_>>()
             .join(". ")),
         AgentError::Backend(Error::Conflict | Error::Stale { .. }) => {
-            Ok("This saved query changed. Reload the page before trying again.".into())
+            Ok(bilibi_ui::stale_record().into())
         }
         AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => {
-            Ok("You are not authorized to modify queries.".into())
+            Ok(bilibi_ui::forbidden("change saved queries"))
         }
         AgentError::NotFound => Ok("That query no longer exists.".into()),
         AgentError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {

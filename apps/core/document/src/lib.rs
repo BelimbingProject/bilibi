@@ -455,9 +455,9 @@ pub type WriteResult<T> = std::result::Result<T, WriteError>;
 pub enum WriteError {
     #[error("The document could not be found.")]
     NotFound,
-    #[error("You may not change this document.")]
+    #[error("You do not have permission to change this document. Ask your administrator if you need access.")]
     Forbidden,
-    #[error("The document changed since this edit began. Reload before saving.")]
+    #[error("Someone else changed this. Reload and try again.")]
     Stale,
     #[error("Invalid input")]
     Invalid(Vec<FieldError>),

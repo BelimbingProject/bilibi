@@ -141,7 +141,7 @@ impl Feed {
             Err(error) => {
                 let message = match refusal(
                     error,
-                    "You do not have permission to change calendar feed links.",
+                    "change calendar feed links",
                     "The link was not changed. Try again.",
                 )? {
                     Refusal::Message(message) => message,
@@ -218,7 +218,7 @@ impl Feed {
                     Err(error) => {
                         let message = match refusal(
                             error,
-                            "You do not have permission to change calendar feed links.",
+                            "change calendar feed links",
                             "The link was not changed. Try again.",
                         )? {
                             Refusal::Message(message) => message,

@@ -203,7 +203,7 @@ impl SharedPage {
                     }
                     Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
                         self.reload(db, core, scope).await?;
-                        self.flash(StatusKind::Error, "The workspace changed. Review it and try again.");
+                        self.flash(StatusKind::Error, bilibi_ui::stale_record());
                     }
                     Err(_) => self.flash(StatusKind::Error, "The workspace could not be shared."),
                 }
@@ -251,10 +251,7 @@ impl SharedPage {
                         | ContractError::NotFound,
                     ) => {
                         self.reload(db, core, scope).await?;
-                        self.flash(
-                            StatusKind::Error,
-                            "The workspace changed. Review it and try again.",
-                        );
+                        self.flash(StatusKind::Error, bilibi_ui::stale_record());
                     }
                     Err(_) => {
                         self.flash(

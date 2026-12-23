@@ -49,7 +49,6 @@ const FORM: &str = "restriction";
 /// A field is picked as `table_id.field_id`, the subject spelling the audit
 /// action already uses; a table id carries no dot.
 const SEPARATOR: char = '.';
-const DENIED: &str = "You do not have permission to manage field restrictions.";
 /// At most this many values of one posted list are read.
 const MAX_LIST: usize = 400;
 
@@ -536,20 +535,20 @@ impl Screen {
     /// A refused or failed write is a flash in the open dialog, never a
     /// page-clearing error; only a lost session propagates.
     fn refusal(&mut self, error: Error, roles: &[i64]) -> Result<()> {
-        let message = match error {
+        let message: std::borrow::Cow<'static, str> = match error {
             Error::Unauthorized => return Err(Error::Unauthorized),
-            Error::Forbidden => DENIED,
+            Error::Forbidden => bilibi_ui::forbidden("manage field restrictions").into(),
             Error::Invalid
                 if roles
                     .iter()
                     .any(|id| !self.roles.iter().any(|r| r.id == *id)) =>
             {
-                "Choose roles of this tenant."
+                "Choose roles of this tenant.".into()
             }
             Error::Invalid => {
-                "Choose fields the catalog offers; one of these is no longer restrictable."
+                "Choose fields the catalog offers; one of these is no longer restrictable.".into()
             }
-            _ => "The restriction could not be saved.",
+            _ => "The restriction could not be saved.".into(),
         };
         self.flash(StatusKind::Error, message);
         Ok(())
@@ -585,9 +584,10 @@ impl Screen {
             Err(crate::PageWriteError::Backend(Error::Unauthorized)) => {
                 return Err(Error::Unauthorized)
             }
-            Err(crate::PageWriteError::Backend(Error::Forbidden)) => {
-                self.flash(StatusKind::Error, DENIED)
-            }
+            Err(crate::PageWriteError::Backend(Error::Forbidden)) => self.flash(
+                StatusKind::Error,
+                bilibi_ui::forbidden("manage field restrictions"),
+            ),
             Err(_) => self.flash(StatusKind::Error, "The restriction could not be removed."),
         }
         self.load(db, scope).await

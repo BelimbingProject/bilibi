@@ -258,7 +258,7 @@ pub(crate) fn refusal(error: &ContractError, offered: &[Field]) -> Option<String
             .collect::<Vec<_>>()
             .join("; "),
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-            "You do not have permission to make this change.".into()
+            bilibi_ui::forbidden("make this change")
         }
         ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
             "A record it names was not found.".into()

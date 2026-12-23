@@ -19,9 +19,12 @@ use bilibi_tenancy::{NamedOrganisation, PartyProofs, Scope};
 use std::collections::BTreeSet;
 use tokio_postgres::GenericClient;
 
-pub(crate) const PLATFORM_DENIED: &str = "You do not have permission to manage platform settings.";
-pub(crate) const COMPANY_DENIED: &str =
-    "You do not have permission to manage this company's settings.";
+pub(crate) fn platform_denied() -> String {
+    bilibi_ui::forbidden_server_owner("manage platform settings")
+}
+pub(crate) fn company_denied() -> String {
+    bilibi_ui::forbidden("manage this company's settings")
+}
 pub(crate) const COMPANY_ARCHIVED: &str =
     "This company is archived and read-only, so its settings were not changed.";
 
@@ -287,11 +290,11 @@ pub(crate) async fn reprove_in_tx(
     scope: &Scope,
     company: Option<&NamedOrganisation>,
     fields: &[&Field],
-) -> Result<Option<&'static str>> {
+) -> Result<Option<String>> {
     if is_operator_manager(tx.sql(), scope).await? {
         if let Err(error) = authorize_operator(tx.sql(), scope, GLOBAL_MANAGE).await {
             return match error {
-                Error::Forbidden => Ok(Some(PLATFORM_DENIED)),
+                Error::Forbidden => Ok(Some(platform_denied())),
                 error => Err(error),
             };
         }
@@ -303,12 +306,12 @@ pub(crate) async fn reprove_in_tx(
                     .await
                 {
                     Ok(_) => {}
-                    Err(Error::Forbidden) => return Ok(Some(COMPANY_DENIED)),
+                    Err(Error::Forbidden) => return Ok(Some(company_denied())),
                     Err(error) => return Err(error),
                 }
                 match parties.organisation(tx.sql(), scope, company.id).await {
                     Ok(_) => {}
-                    Err(Error::Forbidden) => return Ok(Some(COMPANY_ARCHIVED)),
+                    Err(Error::Forbidden) => return Ok(Some(COMPANY_ARCHIVED.into())),
                     Err(error) => return Err(error),
                 }
                 Some(company.id.get())
@@ -322,7 +325,7 @@ pub(crate) async fn reprove_in_tx(
                 };
                 match result {
                     Ok(_) => {}
-                    Err(Error::Forbidden) => return Ok(Some(COMPANY_DENIED)),
+                    Err(Error::Forbidden) => return Ok(Some(company_denied())),
                     Err(error) => return Err(error),
                 }
             }
@@ -330,22 +333,22 @@ pub(crate) async fn reprove_in_tx(
         return Ok(None);
     }
     let Some(company) = company else {
-        return Ok(Some(PLATFORM_DENIED));
+        return Ok(Some(platform_denied()));
     };
     let proved = match prove_delegated_company(tx.sql(), settings, parties, scope, company.id).await
     {
         Ok((_, proved)) => proved,
-        Err(Error::Forbidden) => return Ok(Some(COMPANY_DENIED)),
+        Err(Error::Forbidden) => return Ok(Some(company_denied())),
         Err(error) => return Err(error),
     };
     match parties.organisation(tx.sql(), scope, company.id).await {
         Ok(_) => {}
-        Err(Error::Forbidden) => return Ok(Some(COMPANY_ARCHIVED)),
+        Err(Error::Forbidden) => return Ok(Some(COMPANY_ARCHIVED.into())),
         Err(error) => return Err(error),
     }
     for field in fields {
         let Some(manage) = field.manage_capability else {
-            return Ok(Some(COMPANY_DENIED));
+            return Ok(Some(company_denied()));
         };
         if !proved.contains(manage)
             || field
@@ -353,7 +356,7 @@ pub(crate) async fn reprove_in_tx(
                 .capability
                 .is_some_and(|capability| !proved.contains(capability))
         {
-            return Ok(Some(COMPANY_DENIED));
+            return Ok(Some(company_denied()));
         }
     }
     Ok(None)

@@ -45,9 +45,9 @@ bilibi_table_columns::table_columns! { "core/user",
         .exclude(&[("user_id", "Every row is of the account this page shows")]);
 }
 
-const FORBIDDEN: &str = "You do not have permission to edit users.";
-const MANAGE_ROLES_FORBIDDEN: &str = "You do not have permission to manage roles.";
-const MANAGE_CAPS_FORBIDDEN: &str = "You do not have permission to manage capabilities.";
+const FORBIDDEN: &str = "edit users";
+const MANAGE_ROLES_FORBIDDEN: &str = "manage roles";
+const MANAGE_CAPS_FORBIDDEN: &str = "manage capabilities";
 
 #[derive(Template)]
 #[template(path = "account_detail.html")]
@@ -1178,11 +1178,7 @@ impl Detail {
                     .collect::<Vec<_>>(),
             ),
             Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
-                CommitStatus::refusal(
-                    label,
-                    submitted,
-                    &["has changed since this edit began; reload before trying again"],
-                )
+                CommitStatus::Error(bilibi_ui::stale_record().into())
             }
             Err(ContractError::Backend(Error::NotFound)) => {
                 CommitStatus::refusal(label, submitted, &["is not in this workspace"])
@@ -1192,8 +1188,9 @@ impl Detail {
             Err(ContractError::Backend(error @ Error::StepUpRequired { .. })) => return Err(error),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.statuses.clear_saved();
-                self.flash.error(FORBIDDEN);
-                CommitStatus::Error(FORBIDDEN.into())
+                let message = bilibi_ui::forbidden(FORBIDDEN);
+                self.flash.error(&message);
+                CommitStatus::Error(message)
             }
             Err(ContractError::Backend(Error::Refused(reason))) => {
                 self.statuses.clear_saved();
@@ -1437,7 +1434,7 @@ impl Detail {
                 });
             }
             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
-            Err(Error::Forbidden) => self.flash.error(forbidden(&rule)),
+            Err(Error::Forbidden) => self.flash.error(bilibi_ui::forbidden(forbidden(&rule))),
             Err(Error::Refused(message)) => self.flash.error(message),
             Err(_) => self
                 .flash
@@ -1474,7 +1471,7 @@ impl Detail {
         forbidden: &str,
     ) -> Result<bool> {
         if !self.pages.allowed(db, scope, capability).await? {
-            self.flash.error(forbidden);
+            self.flash.error(bilibi_ui::forbidden(forbidden));
             return Ok(false);
         }
         Ok(true)
@@ -1513,8 +1510,7 @@ impl Detail {
             }
             "request_delete" => {
                 if !self.pages.allowed(db, scope, DELETE).await? {
-                    self.flash
-                        .error("You do not have permission to remove users.");
+                    self.flash.error(bilibi_ui::forbidden("remove users"));
                 } else if scope.user() == self.id {
                     self.flash.error("You cannot remove your own membership.");
                 } else {
@@ -1574,9 +1570,7 @@ impl Detail {
                         }
                         Err(
                             ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
-                        ) => self
-                            .flash
-                            .error("You do not have permission to remove users."),
+                        ) => self.flash.error(bilibi_ui::forbidden("remove users")),
                         Err(ContractError::InvalidInput(fields)) => {
                             let outranked = crate::AccountError::Outranked.to_string();
                             let message = if fields
@@ -1639,7 +1633,7 @@ impl Detail {
                         }
                         Err(
                             ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
-                        ) => self.flash.error(FORBIDDEN),
+                        ) => self.flash.error(bilibi_ui::forbidden(FORBIDDEN)),
                         Err(ContractError::Backend(Error::Refused(reason))) => {
                             self.flash.error(reason)
                         }
@@ -1859,7 +1853,8 @@ impl Detail {
                                 }
                             }
                             if granted == 0 {
-                                self.flash.error(MANAGE_CAPS_FORBIDDEN);
+                                self.flash
+                                    .error(bilibi_ui::forbidden(MANAGE_CAPS_FORBIDDEN));
                             } else {
                                 self.flash.success(if granted == 1 {
                                     "Granted 1 capability.".to_owned()

@@ -105,7 +105,7 @@ impl SetupPage {
                 if !self.may(db, scope, change.capability()).await? {
                     self.flash(
                         StatusKind::Error,
-                        "You do not have permission to change this tenant's status.",
+                        bilibi_ui::forbidden_server_owner("change this tenant's status"),
                     );
                     return Ok(());
                 }
@@ -114,10 +114,7 @@ impl SetupPage {
                 if current.and_then(|status| status.after(change)).is_none()
                     || tenant["is_platform_operator"] == true
                 {
-                    self.flash(
-                        StatusKind::Error,
-                        "This tenant's status changed. Review it and try again.",
-                    );
+                    self.flash(StatusKind::Error, bilibi_ui::stale_record());
                     return Ok(());
                 }
                 self.moving = Some(MoveDraft {
@@ -176,17 +173,14 @@ impl SetupPage {
                             draft.error = Some(bilibi_ui::error_sentence("Reason", &reason));
                         } else {
                             self.moving = None;
-                            self.flash(
-                                StatusKind::Error,
-                                "This tenant's status changed. Review it and try again.",
-                            );
+                            self.flash(StatusKind::Error, bilibi_ui::stale_record());
                         }
                     }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.moving = None;
                         self.flash(
                             StatusKind::Error,
-                            "You do not have permission to change this tenant's status.",
+                            bilibi_ui::forbidden_server_owner("change this tenant's status"),
                         );
                     }
                     Err(error) => return Err(crate::web::contract_error(error)),

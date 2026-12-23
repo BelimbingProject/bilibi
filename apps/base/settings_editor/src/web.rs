@@ -9,7 +9,7 @@
 //! and edit only those delegated company-scoped settings for that company,
 //! reproven on every read, scope switch and mutation transaction.
 use crate::{
-    access::{self, COMPANY_ARCHIVED, COMPANY_DENIED, PLATFORM_DENIED},
+    access::{self, company_denied, platform_denied, COMPANY_ARCHIVED},
     controls::{
         build_row, displayed, inline_block, render, render_toolbar, restore_dialog, scope_options,
         withheld_wording, RowArgs, SettingsView,
@@ -319,7 +319,7 @@ impl Editor {
                 .await?;
                 self.default_company = other_id.get().to_string();
                 self.pick(Picked::Company(other));
-                self.flash(StatusKind::Error, COMPANY_DENIED);
+                self.flash(StatusKind::Error, company_denied());
                 form::plan(
                     &**client,
                     &self.core.settings,
@@ -390,7 +390,7 @@ impl Editor {
     /// company is read-only and the page says so rather than blaming a
     /// permission. Every write also rechecks inside its mutation transaction.
     async fn writable(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
-        let outcome = {
+        let outcome: Option<(bool, std::borrow::Cow<'static, str>)> = {
             let client = db.get().await?;
             self.operator = access::is_operator_manager(&**client, scope).await?;
             if self.operator {
@@ -398,7 +398,7 @@ impl Editor {
                     Ok(_) => {}
                     Err(Error::Forbidden) => {
                         return Ok({
-                            self.flash(StatusKind::Error, PLATFORM_DENIED);
+                            self.flash(StatusKind::Error, platform_denied());
                             false
                         })
                     }
@@ -420,19 +420,19 @@ impl Editor {
                                 .await
                             {
                                 Ok(_) => Ok(None),
-                                Err(Error::Forbidden) => Ok(Some((false, COMPANY_ARCHIVED))),
-                                Err(Error::NotFound) => Ok(Some((true, COMPANY_GONE))),
+                                Err(Error::Forbidden) => Ok(Some((false, COMPANY_ARCHIVED.into()))),
+                                Err(Error::NotFound) => Ok(Some((true, COMPANY_GONE.into()))),
                                 Err(error) => Err(error),
                             },
-                            Err(Error::Forbidden) => Ok(Some((false, COMPANY_DENIED))),
-                            Err(Error::NotFound) => Ok(Some((true, COMPANY_GONE))),
+                            Err(Error::Forbidden) => Ok(Some((false, company_denied().into()))),
+                            Err(Error::NotFound) => Ok(Some((true, COMPANY_GONE.into()))),
                             Err(error) => Err(error),
                         }
                     }
                 }
             } else {
                 let Picked::Company(company) = &self.picked else {
-                    self.flash(StatusKind::Error, PLATFORM_DENIED);
+                    self.flash(StatusKind::Error, platform_denied());
                     return Ok(false);
                 };
                 match access::prove_delegated_company(
@@ -451,12 +451,12 @@ impl Editor {
                         .await
                     {
                         Ok(_) => Ok(None),
-                        Err(Error::Forbidden) => Ok(Some((false, COMPANY_ARCHIVED))),
-                        Err(Error::NotFound) => Ok(Some((true, COMPANY_GONE))),
+                        Err(Error::Forbidden) => Ok(Some((false, COMPANY_ARCHIVED.into()))),
+                        Err(Error::NotFound) => Ok(Some((true, COMPANY_GONE.into()))),
                         Err(error) => Err(error),
                     },
-                    Err(Error::Forbidden) => Ok(Some((false, COMPANY_DENIED))),
-                    Err(Error::NotFound) => Ok(Some((true, COMPANY_GONE))),
+                    Err(Error::Forbidden) => Ok(Some((false, company_denied().into()))),
+                    Err(Error::NotFound) => Ok(Some((true, COMPANY_GONE.into()))),
                     Err(error) => Err(error),
                 }
             }
@@ -489,7 +489,7 @@ impl Editor {
             {
                 Ok(company) => company,
                 Err(Error::Forbidden) | Err(Error::NotFound) => {
-                    self.flash(StatusKind::Error, COMPANY_DENIED);
+                    self.flash(StatusKind::Error, company_denied());
                     return Ok(());
                 }
                 Err(error) => return Err(error),
@@ -506,7 +506,7 @@ impl Editor {
             {
                 Ok((company, _)) => company,
                 Err(Error::Forbidden) | Err(Error::NotFound) => {
-                    self.flash(StatusKind::Error, COMPANY_DENIED);
+                    self.flash(StatusKind::Error, company_denied());
                     return Ok(());
                 }
                 Err(error) => return Err(error),
@@ -541,7 +541,7 @@ impl Editor {
             match wanted.as_str() {
                 GLOBAL if self.operator => self.pick(Picked::Global),
                 TENANT if self.operator => self.pick(Picked::Tenant),
-                GLOBAL | TENANT => self.flash(StatusKind::Error, PLATFORM_DENIED),
+                GLOBAL | TENANT => self.flash(StatusKind::Error, platform_denied()),
                 // A refused company keeps the scope already shown.
                 id => self.switch(db, scope, id).await?,
             }
@@ -743,7 +743,7 @@ impl Editor {
             "switch_scope" => match get("scope[company_id]") {
                 Some(GLOBAL) if self.operator => self.pick(Picked::Global),
                 Some(TENANT) if self.operator => self.pick(Picked::Tenant),
-                Some(GLOBAL | TENANT) => self.flash(StatusKind::Error, PLATFORM_DENIED),
+                Some(GLOBAL | TENANT) => self.flash(StatusKind::Error, platform_denied()),
                 Some(id) => self.switch(db, scope, id).await?,
                 None => self.flash(StatusKind::Error, "Choose an available settings scope."),
             },
@@ -1087,7 +1087,7 @@ impl Editor {
             Error::Unauthorized => return Err(Error::Unauthorized),
             Error::StepUpRequired { .. } => return Err(error),
             Error::Forbidden if self.picked.company().is_some() => COMPANY_ARCHIVED.to_owned(),
-            Error::Forbidden => PLATFORM_DENIED.to_owned(),
+            Error::Forbidden => platform_denied(),
             Error::NotFound if self.picked.company().is_some() => {
                 self.fallback_missing_company(db, scope).await?;
                 COMPANY_GONE.to_owned()

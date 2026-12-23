@@ -169,7 +169,7 @@ pub(crate) async fn check_person(
     client.query_opt(&format!("SELECT p.id FROM persons p WHERE p.tenant_id=$1 AND p.id=$2 AND p.retired_at IS NULL AND EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=p.tenant_id AND u.person_id=p.id AND u.kind='staff' AND u.deleted_at IS NULL){suffix}"), &[&scope.tenant(), &person]).await?.ok_or(Error::NotFound)?;
     if !assigned && scope.actor().person().map(|own| own.get()) == Some(person) {
         return Err(Error::Refused(
-            "You cannot remove your own desk; ask another desk manager.".into(),
+            "You cannot remove your own desk. Ask your administrator.".into(),
         ));
     }
     Ok(())

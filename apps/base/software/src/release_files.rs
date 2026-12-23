@@ -161,8 +161,8 @@ impl ReleaseFiles {
             }
             Err(AgentError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(AgentError::Forbidden) => {
-                let message = "You do not have permission to change the GitHub repository.";
-                self.github_error = Some(message.into());
+                let message = bilibi_ui::forbidden_server_owner("change the GitHub repository");
+                self.github_error = Some(message.clone());
                 self.say(StatusKind::Error, message);
             }
             Err(AgentError::Backend(error)) => {

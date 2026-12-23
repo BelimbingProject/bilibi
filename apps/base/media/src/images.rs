@@ -318,7 +318,7 @@ pub(super) fn refusal(error: Error, rules: &ImageRules) -> bilibi_agent_api::Err
         Error::ScanningRequired => bilibi_agent_api::invalid("content", error.to_string()),
         _ => bilibi_agent_api::invalid(
             "content",
-            "could not be stored; ask an administrator to check the media settings",
+            "could not be stored; ask your administrator to check the media settings",
         ),
     }
 }

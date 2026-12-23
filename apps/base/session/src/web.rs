@@ -23,6 +23,7 @@ use bilibi_locale::Locales;
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    forbidden,
     list_state::{InvalidPageSize, ParamNames, FILTERS_FORM},
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
@@ -96,7 +97,7 @@ bilibi_table_columns::table_columns! { "base/session",
         ]);
 }
 
-const DENIED: &str = "You do not have permission to terminate sessions.";
+const DENIED: &str = "terminate sessions";
 const CURRENT: &str = "You cannot terminate your current session.";
 const USER_AGENT_SHOWN: usize = 80;
 
@@ -336,7 +337,7 @@ impl Index {
         match authorize_operator(&**client, scope, MANAGE).await {
             Ok(_) => Ok(true),
             Err(Error::Forbidden) => {
-                self.flash(StatusKind::Error, DENIED);
+                self.flash(StatusKind::Error, forbidden(DENIED));
                 Ok(false)
             }
             Err(error) => Err(error),
@@ -411,6 +412,7 @@ impl Index {
                 let Some(session) = self.pending.take() else {
                     return Ok(());
                 };
+                use SessionWriteError as W;
                 match self
                     .core
                     .writer
@@ -425,17 +427,13 @@ impl Index {
                     .await
                 {
                     Ok(_) => self.flash(StatusKind::Success, "Session terminated."),
-                    Err(SessionWriteError::NotFound) => {
+                    Err(W::NotFound) => {
                         self.flash(StatusKind::Info, "That session had already ended.")
                     }
-                    Err(SessionWriteError::CurrentSession) => {
-                        self.flash(StatusKind::Error, CURRENT)
-                    }
-                    Err(SessionWriteError::Forbidden) => self.flash(StatusKind::Error, DENIED),
-                    Err(SessionWriteError::Database(Error::Unauthorized)) => {
-                        return Err(Error::Unauthorized)
-                    }
-                    Err(SessionWriteError::Database(_)) => self.flash(
+                    Err(W::CurrentSession) => self.flash(StatusKind::Error, CURRENT),
+                    Err(W::Forbidden) => self.flash(StatusKind::Error, forbidden(DENIED)),
+                    Err(W::Database(Error::Unauthorized)) => return Err(Error::Unauthorized),
+                    Err(W::Database(_)) => self.flash(
                         StatusKind::Error,
                         "The session store is unavailable; nothing was terminated.",
                     ),

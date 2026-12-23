@@ -496,7 +496,7 @@ impl CustomFields {
         if definition.version != version {
             return Ok(Err(vec![FieldError::new(
                 "version",
-                "the field changed; reload before saving",
+                bilibi_ui::stale_record(),
             )]));
         }
         Ok(Ok(definition))

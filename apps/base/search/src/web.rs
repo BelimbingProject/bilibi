@@ -677,7 +677,7 @@ async fn preferences(db: &mut Db, pages: &Pages, scope: &Scope, saved: bool) -> 
             body: render(
                 EmptyState::missing(
                     "No records available to search",
-                    "Ask your admin for access to the records you need.",
+                    "Ask your administrator for access to the records you need.",
                 )
                 .id("search-preferences-empty"),
             )?,

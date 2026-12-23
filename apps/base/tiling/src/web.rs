@@ -1057,7 +1057,7 @@ impl Workspace {
         let picker_empty = {
             let mut state = EmptyState::missing(
                 "No pages to add",
-                "Ask an administrator to give you a role.",
+                "Ask your administrator to give you a role.",
             );
             state.id = "workspace-picker-empty".into();
             state

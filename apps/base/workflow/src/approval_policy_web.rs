@@ -50,7 +50,7 @@ impl State {
             return Ok(vec![render(Card {
                 id: "policy-empty-card",
                 body: Html::text(
-                    "No approval rules are available. Check your permissions, or ask a tenant owner for a desk.",
+                    "No approval rules are available. Check your permissions, or ask your administrator for a desk.",
                 ),
                 ..Card::default()
             })?]);

@@ -3,27 +3,39 @@ use bilibi_database::{Error, Result};
 use bilibi_ui::{FlashMap, Html, SectionHeading, StatusKind, Toggle, NO_FLASH};
 
 /// The page's one flash, shown until dismissed or the page is left.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Flash {
     pub(crate) kind: StatusKind,
-    pub(crate) message: &'static str,
+    pub(crate) message: std::borrow::Cow<'static, str>,
 }
 
-pub(crate) fn flash_map(flash: Option<Flash>) -> FlashMap<'static> {
+impl Flash {
+    pub(crate) fn new(
+        kind: StatusKind,
+        message: impl Into<std::borrow::Cow<'static, str>>,
+    ) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+pub(crate) fn flash_map(flash: Option<&Flash>) -> FlashMap<'_> {
     let mut messages = NO_FLASH;
     if let Some(flash) = flash {
         match flash.kind {
-            StatusKind::Success => messages.success = flash.message,
-            StatusKind::Error => messages.error = flash.message,
-            StatusKind::Warning => messages.warning = flash.message,
-            StatusKind::Info => messages.info = flash.message,
+            StatusKind::Success => messages.success = &flash.message,
+            StatusKind::Error => messages.error = &flash.message,
+            StatusKind::Warning => messages.warning = &flash.message,
+            StatusKind::Info => messages.info = &flash.message,
         }
     }
     messages
 }
 
 pub(crate) fn clear_flash(flash: &mut Option<Flash>, key: &str) {
-    if flash.is_some_and(|f| f.kind.name() == key) {
+    if flash.as_ref().is_some_and(|f| f.kind.name() == key) {
         *flash = None;
     }
 }

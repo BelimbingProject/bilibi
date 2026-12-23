@@ -324,7 +324,7 @@ impl TwoFactorPage {
             status,
             moving: None,
             move_errors: Vec::new(),
-            recovery_hint: "Ask a company administrator or server owner to reset a lost phone."
+            recovery_hint: "Ask your administrator or server owner to reset a lost phone."
                 .to_owned(),
             success: "",
         })

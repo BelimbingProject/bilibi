@@ -19,15 +19,16 @@ use bilibi_database::{Error, Result};
 use bilibi_records::{Hit, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    choices, page::*, params, ActionLink, Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant,
-    Card, CommitOutcome, CommitStates, CommitStatus, ConfirmDialog, Fact, Facts, Field, FlashGroup,
-    Form, Header, Html, Icon, InlineChoice, InlineEdit, InlineField, InlineLongText, InputKind,
-    Modal, ModalWidth, PageVariant, RecordPicker, SectionHeading, StatusKind, NO_FLASH,
+    choices, forbidden, page::*, params, ActionLink, Alert, BackLink, Badge, BadgeKind, Button,
+    ButtonVariant, Card, CommitOutcome, CommitStates, CommitStatus, ConfirmDialog, Fact, Facts,
+    Field, FlashGroup, Form, Header, Html, Icon, InlineChoice, InlineEdit, InlineField,
+    InlineLongText, InputKind, Modal, ModalWidth, PageVariant, RecordPicker, SectionHeading,
+    StatusKind, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const FORBIDDEN: &str = "You do not have permission to change this activity.";
+const FORBIDDEN: &str = "change this activity";
 const PRIVATE: &str = "People taking part";
 const SHARED: &str = "Also readers of the related record";
 /// Long text in the series dialog posts up to this many characters.
@@ -680,11 +681,8 @@ impl Detail {
                             format!("Invitations sent: {told} in the bell, {emailed} by email."),
                         ));
                     }
-                    Err(Refusal::Message(message)) if message == FORBIDDEN => {
-                        self.flash = Some((
-                            StatusKind::Error,
-                            "You do not have permission to send these invitations.".into(),
-                        ))
+                    Err(Refusal::Message(message)) if message == forbidden(FORBIDDEN) => {
+                        self.flash = Some((StatusKind::Error, forbidden("send these invitations")))
                     }
                     Err(refusal) => self.flash = Some((StatusKind::Error, Self::refused(refusal))),
                 }

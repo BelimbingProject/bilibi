@@ -25,9 +25,10 @@ use bilibi_ui::page::{
     PageFuture, PageRequest,
 };
 use bilibi_ui::{
-    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cluster, CopyButton,
-    CreateButton, EmptyState, ErrorSummary, Fact, Facts, Field, FlashMap, FlexRow, FlexTable, Html,
-    IconButton, InputKind, ListColumns, ListSpec, ListState, StatusKind, TableEmpty, NO_FLASH,
+    forbidden, params, stale_record, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
+    Cluster, CopyButton, CreateButton, EmptyState, ErrorSummary, Fact, Facts, Field, FlashMap,
+    FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec, ListState, StatusKind,
+    TableEmpty, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
@@ -44,7 +45,7 @@ bilibi_table_columns::table_columns! { "base/public",
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str =
     "What visitors, customers and the people your emails reach see, and where.";
-const DENIED: &str = "You do not have permission to manage the public site.";
+const DENIED: &str = "manage the public site";
 
 /// The site's hostnames, primary first; a site has few, so one page.
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -510,7 +511,7 @@ impl SitePage {
             Ok(_) => Ok(Some(Ok(()))),
             Err(ContractError::InvalidInput(fields)) => Ok(Some(Err(fields))),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.flash(StatusKind::Error, DENIED);
+                self.flash(StatusKind::Error, forbidden(DENIED));
                 Ok(None)
             }
             Err(error) => Err(contract_error(error)),
@@ -569,7 +570,7 @@ impl SitePage {
                 draft.errors.insert(
                     "logo".into(),
                     vec![
-                        "could not be stored; ask an administrator to check the media settings"
+                        "could not be stored; ask your administrator to check the media settings"
                             .into(),
                     ],
                 );
@@ -603,7 +604,7 @@ impl SitePage {
             }
             "edit_site" => {
                 if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                     return Ok(());
                 }
                 let (site, _) = self.site(db, scope).await?;
@@ -637,7 +638,7 @@ impl SitePage {
                 draft.errors.remove("logo");
                 if kind == "store_logo" {
                     if !self.can_manage(db, scope).await? {
-                        self.flash(StatusKind::Error, DENIED);
+                        self.flash(StatusKind::Error, forbidden(DENIED));
                         return Ok(());
                     }
                     self.store_logo(db, scope, &mut draft).await?;
@@ -685,7 +686,7 @@ impl SitePage {
                 if self.can_manage(db, scope).await? {
                     self.add = Some(HostnameDraft::default());
                 } else {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                 }
             }
             "cancel_add" => self.add = None,
@@ -728,16 +729,13 @@ impl SitePage {
                         StatusKind::Success,
                         format!("{hostname} is primary. Links emailed from now on use it."),
                     ),
-                    Some(Err(_)) => self.flash(
-                        StatusKind::Error,
-                        "Nothing changed. The hostname may have changed already; reload to see it.",
-                    ),
+                    Some(Err(_)) => self.flash(StatusKind::Error, stale_record()),
                     None => {}
                 }
             }
             "remove" => {
                 if !self.can_manage(db, scope).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                     return Ok(());
                 }
                 self.remove = Some(get("hostname").ok_or(Error::Invalid)?.to_owned());

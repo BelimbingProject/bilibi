@@ -274,7 +274,7 @@ impl Draft {
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
             )) => Err(error),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.notice = "You do not have permission to create this contact or to fill in these contact details.".into();
+                self.notice = bilibi_ui::forbidden("create this contact");
                 Ok(None)
             }
             Err(_) => {

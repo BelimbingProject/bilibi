@@ -274,7 +274,7 @@ impl Change {
         if matches!(self, Self::Set) && field.definition.encrypted {
             return Err(bilibi_agent_api::invalid(
                 "key",
-                "Ask an operator to set this encrypted value in System Settings (/system/settings).",
+                "Ask your administrator to set this encrypted value in System Settings (/system/settings).",
             ));
         }
         Ok(())

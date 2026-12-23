@@ -337,7 +337,7 @@ impl Show {
                 error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
             )) => return Err(error),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.flash = Some((StatusKind::Error, DENIED.into()))
+                self.flash = Some((StatusKind::Error, super::denied()))
             }
             Err(ContractError::InvalidInput(fields)) => {
                 let problems: Vec<String> = fields.into_values().flatten().collect();

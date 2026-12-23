@@ -56,8 +56,6 @@ const TABS: [(&str, &str); 4] = [
     ("schedule", "Schedule"),
     ("sharing", "Sharing"),
 ];
-const DENIED_AUTHOR: &str = "You do not have permission to change this report.";
-const DENIED_SHARE: &str = "You do not have permission to share reports.";
 const STALE_DRAFT: &str = "Someone saved this report while you were editing it, so your changes were not saved. They are still in the form; Discard changes loads the saved report.";
 const STALE_SHARING: &str = "Someone saved this report while you were changing who it is shared with, so your sharing was not saved. Your choices are still in the form; Discard changes loads the saved sharing.";
 
@@ -505,14 +503,12 @@ impl Show {
                                 .into(),
                         ));
                     }
-                    Err(error) => {
-                        match refusal(error, "You do not have permission to schedule reports.")? {
-                            Refusal::Fields(fields) => self.schedule.errors = fields,
-                            Refusal::Message(message) => {
-                                self.flash = Some((StatusKind::Error, message))
-                            }
+                    Err(error) => match refusal(error, "schedule reports")? {
+                        Refusal::Fields(fields) => self.schedule.errors = fields,
+                        Refusal::Message(message) => {
+                            self.flash = Some((StatusKind::Error, message))
                         }
-                    }
+                    },
                 }
             }
             "pause_schedule" => {
@@ -541,10 +537,7 @@ impl Show {
                                 .into(),
                             ))
                         }
-                        Err(error) => self.refused(refusal(
-                            error,
-                            "You do not have permission to schedule reports.",
-                        )?),
+                        Err(error) => self.refused(refusal(error, "schedule reports")?),
                     }
                 }
             }
@@ -571,10 +564,7 @@ impl Show {
                         Ok(_) => {
                             self.flash = Some((StatusKind::Success, "Schedule deleted.".into()))
                         }
-                        Err(error) => self.refused(refusal(
-                            error,
-                            "You do not have permission to schedule reports.",
-                        )?),
+                        Err(error) => self.refused(refusal(error, "schedule reports")?),
                     }
                 }
             }
@@ -605,9 +595,9 @@ impl Show {
                 match check {
                     Ok(()) => return Ok(Some((self.export_href(&report, true), None))),
                     Err(ReportError::Database(error)) => return Err(error),
-                    Err(ReportError::Forbidden) => self.refused(Refusal::Message(
-                        "You do not have permission to export reports.".into(),
-                    )),
+                    Err(ReportError::Forbidden) => {
+                        self.refused(Refusal::Message(bilibi_ui::forbidden("export reports")))
+                    }
                     Err(refused) => self.refused(Refusal::Message(refused.to_string())),
                 }
             }
@@ -635,10 +625,7 @@ impl Show {
                             "Preparing your export. The bell tells you when it is ready.".into(),
                         ))
                     }
-                    Err(error) => self.refused(refusal(
-                        error,
-                        "You do not have permission to export reports.",
-                    )?),
+                    Err(error) => self.refused(refusal(error, "export reports")?),
                 }
             }
             "save_sharing" if report.owned => {
@@ -673,10 +660,7 @@ impl Show {
                             Some("Your copy is saved. Change it as you like.".into()),
                         )));
                     }
-                    Err(error) => self.refused(refusal(
-                        error,
-                        "You do not have permission to build reports.",
-                    )?),
+                    Err(error) => self.refused(refusal(error, "build reports")?),
                 }
             }
             "delete" if matches!(self.confirm, Some(Confirm::Delete(_))) => {
@@ -701,7 +685,7 @@ impl Show {
                             Some(format!("{} was deleted.", report.name)),
                         )));
                     }
-                    Err(error) => self.refused(refusal(error, DENIED_AUTHOR)?),
+                    Err(error) => self.refused(refusal(error, "change this report")?),
                 }
             }
             // A control drawn for an earlier state (a dialog already closed,
@@ -819,7 +803,7 @@ impl Show {
                 self.page = 0;
                 self.flash = Some((StatusKind::Success, "Report saved.".into()));
             }
-            Err(error) => match refusal(error, DENIED_AUTHOR)? {
+            Err(error) => match refusal(error, "change this report")? {
                 Refusal::Fields(fields) => builder.errors = fields,
                 Refusal::Message(message) if message == ReportError::Conflict.to_string() => {
                     self.flash = Some((StatusKind::Error, STALE_DRAFT.into()))
@@ -875,7 +859,7 @@ impl Show {
                     "Sharing saved. People run it with their own access.".into(),
                 ))
             }
-            Err(error) => match refusal(error, DENIED_SHARE)? {
+            Err(error) => match refusal(error, "share reports")? {
                 Refusal::Message(message) if message == ReportError::Conflict.to_string() => {
                     if let Some(sharing) = self.sharing.as_mut() {
                         sharing.dirty = true;
@@ -1613,7 +1597,7 @@ impl Show {
         let mut out = Html::EMPTY;
         if !editable {
             let message = if report.owned {
-                "You can no longer change reports. Ask an administrator for permission to build reports."
+                "You can no longer change reports. Ask your administrator for permission to build reports."
             } else {
                 "Only its author can change this report. Duplicate it to make your own version."
             };
@@ -1637,9 +1621,9 @@ impl Show {
     async fn sharing(&mut self, db: &Db, scope: &Scope, report: &Report, can: Can) -> Result<Html> {
         if !can.share {
             let message = if report.shared_with_everyone {
-                "Shared with everyone who can run reports. Ask an administrator for permission to change who it is shared with."
+                "Shared with everyone who can run reports. Ask your administrator for permission to change who it is shared with."
             } else {
-                "Ask an administrator for permission to share reports."
+                "Ask your administrator for permission to share reports."
             };
             return render(Card {
                 id: "report-sharing",

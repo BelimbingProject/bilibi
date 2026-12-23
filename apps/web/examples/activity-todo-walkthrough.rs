@@ -28,7 +28,8 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_authz::VOC
     system_principals: &[],
 }) }
 
-const OFF: &str = "Reminders are off for this site. Ask an owner to turn them on in Schedules.";
+const OFF: &str =
+    "Reminders are off for this site. Ask your administrator to turn them on in Schedules.";
 const LATER: &str = "Call the customer back";
 const LATE: &str = "Send the quote";
 const NOTE: &str = "A private note";

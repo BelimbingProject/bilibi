@@ -435,19 +435,21 @@ impl PersonAccounts {
     }
 
     fn refusal_message(error: ContractError) -> Result<String> {
-        let message = match error {
+        let message: std::borrow::Cow<'static, str> = match error {
             ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-                "You do not have permission to edit users."
+                bilibi_ui::forbidden("edit users").into()
             }
-            ContractError::InvalidInput(_) => "That account or person is no longer available.",
+            ContractError::InvalidInput(_) => {
+                "That account or person is no longer available.".into()
+            }
             ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
-                "That account has changed. Review the link and try again."
+                bilibi_ui::stale_record().into()
             }
             ContractError::Backend(Error::Refused(reason)) => return Ok(reason),
             ContractError::Backend(error) => return Err(error),
-            _ => "The link could not be changed.",
+            _ => "The link could not be changed.".into(),
         };
-        Ok(message.to_owned())
+        Ok(message.into_owned())
     }
 
     fn refusal(&mut self, error: ContractError) -> Result<()> {

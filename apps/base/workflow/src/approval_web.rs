@@ -657,7 +657,7 @@ impl State {
                     "This approval request does not exist. It may have been removed, or the link is old."
                 }
                 Error::NotFound => {
-                    "Nothing is available here yet. Check your permissions, or ask a tenant owner for access."
+                    "Nothing is available here yet. Check your permissions, or ask your administrator for access."
                 }
                 _ => {
                     "These approvals are not available. Refresh the page or check your permissions."
@@ -1455,10 +1455,7 @@ impl State {
         ) {
             Ok(Some(dialog)) => self.open_dialog(dialog),
             Err(Error::Conflict) => {
-                self.flash = Some((
-                    StatusKind::Error,
-                    "This request changed. Check it before deciding.".into(),
-                ));
+                self.flash = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
             }
             // Someone who may not decide sees the request without a dialog.
             Ok(None) | Err(_) => {}
@@ -1791,7 +1788,7 @@ impl State {
                 if live.request.version != item.request.version
                     || live.subject_version != item.subject_version
                 {
-                    self.error = "This request changed. Refresh it before deciding.".into();
+                    self.error = bilibi_ui::stale_record().into();
                     return Ok(());
                 }
                 let seat = input.get("seat").ok_or(Error::Invalid)?;

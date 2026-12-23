@@ -44,7 +44,7 @@ use std::{
 
 pub(crate) const SERVICE: &str = "core/work_calendar.pages";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const DENIED: &str = "You do not have permission to change work calendars.";
+const DENIED: &str = "change work calendars";
 const FAILED: &str =
     "The change was not saved. Try again, and tell your administrator if it keeps failing.";
 
@@ -68,12 +68,10 @@ enum Refusal {
 }
 impl Refusal {
     /// The page's sentence for it; `noun` names what changed ("calendar").
-    fn sentence(&self, noun: &str) -> String {
+    fn sentence(&self, _noun: &str) -> String {
         match self {
-            Self::Denied => DENIED.into(),
-            Self::Stale => format!(
-                "This {noun} changed since you opened it. Reload the page to see the change, then try again."
-            ),
+            Self::Denied => bilibi_ui::forbidden(DENIED),
+            Self::Stale => bilibi_ui::stale_record().into(),
             Self::Invalid(fields) => fields
                 .iter()
                 .flat_map(|(field, messages)| {
@@ -552,9 +550,10 @@ fn commit_status(
             CommitStatus::refusal(label, submitted, &reasons)
         }
         Err(Refusal::Denied) => {
-            *notice = Some((bilibi_ui::StatusKind::Error, DENIED.into()));
+            let message = bilibi_ui::forbidden(DENIED);
+            *notice = Some((bilibi_ui::StatusKind::Error, message.clone()));
             statuses.clear_saved();
-            CommitStatus::Error(DENIED.into())
+            CommitStatus::Error(message)
         }
         Err(refusal @ Refusal::Stale) => CommitStatus::Error(refusal.sentence(noun)),
         Err(Refusal::Failed) => CommitStatus::failure(),

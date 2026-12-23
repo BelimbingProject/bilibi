@@ -66,9 +66,9 @@ bilibi_table_columns::table_columns! { "core/tenant",
 /// The line under the title, shared with `Page::description` for page search.
 pub(crate) const DESCRIPTION: &str =
     "You can set up this tenant here, but not open business records in it.";
-const MEMBERS_DENIED: &str = "You do not have permission to change this tenant's members.";
-const COMPANIES_DENIED: &str = "You do not have permission to change this tenant's companies.";
-const SETTINGS_DENIED: &str = "You do not have permission to change this tenant's settings.";
+const MEMBERS_DENIED: &str = "change this tenant's members";
+const COMPANIES_DENIED: &str = "change this tenant's companies";
+const SETTINGS_DENIED: &str = "change this tenant's settings";
 /// The role the first-owner bootstrap gives a customer tenant's owner.
 const OWNER_ROLE: &str = "tenant_owner";
 const PAGE_SIZE: u64 = 25;
@@ -471,7 +471,10 @@ impl SetupPage {
             "companies_page" => self.companies.put_page(get("page")),
             "show_invite" => {
                 if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
-                    self.flash(StatusKind::Error, MEMBERS_DENIED);
+                    self.flash(
+                        StatusKind::Error,
+                        bilibi_ui::forbidden_server_owner(MEMBERS_DENIED),
+                    );
                     return Ok(());
                 }
                 self.open_invite(db, scope, get("role") == Some(OWNER_ROLE))
@@ -482,7 +485,10 @@ impl SetupPage {
             "request_revoke" => {
                 let invitation = params::positive_id(get("id")).ok_or(Error::Invalid)?;
                 if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
-                    self.flash(StatusKind::Error, MEMBERS_DENIED);
+                    self.flash(
+                        StatusKind::Error,
+                        bilibi_ui::forbidden_server_owner(MEMBERS_DENIED),
+                    );
                     return Ok(());
                 }
                 // The name comes from the tenant's own list, never the event.
@@ -508,7 +514,10 @@ impl SetupPage {
             "request_resend" => {
                 let invitation = params::positive_id(get("id")).ok_or(Error::Invalid)?;
                 if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
-                    self.flash(StatusKind::Error, MEMBERS_DENIED);
+                    self.flash(
+                        StatusKind::Error,
+                        bilibi_ui::forbidden_server_owner(MEMBERS_DENIED),
+                    );
                     return Ok(());
                 }
                 // The name and address come from the tenant's own list.
@@ -563,7 +572,7 @@ impl SetupPage {
                         | ContractError::Backend(Error::NotFound),
                     ) => self.flash(StatusKind::Error, "That invitation is no longer open."),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.flash(StatusKind::Error, MEMBERS_DENIED)
+                        self.flash(StatusKind::Error, bilibi_ui::forbidden_server_owner(MEMBERS_DENIED))
                     }
                     Err(ContractError::Backend(Error::Refused(reason))) => {
                         self.flash(StatusKind::Error, reason)
@@ -605,7 +614,10 @@ impl SetupPage {
                         | ContractError::Backend(Error::NotFound),
                     ) => self.flash(StatusKind::Error, "That invitation is no longer open."),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.flash(StatusKind::Error, MEMBERS_DENIED)
+                        self.flash(
+                            StatusKind::Error,
+                            bilibi_ui::forbidden_server_owner(MEMBERS_DENIED),
+                        )
                     }
                     Err(ContractError::Backend(
                         error @ (Error::Unauthorized | Error::StepUpRequired { .. }),

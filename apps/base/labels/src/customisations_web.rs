@@ -197,8 +197,15 @@ impl Index {
                         event: action.event,
                         contract: action.operation,
                     };
-                    match self.pages.contracts.preview(db, &call, item.row.input.clone()).await {
-                        Ok(reply) if reply["valid"] == true && reply["results"][0]["valid"] == true => {
+                    match self
+                        .pages
+                        .contracts
+                        .preview(db, &call, item.row.input.clone())
+                        .await
+                    {
+                        Ok(reply)
+                            if reply["valid"] == true && reply["results"][0]["valid"] == true =>
+                        {
                             // Only the owner's plain-language summary: the preview's
                             // other facts are for agents, not for people.
                             let preview = &reply["results"][0]["preview"];
@@ -207,12 +214,34 @@ impl Index {
                             self.confirm = Some((item, summary.trim().to_owned()));
                         }
                         Ok(reply) => {
-                            let detail = reply["results"][0]["error"]["fields"].as_object().into_iter().flat_map(|fields| fields.values()).filter_map(Value::as_array).flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-                            let message = if detail.is_empty() { "Cannot review this change because it may have changed or you may lack permission.".to_owned() } else { detail };
+                            let detail = reply["results"][0]["error"]["fields"]
+                                .as_object()
+                                .into_iter()
+                                .flat_map(|fields| fields.values())
+                                .filter_map(Value::as_array)
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let message = if detail.is_empty() {
+                                bilibi_ui::stale_record().to_owned()
+                            } else {
+                                detail
+                            };
                             self.flash = Some((StatusKind::Error, message));
                         }
-                        Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                        _ => self.flash = Some((StatusKind::Error, "The change cannot be reviewed. It may have changed or you may not have permission.".into())),
+                        Err(ContractError::Backend(
+                            error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                        )) => return Err(error),
+                        Err(
+                            ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
+                        ) => {
+                            self.flash =
+                                Some((StatusKind::Error, bilibi_ui::forbidden("make this change")));
+                        }
+                        _ => {
+                            self.flash = Some((StatusKind::Error, bilibi_ui::stale_record().into()))
+                        }
                     }
                 }
             }
@@ -238,9 +267,7 @@ impl Index {
                             Some((StatusKind::Success, "The customisation was changed.".into()));
                         return Ok(());
                     }
-                    Err(ContractError::PlanRejected(_)) => {
-                        "The customisation changed. Review again before trying.".into()
-                    }
+                    Err(ContractError::PlanRejected(_)) => bilibi_ui::stale_record().into(),
                     Err(ContractError::InvalidInput(fields)) => fields
                         .into_values()
                         .flatten()
@@ -248,14 +275,13 @@ impl Index {
                         .join(". "),
                     Err(ContractError::Backend(Error::Refused(message))) => message,
                     Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
-                        "The customisation changed. Review the updated row before trying again."
-                            .into()
+                        bilibi_ui::stale_record().into()
                     }
                     Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
                         "The customisation is no longer available.".into()
                     }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        "You do not have permission to make this change.".into()
+                        bilibi_ui::forbidden("make this change")
                     }
                     Err(ContractError::Backend(error)) => return Err(error),
                     Err(_) => return Err(Error::Internal),

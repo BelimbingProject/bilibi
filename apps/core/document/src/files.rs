@@ -594,7 +594,7 @@ fn media_error(error: bilibi_media::Error) -> WriteError {
     match error {
         M::ScanningRequired | M::NoScanner | M::NotScanned => WriteError::field(
             "file",
-            "could not be checked for malware; ask an administrator to check the scanner",
+            "could not be checked for malware; ask your administrator to check the scanner",
         ),
         M::ScanPending => WriteError::field("file", "is still being checked for malware"),
         M::Quarantined => WriteError::field("file", "failed the malware check"),

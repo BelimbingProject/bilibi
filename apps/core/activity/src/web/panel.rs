@@ -148,10 +148,8 @@ impl Panel {
             }
             "new" => {
                 if !self.pages.activities.may_create(db, scope).await? {
-                    self.notice = Some((
-                        NoticeKind::Error,
-                        "You do not have permission to create activities.".into(),
-                    ));
+                    self.notice =
+                        Some((NoticeKind::Error, bilibi_ui::forbidden("create activities")));
                     return Ok(());
                 }
                 if !super::has_filing_company(scope) {

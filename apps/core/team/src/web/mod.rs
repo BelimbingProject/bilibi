@@ -504,13 +504,13 @@ impl State {
             Err(
                 bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden),
-            ) => "You do not have permission to change this team.".to_owned(),
+            ) => bilibi_ui::forbidden("change this team"),
             Err(
                 bilibi_agent_api::Error::NotFound
                 | bilibi_agent_api::Error::Backend(Error::NotFound),
             ) => "This team or person no longer exists. Reload the page.".to_owned(),
             Err(bilibi_agent_api::Error::Backend(Error::Conflict | Error::Stale { .. })) => {
-                "Someone else changed this team at the same moment. Try again.".to_owned()
+                bilibi_ui::stale_record().to_owned()
             }
             Err(e) => e.to_string(),
         };
@@ -586,10 +586,7 @@ impl State {
     /// same add-members review as "+ Add members", with them chosen.
     async fn receive_drop(&mut self, db: &mut Db, scope: &Scope, text: &str) -> Result<()> {
         if !self.can_create {
-            self.flash = Some((
-                StatusKind::Error,
-                "You do not have permission to change teams.".into(),
-            ));
+            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("change teams")));
             return Ok(());
         }
         match self

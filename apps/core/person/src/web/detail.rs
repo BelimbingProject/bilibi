@@ -427,10 +427,10 @@ impl Detail {
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
             )) => return Err(error),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                let message = "You do not have permission to edit this contact, or it is retired.";
-                self.notice = Some((bilibi_ui::StatusKind::Error, message.into()));
+                let message = bilibi_ui::forbidden("edit this contact");
+                self.notice = Some((bilibi_ui::StatusKind::Error, message.clone()));
                 self.statuses.clear_saved();
-                CommitStatus::Error(message.into())
+                CommitStatus::Error(message)
             }
             Err(ContractError::InvalidInput(errors)) => {
                 let messages: Vec<&str> = errors
@@ -459,18 +459,8 @@ impl Detail {
                     )
                 }
             }
-            Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) if record => {
-                CommitStatus::Error(bilibi_ui::error_sentence(
-                    label,
-                    "changed since editing began, so reload before trying again",
-                ))
-            }
             Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
-                CommitStatus::refusal(
-                    label,
-                    submitted,
-                    &["has changed since this edit began; reload before trying again"],
-                )
+                CommitStatus::Error(bilibi_ui::stale_record().into())
             }
             Err(_) => CommitStatus::failure(),
         };
@@ -548,10 +538,10 @@ impl Detail {
                         } else if person.system_key.is_some() {
                             CommitStatus::Error("The platform system identity is protected.".into())
                         } else {
-                            let message = "You do not have permission to edit this contact.";
-                            self.notice = Some((bilibi_ui::StatusKind::Error, message.into()));
+                            let message = bilibi_ui::forbidden("edit this contact");
+                            self.notice = Some((bilibi_ui::StatusKind::Error, message.clone()));
                             self.statuses.clear_saved();
-                            CommitStatus::Error(message.into())
+                            CommitStatus::Error(message)
                         }
                     }
                     Err(ContractError::InvalidInput(errors)) => {
@@ -571,11 +561,7 @@ impl Detail {
                         )
                     }
                     Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
-                        CommitStatus::refusal(
-                            super::create::label_for(field),
-                            if masked { "" } else { submitted },
-                            &["has changed since this edit began; reload before trying again"],
-                        )
+                        CommitStatus::Error(bilibi_ui::stale_record().into())
                     }
                     Err(_) => CommitStatus::failure(),
                 };
@@ -712,7 +698,7 @@ impl Detail {
                 } else {
                     self.notice = Some((
                         bilibi_ui::StatusKind::Error,
-                        "You do not have permission to retire this contact.".into(),
+                        bilibi_ui::forbidden("retire this contact"),
                     ));
                 }
             }
@@ -744,7 +730,7 @@ impl Detail {
                             | ContractError::PlanRejected(_),
                         ) => (
                             bilibi_ui::StatusKind::Error,
-                            "The contact changed while confirmation was open. Review it before trying again.".into(),
+                            bilibi_ui::stale_record().into(),
                         ),
                         Err(_) => (
                             bilibi_ui::StatusKind::Error,

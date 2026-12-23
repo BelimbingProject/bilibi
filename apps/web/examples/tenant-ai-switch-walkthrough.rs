@@ -902,7 +902,7 @@ async fn main() -> Result<()> {
         &[],
     )
     .await?;
-    let review_off_msg = "An administrator turned AI Connect off in this tenant. Ask a tenant administrator to turn AI Connect back on.";
+    let review_off_msg = "An administrator turned AI Connect off in this tenant. Ask your administrator to turn AI Connect back on.";
     run.check(
         "door 4 (/ai/reviews browser bridge) shows administrator-turned-off message without claiming nothing was done",
         r.status == 200

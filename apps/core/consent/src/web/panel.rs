@@ -18,7 +18,7 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const FORBIDDEN: &str = "You do not have permission to record consent.";
+const FORBIDDEN: &str = "record consent";
 
 #[derive(Template)]
 #[template(path = "consent_stack.html")]
@@ -118,7 +118,7 @@ impl Panel {
                 if !self.pages.consent.may(db, scope, RECORD).await? {
                     self.statuses.clear_saved();
                     self.statuses
-                        .put(&key, CommitStatus::Error(FORBIDDEN.into()));
+                        .put(&key, CommitStatus::Error(bilibi_ui::forbidden(FORBIDDEN)));
                     return Ok(());
                 }
                 let company = self.company.map(|id| id.to_string()).unwrap_or_default();
@@ -246,10 +246,8 @@ impl Panel {
                     .and_then(|v| v.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
                 if !self.pages.consent.may(db, scope, MANAGE).await? {
-                    self.notice = Some((
-                        NoticeKind::Error,
-                        "You do not have permission to lift suppressions.".into(),
-                    ));
+                    self.notice =
+                        Some((NoticeKind::Error, bilibi_ui::forbidden("lift suppressions")));
                     return Ok(());
                 }
                 let suppression = self.pages.consent.suppression_held(db, scope, id).await?;
@@ -629,7 +627,7 @@ impl Panel {
             if can_manage_desks {
                 "Assign a desk in Users to view company consent."
             } else {
-                "Ask an administrator for a desk to view company consent."
+                "Ask your administrator for a desk to view company consent."
             },
         )
         .id(format!("{}-no-desk", self.anchor));

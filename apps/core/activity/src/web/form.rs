@@ -539,29 +539,27 @@ impl Dialog {
                         self.errors.remove("tags");
                     }
                     Err(error) => {
-                        let message = match refusal(
-                            error,
-                            "You do not have permission to add a tag.",
-                            "The tag was not added. Try again.",
-                        )? {
-                            Refusal::Message(message) => message,
-                            Refusal::Fields(fields) => fields
-                                .iter()
-                                .map(|(field, messages)| {
-                                    let label = if field == "code" {
-                                        format!("The tag “{label}”")
-                                    } else {
-                                        "The tag".to_owned()
-                                    };
-                                    messages
-                                        .iter()
-                                        .map(|message| error_sentence(&label, message))
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
-                                })
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                        };
+                        let message =
+                            match refusal(error, "add a tag", "The tag was not added. Try again.")?
+                            {
+                                Refusal::Message(message) => message,
+                                Refusal::Fields(fields) => fields
+                                    .iter()
+                                    .map(|(field, messages)| {
+                                        let label = if field == "code" {
+                                            format!("The tag “{label}”")
+                                        } else {
+                                            "The tag".to_owned()
+                                        };
+                                        messages
+                                            .iter()
+                                            .map(|message| error_sentence(&label, message))
+                                            .collect::<Vec<_>>()
+                                            .join(" ")
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" "),
+                            };
                         self.errors.entry("tags".into()).or_default().push(message);
                     }
                 }
@@ -905,7 +903,7 @@ impl Dialog {
             Err(error) => {
                 match refusal(
                     error,
-                    "You do not have permission to create activities.",
+                    "create activities",
                     "The activity was not saved. Try again.",
                 )? {
                     Refusal::Fields(fields) => {

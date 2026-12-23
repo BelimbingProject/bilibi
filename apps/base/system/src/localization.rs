@@ -118,16 +118,21 @@ impl LiveState<Scope, Error> for Editor {
                     None => Err(Error::Invalid),
                 };
                 let (kind, message) = match result {
-                    Ok(()) => (StatusKind::Success, "Installation locale saved."),
-                    Err(Error::Invalid) => (StatusKind::Error, "Choose a supported locale."),
+                    Ok(()) => (StatusKind::Success, "Installation locale saved.".to_owned()),
+                    Err(Error::Invalid) => {
+                        (StatusKind::Error, "Choose a supported locale.".to_owned())
+                    }
                     Err(Error::Forbidden) => (
                         StatusKind::Error,
-                        "You do not have permission to manage the installation locale.",
+                        bilibi_ui::forbidden_server_owner("manage the installation locale"),
                     ),
-                    Err(_) => (StatusKind::Error, "Could not save the installation locale."),
+                    Err(_) => (
+                        StatusKind::Error,
+                        "Could not save the installation locale.".to_owned(),
+                    ),
                 };
-                notice = Some((kind, message.into()));
-                self.flash = Some((kind, message.into()));
+                notice = Some((kind, message.clone()));
+                self.flash = Some((kind, message));
             }
             Ok(LiveBody {
                 html: self.body(request.db, request.scope).await?,

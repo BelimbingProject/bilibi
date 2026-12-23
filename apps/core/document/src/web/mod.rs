@@ -336,10 +336,10 @@ pub(crate) fn refusal(error: bilibi_agent_api::Error, failed: &str) -> Result<Re
             return Err(error);
         }
         E::Forbidden | E::Backend(Error::Forbidden) => {
-            Refusal::Message("You do not have permission to change this document.".into())
+            Refusal::Message(bilibi_ui::forbidden("change this document"))
         }
         E::Backend(Error::Conflict | Error::Stale { .. }) | E::PlanRejected(_) => {
-            Refusal::Message("The document changed, so reload before trying again.".into())
+            Refusal::Message(bilibi_ui::stale_record().into())
         }
         E::NotFound => Refusal::Message("The document could not be found.".into()),
         E::InvalidInput(fields) => Refusal::Fields(fields),
@@ -402,9 +402,7 @@ pub(crate) fn store_refusal(error: crate::WriteError) -> Result<String> {
             .map(|e| bilibi_ui::error_sentence("File", &e.message))
             .collect::<Vec<_>>()
             .join(" "),
-        W::Forbidden | W::Access(Error::Forbidden) => {
-            "You do not have permission to upload documents.".into()
-        }
+        W::Forbidden | W::Access(Error::Forbidden) => bilibi_ui::forbidden("upload documents"),
         W::Access(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
             return Err(error);
         }

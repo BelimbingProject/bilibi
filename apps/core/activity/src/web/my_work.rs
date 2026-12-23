@@ -98,7 +98,7 @@ impl MyWork {
                         Ok(_) => (NoticeKind::Success, format!("“{title}” closed.")),
                         Err(error) => match refusal(
                             error,
-                            "You do not have permission to close this activity.",
+                            "close this activity",
                             "The activity was not closed. Try again.",
                         )? {
                             Refusal::Message(message) => (NoticeKind::Error, message),

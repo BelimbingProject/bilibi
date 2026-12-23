@@ -111,7 +111,7 @@ pub(crate) enum Refusal {
     Stale,
     /// 2FA is needed; the reason names what was wrong with the code.
     StepUp(&'static str),
-    Message(&'static str),
+    Message(std::borrow::Cow<'static, str>),
 }
 
 pub(crate) fn render(fragment: impl Template) -> Result<Html> {
@@ -160,12 +160,12 @@ impl Pages {
             ContractError::Backend(Error::Conflict | Error::Stale { .. }) => Refusal::Stale,
             ContractError::Backend(Error::StepUpRequired { reason, .. }) => Refusal::StepUp(reason),
             ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-                Refusal::Message("You do not have permission to do that.")
+                Refusal::Message(bilibi_ui::forbidden("change this process").into())
             }
             ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
-                Refusal::Message("This no longer exists.")
+                Refusal::Message("This no longer exists.".into())
             }
-            _ => Refusal::Message("That did not work."),
+            _ => Refusal::Message("That did not work.".into()),
         }))
     }
 }

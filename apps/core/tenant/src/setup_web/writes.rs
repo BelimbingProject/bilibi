@@ -12,7 +12,10 @@ impl SetupPage {
     ) -> Result<()> {
         if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
             self.inviting = None;
-            self.flash(StatusKind::Error, MEMBERS_DENIED);
+            self.flash(
+                StatusKind::Error,
+                bilibi_ui::forbidden_server_owner(MEMBERS_DENIED),
+            );
             return Ok(());
         }
         let posted = params::form_values_checked(value, "invitation", params::FIELD_LIMIT)
@@ -71,7 +74,7 @@ impl SetupPage {
             )) => return Err(error),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.inviting = Some(InviteDraft {
-                    error: MEMBERS_DENIED.into(),
+                    error: bilibi_ui::forbidden_server_owner(MEMBERS_DENIED),
                     ..draft
                 });
             }
@@ -108,8 +111,10 @@ impl SetupPage {
         let submitted = get("value").ok_or(Error::Invalid)?;
         let key = format!("company-{id}-{field}");
         if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
-            self.statuses
-                .put(key, CommitStatus::Error(COMPANIES_DENIED.into()));
+            self.statuses.put(
+                key,
+                CommitStatus::Error(bilibi_ui::forbidden_server_owner(COMPANIES_DENIED)),
+            );
             return Ok(());
         }
         let setup = self.setup(db, scope).await?;
@@ -129,14 +134,8 @@ impl SetupPage {
         };
         let posted = get("version").and_then(|version| version.parse::<i64>().ok());
         if posted.is_some_and(|posted| posted != version) {
-            self.statuses.put(
-                key,
-                CommitStatus::refusal(
-                    label,
-                    submitted,
-                    &["has changed since this edit began; cancel and try again"],
-                ),
-            );
+            self.statuses
+                .put(key, CommitStatus::Error(bilibi_ui::stale_record().into()));
             return Ok(());
         }
         // An empty optional fact clears it; the name is required.
@@ -167,14 +166,10 @@ impl SetupPage {
                 CommitStatus::refusal(label, submitted, &messages)
             }
             Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
-                CommitStatus::refusal(
-                    label,
-                    submitted,
-                    &["has changed since this edit began; cancel and try again"],
-                )
+                CommitStatus::Error(bilibi_ui::stale_record().into())
             }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                CommitStatus::Error(COMPANIES_DENIED.into())
+                CommitStatus::Error(bilibi_ui::forbidden_server_owner(COMPANIES_DENIED))
             }
             Err(ContractError::Backend(
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -199,8 +194,10 @@ impl SetupPage {
             .ok_or(Error::Invalid)?;
         let dom = format!("setting-{}", key.replace(['.', '_'], "-"));
         if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
-            self.statuses
-                .put(dom, CommitStatus::Error(SETTINGS_DENIED.into()));
+            self.statuses.put(
+                dom,
+                CommitStatus::Error(bilibi_ui::forbidden_server_owner(SETTINGS_DENIED)),
+            );
             return Ok(());
         }
         let setup = self.setup(db, scope).await?;
@@ -253,7 +250,7 @@ impl SetupPage {
                 CommitStatus::refusal("Value", submitted, &messages)
             }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                CommitStatus::Error(SETTINGS_DENIED.into())
+                CommitStatus::Error(bilibi_ui::forbidden_server_owner(SETTINGS_DENIED))
             }
             Err(ContractError::Backend(
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -273,7 +270,10 @@ impl SetupPage {
         event: &str,
     ) -> Result<()> {
         if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
-            self.flash(StatusKind::Error, SETTINGS_DENIED);
+            self.flash(
+                StatusKind::Error,
+                bilibi_ui::forbidden_server_owner(SETTINGS_DENIED),
+            );
             return Ok(());
         }
         let setup = self.setup(db, scope).await?;
@@ -294,9 +294,10 @@ impl SetupPage {
                 StatusKind::Success,
                 "The setting uses the inherited value again.",
             ),
-            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.flash(StatusKind::Error, SETTINGS_DENIED)
-            }
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => self.flash(
+                StatusKind::Error,
+                bilibi_ui::forbidden_server_owner(SETTINGS_DENIED),
+            ),
             Err(ContractError::Backend(
                 error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
             )) => return Err(error),

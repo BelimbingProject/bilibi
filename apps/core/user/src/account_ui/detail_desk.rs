@@ -115,12 +115,12 @@ pub(super) fn render_unlinked_card(state: &UnlinkedDeskState) -> Result<Html> {
     } else if state.can_link_contact {
         EmptyState::missing(
             "No desks yet.",
-            "Link a contact in User Details above, or ask a desk manager to assign a desk.",
+            "Link a contact in User Details above, or ask your administrator to assign a desk.",
         )
     } else {
         EmptyState::missing(
             "No desks yet.",
-            "This account has no linked contact or desk yet. Ask an administrator to assign a desk.",
+            "This account has no linked contact or desk yet. Ask your administrator to assign a desk.",
         )
     }
     .id("user-desks-empty");
@@ -317,7 +317,7 @@ pub(super) async fn submit_first_desk(
 fn refusal(error: ContractError) -> String {
     match error {
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-            "You do not have permission to assign desks.".into()
+            bilibi_ui::forbidden("assign desks")
         }
         ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
             "That record is no longer available. Reload the page and try again.".into()

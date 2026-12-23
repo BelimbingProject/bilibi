@@ -79,7 +79,6 @@ bilibi_table_columns::table_columns! { "core/company",
 }
 
 pub const SERVICE: &str = "core/company.relationship_pages";
-const FORBIDDEN: &str = "You do not have permission to change company administration data.";
 const ARCHIVED: &str = "This company is archived and read-only, so nothing was changed.";
 const OTHER_ARCHIVED: &str =
     "The other company is archived and read-only, so the relationship was not changed.";
@@ -489,7 +488,7 @@ impl Flash {
 fn access(error: Error, flash: &mut Flash) -> Result<()> {
     match error {
         Error::Forbidden => {
-            flash.error(FORBIDDEN);
+            flash.error(super::admin_denied());
             Ok(())
         }
         other => Err(other),
@@ -878,18 +877,17 @@ impl RolesPage {
                 match &modal.editing {
                     Some(role) => {
                         let input = json!({"role_id": role.id.get(), "version": role.version, "name": text("name"), "inverse_name": text("inverse_name")});
+                        let op = "core.company.relationship_role.update";
                         match self
                             .shared
-                            .write(db, scope, credential, "save_role", "core.company.relationship_role.update", input)
+                            .write(db, scope, credential, "save_role", op, input)
                             .await?
                         {
                             Ok(()) => {
                                 self.modal = None;
                                 self.flash.success("Relationship role updated.");
                             }
-                            Err(WriteError::Stale) => self.flash.error(
-                                "The role changed since it was opened. Close the dialog and try again.",
-                            ),
+                            Err(WriteError::Stale) => self.flash.error(bilibi_ui::stale_record()),
                             Err(WriteError::NotFound) => {
                                 self.modal = None;
                                 self.flash.error("Relationship role not found.");
@@ -965,9 +963,7 @@ impl RolesPage {
                     Ok(()) => self.flash.success(
                         "Relationship role retired. Existing relationships keep it as history.",
                     ),
-                    Err(WriteError::Stale) => self
-                        .flash
-                        .error("The role changed since it was opened. Reload and try again."),
+                    Err(WriteError::Stale) => self.flash.error(bilibi_ui::stale_record()),
                     Err(WriteError::NotFound) => self.flash.error("Relationship role not found."),
                     Err(WriteError::Invalid(_)) => self
                         .flash
@@ -1461,7 +1457,7 @@ impl LinksPage {
             Writable::Yes => true,
             Writable::Forbidden => {
                 self.pending_unlink = None;
-                self.flash.error(FORBIDDEN);
+                self.flash.error(super::admin_denied());
                 false
             }
             Writable::Archived => {
@@ -1819,12 +1815,12 @@ impl LinksPage {
     /// company; a new link's field errors go back to its form.
     fn write_error(&mut self, error: WriteError, existing: bool) {
         match error {
-            WriteError::Access(Error::Forbidden) => self.flash.error(FORBIDDEN),
-            WriteError::Access(_) => self.flash.error("The relationship was not saved. Reload the page and try again."),
+            WriteError::Access(Error::Forbidden) => self.flash.error(super::admin_denied()),
+            WriteError::Access(_) => self
+                .flash
+                .error("The relationship was not saved. Reload the page and try again."),
             WriteError::Archived => self.flash.error(ARCHIVED),
-            WriteError::Stale => self.flash.error(
-                "The relationship changed since it was opened. Your draft is kept; reload before saving.",
-            ),
+            WriteError::Stale => self.flash.error(bilibi_ui::stale_record()),
             WriteError::NotFound => {
                 self.modal = None;
                 self.flash
@@ -1832,7 +1828,11 @@ impl LinksPage {
             }
             WriteError::InUse => self.flash.error("Could not change the relationship."),
             WriteError::Invalid(errors) => {
-                if let Some(modal) = self.modal.as_mut().filter(|_| !existing || errors.iter().any(|e| e.field != "target")) {
+                if let Some(modal) = self
+                    .modal
+                    .as_mut()
+                    .filter(|_| !existing || errors.iter().any(|e| e.field != "target"))
+                {
                     modal.errors = errors;
                 } else if errors.iter().any(|e| e.field == "target") {
                     self.flash.error(OTHER_ARCHIVED);

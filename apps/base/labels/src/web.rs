@@ -39,7 +39,6 @@ bilibi_table_columns::table_columns! { "base/labels",
 
 pub(crate) const INDEX: &str = "/admin/labels";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const DENIED: &str = "You do not have permission to change labels.";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -110,10 +109,10 @@ fn outcome(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
         )) => return Err(error),
         Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-            Err(DENIED.into())
+            Err(bilibi_ui::forbidden("change labels"))
         }
         Err(ContractError::Backend(Error::Conflict | Error::Stale { .. })) => {
-            Err("This label changed since you opened it; reload the page.".into())
+            Err(bilibi_ui::stale_record().into())
         }
         Err(ContractError::InvalidInput(fields)) => Err(fields
             .into_values()
@@ -231,10 +230,10 @@ impl Index {
                     .await;
                 let status = match outcome(result)? {
                     Ok(()) => CommitStatus::Saved,
-                    Err(message) if message == DENIED => {
-                        self.notice = Some((StatusKind::Error, DENIED.into()));
+                    Err(message) if message == bilibi_ui::forbidden("change labels") => {
+                        self.notice = Some((StatusKind::Error, message.clone()));
                         self.statuses.clear_saved();
-                        CommitStatus::Error(DENIED.into())
+                        CommitStatus::Error(message)
                     }
                     Err(message) => CommitStatus::refusal("label", submitted, &[&message]),
                 };

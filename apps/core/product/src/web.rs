@@ -484,7 +484,7 @@ impl State {
                 bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden),
             ) => {
-                self.flash = "You do not have permission to make this change.".into();
+                self.flash = bilibi_ui::forbidden("make this change");
                 self.success = false;
                 Ok(None)
             }
@@ -547,7 +547,7 @@ impl State {
             "clear-flash" => self.flash.clear(),
             "new" => {
                 if !self.can_manage {
-                    self.flash = "You do not have permission to create products.".into();
+                    self.flash = bilibi_ui::forbidden("create products");
                     self.success = false;
                     return Ok(());
                 }
@@ -1029,7 +1029,7 @@ impl State {
                     } else if self.can_manage_desks {
                         "Assign a desk in Users to see selling prices."
                     } else {
-                        "You have no desk yet. Ask an administrator for a desk in a company."
+                        "You have no desk yet. Ask your administrator for a desk in a company."
                     },
                 )
                 .id("product-selling-company");

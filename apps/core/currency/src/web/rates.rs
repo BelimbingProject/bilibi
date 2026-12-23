@@ -37,7 +37,7 @@ bilibi_table_columns::table_columns! { "core/currency",
         .shown(&[("effective_on", "effective"), ("source_note", "note")]);
 }
 
-const RATES_DENIED: &str = "You do not have permission to change exchange rates.";
+const RATES_DENIED: &str = "change exchange rates";
 static RATES_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),

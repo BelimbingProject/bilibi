@@ -544,3 +544,35 @@ pub fn status_badges(badges: &[(crate::BadgeKind, &str)]) -> Html {
         .collect();
     Html::render(&BadgeGroup { parts }).unwrap_or(Html::EMPTY)
 }
+
+/// The next step shown after a tenant-level permission refusal.
+pub(crate) const ASK_ADMINISTRATOR: &str = "Ask your administrator if you need access.";
+
+/// The next step shown after a server-wide permission refusal.
+const ASK_SERVER_OWNER: &str = "Ask the server owner if you need access.";
+
+/// The first sentence of a permission refusal for `action`.
+pub(crate) fn forbidden_sentence(action: &str) -> String {
+    format!("You do not have permission to {action}.")
+}
+
+/// Format the permission refusal for `action` with the administrator next step.
+///
+/// Shared helper: `bilibi_ui::forbidden("view units")`
+pub fn forbidden(action: &str) -> String {
+    format!("{} {ASK_ADMINISTRATOR}", forbidden_sentence(action))
+}
+
+/// Format a server-wide permission refusal for `action` with the server owner next step.
+///
+/// Shared helper: `bilibi_ui::forbidden_server_owner("change the software")`
+pub fn forbidden_server_owner(action: &str) -> String {
+    format!("{} {ASK_SERVER_OWNER}", forbidden_sentence(action))
+}
+
+/// Return the refusal shown when another edit changed the record first.
+///
+/// Shared helper: `bilibi_ui::stale_record()`
+pub const fn stale_record() -> &'static str {
+    "Someone else changed this. Reload and try again."
+}

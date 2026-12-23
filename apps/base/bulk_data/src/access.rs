@@ -318,7 +318,7 @@ impl BulkData {
             [] => Err(crate::refused(
                 "company_id",
                 &format!(
-                    "You have no access to export {} for any company; ask a tenant owner for a desk and a role at one.",
+                    "You have no access to export {} for any company; ask your administrator for a desk and a role at one.",
                     registered.label.to_lowercase()
                 ),
             )),
@@ -370,7 +370,7 @@ impl BulkData {
             [] => Err(crate::refused(
                 "company_id",
                 &format!(
-                    "You have no access to import {} for any company; ask a tenant owner for a desk and a role at one.",
+                    "You have no access to import {} for any company; ask your administrator for a desk and a role at one.",
                     registered.label.to_lowercase()
                 ),
             )),
@@ -399,7 +399,7 @@ impl BulkData {
         Err(crate::refused(
             "company_id",
             &format!(
-                "You have no access to import {} for {name}; ask a tenant owner for a desk and a role there.",
+                "You have no access to import {} for {name}; ask your administrator for a desk and a role there.",
                 registered.label.to_lowercase()
             ),
         ))

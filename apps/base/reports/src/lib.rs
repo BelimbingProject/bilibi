@@ -104,11 +104,11 @@ pub enum ReportError {
     Invalid(FieldErrors),
     #[error("This report does not exist or is not shared with you.")]
     NotFound,
-    #[error("You do not have permission to do this.")]
+    #[error("You do not have permission to do this. Ask your administrator if you need access.")]
     Forbidden,
     #[error("Only the report's author can change it. Copy it to make your own.")]
     NotOwner,
-    #[error("The report changed since you opened it. Reload and try again.")]
+    #[error("Someone else changed this. Reload and try again.")]
     Conflict,
     #[error("You cannot read this report's record type.")]
     Unreadable,

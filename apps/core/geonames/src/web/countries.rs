@@ -19,7 +19,7 @@ bilibi_table_columns::table_columns! { "core/geonames",
         .unscoped("Place names are one list for the whole installation; every tenant reads them");
 }
 
-const DENIED: &str = "You do not have permission to update countries.";
+const DENIED: &str = "update countries";
 const NOT_SAVED: &str = "Failed to save country name.";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -160,7 +160,8 @@ impl Countries {
                 if let Some(shown) = &mut self.shown {
                     shown.reader.can_update = false;
                 }
-                self.flash.put(StatusKind::Error, DENIED);
+                self.flash
+                    .put(StatusKind::Error, bilibi_ui::forbidden(DENIED));
             }
             Err(ContractError::InvalidInput(errors)) => {
                 let reasons: Vec<&str> = errors.values().flatten().map(String::as_str).collect();

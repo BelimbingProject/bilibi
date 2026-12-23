@@ -39,7 +39,7 @@ pub(crate) const TENANT_OFF_REVIEW_REASON: &str =
 /// claiming "Nothing was done." because an earlier batch of a grouped review
 /// may already have saved.
 pub(crate) const TENANT_OFF_REVIEW_PAGE_MESSAGE: &str =
-    "An administrator turned AI Connect off in this tenant. Ask a tenant administrator to turn AI Connect back on.";
+    "An administrator turned AI Connect off in this tenant. Ask your administrator to turn AI Connect back on.";
 
 struct Ready {
     access: Arc<AgentAccess>,

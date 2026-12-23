@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const DENIED: &str = "You do not have permission to change currencies.";
+const DENIED: &str = "change currencies";
 /// How many companies the per-company base currencies list.
 const COMPANIES_SHOWN: i64 = 100;
 
@@ -110,7 +110,7 @@ fn outcome(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
         )) => return Err(error),
         Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-            Err(denied.into())
+            Err(bilibi_ui::forbidden(denied))
         }
         Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
             Err("This no longer exists; reload the page.".into())
@@ -148,10 +148,10 @@ fn commit_status(
         }
         other => match outcome(other, denied)? {
             Ok(()) => CommitStatus::Saved,
-            Err(message) if message == denied => {
-                *notice = Some((StatusKind::Error, denied.into()));
+            Err(message) if message == bilibi_ui::forbidden(denied) => {
+                *notice = Some((StatusKind::Error, message.clone()));
                 statuses.clear_saved();
-                CommitStatus::Error(denied.into())
+                CommitStatus::Error(message)
             }
             Err(message) => CommitStatus::refusal(label, submitted, &[&message]),
         },

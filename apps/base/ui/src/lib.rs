@@ -121,9 +121,10 @@ pub use error_page::{
     DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
-    status_badges, Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm,
-    ErrorSummary, Flash, FlashGroup, FlashMap, FloatingFlashGroup, Modal, ModalWidth, NoticeKind,
-    PanelNotice, StatusKind, SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
+    forbidden, forbidden_server_owner, stale_record, status_badges, Alert, ConfirmDialog,
+    ConnectionBanners, CreateDialog, DestructiveConfirm, ErrorSummary, Flash, FlashGroup, FlashMap,
+    FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, StatusKind, SummaryItem, Tab,
+    Tabs, AUTO_DISMISS_MS, NO_FLASH,
 };
 pub use feedback_specimen::FeedbackSpecimen;
 pub use flex_table::{

@@ -77,7 +77,7 @@ impl Index {
             Err(error) => {
                 open.errors = vec![match refusal(
                     error,
-                    "You do not have permission to change this activity.",
+                    "change this activity",
                     "The series was not deleted. Try again.",
                 )? {
                     Refusal::Message(message) => series_delete::refused(message),

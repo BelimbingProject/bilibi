@@ -29,7 +29,9 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
-const DENIED: &str = "You do not have permission to manage the customer portal.";
+pub(crate) fn denied() -> String {
+    bilibi_ui::forbidden("manage the customer portal")
+}
 
 #[derive(Clone, Debug, Default)]
 struct Draft {
@@ -506,7 +508,7 @@ impl PersonPortalAccess {
             Ok(_) => Ok(Some(Ok(()))),
             Err(ContractError::InvalidInput(fields)) => Ok(Some(Err(fields))),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                self.notice(NoticeKind::Error, DENIED);
+                self.notice(NoticeKind::Error, denied());
                 Ok(None)
             }
             Err(ContractError::Backend(error)) => Err(error),
@@ -527,7 +529,7 @@ impl PersonPortalAccess {
             "open_invite" => {
                 self.notice = None;
                 if !self.can_manage(db, scope).await? {
-                    self.notice(NoticeKind::Error, DENIED);
+                    self.notice(NoticeKind::Error, denied());
                     return Ok(());
                 }
                 let person = self.pages.persons.read(db, scope, self.person).await?;
@@ -544,7 +546,7 @@ impl PersonPortalAccess {
             "invite_again" => {
                 self.notice = None;
                 if !self.can_manage(db, scope).await? {
-                    self.notice(NoticeKind::Error, DENIED);
+                    self.notice(NoticeKind::Error, denied());
                     return Ok(());
                 }
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
@@ -621,7 +623,7 @@ impl PersonPortalAccess {
             }
             "revoke" => {
                 if !self.can_manage(db, scope).await? {
-                    self.notice(NoticeKind::Error, DENIED);
+                    self.notice(NoticeKind::Error, denied());
                     return Ok(());
                 }
                 self.revoke_invitation =
@@ -647,7 +649,7 @@ impl PersonPortalAccess {
             }
             "resend" => {
                 if !self.can_manage(db, scope).await? {
-                    self.notice(NoticeKind::Error, DENIED);
+                    self.notice(NoticeKind::Error, denied());
                     return Ok(());
                 }
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
@@ -687,7 +689,7 @@ impl PersonPortalAccess {
             }
             "revoke_access" => {
                 if !self.can_manage(db, scope).await? {
-                    self.notice(NoticeKind::Error, DENIED);
+                    self.notice(NoticeKind::Error, denied());
                     return Ok(());
                 }
                 self.revoke_access = Some(params::positive_id(get("id")).ok_or(Error::Invalid)?);
@@ -717,10 +719,9 @@ impl PersonPortalAccess {
                     .await
                 {
                     Ok(Some(Ok(()))) => self.notice(NoticeKind::Success, done),
-                    Ok(Some(Err(_))) | Err(Error::NotFound) => self.notice(
-                        NoticeKind::Error,
-                        "Nothing changed. The account may have changed already; reload to see it.",
-                    ),
+                    Ok(Some(Err(_))) | Err(Error::NotFound) => {
+                        self.notice(NoticeKind::Error, bilibi_ui::stale_record())
+                    }
                     Ok(None) => {}
                     Err(error) => return Err(error),
                 }

@@ -415,7 +415,7 @@ async fn main() -> Result<()> {
     require(
         status == 200
             && html.contains("id=\"dashboard-no-desk-notice\"")
-            && html.contains("Ask an administrator for a desk")
+            && html.contains("Ask your administrator for a desk")
             && !html.contains("id=\"widget-base-dashboard-company-stats\"")
             && !html.contains("href=\"/users"),
         format!("deskless viewer dashboard ({status}): {}", excerpt(&html)),

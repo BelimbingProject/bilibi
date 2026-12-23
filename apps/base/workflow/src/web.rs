@@ -72,15 +72,16 @@ enum Failure {
     Other,
 }
 impl Failure {
-    fn copy(self) -> &'static str {
+    fn copy(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::MissingCapability => "Your role does not allow this action.",
-            Self::StaleAction => "That action is no longer available. Refresh the page.",
-            Self::SubjectNotFound => "This record is not available.",
-            Self::InvalidSubject => "This record address is not valid.",
-            Self::Changed => "This record changed. Refresh the page and try again.",
+            Self::MissingCapability => bilibi_ui::forbidden("do that").into(),
+            Self::StaleAction => "That action is no longer available. Refresh the page.".into(),
+            Self::SubjectNotFound => "This record is not available.".into(),
+            Self::InvalidSubject => "This record address is not valid.".into(),
+            Self::Changed => bilibi_ui::stale_record().into(),
             Self::Other => {
                 "Workflow could not complete the request. Refresh the page and review the record."
+                    .into()
             }
         }
     }
@@ -187,7 +188,7 @@ struct TextCell<'a> {
 #[template(path = "reference.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    failure: Option<&'static str>,
+    failure: Option<std::borrow::Cow<'static, str>>,
     actions: &'a [Offered],
     no_actions: EmptyState,
     work_count: usize,

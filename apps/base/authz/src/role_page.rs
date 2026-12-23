@@ -542,14 +542,12 @@ impl RoleShow {
     /// stays an error.
     fn refusal(error: Error) -> Result<String> {
         match error {
-            Error::Forbidden => Ok("You do not have permission to change this role.".into()),
+            Error::Forbidden => Ok(bilibi_ui::forbidden("change this role")),
             Error::Refused(message) => Ok(message),
             Error::Invalid => {
                 Ok("This role cannot take that change. Check the role and try again.".into())
             }
-            error if error.is_conflict() => {
-                Ok("Someone else changed this role meanwhile. Check it and try again.".into())
-            }
+            error if error.is_conflict() => Ok(bilibi_ui::stale_record().into()),
             error => Err(error),
         }
     }

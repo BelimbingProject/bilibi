@@ -29,7 +29,9 @@ bilibi_table_columns::table_columns! { "base/perf",
 
 pub const DIAGNOSTICS_PATH: &str = "/system/diagnostics";
 pub const DIAGNOSTICS_CLEAR: &str = "base.system_agent.diagnostics.clear";
-const CLEAR_DENIED: &str = "You do not have permission to clear server diagnostics.";
+fn clear_denied() -> String {
+    bilibi_ui::forbidden_server_owner("clear server diagnostics")
+}
 
 pub type DiagnosticsWrite<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
@@ -553,12 +555,12 @@ impl LiveState<Scope, Error> for State {
                             )
                             .await;
                         let (kind, message) = match result {
-                            Ok(()) => (StatusKind::Success, "Diagnostic cleared."),
-                            Err(Error::Forbidden) => (StatusKind::Error, CLEAR_DENIED),
-                            Err(_) => (StatusKind::Error, "Could not clear diagnostic."),
+                            Ok(()) => (StatusKind::Success, "Diagnostic cleared.".to_owned()),
+                            Err(Error::Forbidden) => (StatusKind::Error, clear_denied()),
+                            Err(_) => (StatusKind::Error, "Could not clear diagnostic.".to_owned()),
                         };
-                        self.flash = Some((kind, message.into()));
-                        notice = Some((kind, message.into()));
+                        self.flash = Some((kind, message.clone()));
+                        notice = Some((kind, message));
                     }
                     Some("request_clear_diagnostics") => {
                         let client = db.get().await?;
@@ -566,8 +568,9 @@ impl LiveState<Scope, Error> for State {
                             Ok(_) => self.confirm_clear = true,
                             Err(Error::Forbidden) => {
                                 self.confirm_clear = false;
-                                self.flash = Some((StatusKind::Error, CLEAR_DENIED.into()));
-                                notice = Some((StatusKind::Error, CLEAR_DENIED.into()));
+                                let denied = clear_denied();
+                                self.flash = Some((StatusKind::Error, denied.clone()));
+                                notice = Some((StatusKind::Error, denied));
                             }
                             Err(error) => return Err(error),
                         }
@@ -590,12 +593,18 @@ impl LiveState<Scope, Error> for State {
                             )
                             .await;
                         let (kind, message) = match result {
-                            Ok(()) => (StatusKind::Success, "Server diagnostics cleared."),
-                            Err(Error::Forbidden) => (StatusKind::Error, CLEAR_DENIED),
-                            Err(_) => (StatusKind::Error, "Could not clear server diagnostics."),
+                            Ok(()) => (
+                                StatusKind::Success,
+                                "Server diagnostics cleared.".to_owned(),
+                            ),
+                            Err(Error::Forbidden) => (StatusKind::Error, clear_denied()),
+                            Err(_) => (
+                                StatusKind::Error,
+                                "Could not clear server diagnostics.".to_owned(),
+                            ),
                         };
-                        self.flash = Some((kind, message.into()));
-                        notice = Some((kind, message.into()));
+                        self.flash = Some((kind, message.clone()));
+                        notice = Some((kind, message));
                     }
                     _ => return Err(Error::Invalid),
                 },

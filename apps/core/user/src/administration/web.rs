@@ -994,8 +994,7 @@ impl Index {
             "request_delete" => {
                 self.flash.0 = None;
                 if !self.pages.allowed(db, scope, contributions::DELETE).await? {
-                    self.flash
-                        .error("You do not have permission to remove users.");
+                    self.flash.error(bilibi_ui::forbidden("remove users"));
                 } else if params::positive_id(value.get("id").and_then(Value::as_str))
                     == Some(scope.user())
                 {
@@ -1014,8 +1013,7 @@ impl Index {
             "request_revoke" => {
                 self.flash.0 = None;
                 if !self.pages.allowed(db, scope, contributions::INVITE).await? {
-                    self.flash
-                        .error("You do not have permission to revoke invitations.");
+                    self.flash.error(bilibi_ui::forbidden("revoke invitations"));
                 } else if let Some(entry) = self
                     .listed(value)
                     .filter(|entry| {
@@ -1036,8 +1034,7 @@ impl Index {
             "request_resend" => {
                 self.flash.0 = None;
                 if !self.pages.allowed(db, scope, contributions::INVITE).await? {
-                    self.flash
-                        .error("You do not have permission to send invitations.");
+                    self.flash.error(bilibi_ui::forbidden("send invitations"));
                 } else if let Some(entry) = self
                     .listed(value)
                     .filter(|entry| {
@@ -1082,9 +1079,7 @@ impl Index {
                     Err(
                         bilibi_agent_api::Error::Forbidden
                         | bilibi_agent_api::Error::Backend(Error::Forbidden),
-                    ) => self
-                        .flash
-                        .error("You do not have permission to send invitations."),
+                    ) => self.flash.error(bilibi_ui::forbidden("send invitations")),
                     Err(bilibi_agent_api::Error::InvalidInput(_)) => {
                         self.flash.error("That invitation no longer exists.")
                     }
@@ -1105,7 +1100,7 @@ impl Index {
                     .allowed(db, scope, crate::RESET_TWO_FACTOR)
                     .await?
                 {
-                    self.flash.error("You do not have permission to reset 2FA.");
+                    self.flash.error(bilibi_ui::forbidden("reset 2FA"));
                 } else if let Some(entry) = self
                     .listed(value)
                     .filter(|entry| entry.can_reset && entry.two_factor_enabled)
@@ -1213,9 +1208,7 @@ impl Index {
                     Err(
                         bilibi_agent_api::Error::Forbidden
                         | bilibi_agent_api::Error::Backend(Error::Forbidden),
-                    ) => self
-                        .flash
-                        .error("You do not have permission to revoke invitations."),
+                    ) => self.flash.error(bilibi_ui::forbidden("revoke invitations")),
                     Err(bilibi_agent_api::Error::InvalidInput(_)) => {
                         self.flash.error("That invitation no longer exists.")
                     }
@@ -1247,8 +1240,7 @@ impl Index {
                         .flash
                         .success(format!("{}'s membership was removed.", entry.name)),
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.flash
-                            .error("You do not have permission to remove users.")
+                        self.flash.error(bilibi_ui::forbidden("remove users"))
                     }
                     Err(ContractError::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized)

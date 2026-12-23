@@ -16,8 +16,6 @@ use serde_json::{json, Value};
 const SAVED: &str = "Display currency saved.";
 const IMPERSONATING: &str =
     "Not saved — Display currency. Appearance settings belong to the account you are viewing.";
-const DENIED: &str =
-    "Not saved — Display currency. You do not have permission to change display currency.";
 const INVALID: &str = "Not saved — Display currency. Choose a supported value.";
 const FAILED: &str = "Not saved — Display currency. The change could not be saved.";
 
@@ -37,7 +35,7 @@ struct DisplayCurrencyPanel {
     stored_code: String,
     currencies: Vec<Currency>,
     loaded: bool,
-    notice: Option<(NoticeKind, &'static str)>,
+    notice: Option<(NoticeKind, String)>,
     recipient: Change,
     forwarding: Option<tokio::task::JoinHandle<()>>,
 }
@@ -105,10 +103,10 @@ impl DisplayCurrencyPanel {
 
     fn html(&self) -> Result<String> {
         let mut body = Html::EMPTY;
-        if let Some((kind, message)) = self.notice {
+        if let Some((kind, message)) = &self.notice {
             body.push(&render(PanelNotice {
                 id: &format!("{}-notice", self.id),
-                kind,
+                kind: *kind,
                 dismiss_event: "dismiss_display_notice",
                 class: "mb-2",
                 body: Html::text(message),
@@ -204,7 +202,7 @@ impl LiveState<Scope, Error> for DisplayCurrencyPanel {
                                 )
                                 .await;
                             let next = match result {
-                                Ok(_) => (NoticeKind::Success, SAVED),
+                                Ok(_) => (NoticeKind::Success, SAVED.to_owned()),
                                 Err(ContractError::Backend(
                                     error @ (Error::Unauthorized
                                     | Error::StepUpRequired { .. }
@@ -218,16 +216,18 @@ impl LiveState<Scope, Error> for DisplayCurrencyPanel {
                                 ) => (
                                     NoticeKind::Error,
                                     if request.scope.impersonator().is_some() {
-                                        IMPERSONATING
+                                        IMPERSONATING.to_owned()
                                     } else {
-                                        DENIED
+                                        bilibi_ui::forbidden("change display currency")
                                     },
                                 ),
-                                Err(ContractError::InvalidInput(_)) => (NoticeKind::Error, INVALID),
-                                Err(_) => (NoticeKind::Error, FAILED),
+                                Err(ContractError::InvalidInput(_)) => {
+                                    (NoticeKind::Error, INVALID.to_owned())
+                                }
+                                Err(_) => (NoticeKind::Error, FAILED.to_owned()),
                             };
+                            announced = Some((next.0.status(), next.1.clone()));
                             self.notice = Some(next);
-                            announced = Some((next.0.status(), next.1.to_owned()));
                         }
                         self.load(request.db, request.scope).await?;
                     }

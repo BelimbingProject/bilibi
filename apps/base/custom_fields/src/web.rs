@@ -48,7 +48,6 @@ bilibi_table_columns::table_columns! { "base/custom_fields",
 
 pub(crate) const INDEX: &str = "/admin/custom-fields";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const DENIED: &str = "You do not have permission to change custom fields.";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -145,7 +144,7 @@ fn outcome(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
         )) => return Err(error),
         Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-            Err(DENIED.into())
+            Err(bilibi_ui::forbidden("change custom fields"))
         }
         Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
             Err("This field no longer exists; reload the page.".into())
@@ -394,10 +393,10 @@ impl Index {
                     }
                     other => match outcome(other)? {
                         Ok(()) => CommitStatus::Saved,
-                        Err(message) if message == DENIED => {
-                            self.notice = Some((StatusKind::Error, DENIED.into()));
+                        Err(message) if message == bilibi_ui::forbidden("change custom fields") => {
+                            self.notice = Some((StatusKind::Error, message.clone()));
                             self.statuses.clear_saved();
-                            CommitStatus::Error(DENIED.into())
+                            CommitStatus::Error(message)
                         }
                         Err(message) => CommitStatus::refusal(field, submitted, &[&message]),
                     },

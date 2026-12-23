@@ -260,7 +260,7 @@ impl Detail {
         let get = |key| value.get(key).and_then(Value::as_str);
         let kind = get("type").ok_or(Error::Invalid)?;
         if ["save", "duplicate", "request_delete", "delete"].contains(&kind) && !editor {
-            self.error = "You are not authorized to modify queries.".into();
+            self.error = bilibi_ui::forbidden("change saved queries");
             self.pending = None;
             return Ok(None);
         }

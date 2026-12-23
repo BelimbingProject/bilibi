@@ -596,10 +596,7 @@ impl Teams {
             return Ok(Err(refusal));
         }
         if before.version != version {
-            return Ok(Err(invalid(
-                "version",
-                "This team changed. Reload before saving.",
-            )));
+            return Ok(Err(invalid("version", bilibi_ui::stale_record())));
         }
         let Some(fields) = patch.as_object().filter(|f| !f.is_empty()) else {
             return Ok(Err(invalid(

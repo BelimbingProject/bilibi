@@ -308,7 +308,7 @@ impl UserService {
                 .map_err(|error| {
                     refuse(
                         error,
-                        "Creating accounts on first sign-in needs permission to create accounts. Ask an administrator who has it to save this connection.",
+                        "Creating accounts on first sign-in needs permission to create accounts. Ask your administrator who has it to save this connection.",
                     )
                 })?;
         }

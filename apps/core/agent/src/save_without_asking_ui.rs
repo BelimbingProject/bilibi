@@ -122,7 +122,7 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
     let description = if !pending.enabled {
         "AI cannot act while this connection is off. You can lower the stored permission now; switch the connection on before raising it.".to_owned()
     } else if !pending.working_tenant_ai_enabled {
-        "AI Connect is off in this connection's working tenant. You can lower the stored permission now; ask a tenant administrator to turn AI Connect back on before raising it.".to_owned()
+        "AI Connect is off in this connection's working tenant. You can lower the stored permission now; ask your administrator to turn AI Connect back on before raising it.".to_owned()
     } else if !pending.working_available {
         UNAVAILABLE.to_owned()
     } else if pending.cap < AgentPermission::Full {

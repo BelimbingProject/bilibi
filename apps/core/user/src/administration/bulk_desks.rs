@@ -342,7 +342,7 @@ pub(super) async fn handle_event(
                 Vec::new()
             };
             if manageable.is_empty() {
-                flash.error("You do not have permission to assign desks.");
+                flash.error(bilibi_ui::forbidden("assign desks"));
                 *modal = None;
                 return Ok(true);
             }
@@ -514,7 +514,7 @@ fn write_refusal(error: ContractError) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-            "You do not have permission to assign desks.".into()
+            bilibi_ui::forbidden("assign desks")
         }
         ContractError::NotFound | ContractError::Backend(Error::NotFound) => {
             "That record is no longer available. Reload the page and try again.".into()

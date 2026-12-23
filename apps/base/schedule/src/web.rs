@@ -32,14 +32,14 @@ use bilibi_locale::Locales;
 use bilibi_settings::{ScopeKind, Settings};
 use bilibi_tenancy::{Scope, Tenants};
 use bilibi_ui::{
-    choices,
+    choices, forbidden,
     forms::{Field, InputKind},
     list_state::FILTERS_FORM,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Alert, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
+    params, stale_record, Alert, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnType,
     ColumnsOutcome, CommitStates, CommitStatus, ConfirmDialog, ErrorSummary, Filter, FilterToolbar,
     FlashMap, FlexRow, FlexTable, Form, Html, IconButton, IconKind, InlineForm, ListColumns,
     ListSpec, ListState, PageCounts, Pagination, RowMode, SortDir, StatusKind, Tab, TableEmpty,
@@ -75,7 +75,7 @@ bilibi_table_columns::table_columns! { "base/schedule",
 const DESCRIPTION: &str = "See every scheduled task and how its last runs went.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const PERIOD_KEYS: [&str; 3] = ["period", "from", "to"];
-const DENIED: &str = "You do not have permission for that action.";
+const DENIED: &str = "change schedules";
 const TASK_ENABLE: &str = "base.schedule_agent.task.enable";
 const TASK_DISABLE: &str = "base.schedule_agent.task.disable";
 const TASK_PAUSE: &str = "base.schedule_agent.task.pause";
@@ -423,12 +423,11 @@ impl Board {
     fn outcome(&mut self, result: Result<()>, success: &str) -> Result<()> {
         match result {
             Ok(()) => self.flash(StatusKind::Success, success),
-            Err(Error::Forbidden) => self.flash(StatusKind::Error, DENIED),
+            Err(Error::Forbidden) => self.flash(StatusKind::Error, forbidden(DENIED)),
             Err(Error::Refused(message)) => self.flash(StatusKind::Error, message),
-            Err(Error::Conflict | Error::Stale { .. }) => self.flash(
-                StatusKind::Error,
-                "This schedule changed. Reopen the action and try again.",
-            ),
+            Err(Error::Conflict | Error::Stale { .. }) => {
+                self.flash(StatusKind::Error, stale_record())
+            }
             Err(Error::NotFound) => self.flash(
                 StatusKind::Error,
                 "That schedule definition is no longer installed.",
@@ -521,7 +520,7 @@ impl Board {
             }
             "edit_time" => {
                 if !self.allowed(request.db, request.scope, MANAGE).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                     return Ok(());
                 }
                 let Some(zone) = self.viewer_zone.clone() else {
@@ -558,7 +557,7 @@ impl Board {
             "save_time" => {
                 if !self.allowed(request.db, request.scope, MANAGE).await? {
                     self.time_editor = None;
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                     return Ok(());
                 }
                 let (task_key, timing_version, zone, time_value) = {
@@ -595,10 +594,10 @@ impl Board {
                         CommitStatus::Error("Time must be a valid hour and minute.".into())
                     }
                     Err(Error::Refused(message)) => CommitStatus::Error(message),
-                    Err(Error::Conflict | Error::Stale { .. }) => CommitStatus::Error(
-                        "This schedule changed. Cancel and reopen the time picker.".into(),
-                    ),
-                    Err(Error::Forbidden) => CommitStatus::Error(DENIED.into()),
+                    Err(Error::Conflict | Error::Stale { .. }) => {
+                        CommitStatus::Error(stale_record().into())
+                    }
+                    Err(Error::Forbidden) => CommitStatus::Error(forbidden(DENIED)),
                     Err(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
                         return Err(error)
                     }
@@ -626,7 +625,7 @@ impl Board {
             }
             "resume" => {
                 if !self.allowed(request.db, request.scope, MANAGE).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                     return Ok(());
                 }
                 let result = self
@@ -641,7 +640,7 @@ impl Board {
             | "request_reset_time") => {
                 let command = Command::parse(event).ok_or(Error::Invalid)?;
                 if !self.allowed(request.db, request.scope, MANAGE).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                     return Ok(());
                 }
                 let client = request.db.get().await?;
@@ -664,7 +663,7 @@ impl Board {
                 // The refusal comes first, so a revoked operator hears it even
                 // from a forged event.
                 if !self.allowed(request.db, request.scope, MANAGE).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                     return Ok(());
                 }
                 let Some((held, task)) = self.pending.take() else {
@@ -708,7 +707,7 @@ impl Board {
             }
             "save_retention" => {
                 if !self.allowed(request.db, request.scope, MANAGE).await? {
-                    self.flash(StatusKind::Error, DENIED);
+                    self.flash(StatusKind::Error, forbidden(DENIED));
                     return Ok(());
                 }
                 let days = params::form_values_checked(value, "retention", params::FIELD_LIMIT)

@@ -116,10 +116,7 @@ impl Panel {
     /// The Add document dialog, opened for this record when the reader may see it.
     async fn open_quick(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         if !self.pages.documents.may_manage(db, scope).await? {
-            self.notice = Some((
-                NoticeKind::Error,
-                "You do not have permission to create documents.".into(),
-            ));
+            self.notice = Some((NoticeKind::Error, bilibi_ui::forbidden("create documents")));
             return Ok(());
         }
         if scope.current_company().is_none() {

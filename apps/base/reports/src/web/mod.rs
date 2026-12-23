@@ -115,7 +115,7 @@ pub(crate) fn refusal(error: ContractError, denied: &str) -> Result<Refusal> {
             }
         }
         ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-            Ok(Refusal::Message(denied.into()))
+            Ok(Refusal::Message(bilibi_ui::forbidden(denied)))
         }
         ContractError::NotFound => Ok(Refusal::Message(ReportError::NotFound.to_string())),
         ContractError::Backend(Error::Conflict | Error::Stale { .. }) => {
