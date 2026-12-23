@@ -137,12 +137,12 @@ pub fn portal_copy_for(status: u16, signed_in: bool) -> ErrorCopy {
 
 /// The words for a signed-in staff page that needs a company desk when the
 /// account has none yet (ADR 19). Never pretends the session has ended.
-pub fn desk_required_copy(can_open_tenant: bool) -> ErrorCopy {
-    let (message, action, href) = if can_open_tenant {
+pub fn desk_required_copy(can_manage_desks: bool) -> ErrorCopy {
+    let (message, action, href) = if can_manage_desks {
         (
-            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Open Tenant to assign a desk.",
-            "Open Tenant",
-            "/tenant",
+            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Open Users to assign a desk.",
+            "Open Users",
+            "/users",
         )
     } else {
         (

@@ -287,8 +287,9 @@ impl Index {
         let client = db.get().await?;
         let named =
             bilibi_company::work_companies(&**client, scope, &[crate::SUPPRESSIONS_VIEW]).await?;
-        let can_open_tenant = named.is_empty()
-            && bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await?;
+        let can_manage_desks = named.is_empty()
+            && bilibi_authz::holds_proof(&**client, scope, bilibi_user::DESK_MANAGE).await?
+            && bilibi_authz::holds_proof(&**client, scope, bilibi_user::LIST).await?;
         self.company_names = named
             .iter()
             .map(|company| (company.id.get(), company.name.clone()))
@@ -440,18 +441,18 @@ impl Index {
             if named.is_empty() {
                 let mut empty = EmptyState::missing(
                     "No desk",
-                    if can_open_tenant {
-                        "Assign a desk in Tenant to view company suppressions."
+                    if can_manage_desks {
+                        "Assign a desk in Users to view company suppressions."
                     } else {
-                        "Ask a tenant owner for a desk to view company suppressions."
+                        "Ask an administrator for a desk to view company suppressions."
                     },
                 )
                 .id("consent-suppressions-no-desk");
-                if can_open_tenant {
+                if can_manage_desks {
                     empty = empty.action(render(Button {
-                        id: "consent-suppressions-tenant",
-                        href: "/tenant",
-                        body: Html::text("Open Tenant"),
+                        id: "consent-suppressions-users",
+                        href: "/users",
+                        body: Html::text("Open Users"),
                         ..Button::default()
                     })?);
                 }

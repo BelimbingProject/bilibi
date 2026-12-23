@@ -13,6 +13,8 @@
 //! `impersonate`); the control is drawn and disabled by the same rules as
 //! the other row actions.
 use super::{
+    bulk_desks::{self, BulkDesksModal, Flash},
+    cells::{Actions, Body, CardBody, CreatedCell, Muted, NameCell, PlainName, RolesCell},
     list_users, Entry, Membership, Options, Sort, MAX_PAGE, MAX_ROLE_IDS, MAX_SEARCH_BYTES,
     PAGE_SIZES,
 };
@@ -31,9 +33,8 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     params, Badge, BadgeKind, BuiltinColumn, Card, ColumnType, ConfirmDialog, CreateButton,
-    FilterToolbar, FlashGroup, FlashMap, FlexRow, Header, Html, IconButton, Instant, ListSpec,
-    ListState, MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, StatusKind,
-    TableEmpty, ToolbarControl,
+    FilterToolbar, FlashGroup, FlexRow, Header, Html, IconButton, Instant, ListSpec, ListState,
+    MultiSelect, PageCounts, Pagination, RecordLink, RowMode, SortDir, TableEmpty, ToolbarControl,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -172,39 +173,6 @@ fn event(event: &Value) -> Result<&str> {
         .ok_or(Error::Invalid)
 }
 
-/// The page's one flash message, by kind.
-#[derive(Default)]
-struct Flash(Option<(StatusKind, String)>);
-impl Flash {
-    fn success(&mut self, message: String) {
-        self.0 = Some((StatusKind::Success, message));
-    }
-    fn error(&mut self, message: impl Into<String>) {
-        self.0 = Some((StatusKind::Error, message.into()));
-    }
-    fn dismiss(&mut self, key: Option<&str>) {
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|(kind, _)| Some(kind.name()) == key)
-        {
-            self.0 = None;
-        }
-    }
-    fn map(&self) -> FlashMap<'_> {
-        let mut flash = FlashMap::default();
-        if let Some((kind, message)) = &self.0 {
-            match kind {
-                StatusKind::Success => flash.success = message,
-                StatusKind::Error => flash.error = message,
-                StatusKind::Warning => flash.warning = message,
-                StatusKind::Info => flash.info = message,
-            }
-        }
-        flash
-    }
-}
-
 /// At most 100 unique positive ids, in the order given
 /// `normalize_role_ids`); anything else is dropped.
 fn normalize_role_ids<'a>(values: impl Iterator<Item = &'a str>) -> Vec<i64> {
@@ -247,89 +215,6 @@ fn initials(name: &str) -> String {
     }
 }
 
-#[derive(Template)]
-#[template(
-    source = r#"<div class="flex items-center gap-3">{% if avatar %}<span class="grid size-8 shrink-0 place-items-center rounded-full bg-surface-sunken text-xs font-semibold text-ink">{{ initials }}</span>{% endif %}{{ name }}</div>"#,
-    ext = "html"
-)]
-struct NameCell<'a> {
-    avatar: bool,
-    initials: &'a str,
-    name: Html,
-}
-#[derive(Template)]
-#[template(
-    source = r#"<span class="font-medium text-ink-strong">{{ name }}</span>"#,
-    ext = "html"
-)]
-struct PlainName<'a> {
-    name: &'a str,
-}
-#[derive(Template)]
-#[template(
-    source = r#"<span class="whitespace-nowrap text-ink-muted">{{ text }}</span>"#,
-    ext = "html"
-)]
-struct Muted<'a> {
-    text: &'a str,
-}
-#[derive(Template)]
-#[template(
-    source = r#"<div class="flex flex-wrap gap-1.5">{% for badge in badges %}{{ badge }}{% endfor %}{% if badges.is_empty() %}<span class="text-ink-faint">—</span>{% endif %}</div>"#,
-    ext = "html"
-)]
-struct RolesCell {
-    badges: Vec<Html>,
-}
-#[derive(Template)]
-#[template(
-    source = r#"{% import "flex_table.html" as flex %}<span class="whitespace-nowrap tabular-nums text-ink-muted">{% call flex::instant(id=id, i=i) %}{% endcall %}</span>"#,
-    ext = "html"
-)]
-struct CreatedCell<'a> {
-    id: &'a str,
-    i: Instant,
-}
-#[derive(Template)]
-#[template(
-    source = r#"<div class="flex items-center justify-end gap-1">{{ add_to }}{{ reset }}{{ impersonate }}{{ change_roles }}{{ resend }}{{ revoke }}{{ delete }}</div>"#,
-    ext = "html"
-)]
-struct Actions {
-    /// "Non-local actions": pages of other modules that take a staff
-    /// account ("Add to team"), offered only when one accepts it.
-    add_to: Html,
-    reset: Html,
-    impersonate: Html,
-    /// An invited row's "Change roles": Invite User sends its open invitation
-    /// again with other roles (an invited account has no page of its own yet).
-    change_roles: Html,
-    /// An invited row's "Send again": a fresh link for the same invitation.
-    resend: Html,
-    revoke: Html,
-    delete: Html,
-}
-#[derive(Template)]
-#[template(
-    source = r#"{{ flash }}{{ header }}{{ toolbar }}{{ card }}{{ dialog }}"#,
-    ext = "html"
-)]
-struct Body {
-    flash: Html,
-    header: Html,
-    toolbar: Html,
-    card: Html,
-    dialog: Html,
-}
-#[derive(Template)]
-#[template(
-    source = r#"<h2 id="users-table-title" class="sr-only">Workspace users</h2>{{ table }}"#,
-    ext = "html"
-)]
-struct CardBody {
-    table: Html,
-}
-
 /// What the actor may do, read once per render; each command re-proves it.
 struct Grants {
     view: bool,
@@ -337,6 +222,7 @@ struct Grants {
     delete: bool,
     impersonate: bool,
     reset: bool,
+    desk_manage: bool,
 }
 
 struct Index {
@@ -357,6 +243,7 @@ struct Index {
     pending_resend: Option<Entry>,
     pending_reset: Option<(Entry, i64)>,
     reset_error: Option<String>,
+    bulk_desks: Option<BulkDesksModal>,
     /// The entries last drawn, so a `request_delete` names only a listed row.
     listed: Vec<Entry>,
 }
@@ -388,6 +275,7 @@ impl Index {
             pending_resend: None,
             pending_reset: None,
             reset_error: None,
+            bulk_desks: None,
             listed: Vec::new(),
         };
         index.read_params(query);
@@ -440,12 +328,14 @@ impl Index {
         }
     }
     async fn grants(&self, db: &Db, scope: &Scope) -> Result<Grants> {
+        let client = db.get().await?;
         Ok(Grants {
-            view: bilibi_authz::holds(&**db.get().await?, scope, contributions::VIEW).await?,
-            invite: bilibi_authz::holds(&**db.get().await?, scope, contributions::INVITE).await?,
-            delete: bilibi_authz::holds(&**db.get().await?, scope, contributions::DELETE).await?,
-            impersonate: bilibi_authz::holds(&**db.get().await?, scope, IMPERSONATE).await?,
-            reset: bilibi_authz::holds(&**db.get().await?, scope, crate::RESET_TWO_FACTOR).await?,
+            view: bilibi_authz::holds(&**client, scope, contributions::VIEW).await?,
+            invite: bilibi_authz::holds(&**client, scope, contributions::INVITE).await?,
+            delete: bilibi_authz::holds(&**client, scope, contributions::DELETE).await?,
+            impersonate: bilibi_authz::holds(&**client, scope, IMPERSONATE).await?,
+            reset: bilibi_authz::holds(&**client, scope, crate::RESET_TWO_FACTOR).await?,
+            desk_manage: bilibi_authz::holds(&**client, scope, contributions::DESK_MANAGE).await?,
         })
     }
     /// The companies whose custom roles the actor may see, beside the
@@ -688,6 +578,7 @@ impl Index {
             delete: false,
             impersonate: false,
             reset: grants.reset,
+            desk_manage: false,
         };
         let mut rows = self.columns.rows.clone();
         for row in &mut rows {
@@ -740,7 +631,16 @@ impl Index {
             row.slots.insert("email".into(), email_cell);
             row.slots.insert(
                 "desks".into(),
-                Html::text(user.desks.as_deref().unwrap_or("—")),
+                match user.desks.as_deref() {
+                    Some(desks) => Html::text(desks),
+                    None if user.membership != Membership::Invited => render(&Badge {
+                        kind: BadgeKind::Neutral,
+                        dot: false,
+                        class: "",
+                        body: Html::text("No desk"),
+                    })?,
+                    None => Html::text("—"),
+                },
             );
             let (membership, kind) = match user.membership {
                 Membership::Active => ("Active", BadgeKind::Neutral),
@@ -812,7 +712,22 @@ impl Index {
                 &add_to,
             )?;
         }
+        let desk_access = {
+            let client = db.get().await?;
+            bulk_desks::load_access(
+                &**client,
+                scope,
+                cross_recovery.is_none() && grants.desk_manage,
+            )
+            .await?
+        };
+        if desk_access.manageable.is_empty() {
+            self.bulk_desks = None;
+        }
         let mut actions = Html::EMPTY;
+        if desk_access.multi_company {
+            actions.push(&bulk_desks::header_button()?);
+        }
         if grants.invite {
             actions.push(&render(&CreateButton {
                 noun: "User",
@@ -948,7 +863,13 @@ impl Index {
                 cancel_event: "cancel_resend",
             })?,
             (_, _, _, Some((entry, _))) => self.pages.users.two_factor_reset_dialog(scope, &entry.name, crate::PATH, self.reset_error.as_deref()).await?,
-            (None, None, None, None) => Html::EMPTY,
+            (None, None, None, None) => match &self.bulk_desks {
+                Some(modal) => {
+                    let client = db.get().await?;
+                    bulk_desks::render_modal(&**client, scope, modal, &desk_access.manageable).await?
+                }
+                None => Html::EMPTY,
+            },
         };
         let rows = page.entries.len();
         self.listed = page.entries;
@@ -1012,7 +933,28 @@ impl Index {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        match event(value)? {
+        let key = event(value)?;
+        if key == "open_add_desks" {
+            self.pending_delete = None;
+            self.pending_revoke = None;
+            self.pending_resend = None;
+            self.pending_reset = None;
+        }
+        if bulk_desks::handle_event(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            key,
+            value,
+            &mut self.bulk_desks,
+            &mut self.flash,
+        )
+        .await?
+        {
+            return Ok(());
+        }
+        match key {
             "filters" => {
                 let filters = params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -1076,6 +1018,7 @@ impl Index {
                     self.pending_revoke = None;
                     self.pending_resend = None;
                     self.pending_reset = None;
+                    self.bulk_desks = None;
                 } else {
                     self.flash.error("That user no longer exists.");
                 }
@@ -1097,6 +1040,7 @@ impl Index {
                     self.pending_delete = None;
                     self.pending_resend = None;
                     self.pending_reset = None;
+                    self.bulk_desks = None;
                 } else {
                     self.flash.error("That invitation no longer exists.");
                 }
@@ -1118,6 +1062,7 @@ impl Index {
                     self.pending_delete = None;
                     self.pending_revoke = None;
                     self.pending_reset = None;
+                    self.bulk_desks = None;
                 } else {
                     self.flash.error("That invitation no longer exists.");
                 }
@@ -1189,6 +1134,7 @@ impl Index {
                     self.pending_delete = None;
                     self.pending_revoke = None;
                     self.pending_resend = None;
+                    self.bulk_desks = None;
                 } else {
                     self.flash.error("That user no longer exists.");
                 }

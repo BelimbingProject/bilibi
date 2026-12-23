@@ -18,7 +18,7 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest, PanelSpec,
     },
-    Button, ButtonVariant, FlashMap, Html, IconButton, StatusKind, NO_FLASH,
+    ActionLink, Alert, Button, ButtonVariant, FlashMap, Html, IconButton, StatusKind, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -403,11 +403,37 @@ fn withheld_wording(capabilities: &[&str]) -> String {
     }
 }
 
+const DESK_MANAGE: &str = "admin.user.desk.manage";
+const USER_VIEW: &str = "admin.user.view";
+const USER_LIST: &str = "admin.user.list";
+
+/// Where a deskless administrator can add a desk (their own user page when they
+/// may open it, else the Users list).
+async fn desk_setup_href(db: &Db, scope: &Scope) -> Result<Option<String>> {
+    if scope.actor().kind() != bilibi_tenancy::AccountKind::Staff
+        || scope.current_company().is_some()
+    {
+        return Ok(None);
+    }
+    let client = db.get().await?;
+    if !bilibi_authz::holds_proof(&**client, scope, DESK_MANAGE).await? {
+        return Ok(None);
+    }
+    if bilibi_authz::holds_proof(&**client, scope, USER_VIEW).await? {
+        return Ok(Some(format!("/users/{}", scope.user())));
+    }
+    if bilibi_authz::holds_proof(&**client, scope, USER_LIST).await? {
+        return Ok(Some("/users".to_owned()));
+    }
+    Ok(None)
+}
+
 #[derive(Template)]
 #[template(path = "dashboard.html")]
 struct View<'a> {
     subtitle: String,
     customize: Html,
+    no_desk: Html,
     editing: bool,
     flash: FlashMap<'a>,
     widgets: Vec<Placed<'a>>,
@@ -425,6 +451,7 @@ fn render(
     editing: bool,
     flash: Option<&(StatusKind, String)>,
     arrangement: &Arrangement,
+    no_desk_href: Option<&str>,
 ) -> Result<String> {
     let mut messages = NO_FLASH;
     if let Some((kind, message)) = flash {
@@ -445,6 +472,35 @@ fn render(
         })
     };
     let render_error = |_| Error::Internal;
+    let no_desk = if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+        && scope.current_company().is_none()
+    {
+        let body = if let Some(href) = no_desk_href {
+            let mut html = Html::text("Your account has no desk yet. ");
+            html.push(
+                &Html::render(&ActionLink {
+                    id: "dashboard-no-desk-action",
+                    href,
+                    body: Html::text("Add a desk"),
+                    ..ActionLink::default()
+                })
+                .map_err(render_error)?,
+            );
+            html.push(&Html::text(" to work in a company."));
+            html
+        } else {
+            Html::text("Your account has no desk yet. Ask an administrator for a desk.")
+        };
+        Html::render(&Alert {
+            id: "dashboard-no-desk-notice",
+            kind: StatusKind::Info,
+            class: "",
+            body,
+        })
+        .map_err(render_error)?
+    } else {
+        Html::EMPTY
+    };
     let widgets_empty = arrangement.grid.is_empty();
     let spare_grid_empty = arrangement.spare_grid.is_empty() && !arrangement.provider_offers;
     View {
@@ -476,6 +532,7 @@ fn render(
         } else {
             button("customize-layout", "Customize").map_err(render_error)?
         },
+        no_desk,
         editing,
         flash: messages,
         widgets: placed(&arrangement.grid),
@@ -505,8 +562,9 @@ impl Page<Scope, Error> for DashboardPage {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let arrangement = self.0.arrangement(db, scope, false).await?;
+            let no_desk_href = desk_setup_href(db, scope).await?;
             Ok(PageBody {
-                html: render(scope, false, None, &arrangement)?,
+                html: render(scope, false, None, &arrangement, no_desk_href.as_deref())?,
                 live: true,
                 title: None,
             })
@@ -573,8 +631,15 @@ impl LiveState<Scope, Error> for Dash {
                 }
                 _ => None,
             };
+            let no_desk_href = desk_setup_href(request.db, scope).await?;
             Ok(LiveBody {
-                html: render(scope, self.editing, self.flash.as_ref(), &arrangement)?,
+                html: render(
+                    scope,
+                    self.editing,
+                    self.flash.as_ref(),
+                    &arrangement,
+                    no_desk_href.as_deref(),
+                )?,
                 notice,
                 rows: arrangement.grid.len() + arrangement.sections.len(),
                 ..LiveBody::default()

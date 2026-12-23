@@ -80,7 +80,7 @@ Work assignment does not create company-specific roles or decide whether a membe
 
 The switcher offers the person's explicit desks. `admin.company.tenant-wide.manage` no longer expands that list.
 
-Tenancy accepts a chosen company only while the person has a desk there and the company remains live. The proof runs on every authenticated request. Removing a desk assignment revokes that company's provider-sourced roles and ends the person's sessions in the same transaction. The next sign-in selects another valid desk. A staff member's last desk cannot be removed, so a removal never leaves them without one; a deskless staff member from before that rule lands on `/tenant` when they may open it and gets a desk there. Existing protection against live events acting under a different company remains in force.
+Tenancy accepts a chosen company only while the person has a desk there and the company remains live. The proof runs on every authenticated request. Removing a desk assignment revokes that company's provider-sourced roles and ends the person's sessions in the same transaction. The next sign-in selects another valid desk. A staff member's last desk cannot be removed, so a removal never leaves them without one; a deskless staff member from before that rule lands on the home page (`/dashboard`) with a notice explaining how to ask an administrator for a desk (or an **Add a desk** link to `/users` when they may manage desks). Existing protection against live events acting under a different company remains in force.
 
 Cross-tenant companies and customer portal accounts remain outside the staff switcher. Impersonation continues to use the viewed person's access and keeps the operator's parked choice separate.
 

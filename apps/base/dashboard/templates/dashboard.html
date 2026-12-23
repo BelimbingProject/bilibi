@@ -9,6 +9,7 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(variant=bilibi_ui::PageVariant::Detail) %}
 {% call ui::header(subtitle=subtitle, actions=customize) %}Dashboard{% endcall %}
+{{ no_desk }}
 
 {% if editing && (!spare_widgets.is_empty() || !spare_sections.is_empty()) %}
 {#- The shared button has no chip variant, so these chips are raw buttons. -#}

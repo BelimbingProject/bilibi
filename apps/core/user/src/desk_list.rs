@@ -1,6 +1,5 @@
 //! The tenant's staff and their desks, one row per desk and one for each staff
-//! account without one. `/tenant` and `core.user.desk.list` read this same
-//! query, so a person and their AI see the same desks.
+//! account without one. `core.user.desk.list` reads this query.
 use crate::{contributions::VIEW, desks::LIVE_DESKS, panels::escape_like};
 use bilibi_agent_api::{
     json::{Data, Output, Page},
@@ -44,16 +43,6 @@ impl StaffDeskRow {
         }
     }
 
-    pub fn key(&self) -> String {
-        match (self.person, self.company, self.user) {
-            (Some(person), Some(company), _) => format!("{person}-{company}"),
-            (_, _, Some(user)) => format!("u-{user}"),
-            (Some(person), None, None) => format!("p-{person}"),
-            (None, None, None) => "0".into(),
-            (None, Some(company), None) => format!("c-{company}"),
-        }
-    }
-
     fn json(&self) -> Value {
         json!({
             "user_id": self.user,
@@ -67,50 +56,24 @@ impl StaffDeskRow {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) enum Sort {
-    #[default]
-    Person,
-    Email,
-    Company,
-}
-
-#[derive(Default)]
-pub(crate) struct DeskQuery<'a> {
-    pub search: &'a str,
+struct DeskQuery<'a> {
+    search: &'a str,
     /// Only the desks at this company, without the staff who have none.
-    pub company: Option<i64>,
-    pub sort: Sort,
-    pub descending: bool,
-    pub limit: i64,
-    pub offset: i64,
+    company: Option<i64>,
+    limit: i64,
+    offset: i64,
 }
 
 /// One page of the tenant's staff and desks, and how many rows match in all.
 /// The caller has checked `admin.user.view`; the tenant is `scope`'s. A page
 /// past the end is empty and still reports the total.
-pub(crate) async fn search(
+async fn search(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     query: &DeskQuery<'_>,
 ) -> Result<(Vec<StaffDeskRow>, i64)> {
     let pattern = (!query.search.is_empty()).then(|| format!("%{}%", escape_like(query.search)));
-    let order = match (query.sort, query.descending) {
-        (Sort::Email, false) => "lower(email) ASC, lower(display_name) ASC, sort_id ASC",
-        (Sort::Email, true) => "lower(email) DESC, lower(display_name) DESC, sort_id DESC",
-        (Sort::Company, false) => {
-            "company_name IS NULL ASC, lower(COALESCE(company_name, '')) ASC, lower(display_name) ASC, sort_id ASC"
-        }
-        (Sort::Company, true) => {
-            "company_name IS NULL DESC, lower(COALESCE(company_name, '')) DESC, lower(display_name) DESC, sort_id DESC"
-        }
-        (Sort::Person, true) => {
-            "lower(display_name) DESC, lower(COALESCE(company_name, '')) DESC, sort_id DESC"
-        }
-        (Sort::Person, false) => {
-            "lower(display_name) ASC, lower(COALESCE(company_name, '')) ASC, sort_id ASC"
-        }
-    };
+    let order = "lower(display_name) ASC, lower(COALESCE(company_name, '')) ASC, sort_id ASC";
     let matching = format!(
         "WITH unified AS ( \
              SELECT d.person_id AS person_id, d.person_name AS display_name, \
@@ -196,7 +159,6 @@ impl List {
                 company: input["company_id"].as_i64(),
                 limit: page_size,
                 offset: (page - 1) * page_size,
-                ..DeskQuery::default()
             },
         )
         .await?;

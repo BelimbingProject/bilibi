@@ -92,16 +92,17 @@ impl Cache {
             let client = db.get().await?;
             let read = summary(&**client, scope, counts).await?;
             let linked = bilibi_authz::holds(&**client, scope, link).await?;
-            let can_open_tenant = !counts
+            let can_manage_desks = !counts
                 && read.company.is_none()
                 && read.total > 0
-                && bilibi_authz::holds(&**client, scope, bilibi_tenancy::VIEW).await?;
+                && bilibi_authz::holds(&**client, scope, "admin.user.desk.manage").await?
+                && bilibi_authz::holds(&**client, scope, "admin.user.list").await?;
             let words = RecordWords::load(&**client, scope, "companies").await?;
-            self.read = Some((read, linked, can_open_tenant, words, Instant::now()));
+            self.read = Some((read, linked, can_manage_desks, words, Instant::now()));
         }
-        let (read, linked, can_open_tenant, words, _) =
+        let (read, linked, can_manage_desks, words, _) =
             self.read.as_ref().ok_or(Error::Internal)?;
-        Ok((read, *linked, *can_open_tenant, words))
+        Ok((read, *linked, *can_manage_desks, words))
     }
 }
 
@@ -150,6 +151,15 @@ impl LiveState<Scope, Error> for Stats {
                 .cache
                 .summary(request.db, request.scope, &self.args, LIST, true)
                 .await?;
+            let mut items = vec![
+                StatItem::number("Total", read.total),
+                StatItem::number("Active", read.active),
+            ];
+            if let Some(company) = read.company.as_ref() {
+                items.push(StatItem::text("Current", company.name.as_str()));
+            } else if read.total == 0 {
+                items.push(StatItem::text("Current", "—"));
+            }
             let strip = render(&StatStrip {
                 id: "stat-companies",
                 title: "Companies",
@@ -158,18 +168,7 @@ impl LiveState<Scope, Error> for Stats {
                 } else {
                     ""
                 },
-                items: vec![
-                    StatItem::number("Total", read.total),
-                    StatItem::number("Active", read.active),
-                    StatItem::text(
-                        "Current",
-                        read.company
-                            .as_ref()
-                            .map_or(if read.total > 0 { "No desk" } else { "—" }, |c| {
-                                c.name.as_str()
-                            }),
-                    ),
-                ],
+                items,
             })?;
             let id = self.args.id();
             Ok(LiveBody {
@@ -201,10 +200,22 @@ impl LiveState<Scope, Error> for CurrentCompany {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             only_refresh(&request.input)?;
-            let (read, linked, can_open_tenant, words) = self
+            let (read, linked, can_manage_desks, words) = self
                 .cache
                 .summary(request.db, request.scope, &self.args, VIEW, false)
                 .await?;
+            let id = self.args.id();
+            if read.company.is_none() && read.total > 0 && !self.args.editing {
+                return Ok(LiveBody {
+                    html: render(&View {
+                        id: &id,
+                        body: Html::EMPTY,
+                    })?
+                    .to_string(),
+                    rows: 0,
+                    ..LiveBody::default()
+                });
+            }
             let actions = match &read.company {
                 Some(company) if linked && !self.args.editing => {
                     let href = format!("/companies/{}", company.id);
@@ -233,18 +244,18 @@ impl LiveState<Scope, Error> for CurrentCompany {
                 None => {
                     let mut empty = EmptyState::missing(
                         "No desk",
-                        if can_open_tenant {
-                            "Assign yourself a desk in Tenant to work in a company."
+                        if can_manage_desks {
+                            "Assign yourself a desk in Users to work in a company."
                         } else {
-                            "Ask a tenant owner for a desk to see a company here."
+                            "Ask an administrator for a desk to see a company here."
                         },
                     )
                     .id("dashboard-current-company-none");
-                    if can_open_tenant && !self.args.editing {
+                    if can_manage_desks && !self.args.editing {
                         empty = empty.action(render(&Button {
-                            id: "dashboard-current-company-tenant",
-                            href: "/tenant",
-                            body: Html::text("Open Tenant"),
+                            id: "dashboard-current-company-users",
+                            href: "/users",
+                            body: Html::text("Open Users"),
                             ..Button::default()
                         })?);
                     }
@@ -291,7 +302,6 @@ impl LiveState<Scope, Error> for CurrentCompany {
                 body: card_body,
                 ..Card::default()
             })?;
-            let id = self.args.id();
             Ok(LiveBody {
                 html: render(&View { id: &id, body })?.to_string(),
                 rows: 1,

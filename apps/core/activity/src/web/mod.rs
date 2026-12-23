@@ -224,28 +224,37 @@ pub(crate) fn has_filing_company(scope: &Scope) -> bool {
 pub(crate) const NO_DESK: &str = "You have no desk yet, so activities cannot be filed.";
 
 /// The notice a reader sees before they start, when they may create activities
-/// but have no company to file one under. A reader who may open the tenant
-/// page gets the link to the desk; anyone else is told who can give them one.
+/// but have no company to file one under. A reader who may manage desks gets
+/// the link to add one; anyone else is told who can give them one.
 pub(crate) async fn no_desk_alert(db: &Db, scope: &Scope, id: &str) -> Result<Html> {
     if has_filing_company(scope) {
         return Ok(Html::EMPTY);
     }
     let client = db.get().await?;
-    let may_setup = bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await?;
+    let setup_href =
+        if bilibi_authz::holds_proof(&**client, scope, bilibi_user::DESK_MANAGE).await? {
+            if bilibi_authz::holds_proof(&**client, scope, bilibi_user::VIEW).await? {
+                Some(format!("/users/{}", scope.user()))
+            } else if bilibi_authz::holds_proof(&**client, scope, bilibi_user::LIST).await? {
+                Some("/users".to_owned())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
     let mut body =
         Html::text("Activities are filed under the company on your desk. You have no desk yet. ");
-    if may_setup {
+    if let Some(href) = setup_href.as_deref() {
         let setup = format!("{id}-setup");
         body.push(&render(ActionLink {
             id: &setup,
-            href: "/tenant",
+            href,
             body: Html::text("Set up a desk"),
             ..ActionLink::default()
         })?);
     } else {
-        body.push(&Html::text(
-            "Ask a tenant administrator to give you a desk.",
-        ));
+        body.push(&Html::text("Ask an administrator to give you a desk."));
     }
     render(Alert {
         kind: StatusKind::Info,

@@ -99,18 +99,25 @@ pub(crate) async fn recover(
 }
 
 /// Truthful copy for a still-active staff session that hit `Error::Unauthorized`:
-/// a deskless session gets the desk-required card (linking to `/tenant` when
-/// open to the account), and any other active session gets 403 Access denied.
+/// a deskless session gets the desk-required card (linking to `/users` when
+/// the account may manage desks), and any other active session gets 403 Access denied.
 pub(crate) async fn active_unauthorized_copy(db: &Db, app: &App, scope: &Scope) -> ErrorCopy {
     if scope.current_company().is_none() {
-        let can_open_tenant = crate::routes::may_open(
+        let can_manage_desks = crate::routes::may_open(
             db,
             app,
-            bilibi_module_registry::contributions::Access::Capability(bilibi_tenancy::VIEW),
+            bilibi_module_registry::contributions::Access::Capability(bilibi_user::LIST),
             scope,
         )
-        .await;
-        bilibi_ui::desk_required_copy(can_open_tenant)
+        .await
+            && crate::routes::may_open(
+                db,
+                app,
+                bilibi_module_registry::contributions::Access::Capability(bilibi_user::DESK_MANAGE),
+                scope,
+            )
+            .await;
+        bilibi_ui::desk_required_copy(can_manage_desks)
     } else {
         bilibi_ui::copy_for(StatusCode::FORBIDDEN.as_u16())
     }

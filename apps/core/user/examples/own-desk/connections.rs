@@ -257,18 +257,16 @@ impl Check<'_> {
         assert!(!self.signed_in(db, &linked).await);
         println!("PASS: removing one's own link ends the session and the AI connections");
 
-        // One's own first desk on the Tenant page, which creates the Person.
+        // One's own first desk on `/users/{id}`, which creates the Person.
         self.clear_person(OWN).await?;
         let (asking, elsewhere) = (self.sign_in(db, OWN).await?, self.sign_in(db, OWN).await?);
         let here = self.connect(db, &asking, "Own desk app").await?;
         let there = self.connect(db, &elsewhere, "Own desk other app").await?;
         let desk = [
-            json!({"type":"tenant_open_assign_for","id":OWN.to_string()}),
-            json!({"type":"tenant_assign","company_id":"1"}),
+            json!({"type":"open_add_desk"}),
+            json!({"type":"assign_first_desk","company_id":"1"}),
         ];
-        let html = self
-            .send(db, &asking, "tenant_desks", PERSONS[0], &desk)
-            .await?;
+        let html = self.send(db, &asking, "detail", OWN, &desk).await?;
         assert!(
             html.contains("Desk assigned."),
             "the first desk was not given"
@@ -312,12 +310,10 @@ impl Check<'_> {
         let colleague = self.sign_in(db, COLLEAGUE).await?;
         let app = self.connect(db, &colleague, "Colleague desk app").await?;
         let desk = [
-            json!({"type":"tenant_open_assign_for","id":COLLEAGUE.to_string()}),
-            json!({"type":"tenant_assign","company_id":"1"}),
+            json!({"type":"open_add_desk"}),
+            json!({"type":"assign_first_desk","company_id":"1"}),
         ];
-        let html = self
-            .send(db, &manager, "tenant_desks", PERSONS[0], &desk)
-            .await?;
+        let html = self.send(db, &manager, "detail", COLLEAGUE, &desk).await?;
         assert!(html.contains("Desk assigned."), "the colleague got no desk");
         self.ended(db, &app, "a first desk from somebody else")
             .await?;

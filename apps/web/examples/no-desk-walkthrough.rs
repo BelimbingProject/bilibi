@@ -310,7 +310,7 @@ async fn main() -> Result<()> {
             .await?
             .get(0);
         require(person.is_none(), "the invited account must have no Person")?;
-        // A second deskless account without `tenancy.view` (cannot open `/tenant`).
+        // A second deskless account without `admin.user.desk.manage` or `/users`.
         let viewer_identity = client
             .execute(
                 "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE SELECT 91, kind, 'nodesk-viewer@example.test', password_hash, last_tenant_id FROM user_identities WHERE id = 4",
@@ -402,20 +402,24 @@ async fn main() -> Result<()> {
 
     let (status, html) = exchange(&address, Some(&nodesk), "/dashboard", true).await?;
     require(
-        status == 200 && html.contains("<title>Dashboard"),
-        format!(
-            "the dashboard did not open with no desk ({status}): {}",
-            excerpt(&html)
-        ),
+        status == 200
+            && html.contains("<title>Dashboard")
+            && html.contains("id=\"dashboard-no-desk-notice\"")
+            && html.contains("href=\"/users/90\"")
+            && html.contains("href=\"/imports\"")
+            && !html.contains("id=\"app-company\""),
+        format!("deskless admin dashboard ({status}): {}", excerpt(&html)),
     )?;
+    let (status, html) = exchange(&address, Some(&nodesk_viewer), "/dashboard", true).await?;
     require(
-        html.contains("href=\"/imports\""),
-        "company-scoped menu item was hidden",
+        status == 200
+            && html.contains("id=\"dashboard-no-desk-notice\"")
+            && html.contains("Ask an administrator for a desk")
+            && !html.contains("href=\"/users"),
+        format!("deskless viewer dashboard ({status}): {}", excerpt(&html)),
     )?;
-    require(
-        !html.contains("id=\"app-company\""),
-        "the top bar offered a desk when there are none",
-    )?;
+    let (status, _) = exchange(&address, Some(&nodesk), "/tenant", true).await?;
+    require(status == 404, format!("/tenant must be 404, got {status}"))?;
 
     // Search description parity owns the copy. Here, prove the Imports card
     // opens for authorized people with or without a desk.
@@ -436,39 +440,30 @@ async fn main() -> Result<()> {
         format!("a missing grant was {status}: {}", excerpt(&html)),
     )?;
 
-    // A company-scoped page that returns `Error::Unauthorized` when the
-    // signed-in account has no desk must NEVER tell them "Your session has
-    // ended" or return 401: it renders a 403 desk-required notice inside the
-    // shell, linking to `/tenant` when the account may open it.
-    let (status, html) = exchange(&address, Some(&nodesk), COMPANY_PROBE_PATH, true).await?;
-    require(
-        status == 403
-            && html.contains("id=\"app-sidebar\"")
-            && html.contains("id=\"error-desk-required\"")
-            && html.contains("No desk assigned yet")
-            && html.contains("href=\"/tenant\"")
-            && !html.contains("Your session has ended")
-            && !html.contains("Sign in required"),
-        format!(
-            "deskless admin on company probe was {status}: {}",
-            excerpt(&html)
-        ),
-    )?;
-    let (status, html) = exchange(&address, Some(&nodesk_viewer), COMPANY_PROBE_PATH, true).await?;
-    require(
-        status == 403
-            && html.contains("id=\"app-sidebar\"")
-            && html.contains("id=\"error-desk-required\"")
-            && html.contains("No desk assigned yet")
-            && html.contains("href=\"/\"")
-            && !html.contains("href=\"/tenant\"")
-            && !html.contains("Your session has ended")
-            && !html.contains("Sign in required"),
-        format!(
-            "deskless viewer on company probe was {status}: {}",
-            excerpt(&html)
-        ),
-    )?;
+    // A company-scoped page returning `Error::Unauthorized` for a deskless
+    // account renders a 403 desk-required notice inside the shell (linking to
+    // `/users` when the account may manage desks), never 401.
+    for (token, who, expect_href, forbid_href) in [
+        (&nodesk, "admin", "href=\"/users\"", "href=\"/tenant\""),
+        (&nodesk_viewer, "viewer", "href=\"/\"", "href=\"/users\""),
+    ] {
+        let (status, html) = exchange(&address, Some(token), COMPANY_PROBE_PATH, true).await?;
+        require(
+            status == 403
+                && html.contains("id=\"app-sidebar\"")
+                && html.contains("id=\"error-desk-required\"")
+                && html.contains("No desk assigned yet")
+                && html.contains(expect_href)
+                && !html.contains(forbid_href)
+                && !html.contains("href=\"/tenant\"")
+                && !html.contains("Your session has ended")
+                && !html.contains("Sign in required"),
+            format!(
+                "deskless {who} on company probe ({status}): {}",
+                excerpt(&html)
+            ),
+        )?;
+    }
     let (status, body) = exchange(&address, Some(&nodesk), COMPANY_PROBE_PATH, false).await?;
     require(
         status == 403 && !body.contains("Your session has ended"),
