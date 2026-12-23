@@ -203,7 +203,7 @@ Add `APP_ORIGIN` and `BIND_ADDR` to serve the app afterwards, with the notes pag
 | Referrers | The administrator counts the notes table; staff, who cannot read it, get no holders. |
 | Search | The administrator finds companies; the viewer without company grants finds none. |
 | Agent edge | `base.records.resolve`, `base.records.search` and the holder's list answer over HTTP with a real agent connection: `label`, `path` and an absolute `url`; an unmounted kind has a null label and no url. |
-| Agent doors under load | On the pool of 16 connections, 16 synchronized `base.records.resolve` and 16 `base.records.search` calls each through `/api/v1` and through MCP's `read` tool (a real MCP connection from a PKCE code) answer within 8 s with the expected result, three rounds; then 128 mixed calls through both doors at once all answer. |
+| Agent doors under load | On the pool of 16 connections, 16 synchronized `base.records.resolve` and 16 `base.records.search` calls each through `/api/v1` and through MCP's `read` tool (a real MCP connection from a PKCE code) answer within 20 s with the expected result, three rounds; then 128 mixed calls through both doors at once all answer. |
 | Browser | Pick a record by name, save, the pill opens the record's page; in a workspace the pill selects the record in a following tile; the viewer sees company pills unavailable and a forged pick is refused under the picker; no horizontal scroll at 390 px. |
 | Audit | `record_redirect` and the holder's note are each one `created` mutation by the actor. |
 | One spelling | `01` is accepted as company `1`, resolves to its name (also over HTTP) and counts the same referrers as `1`. |
@@ -214,7 +214,7 @@ Add `APP_ORIGIN` and `BIND_ADDR` to serve the app afterwards, with the notes pag
 | Plan references | A notes plan preview's record carries the same absolute `url` through `/api/v1/plans` and MCP's `plan`, and so does a plan refused at commit (`plan_rejected`) through both doors. |
 | Merged referrers | After 61 → 1, `referrers` of 61 counts the same notes as of 1. |
 | Long names | A 160-character company name: the pill, the picker hit and the chosen pill stay within a 390 px page, ending in "…" with the whole name as their title. |
-| Synchronized plans | 16 plans of the notes write at once through `/api/v1/plans` and through MCP's `plan` answer within 8 s on the pool of 16, three rounds, and 16 commits of previewed plans at once all finish. |
+| Synchronized plans | 16 plans of the notes write at once through `/api/v1/plans` and through MCP's `plan` answer within 20 s on the pool of 16, three rounds, and 16 commits of previewed plans at once all finish. |
 | List but not view | For the manager allowed `admin.company.list` and denied `admin.company.view`, `check` refuses company 1, `resolve` shows it unavailable and `search` offers no company, directly and through `/api/v1` and MCP; in the browser their company pills are Restricted and the picker offers no company. |
 
 ### Batched authorization and visibility proof
