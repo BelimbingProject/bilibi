@@ -115,7 +115,7 @@ pub(super) fn render_unlinked_card(state: &UnlinkedDeskState) -> Result<Html> {
     } else if state.can_link_contact {
         EmptyState::missing(
             "No desks yet.",
-            "Link a contact in User Details above, or ask your administrator to assign a desk.",
+            "Link a contact in User details above, or ask your administrator to assign a desk.",
         )
     } else {
         EmptyState::missing(

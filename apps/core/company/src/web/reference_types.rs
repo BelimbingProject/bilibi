@@ -90,9 +90,9 @@ impl Spec {
 pub(super) static DEPARTMENT_TYPES: Spec = Spec {
     kind: Kind::DepartmentType,
     form_as: "department_type",
-    page_title: "Department Types",
+    page_title: "Department types",
     add_label: "Department type",
-    caption: "Department Types",
+    caption: "Department types",
     empty_title: "No department types yet",
     empty_reason: "Add a department type so a company can choose it for a department.",
     new_title: "New department type",
@@ -123,9 +123,9 @@ pub(super) static DEPARTMENT_TYPES: Spec = Spec {
 pub(super) static LEGAL_ENTITY_TYPES: Spec = Spec {
     kind: Kind::LegalEntityType,
     form_as: "legal_entity_type",
-    page_title: "Legal Entity Types",
+    page_title: "Legal entity types",
     add_label: "Legal entity type",
-    caption: "Legal Entity Types",
+    caption: "Legal entity types",
     empty_title: "No legal entity types yet",
     empty_reason: "Add a legal entity type so a company can choose it.",
     new_title: "New legal entity type",

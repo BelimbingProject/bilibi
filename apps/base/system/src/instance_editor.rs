@@ -210,7 +210,7 @@ impl Editor {
         .posting(scope.csrf.as_str())
         .map_err(|_| Error::Internal)?;
         let mut content = render(Header {
-            title: Html::text("Server Instance"),
+            title: Html::text("Server instance"),
             subtitle: DESCRIPTION,
             ..Default::default()
         })?;

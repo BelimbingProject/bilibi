@@ -697,7 +697,7 @@ impl Screen {
         self.columns.apply_to(&mut table);
         table.framed = false;
         table.actions = true;
-        table.caption = "Field Restrictions";
+        table.caption = "Field restrictions";
         if self.restrictions.is_empty() {
             table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No fields are restricted",

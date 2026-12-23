@@ -81,7 +81,7 @@ bilibi_menu::contribute!(
     "core/company",
     MenuItem::page(
         "admin.company.department-type",
-        "Department Types",
+        "Department types",
         "/companies/department-types"
     )
     .under("admin.company")
@@ -92,7 +92,7 @@ bilibi_menu::contribute!(
     "core/company",
     MenuItem::page(
         "admin.company.legal-entity-type",
-        "Legal Entity Types",
+        "Legal entity types",
         "/companies/legal-entity-types"
     )
     .under("admin.company")
@@ -325,7 +325,7 @@ bilibi_dashboard::contribute!(
     "core/company",
     bilibi_dashboard::Widget::new(
         "current-company",
-        "Your Company",
+        "Your company",
         "company.dashboard-company"
     )
     .section()

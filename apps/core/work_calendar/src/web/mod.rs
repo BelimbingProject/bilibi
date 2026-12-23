@@ -324,10 +324,10 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "calendars" => "Work calendars",
-            "calendar" => "Work Calendar",
+            "calendar" => "Work calendar",
             "month" => "Month",
             "holiday_sets" => "Holiday sets",
-            _ => "Holiday Set",
+            _ => "Holiday set",
         })
     }
     fn render<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {

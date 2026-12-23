@@ -476,7 +476,7 @@ impl Detail {
         ];
         let mut body = render(&SectionHeading {
             id: "user-details-heading",
-            title: "User Details",
+            title: "User details",
             ..SectionHeading::default()
         })?;
         body.push(&render(&Facts {

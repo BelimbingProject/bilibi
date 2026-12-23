@@ -84,7 +84,7 @@ impl Index {
 
     pub(super) async fn body(&mut self, db: &Db, scope: &Scope) -> Result<Html> {
         let header = Header {
-            title: Html::text("Database Tables"),
+            title: Html::text("Database tables"),
             ..Header::default()
         };
         let view = json!({

@@ -133,7 +133,7 @@ impl Page<Scope, Error> for Pages {
         }
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some("User Management")
+        (operation == "index").then_some("User management")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
@@ -725,7 +725,7 @@ impl Index {
         }
         let header = render(&Header {
             title_actions: Html::EMPTY,
-            title: Html::text("User Management"),
+            title: Html::text("User management"),
             subtitle: "",
             actions,
         })?;

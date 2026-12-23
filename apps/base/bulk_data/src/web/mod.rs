@@ -198,7 +198,7 @@ impl Page<Scope, Error> for Pages {
             "index" | "exports" | "updates" => {
                 index::History::operation(operation).map(index::History::title)
             }
-            "new" => Some("New Import"),
+            "new" => Some("New import"),
             "detail" => Some("Import"),
             "export" => Some("Export"),
             "update" => Some("Bulk update"),

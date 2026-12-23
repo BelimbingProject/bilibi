@@ -197,7 +197,7 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
                     text(format!("{} build", env!("SYSTEM_PROFILE"))),
                 ),
                 (
-                    "Debug Mode",
+                    "Debug mode",
                     text(if cfg!(debug_assertions) {
                         "Enabled"
                     } else {
@@ -225,8 +225,8 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
                     "Workers",
                     runtime.as_ref().map(|m| m.num_workers().to_string()),
                 ),
-                ("Memory In Use", bytes(process.memory_bytes)),
-                ("Async Tasks", process.alive_tasks.map(|n| n.to_string())),
+                ("Memory in use", bytes(process.memory_bytes)),
+                ("Async tasks", process.alive_tasks.map(|n| n.to_string())),
                 ("Threads", process.threads.map(|n| n.to_string())),
             ],
         )?,
@@ -242,7 +242,7 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
                 ),
                 ("Database", database.as_ref().map(|d| d.0.clone())),
                 ("Host", database.as_ref().map(|d| d.1.clone())),
-                ("Pool Size", text(db.status().max_size)),
+                ("Pool size", text(db.status().max_size)),
                 ("Connection", text(connected)),
             ],
         )?,
@@ -261,8 +261,8 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
                 ("Hostname", hostname),
                 // The root filesystem. A failed
                 // probe stays "Unavailable", never a made-up capacity.
-                ("Disk Free", bytes(disk.map(|disk| disk.free))),
-                ("Disk Total", bytes(disk.map(|disk| disk.total))),
+                ("Disk free", bytes(disk.map(|disk| disk.free))),
+                ("Disk total", bytes(disk.map(|disk| disk.total))),
             ],
         )?,
         card(
@@ -288,7 +288,7 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
         })?,
     ];
     let mut body = render(Header {
-        title: Html::text("System Info"),
+        title: Html::text("System info"),
         ..Header::default()
     })?;
     body.push(&render(Grid { cards })?);

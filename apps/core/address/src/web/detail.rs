@@ -58,13 +58,13 @@ const LINKED_SORTS: [&str; 7] = [
 ];
 fn linked_columns() -> Vec<BuiltinColumn> {
     [
-        ("type", "Entity Type", "sort-type"),
+        ("type", "Entity type", "sort-type"),
         ("name", "Name", "sort-name"),
         ("kind", "Kind", "sort-kind"),
         ("is_primary", "Primary", "sort-is-primary"),
         ("priority", "Priority", "sort-priority"),
-        ("valid_from", "Valid From", "sort-valid-from"),
-        ("valid_to", "Valid To", "sort-valid-to"),
+        ("valid_from", "Valid from", "sort-valid-from"),
+        ("valid_to", "Valid to", "sort-valid-to"),
     ]
     .into_iter()
     .map(|(id, label, sort_id)| {
@@ -215,7 +215,7 @@ impl Detail {
         let label = TEXT_FACTS
             .iter()
             .find(|(key, _)| *key == name)
-            .map_or("Verification Status", |(_, label)| *label);
+            .map_or("Verification status", |(_, label)| *label);
         let current = self.pages.addresses.read(db, scope, self.id).await?;
         let mut address = current.address;
         // Never carry a masked phone into a replacement input: it holds only
@@ -538,7 +538,7 @@ impl Detail {
         }
         let mut body = render(SectionHeading {
             id: "address-details-heading",
-            title: "Address Details",
+            title: "Address details",
             ..SectionHeading::default()
         })?;
         body.push(&render(Facts {
@@ -598,7 +598,7 @@ impl Detail {
                     button_type: "submit",
                     variant: ButtonVariant::Primary,
                     working: "Applying…",
-                    body: Html::text("Apply Location"),
+                    body: Html::text("Apply location"),
                     ..Button::default()
                 })?,
                 cancel: render(Button {
@@ -805,7 +805,7 @@ impl Detail {
             "<div class=\"px-5 pb-4 pt-5 sm:px-6\">{}</div>",
             render(SectionHeading {
                 id: "address-linked-entities-heading",
-                title: "Linked Entities",
+                title: "Linked entities",
                 ..SectionHeading::default()
             })?
         ));
@@ -857,7 +857,7 @@ impl Detail {
             .clone()
             .unwrap_or_else(|| format!("Address #{}", self.id));
         let header = render(Header {
-            title: Html::text("Address Details"),
+            title: Html::text("Address details"),
             subtitle: &title,
             actions: render(Actions {
                 history: self.history,

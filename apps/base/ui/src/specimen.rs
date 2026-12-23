@@ -402,7 +402,7 @@ impl FormControls {
             .aria_label("Data region")
             .value("sg")
             .disabled()
-            .hint("Your organization set this for everyone.")
+            .hint("Your organisation set this for everyone.")
             .wrapper_class("mb-0"),
             date: sample("date_field", "2026-08-17")
                 .kind(InputKind::Date)

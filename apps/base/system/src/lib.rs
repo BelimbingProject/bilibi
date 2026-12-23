@@ -160,13 +160,13 @@ impl Page<Scope, Error> for SystemPages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "instance" => "Server Instance",
+            "instance" => "Server instance",
             "installation" => "Installation policy",
-            "info" => "System Info",
+            "info" => "System info",
             "feedback" => "Feedback",
             "localization" => "Language and region",
-            "inspector" => "Menu Inspector",
-            "tables" | "table" => "Database Tables",
+            "inspector" => "Menu inspector",
+            "tables" | "table" => "Database tables",
             _ => return None,
         })
     }
@@ -301,7 +301,7 @@ bilibi_menu::contribute!(
     "base/system",
     bilibi_menu::MenuItem::page(
         "admin.system.database-table",
-        "Database Tables",
+        "Database tables",
         "/system/database-tables"
     )
     .under("admin.system.database")
@@ -323,7 +323,7 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "base/system",
-    bilibi_menu::MenuItem::page("admin.system.info", "System Info", "/system/info")
+    bilibi_menu::MenuItem::page("admin.system.info", "System info", "/system/info")
         .under("admin.system")
         .icon("information-circle")
         .requires(bilibi_menu::Requirement::Capability(INFO_VIEW))
@@ -353,7 +353,7 @@ bilibi_menu::contribute!(
     "base/system",
     bilibi_menu::MenuItem::page(
         "admin.system.menu-inspector",
-        "Menu Inspector",
+        "Menu inspector",
         "/system/menu-inspector"
     )
     .under("admin.system.diagnostics")

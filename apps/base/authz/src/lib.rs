@@ -988,7 +988,7 @@ bilibi_menu::contribute!(
     "base/authz",
     bilibi_menu::MenuItem::page(
         "admin.authz.decision-log",
-        "Decision Logs",
+        "Decision logs",
         "/authz/decision-logs"
     )
     .icon("clipboard-document-list")
@@ -1014,7 +1014,7 @@ bilibi_menu::contribute!(
     "base/authz",
     bilibi_menu::MenuItem::page(
         "admin.authz.field-restrictions",
-        "Field Restrictions",
+        "Field restrictions",
         "/authz/field-restrictions"
     )
     .icon("lock-closed")

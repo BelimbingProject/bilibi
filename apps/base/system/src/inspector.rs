@@ -167,7 +167,7 @@ impl Inspector {
             );
         }
         let mut body = render(Header {
-            title: Html::text("Menu Inspector"),
+            title: Html::text("Menu inspector"),
             subtitle: DESCRIPTION,
             ..Header::default()
         })?;

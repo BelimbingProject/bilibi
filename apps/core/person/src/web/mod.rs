@@ -157,7 +157,7 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "list" => "Contacts",
-            "create" => "Create Contact",
+            "create" => "Create contact",
             _ => "Contact",
         })
     }

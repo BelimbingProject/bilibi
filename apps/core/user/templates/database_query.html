@@ -17,7 +17,7 @@
       {{ caution }}
       {% if !parameters.is_empty() %}
       <div id="detected-parameters-section" class="ui-before ui-inset border-t border-line">
-        <h4 class="text-xs font-semibold uppercase tracking-wider text-ink-subtle mb-2">Query Parameters</h4>
+        <h4 class="text-xs font-semibold uppercase tracking-wider text-ink-subtle mb-2">Query parameters</h4>
         <form id="query-params-form" data-event="change_param" data-change><div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
           {% for field in parameters %}{{ field }}{% endfor %}
         </div></form>

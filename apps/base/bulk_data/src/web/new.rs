@@ -54,7 +54,7 @@ impl Upload {
         types.retain(|info| info.in_picker);
         let (max_bytes, max_rows) = pages.bulk.limits(client).await?;
         let header = render(Header {
-            title: Html::text("New Import"),
+            title: Html::text("New import"),
             subtitle: DESCRIPTION,
             actions: render(BackLink {
                 href: INDEX,

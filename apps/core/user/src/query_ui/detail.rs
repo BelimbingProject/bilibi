@@ -103,7 +103,7 @@ impl Detail {
             .as_ref()
             .map(|saved| saved.draft.clone())
             .unwrap_or_else(|| queries::QueryInput {
-                name: "Untitled Query".into(),
+                name: "Untitled query".into(),
                 ..Default::default()
             });
         let detected = queries::extract_named_parameters(&draft.sql_query);

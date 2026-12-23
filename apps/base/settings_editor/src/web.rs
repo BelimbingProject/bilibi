@@ -1436,7 +1436,7 @@ impl Editor {
                     body: Html::text(if inherits {
                         "Clear overrides"
                     } else {
-                        "Restore Defaults"
+                        "Restore defaults"
                     }),
                     ..Button::default()
                 })?

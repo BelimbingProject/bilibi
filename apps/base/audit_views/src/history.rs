@@ -252,7 +252,7 @@ impl Page<Scope, Error> for Panels {
                 .get("title")
                 .filter(|title| !title.is_empty() && title.len() <= 80)
                 .cloned()
-                .unwrap_or_else(|| "Record History".into());
+                .unwrap_or_else(|| "Record history".into());
             let records = match request.query.get("records") {
                 Some(text) if record.is_none() => records(text, &kinds)?,
                 Some(_) => return Err(Error::Invalid),
@@ -260,7 +260,7 @@ impl Page<Scope, Error> for Panels {
             };
             if request.path.len() != 2 + usize::from(record.is_some())
                 || request.query.len()
-                    > usize::from(title != "Record History")
+                    > usize::from(title != "Record history")
                         + usize::from(request.query.contains_key("records"))
             {
                 return Err(Error::Invalid);
