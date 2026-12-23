@@ -5,9 +5,9 @@
 //! they are working in (`Scope::current_company`: the chosen, remembered or
 //! first valid desk). A missing desk is not a refusal: the card has no
 //! current company to show. Both read
-//! `summary` once per refresh period the dashboard asks for; neither needs a
-//! capability to read, and each link is offered only to a reader its page
-//! admits.
+//! `summary` once per refresh period the dashboard asks for; `dashboard.companies`
+//! requires `admin.company.update`, `dashboard.company` needs no capability to
+//! read, and each link is offered only to a reader its page admits.
 use super::views::render;
 use crate::{organisation::display_name, LIST, VIEW};
 use askama::Template;

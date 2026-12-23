@@ -283,15 +283,16 @@ INSERT INTO company_departments(tenant_id,company_id,department_type_id,status)
 SELECT p.tenant_id,p.company_id,t.id,'active' FROM platform_operator o JOIN tenant_primary_companies p ON p.tenant_id=o.tenant_id CROSS JOIN company_department_types t WHERE t.code IN ('ENG','OPS') ON CONFLICT (company_id,department_type_id) DO NOTHING"),
 }) }
 
-// The dashboard entries (`dashboard.companies` and
-// `dashboard.company`, `crate::web::dashboard`). Neither requires a
-// capability; each panel offers its link only to a
-// reader the linked page admits.
+// The dashboard entries (`dashboard.companies` and `dashboard.company`,
+// `crate::web::dashboard`). `Companies` totals are gated to people who manage
+// companies (`admin.company.update`), both on the widget catalogue offer and on
+// the embed itself; `Your Company` stays available to every signed-in person
+// and offers its link only to a reader the linked page admits.
 macro_rules! dashboard_embed {
-    ($id:literal, $slot:literal, $operation:literal) => {
+    ($id:literal, $slot:literal, $operation:literal, $access:expr) => {
         inventory::submit! {
             Contribution::new(bilibi_module_registry::contributions::EMBEDS, $id, provenance!(), &bilibi_module_registry::contributions::Embed {
-                slot: $slot, context: bilibi_module_registry::contributions::EmbedContext::Dashboard, service: "core/company.pages", operation: $operation, access: Access::SignedIn,
+                slot: $slot, context: bilibi_module_registry::contributions::EmbedContext::Dashboard, service: "core/company.pages", operation: $operation, access: $access,
             })
         }
     };
@@ -299,12 +300,14 @@ macro_rules! dashboard_embed {
 dashboard_embed!(
     "company.dashboard-companies",
     "dashboard.companies",
-    "dashboard_companies"
+    "dashboard_companies",
+    Access::Capability(UPDATE)
 );
 dashboard_embed!(
     "company.dashboard-company",
     "dashboard.company",
-    "dashboard_company"
+    "dashboard_company",
+    Access::SignedIn
 );
 bilibi_dashboard::contribute!(
     "core/company",
@@ -314,6 +317,7 @@ bilibi_dashboard::contribute!(
         "company.dashboard-companies"
     )
     .order(10)
+    .requires(UPDATE)
     .refresh(60_000)
 );
 bilibi_dashboard::contribute!(

@@ -405,6 +405,7 @@ async fn main() -> Result<()> {
         status == 200
             && html.contains("<title>Dashboard")
             && html.contains("id=\"dashboard-no-desk-notice\"")
+            && html.contains("id=\"widget-base-dashboard-company-stats\"")
             && html.contains("href=\"/users/90\"")
             && html.contains("href=\"/imports\"")
             && !html.contains("id=\"app-company\""),
@@ -415,8 +416,23 @@ async fn main() -> Result<()> {
         status == 200
             && html.contains("id=\"dashboard-no-desk-notice\"")
             && html.contains("Ask an administrator for a desk")
+            && !html.contains("id=\"widget-base-dashboard-company-stats\"")
             && !html.contains("href=\"/users"),
         format!("deskless viewer dashboard ({status}): {}", excerpt(&html)),
+    )?;
+    let (status, html) = exchange(&address, Some(&manager), "/dashboard", true).await?;
+    require(
+        status == 200
+            && html.contains("id=\"widget-base-dashboard-company-stats\"")
+            && html.contains("id=\"section-current-company\""),
+        format!("manager dashboard ({status}): {}", excerpt(&html)),
+    )?;
+    let (status, html) = exchange(&address, Some(&viewer), "/dashboard", true).await?;
+    require(
+        status == 200
+            && !html.contains("id=\"widget-base-dashboard-company-stats\"")
+            && html.contains("id=\"section-current-company\""),
+        format!("viewer dashboard ({status}): {}", excerpt(&html)),
     )?;
     let (status, _) = exchange(&address, Some(&nodesk), "/tenant", true).await?;
     require(status == 404, format!("/tenant must be 404, got {status}"))?;

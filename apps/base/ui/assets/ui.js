@@ -849,8 +849,8 @@
 
   const observer = new MutationObserver((records) => process(records));
 
-  // The page flash and the browser-owned outlet share the same top-right rail
-  // (templates/feedback.html). Offset the local rail below the page rail's
+  // The page flash and the browser-owned outlet share the same bottom-right
+  // rail (templates/feedback.html). Lift the local rail above the page rail's
   // height so two messages never paint over each other.
   let toastFrame = 0;
   function alignToastRails() {
@@ -858,8 +858,10 @@
     if (!local) return;
     const page = document.getElementById('flash-group');
     const height = page ? Math.ceil(page.getBoundingClientRect().height) : 0;
-    local.style.top = height ? `calc(1rem + ${height}px + 0.5rem)` : '';
-    local.style.bottom = '';
+    local.style.bottom = height
+      ? `calc(2rem + env(safe-area-inset-bottom) + ${height}px + 0.5rem)`
+      : '';
+    local.style.top = '';
   }
   function scheduleToastAlignment() {
     if (toastFrame) return;
@@ -996,7 +998,7 @@
       process(observer.takeRecords(), touched);
     },
     // A browser-raised message in the shared flash outlet (forwarded to the
-    // outer shell's single top-right rail when running inside a framed tile);
+    // outer shell's single bottom-right rail when running inside a framed tile);
     // success clears itself, error and info stay until closed.
     flash(kind, message, options = {}) {
       const normalizedKind = TOAST_KINDS.includes(kind) ? kind : 'info';
