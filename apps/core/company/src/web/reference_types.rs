@@ -7,6 +7,7 @@
 //! controls render, and a refusal is a flash, never a page-clearing error.
 //! A legal entity type's `code` and `is_active` show the restricted marker to
 //! a reader restricted from them, whose controls to set them are hidden.
+mod form;
 use super::{render, Flash};
 use crate::reference_types::{
     self, check_new, check_update, DepartmentType, Direction, LegalEntityType, NewType, TypeSort,
@@ -22,10 +23,9 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, summary_sentence, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
-    Card, Choice, ConfirmDialog, CreateButton, EmptyState, Field, FlashMap, FlexRow, FlexTable,
-    Header, Html, IconButton, InputKind, ListColumns, Modal, Restricted, RestrictedField,
-    StatusKind, TableEmpty,
+    params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
+    ConfirmDialog, CreateButton, EmptyState, FlashMap, FlexRow, FlexTable, Header, Html,
+    IconButton, ListColumns, Modal, Restricted, StatusKind, TableEmpty,
 };
 use serde_json::Value;
 use std::{
@@ -93,12 +93,12 @@ pub(super) static DEPARTMENT_TYPES: Spec = Spec {
     kind: Kind::DepartmentType,
     form_as: "department_type",
     page_title: "Department Types",
-    add_label: "Department Type",
+    add_label: "Department type",
     caption: "Department Types",
     empty_title: "No department types yet",
     empty_reason: "Add a department type so a company can choose it for a department.",
-    new_title: "New Department Type",
-    edit_title: "Edit Department Type",
+    new_title: "New department type",
+    edit_title: "Edit department type",
     code_placeholder: "e.g. ENG, HR, FIN",
     name_placeholder: "Example: Engineering",
     not_found: "Department type not found.",
@@ -126,12 +126,12 @@ pub(super) static LEGAL_ENTITY_TYPES: Spec = Spec {
     kind: Kind::LegalEntityType,
     form_as: "legal_entity_type",
     page_title: "Legal Entity Types",
-    add_label: "Legal Entity Type",
+    add_label: "Legal entity type",
     caption: "Legal Entity Types",
     empty_title: "No legal entity types yet",
     empty_reason: "Add a legal entity type so a company can choose it.",
-    new_title: "New Legal Entity Type",
-    edit_title: "Edit Legal Entity Type",
+    new_title: "New legal entity type",
+    edit_title: "Edit legal entity type",
     code_placeholder: "e.g. LLC, CORP, PT",
     name_placeholder: "Example: Limited Liability Company",
     not_found: "Legal entity type not found.",
@@ -220,17 +220,6 @@ struct View<'a> {
     card: Html,
     modal: Html,
     confirm: Html,
-}
-#[derive(Template)]
-#[template(path = "reference_type_form.html")]
-struct FormView<'a> {
-    form_id: &'a str,
-    save_event: &'a str,
-    code: Html,
-    name: Field,
-    category: Option<Field>,
-    description: Field,
-    active: Option<Html>,
 }
 
 pub(super) struct ReferenceTypes {
@@ -703,96 +692,7 @@ impl ReferenceTypes {
     }
 
     fn form(&self, draft: &Draft) -> Result<Html> {
-        let spec = self.spec;
-        // Each error line names its field (`summary_sentence`): "Code: Use only
-        // letters…" for a sentence, "Label can't be blank." for a rule.
-        let field = |key: &str, label: &str| {
-            let identity = if spec.kind == Kind::LegalEntityType && matches!(key, "code" | "name") {
-                format!("legal_entity_types.{key}")
-            } else {
-                String::new()
-            };
-            Field::in_form(spec.form_as, key)
-                .grid_field(identity)
-                .id(format!("{}-{}", spec.dom_field, key.replace('_', "-")))
-                .label(label)
-                .value(draft.values.get(key).cloned().unwrap_or_default())
-                .errors(
-                    draft
-                        .errors
-                        .iter()
-                        .filter(|error| error.field == key)
-                        .map(|error| summary_sentence(label, &error.message))
-                        .collect(),
-                )
-                .attr("data-debounce", "300")
-        };
-        let editing = matches!(draft.action, ModalAction::Edit { .. });
-        let code = if self.restricted.contains("code") {
-            render(
-                &RestrictedField::new(format!("{}-code", spec.dom_field), "Code")
-                    .grid_field("legal_entity_types.code"),
-            )?
-        } else {
-            let mut code = field("code", "Code")
-                .placeholder(spec.code_placeholder)
-                .hint("Letters, digits, '_', '-' and '.', fixed once created.")
-                .required();
-            if let ModalAction::Edit { code: loaded, .. } = &draft.action {
-                code = code.value(loaded.clone()).disabled();
-            }
-            render(&code)?
-        };
-        let name = field("name", "Label")
-            .hint(spec.name_placeholder)
-            .required();
-        let category = spec.category().then(|| {
-            field("category", "Category")
-                .kind(InputKind::Select)
-                .options(category_options())
-                .required()
-        });
-        let description = field("description", "Description").kind(InputKind::Textarea);
-        let active = if editing {
-            None
-        } else if self.restricted.contains("is_active") {
-            Some(render(
-                &RestrictedField::new(format!("{}-active", spec.dom_field), "Active")
-                    .grid_field("legal_entity_types.is_active"),
-            )?)
-        } else {
-            Some(render(
-                &Field::in_form(spec.form_as, "is_active")
-                    .grid_field(if spec.kind == Kind::LegalEntityType {
-                        "legal_entity_types.is_active"
-                    } else {
-                        ""
-                    })
-                    .id(format!("{}-active", spec.dom_field))
-                    .kind(InputKind::Switch)
-                    .label("Active")
-                    .value(
-                        if draft.values.get("is_active").map(String::as_str) == Some("true") {
-                            "true"
-                        } else {
-                            "false"
-                        },
-                    ),
-            )?)
-        };
-        render(&FormView {
-            form_id: spec.dom_form,
-            save_event: if editing {
-                "update_reference_type"
-            } else {
-                "create_reference_type"
-            },
-            code,
-            name,
-            category,
-            description,
-            active,
-        })
+        form::render_form(self.spec, &self.restricted, draft)
     }
 
     pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {

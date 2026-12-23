@@ -6,10 +6,10 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id=page_id) %}
-{{ header|safe }}
-{% if !categories.is_empty() %}<div class="ui-after flex flex-wrap items-center gap-2"><span class="w-full text-xs font-semibold text-ink-subtle sm:w-auto">Category:</span>{% for button in categories %}{{ button|safe }}{% endfor %}</div>{% endif %}
-{{ card|safe }}
-{{ modal|safe }}
-{{ confirm|safe }}
+{{ header }}
+{% if !categories.is_empty() %}<div class="ui-after flex flex-wrap items-center gap-2"><span class="w-full text-xs font-semibold text-ink-subtle sm:w-auto">Category:</span>{% for button in categories %}{{ button }}{% endfor %}</div>{% endif %}
+{{ card }}
+{{ modal }}
+{{ confirm }}
 {% endcall %}
 </div>

@@ -88,98 +88,130 @@ pub(super) async fn create(
     let masked = crate::field_contributions::effective_restrictions(client, scope).await?;
     let words = bilibi_grid::RecordWords::load(client, scope, "companies").await?;
     let opts = options(client, true).await?;
-    let mut fields = Vec::new();
-    for (name, kind, placeholder) in [
+    const PRIMARY_FIELDS: [(&str, InputKind, &str); 6] = [
         ("name", InputKind::Text, "Company display name"),
-        ("parent_id", InputKind::Select, ""),
-        ("status", InputKind::Select, ""),
-        ("code", InputKind::Text, ""),
         (
             "legal_name",
             InputKind::Text,
             "Registered legal entity name",
         ),
+        ("jurisdiction", InputKind::Select, ""),
         ("legal_entity_type_id", InputKind::Select, ""),
         ("registration_number", InputKind::Text, ""),
         ("tax_id", InputKind::Text, ""),
-        ("jurisdiction", InputKind::Select, ""),
+    ];
+    const SECONDARY_FIELDS: [(&str, InputKind, &str); 6] = [
         ("email", InputKind::Email, ""),
         ("phone", InputKind::Tel, ""),
         ("website", InputKind::Text, "example.com"),
-    ] {
-        let label = words.get(&fields::get(name));
-        let id = format!("company-{}", name.replace('_', "-"));
-        if masked.contains(name) {
-            fields.push(render(&RestrictedField::new(&id, label))?);
-            continue;
+        ("parent_id", InputKind::Select, ""),
+        ("code", InputKind::Text, ""),
+        ("status", InputKind::Select, ""),
+    ];
+    let render_builtin = |spec: &[(&str, InputKind, &str)]| -> Result<Vec<Html>> {
+        let mut rendered = Vec::with_capacity(spec.len());
+        for &(name, kind, placeholder) in spec {
+            let label = words.get(&fields::get(name));
+            let id = format!("company-{}", name.replace('_', "-"));
+            if masked.contains(name) {
+                rendered.push(render(&RestrictedField::new(&id, label))?);
+                continue;
+            }
+            let field_errors = told(errors, name, label);
+            if name == "parent_id" {
+                let selected = parent
+                    .chosen
+                    .map(|(id, label)| (id, parent_pill(id, label, false, false)));
+                rendered.push(parent_picker(
+                    &parent,
+                    label,
+                    selected,
+                    ("pick_parent", "clear_parent"),
+                    field_errors,
+                )?);
+                continue;
+            }
+            let current = values.get(name).cloned().unwrap_or_default();
+            if name == "legal_entity_type_id" {
+                rendered.push(render(
+                    &Combobox::new(&id, name)
+                        .label(label)
+                        .value(&current)
+                        .options(opts.types.clone())
+                        .placeholder("Select legal entity type…")
+                        .errors(field_errors),
+                )?);
+                continue;
+            }
+            if name == "jurisdiction" {
+                rendered.push(render(
+                    &Combobox::new(&id, name)
+                        .label(label)
+                        .value(&current)
+                        .options(opts.countries.clone())
+                        .placeholder("Select country…")
+                        .errors(field_errors),
+                )?);
+                continue;
+            }
+            let mut field = Field::named(name)
+                .id(id)
+                .kind(kind)
+                .label(label)
+                .value(current)
+                .placeholder(placeholder)
+                .errors(field_errors);
+            if ["name", "status"].contains(&name) {
+                field = field.required();
+            }
+            field = match name {
+                "status" => field.options(choices(&[("Active", "active"), ("Pending", "pending")])),
+                "code" => field
+                    .hint("Clear the code to generate one automatically.")
+                    .attr("maxlength", "255")
+                    .attr("data-edited-marker", "code_edited"),
+                "phone" | "tax_id" => field.attr("maxlength", "64"),
+                "email" => field.attr("maxlength", "254"),
+                "name" => field.attr("maxlength", "160"),
+                _ => field.attr("maxlength", "255"),
+            };
+            if name == "name" {
+                field.attrs.autofocus = true;
+            }
+            rendered.push(render(&field)?);
         }
-        let field_errors = told(errors, name, label);
-        if name == "parent_id" {
-            let selected = parent
-                .chosen
-                .map(|(id, label)| (id, parent_pill(id, label, false, false)));
-            fields.push(parent_picker(
-                &parent,
-                label,
-                selected,
-                ("pick_parent", "clear_parent"),
-                field_errors,
-            )?);
-            continue;
-        }
-        let current = values.get(name).cloned().unwrap_or_default();
-        if name == "legal_entity_type_id" {
-            fields.push(render(
-                &Combobox::new(&id, name)
-                    .label(label)
-                    .value(&current)
-                    .options(opts.types.clone())
-                    .placeholder("Select legal entity type…")
-                    .errors(field_errors),
-            )?);
-            continue;
-        }
-        if name == "jurisdiction" {
-            fields.push(render(
-                &Combobox::new(&id, name)
-                    .label(label)
-                    .value(&current)
-                    .options(opts.countries.clone())
-                    .placeholder("Select country…")
-                    .errors(field_errors),
-            )?);
-            continue;
-        }
-        let mut field = Field::named(name)
-            .id(id)
-            .kind(kind)
-            .label(label)
-            .value(current)
-            .placeholder(placeholder)
-            .errors(field_errors);
-        if ["name", "status"].contains(&name) {
-            field = field.required();
-        }
-        field = match name {
-            "status" => field.options(choices(&[("Active", "active"), ("Pending", "pending")])),
-            "code" => field
-                .hint("Clear the code to generate one automatically.")
-                .attr("maxlength", "255")
-                .attr("data-edited-marker", "code_edited"),
-            "phone" | "tax_id" => field.attr("maxlength", "64"),
-            "email" => field.attr("maxlength", "254"),
-            "name" => field.attr("maxlength", "160"),
-            _ => field.attr("maxlength", "255"),
-        };
-        if name == "name" {
-            field.attrs.autofocus = true;
-        }
-        fields.push(render(&field)?);
+        Ok(rendered)
+    };
+    let primary_fields = render_builtin(&PRIMARY_FIELDS)?;
+    let secondary_fields = render_builtin(&SECONDARY_FIELDS)?;
+    let secondary_open = errors.iter().any(|error| {
+        matches!(
+            error.field.as_ref(),
+            "email" | "phone" | "website" | "parent_id" | "code" | "status"
+        )
+    }) || parent.chosen.is_some()
+        || !parent.query.is_empty()
+        || ["email", "phone", "website"]
+            .iter()
+            .any(|name| values.get(*name).is_some_and(|v| !v.trim().is_empty()))
+        || values
+            .get("status")
+            .is_some_and(|v| !v.is_empty() && v != "active");
+    let mut secondary_body = Html::EMPTY;
+    for field in secondary_fields {
+        secondary_body.push(&field);
     }
+    let secondary_fold = render(&Fold {
+        id: "company-create-more",
+        title: "Contact and organisation",
+        summary: "Email, phone, website, parent company, code and status.",
+        open: secondary_open,
+        body: secondary_body,
+    })?;
     let custom_definitions =
         crate::field_contributions::definitions().map_err(|_| Error::Internal)?;
     let mut extension_fields = Vec::new();
-    for (_, definition) in custom_definitions {
+    for (_, definition) in &custom_definitions {
         if masked.contains(definition.id) {
             extension_fields.push(render(&RestrictedField::new(
                 format!("company-{}", definition.id),
@@ -229,7 +261,6 @@ pub(super) async fn create(
     if !extension_fields.is_empty() {
         additional_fields.push(&render(&SectionHeading {
             title: "Additional fields",
-            description: "Fields provided by installed Extensions.",
             ..SectionHeading::default()
         })?);
         for field in &extension_fields {
@@ -363,48 +394,55 @@ pub(super) async fn create(
             additional_fields.push(&render(&field)?);
         }
     }
-    let context = ["scope_activities", "metadata"]
-        .into_iter()
-        .map(|name| {
-            let label = words.get(&fields::get(name));
-            render(
-                &Field::named(name)
-                    .id(format!("company-{name}"))
-                    .label(label)
-                    .kind(InputKind::Textarea)
-                    .placeholder(if name == "metadata" {
-                        r#"{"employee_count":120}"#
-                    } else {
-                        r#"{"industry":"Manufacturing"}"#
-                    })
-                    .value(values.get(name).cloned().unwrap_or_default())
-                    .errors(told(errors, name, label)),
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut data_body = Html::EMPTY;
+    for name in ["scope_activities", "metadata"] {
+        let label = words.get(&fields::get(name));
+        data_body.push(&render(
+            &Field::named(name)
+                .id(format!("company-{}", name.replace('_', "-")))
+                .label(label)
+                .kind(InputKind::Textarea)
+                .placeholder(if name == "metadata" {
+                    r#"{"employee_count":120}"#
+                } else {
+                    r#"{"industry":"Manufacturing"}"#
+                })
+                .value(values.get(name).cloned().unwrap_or_default())
+                .errors(told(errors, name, label)),
+        )?);
+    }
+    let data_open = errors
+        .iter()
+        .any(|error| matches!(error.field.as_ref(), "scope_activities" | "metadata"))
+        || ["scope_activities", "metadata"]
+            .iter()
+            .any(|name| values.get(*name).is_some_and(|v| !v.trim().is_empty()));
+    let data_fold = render(&Fold {
+        id: "company-create-data",
+        title: "Additional data",
+        summary: "Business activities and extra attributes.",
+        open: data_open,
+        body: data_body,
+    })?;
     let header = render(&Header {
         title: Html::text("Create company"),
         subtitle: "",
         actions: back("company-create-back")?,
         ..Header::default()
     })?;
-    let submit = render(&Button {
-        id: "company-save",
-        button_type: "submit",
-        variant: ButtonVariant::Primary,
-        working: "Creating…",
-        body: Html::text("Create company"),
-        ..Button::default()
-    })?;
     let mut body = Html::EMPTY;
-    for field in fields
-        .into_iter()
-        .chain(std::iter::once(additional_fields))
-        .chain(context)
-    {
+    for field in primary_fields {
         body.push(&field);
     }
-    let mut actions = submit;
+    body.push(&secondary_fold);
+    body.push(&additional_fields);
+    body.push(&data_fold);
+    let mut actions = render(&Button {
+        id: "company-cancel",
+        href: "/companies",
+        body: Html::text("Cancel"),
+        ..Button::default()
+    })?;
     if likely {
         actions.push(&render(&Button {
             id: "company-create-anyway",
@@ -415,33 +453,46 @@ pub(super) async fn create(
             ..Button::default()
         })?);
     }
-    actions.push(&render(&BackLink {
-        id: "company-cancel",
-        href: "/companies",
-        title: "Cancel",
-        ..BackLink::default()
+    actions.push(&render(&Button {
+        id: "company-save",
+        button_type: "submit",
+        variant: ButtonVariant::Primary,
+        working: "Creating…",
+        body: Html::text("Create company"),
+        ..Button::default()
     })?);
     let form = Form {
         id: "company-form",
         event: "validate_company",
         change: true,
         class: "",
-        body: card("company-create-fields", body, false)?,
+        body,
         actions,
     };
-    let form = form
-        .submit_event_unvalidated("create_company")
-        .map_err(|_| Error::Internal)?;
+    let form = card(
+        "company-create-fields",
+        form.submit_event_unvalidated("create_company")
+            .map_err(|_| Error::Internal)?,
+        false,
+    )?;
     let mut summary = ErrorSummary::new("company-create-errors");
     for error in errors {
         let label = if error.field == "create_anyway" {
             "Reason for creating another company".into()
+        } else if let Some(item) = fields::ALL.iter().find(|item| item.id == error.field) {
+            words.get(item).to_owned()
+        } else if let Some(def) = custom_defs
+            .iter()
+            .find(|def| crate::field_contributions::custom_name(&def.key) == error.field)
+        {
+            def.label.clone()
+        } else if let Some((_, def)) = custom_definitions
+            .iter()
+            .find(|(_, def)| def.id == error.field)
+        {
+            words.field(def.id, def.label).to_owned()
         } else {
-            fields::ALL
-                .iter()
-                .find(|item| item.id == error.field)
-                .map(|item| words.get(item).to_owned())
-                .unwrap_or_default()
+            String::new()
         };
         summary.push(
             if error.field == "create_anyway" {
@@ -449,7 +500,7 @@ pub(super) async fn create(
             } else {
                 format!("company-{}", error.field.replace('_', "-"))
             },
-            error_sentence(&label, &error.message),
+            summary_sentence(&label, &error.message),
         );
     }
     let mut candidate_body = Html::EMPTY;

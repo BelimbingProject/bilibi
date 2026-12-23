@@ -836,6 +836,11 @@ async fn main() -> Result<(), Error> {
             )
             .await?;
         let page = browser.send(db, &mut setup, None).await?;
+        assert!(
+            page.html
+                .contains(r#"id="platform-operator-company-wrapper" data-hook="Combobox""#),
+            "platform operator company picker must use Combobox"
+        );
         let event = if key == PRIMARY_DESIGNATE {
             submit_form(
                 &page,
@@ -871,6 +876,16 @@ async fn main() -> Result<(), Error> {
                 "jurisdiction":"1"
             });
             let form = browser.send(db, &mut setup, Some(invalid)).await?;
+            assert!(
+                form.html.contains(
+                    r#"id="platform-operator-jurisdiction-wrapper" data-hook="Combobox""#
+                ),
+                "platform operator jurisdiction must use Combobox"
+            );
+            assert!(
+                form.html.contains(r#"id="platform-operator-errors""#),
+                "platform operator create form must show ErrorSummary on validation errors"
+            );
             for sentence in [
                 "Name can&#39;t be blank.",
                 "Email must be an email address.",

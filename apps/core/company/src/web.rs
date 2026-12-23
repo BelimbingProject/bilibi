@@ -263,7 +263,7 @@ impl Page<Scope, Error> for Pages {
             "legal_entity_types" => "Legal Entity Types",
             "department_types" => "Department Types",
             "departments" => "Departments",
-            "platform_operator_setup" => "Set Up Platform Operator",
+            "platform_operator_setup" => "Set up platform operator",
             _ => "Companies",
         })
     }
