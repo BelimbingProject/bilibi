@@ -32,7 +32,7 @@ import subprocess
 import sys
 
 SHARED = {"apps/base/locale/src/money.rs"}
-ENFORCED = {"domains/people_connector"}
+ENFORCED = {"domains/people", "domains/people_connector"}
 SUFFIXES = (".rs", ".html")
 WALKTHROUGH = {"examples", "fixtures"}
 
