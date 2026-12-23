@@ -53,11 +53,12 @@
     screen every control sits in one wrapping row. Below `sm` only the search
     stays in the row: the other filters fold into a sheet that the Filters
     button opens (its count says how many are set), and each set filter shows
-    as a chip whose × resets it. The sheet is a <dialog> inside the form, so
-    its controls still post with the form and the patcher keeps it open
-    across replies; on a wide screen CSS draws it as `contents`
-    (`[data-filter-sheet]` in assets/css/app.css). The FilterSheet hook
-    (assets/hooks.js) only opens, closes and resets. -#}
+    as a chip whose × resets it — beneath the search box when search is
+    present, or beside the Filters button when search is absent. The sheet is
+    a <dialog> inside the form, so its controls still post with the form and
+    the patcher keeps it open across replies; on a wide screen CSS draws it as
+    `contents` (`[data-filter-sheet]` in assets/css/app.css). The FilterSheet
+    hook (assets/hooks.js) only opens, closes and resets. -#}
 {% macro filter_toolbar(toolbar) %}
 <form id="{{ toolbar.id }}" data-event="{{ toolbar.event }}" data-change data-hook="FilterSheet" class="ui-compact-controls mb-2 flex flex-wrap items-start gap-x-3 gap-y-2{% if !toolbar.class.is_empty() %} {{ toolbar.class }}{% endif %}"{% if !toolbar.target.is_empty() %} data-target="{{ toolbar.target }}"{% endif %}>
 {% for control in toolbar.controls %}{% if control.is_search() %}{% call toolbar_control(control=control) %}{% endcall %}{% endif %}{% endfor %}
@@ -70,7 +71,7 @@
 <div class="flex justify-end sm:hidden">{% call ui::button(id="{}-filters-done"|format(toolbar.id), button_type="button", variant=bilibi_ui::ButtonVariant::Primary) %}Done{% endcall %}</div>
 </dialog>
 {%- if !active.is_empty() -%}
-<ul id="{{ toolbar.id }}-chips" aria-label="Filters set" class="flex w-full flex-wrap gap-1.5 sm:hidden">{% for chip in active %}<li id="{{ toolbar.id }}-chip-{{ chip.id }}" class="inline-flex max-w-full items-center gap-0.5 rounded-full border border-line bg-surface-muted py-px pl-2 pr-0.5 text-xs text-ink"><span class="truncate">{{ chip.label }}: {{ chip.value }}</span>{% call ui::icon_button(icon="close", label="Remove {}"|format(chip.label), id="{}-chip-{}-remove"|format(toolbar.id, chip.id), context=bilibi_ui::IconContext::Inline, value=chip.id, class="pointer-coarse:-my-2 pointer-coarse:-mr-1.5") %}{% endcall %}</li>{% endfor %}</ul>
+<ul id="{{ toolbar.id }}-chips" aria-label="Filters set" class="flex {% if toolbar.has_search() %}w-full{% else %}min-w-0 flex-1 self-center{% endif %} flex-wrap gap-1.5 sm:hidden">{% for chip in active %}<li id="{{ toolbar.id }}-chip-{{ chip.id }}" class="inline-flex max-w-full items-center gap-0.5 rounded-full border border-line bg-surface-muted py-px pl-2 pr-0.5 text-xs text-ink"><span class="truncate">{{ chip.label }}: {{ chip.value }}</span>{% call ui::icon_button(icon="close", label="Remove {}"|format(chip.label), id="{}-chip-{}-remove"|format(toolbar.id, chip.id), context=bilibi_ui::IconContext::Inline, value=chip.id, class="pointer-coarse:-my-2 pointer-coarse:-mr-1.5") %}{% endcall %}</li>{% endfor %}</ul>
 {%- endif -%}
 {%- endif -%}
 </form>

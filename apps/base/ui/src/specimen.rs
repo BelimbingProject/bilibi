@@ -51,7 +51,9 @@ pub struct ComponentsSpecimen {
     stats_linked: Vec<StatItem>,
     stats_unlinked: Vec<StatItem>,
     stats_three: Vec<StatItem>,
+    stats_amounts: Vec<StatItem>,
     stats_toned: Vec<StatItem>,
+    toolbar_searchless: Html,
     controls: FormControls,
     colours: Vec<crate::ColourInput>,
     /// The help, error and locked fields, rendered through the typed models.
@@ -793,6 +795,11 @@ impl ComponentsSpecimen {
                 StatItem::number("Active", 58),
                 StatItem::text("Current", "MY"),
             ],
+            stats_amounts: vec![
+                StatItem::number("Debit", "236,304.50"),
+                StatItem::number("Credit", "236,304.50"),
+                StatItem::number("Difference", "0.00"),
+            ],
             stats_toned: vec![
                 StatItem::number("Met target", "98%")
                     .tone(crate::StatTone::Success)
@@ -807,6 +814,15 @@ impl ComponentsSpecimen {
                     .href("#specimen-stat-toned")
                     .detail("Past response target"),
             ],
+            toolbar_searchless: Html::render(&crate::FilterToolbar::new(
+                "specimen-toolbar-searchless",
+                vec![crate::ToolbarControl::date(
+                    "specimen-toolbar-as-of",
+                    "as_of",
+                    "As of",
+                    "2026-12-23",
+                )],
+            ))?,
             controls: FormControls::new(),
             colours: colour_inputs(),
             field_states,
