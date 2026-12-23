@@ -15,7 +15,7 @@
 //!   only that panel's anchor.
 //! * `ref-section`: a full-width section below the grid.
 use askama::Template;
-use bilibi_base::dashboard::{contribute, PanelArgs, PanelCache, Widget};
+use bilibi_base::dashboard::{contribute, PanelArgs, PanelCache, Size, Widget};
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{
     contributions::{Access, Contribution, Embed, EmbedContext, EMBEDS},
@@ -199,18 +199,24 @@ embed!("guarded", Access::Capability("companies.view"));
 embed!("section", Access::SignedIn);
 contribute!(
     "extensions/dashboard_reference",
-    Widget::new("ref-once", "Read once", "dashboard-reference.once").order(10)
+    Widget::new("ref-once", "Read once", "dashboard-reference.once")
+        .order(10)
+        .on_default_home()
 );
 contribute!(
     "extensions/dashboard_reference",
     Widget::new("ref-live", "Every second", "dashboard-reference.live")
+        .size(Size::Medium)
         .order(20)
+        .on_default_home()
         .refresh(1000)
 );
 contribute!(
     "extensions/dashboard_reference",
     Widget::new("ref-notices", "Notices", "dashboard-reference.notices")
+        .size(Size::Large)
         .order(30)
+        .on_default_home()
         .requires("companies.view")
         .refresh(1000)
 );
@@ -222,6 +228,7 @@ contribute!(
         "dashboard-reference.guarded"
     )
     .order(40)
+    .on_default_home()
     .refresh(1000)
 );
 contribute!(
@@ -233,6 +240,7 @@ contribute!(
     )
     .section()
     .order(50)
+    .on_default_home()
     .refresh(60_000)
 );
 

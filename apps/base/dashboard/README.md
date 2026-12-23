@@ -17,7 +17,7 @@ dependencies):
 bilibi_dashboard::contribute!(
     "core/orders",
     Widget::new("orders-open", "Open orders", "orders.dashboard-open") // id is stored in each account's layout: never rename
-        .order(60).requires("orders.list").refresh(60_000)            // .section() / .size() are optional too
+        .order(60).requires("orders.list").refresh(60_000)            // .section() / .size() / .on_default_home() are optional too
 );
 inventory::submit! { Contribution::new(EMBEDS, "orders.dashboard-open", /* provenance */, &Embed {
     slot: "dashboard.orders-open", context: EmbedContext::Dashboard,
@@ -25,10 +25,7 @@ inventory::submit! { Contribution::new(EMBEDS, "orders.dashboard-open", /* prove
 }) }
 ```
 
-Boot fails when an entry names an embed no module contributes with the
-`Dashboard` context, a capability the vocabulary lacks, or a duplicate id. The
-entry's capability *offers* the entry; the embed's `access` still guards every
-panel mount and refresh.
+Boot fails when an entry names an embed no module contributes with the `Dashboard` context, a capability the vocabulary lacks, or a duplicate id. The entry's capability *offers* the entry; the embed's `access` still guards every panel mount and refresh. Contributed entries are opt-in by default (offered in Customize only) so installing a module does not bloat every user's Home page; call `.on_default_home()` only for core Home essentials. Grid entries honour `Widget.size`: on desktop (`xl` and above, 3 columns), `Size::Small` takes 1/3, `Size::Medium` takes 2/3, and `Size::Large` spans the full row; on medium viewports (2 columns), `Small` takes 1/2 and `Medium`/`Large` span the full row; on phones, every entry spans the single column.
 
 ## Run-time entries (providers)
 
@@ -63,7 +60,7 @@ so that tick is the floor of `refresh_interval`.
 
 ## Behaviour
 
-- **Arrangement** is the per-user `ui.dashboard.layout` (grid) and `ui.dashboard.sections` settings, written in an audited transaction. Without a stored row the page shows the whole authorized contributed catalogue. A stored row keeps its order and hides ids the account can no longer see without forgetting them. Edits replace only the visible slots: reorder preserves hidden slots, removal deletes only the named visible slot, and additions append. Restoring access brings hidden entries back even after intervening edits. Migration `base-dashboard-001-home-panels` added `my-work` and `recently-opened` to the front of grids saved before those panels existed, where the 32 panel limit left room.
+- **Arrangement** is the per-user `ui.dashboard.layout` (grid) and `ui.dashboard.sections` settings, written in an audited transaction. Without a stored row the page shows only the authorized default-home entries (`on_default_home = true`), while opt-in contributed entries and provided entries are offered in Customize. A stored row keeps its exact saved entries and order — including opt-in entries already placed — and hides ids the account can no longer see without forgetting them. Edits replace only the visible slots: reorder preserves hidden slots, removal deletes only the named visible slot, and additions append. Restoring access brings hidden entries back even after intervening edits. Migration `base-dashboard-001-home-panels` added `my-work` and `recently-opened` to the front of grids saved before those panels existed, where the 32 panel limit left room.
 - **Editing** (Customize/Close) is mounted state. Add, remove, move, drag reorder and Reset layout (shown when either region is customised) persist immediately; a drag is validated as an exact permutation of the current ids, so a stale or forged report changes nothing.
 - **Permission loss** is per panel and rechecked on every update: an entry whose
   capability is gone leaves the page (its panel state is dropped) and returns in

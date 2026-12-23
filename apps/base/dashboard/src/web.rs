@@ -359,22 +359,17 @@ struct Placed<'a> {
     id: &'a str,
     label: &'a str,
     panel: String,
-    /// Index in the flat arrangement. The widget columns are even and odd
-    /// indexes of this order; sections do not use it.
-    order: usize,
-    /// 0 left, 1 right. Widgets only.
-    column: usize,
+    /// Declared size (`small`, `medium`, `large`); ignored by full-width sections.
+    size: &'static str,
 }
 fn placed(entries: &[Item]) -> Vec<Placed<'_>> {
     entries
         .iter()
-        .enumerate()
-        .map(|(order, w)| Placed {
+        .map(|w| Placed {
             id: &w.id,
             label: &w.label,
             panel: crate::panel_id(&w.id),
-            order,
-            column: order % 2,
+            size: w.size.name(),
         })
         .collect()
 }

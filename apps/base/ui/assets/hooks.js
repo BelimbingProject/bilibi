@@ -1522,10 +1522,15 @@
         event.dataTransfer.dropEffect = "move"
         const target = event.target.closest("[data-widget-id]")
         if (!target || target === this.dragged || !this.el.contains(target)) return
-        // Before or after the hovered card by the pointer's half of it, so the
-        // card follows the cursor the way people expect.
+        // Before or after the hovered card by the pointer's half of it
+        // (horizontal when dragging within the same row, vertical across rows),
+        // so the card follows the cursor the way people expect.
         const rect = target.getBoundingClientRect()
-        const before = event.clientY < rect.top + rect.height / 2
+        const draggedRect = this.dragged.getBoundingClientRect()
+        const sameRow = Math.abs(draggedRect.top - rect.top) < Math.min(draggedRect.height, rect.height) / 2
+        const before = sameRow
+          ? event.clientX < rect.left + rect.width / 2
+          : event.clientY < rect.top + rect.height / 2
         target.parentNode.insertBefore(this.dragged, before ? target : target.nextSibling)
       }
       this.onDrop = event => {
@@ -1537,22 +1542,8 @@
         this.dragged = null
         this.emit("reorder_widgets", {ids: this.widgetIds()})
       }
-      this.widgetIds = () => {
-        const columns = [...this.el.querySelectorAll("[data-dashboard-column]")]
-        if (columns.length === 0) {
-          return [...this.el.querySelectorAll("[data-widget-id]")].map(item => item.dataset.widgetId)
-        }
-        // Row then column, so the flat order matches the two columns the page
-        // paints (even index left, odd index right) after the server renders it.
-        const placed = []
-        columns.forEach((column, x) => {
-          ;[...column.querySelectorAll(":scope > [data-widget-id]")].forEach((item, y) => {
-            placed.push({x, y, id: item.dataset.widgetId})
-          })
-        })
-        placed.sort((a, b) => a.y - b.y || a.x - b.x)
-        return placed.map(item => item.id)
-      }
+      this.widgetIds = () =>
+        [...this.el.querySelectorAll(":scope > [data-widget-id]")].map(item => item.dataset.widgetId)
       this.el.addEventListener("dragstart", this.onDragStart)
       this.el.addEventListener("dragover", this.onDragOver)
       this.el.addEventListener("drop", this.onDrop)

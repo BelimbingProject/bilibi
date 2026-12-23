@@ -424,14 +424,16 @@ async fn main() -> Result<()> {
     require(
         status == 200
             && html.contains("id=\"widget-base-dashboard-company-stats\"")
-            && html.contains("id=\"section-current-company\""),
+            && html.contains("id=\"widget-recently-opened\"")
+            && !html.contains("id=\"section-current-company\""),
         format!("manager dashboard ({status}): {}", excerpt(&html)),
     )?;
     let (status, html) = exchange(&address, Some(&viewer), "/dashboard", true).await?;
     require(
         status == 200
             && !html.contains("id=\"widget-base-dashboard-company-stats\"")
-            && html.contains("id=\"section-current-company\""),
+            && html.contains("id=\"widget-recently-opened\"")
+            && !html.contains("id=\"section-current-company\""),
         format!("viewer dashboard ({status}): {}", excerpt(&html)),
     )?;
     let (status, _) = exchange(&address, Some(&nodesk), "/tenant", true).await?;

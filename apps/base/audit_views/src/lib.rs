@@ -162,6 +162,7 @@ bilibi_dashboard::contribute!(
     )
     .size(bilibi_dashboard::Size::Medium)
     .order(30)
+    .on_default_home()
     .requires(LIST)
     .refresh(120_000)
 );

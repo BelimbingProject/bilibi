@@ -312,7 +312,9 @@ inventory::submit! { Contribution::new(EMBEDS, "core/activity.dashboard-my-work"
 bilibi_dashboard::contribute!(
     "core/activity",
     bilibi_dashboard::Widget::new("my-work", "My work", "core/activity.dashboard-my-work")
+        .size(bilibi_dashboard::Size::Medium)
         .order(5)
+        .on_default_home()
         .requires(VIEW)
         .refresh(60_000)
 );
