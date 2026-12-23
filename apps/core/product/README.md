@@ -62,4 +62,4 @@ On a migrated disposable database with production seeds installed, run:
 BILIBI_PRODUCT_WALKTHROUGH=disposable cargo run -p bilibi-product --example product-walkthrough --locked
 ```
 
-The walkthrough installs `fixtures/walkthrough` and prints creation, denied writes, currency precision refusals, duplicate dates, an unassigned selling company, date selection, missing prices, stale edits, retirement, picker exclusion and readable earlier references. Use the running browser to check the create dialog, inline edits, price entry, filters, column memory and phone layout as well; [runtime parity](../../../docs/runtime-parity.md) defines the evidence record.
+The walkthrough installs `fixtures/walkthrough` and prints creation, denied writes, price precision refusals, duplicate dates, an unassigned selling company, date selection, missing prices, stale edits, retirement, picker exclusion and readable earlier references. Use the running browser to check the create dialog, inline edits, price entry, filters, column memory and phone layout as well; [runtime parity](../../../docs/runtime-parity.md) defines the evidence record.
