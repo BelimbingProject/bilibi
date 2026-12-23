@@ -379,7 +379,8 @@ impl ToolbarControl {
 /// and on submit (Enter filters in place), carrying `filters[...]` values.
 /// Search comes first, with filters to its right. Below `sm` the filters
 /// fold behind a Filters button into a sheet, and each set one shows as a
-/// chip under the search (DESIGN.md, Lists).
+/// chip under the search, or beside the Filters button when there is no
+/// search box (DESIGN.md, Lists).
 #[derive(Template, Clone, Debug)]
 #[template(
     source = r#"{% import "lists.html" as lists %}{% call lists::filter_toolbar(toolbar=self) %}{% endcall %}"#,
@@ -406,6 +407,13 @@ impl<'a> FilterToolbar<'a> {
             target: "",
             controls,
         }
+    }
+
+    /// Whether the toolbar has a search box. Below `sm`, active filter chips
+    /// wrap onto a full-width row beneath the search box, or sit beside the
+    /// Filters button when no search box is present.
+    pub fn has_search(&self) -> bool {
+        self.controls.iter().any(ToolbarControl::is_search)
     }
 
     /// Whether any control other than search exists: only then is there a

@@ -14,7 +14,7 @@ impl StatKind {
     pub fn class(&self) -> &'static str {
         match self {
             Self::Text => "truncate text-sm",
-            Self::Number => "text-xl tabular-nums",
+            Self::Number => "text-sm @2xs:text-base @sm:text-xl tabular-nums",
         }
     }
 }
@@ -92,9 +92,15 @@ impl StatTone {
     pub fn icon_class(&self) -> &'static str {
         match self {
             Self::Neutral => "",
-            Self::Success => "mr-1 inline-block size-4 align-[-0.125em] text-success",
-            Self::Warning => "mr-1 inline-block size-4 align-[-0.125em] text-warning",
-            Self::Danger => "mr-1 inline-block size-4 align-[-0.125em] text-danger",
+            Self::Success => {
+                "mr-1 inline-block size-3 @2xs:size-3.5 @sm:size-4 align-[-0.125em] text-success"
+            }
+            Self::Warning => {
+                "mr-1 inline-block size-3 @2xs:size-3.5 @sm:size-4 align-[-0.125em] text-warning"
+            }
+            Self::Danger => {
+                "mr-1 inline-block size-3 @2xs:size-3.5 @sm:size-4 align-[-0.125em] text-danger"
+            }
         }
     }
 
