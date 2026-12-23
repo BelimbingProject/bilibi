@@ -232,7 +232,7 @@ impl Index {
                 .load(&found.entries, |status| status.id.to_string());
         }
         let header = render(Header {
-            title: Html::text("Resident readers"),
+            title: Html::text("Live connections"),
             subtitle: DESCRIPTION,
             ..Header::default()
         })?;
@@ -278,7 +278,7 @@ impl Index {
             .phone_columns(&["key", "status", "last_error"])
             .pagination(Pagination::new("readers-pagination", counts, &PAGE_SIZES));
         self.columns.apply_to(&mut table);
-        table.caption = "Resident readers";
+        table.caption = "Live connections";
         table.framed = false;
         if found.total == 0 {
             let filtered = !filter.search.is_empty() || filter.state.is_some();
@@ -429,8 +429,14 @@ impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some(DESCRIPTION)
     }
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "index" => &["resident readers", "readers"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
-        (operation == "index").then_some("Resident readers")
+        (operation == "index").then_some("Live connections")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {

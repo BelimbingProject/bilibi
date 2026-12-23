@@ -1,28 +1,10 @@
 //! `/audit/mutations` (`base/audit_views.pages`, operation `mutations`): the
 //! tenant's data changes, newest first.
 //!
-//! The route guard checks `admin.audit.log.list` on every request and live
-//! event. The values of a field the record's owner withholds from this reader
-//! leave the entry before it is drawn (`bilibi_authz::fields::withheld_by_record_type`
-//! over the field catalog's record types), so the list never shows a value the
-//! record's own page would not.
-//!
-//! Beside the search, exact filters pick one record (`record_kind` and
-//! `record_id`, matched whole against the recorded kind and ID) and one actor
-//! (`actor_type` and `actor_id`), so record 4's trail never shows record 14 or
-//! job 4 (`exact`).
-//!
-//! The list reads one period at a time (`period::ListPeriod`, the last 30 days
-//! by default), counts its matches only up to `bilibi_audit::MAX_COUNT` and
-//! orders by time alone, because the ledger can be large.
-//!
-//! The table streams up to 300 rows. Rendering every old and new value inline
-//! made each row about 15 KB in the source, so a row's details cell paints the
-//! field summary and builds the diff only while the row is open; the values
-//! stay on the server either way. The toggle is a disclosure button, not a
-//! data-changing button: `aria-expanded` follows the open state, a second
-//! activation closes it, and click-away is not a close, so a reader selecting
-//! text in the diff keeps it.
+//! Checks `admin.audit.log.list` on every request and live event, and strips
+//! restricted fields (`bilibi_authz::fields::withheld_by_record_type`) before
+//! rendering. Supports exact record/actor filters (`exact`), period filtering
+//! (`period::ListPeriod`, 30-day default), and lazy per-row diff rendering.
 use crate::{
     diff,
     exact::{self, ACTOR_ID, ACTOR_TYPE, RECORD_ID, RECORD_KIND},
@@ -465,7 +447,7 @@ impl Mutations {
             .pagination(Pagination::new("mutations-pagination", counts, &PAGE_SIZES));
         self.columns.apply_to(&mut table);
         table.framed = false;
-        table.caption = "Data mutations";
+        table.caption = "Data changes";
         if shown.page.total_entries == 0 {
             let narrowed = self.list.has_filters();
             table.empty = Some(TableEmpty::Content(Html::text(if shown.page.timed_out {
@@ -708,8 +690,15 @@ impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "mutations").then_some(DESCRIPTION)
     }
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        if operation == "mutations" {
+            &["data mutations", "mutations"]
+        } else {
+            &[]
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
-        (operation == "mutations").then_some("Data Mutations")
+        (operation == "mutations").then_some("Data changes")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {

@@ -438,7 +438,6 @@ impl Actions {
             filter_error: shown.filter_error,
             timed_out: shown.page.timed_out,
             more: shown.page.more,
-            hide_diagnostics: self.list.filters["diagnostics"] == "hide",
             table: render(table)?,
         }
         .render()
@@ -456,7 +455,6 @@ struct ActionsView<'a> {
     filter_error: Option<&'static str>,
     timed_out: bool,
     more: bool,
-    hide_diagnostics: bool,
     table: Html,
 }
 

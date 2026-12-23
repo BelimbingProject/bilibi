@@ -140,13 +140,13 @@ pub fn portal_copy_for(status: u16, signed_in: bool) -> ErrorCopy {
 pub fn desk_required_copy(can_manage_desks: bool) -> ErrorCopy {
     let (message, action, href) = if can_manage_desks {
         (
-            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Open Users to assign a desk.",
+            "You have no desk yet. Open Users to assign one.",
             "Open Users",
             "/users",
         )
     } else {
         (
-            "This page needs a company desk, and your account has no desk assigned in this workspace yet. Ask your administrator to assign you a desk.",
+            "You have no desk yet. Ask your administrator for one.",
             HOME,
             "/",
         )

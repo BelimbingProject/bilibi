@@ -296,9 +296,15 @@ impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "suppressions").then_some(suppressions::DESCRIPTION)
     }
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "suppressions" => &["suppressions", "unsubscribe", "opt out", "bounce"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "suppressions" => Some("Suppressions"),
+            "suppressions" => Some("Do not contact"),
             _ => None,
         }
     }

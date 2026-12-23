@@ -102,7 +102,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, LIVE_SOCKETS_TOTAL_KEY, prov
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(5_000), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(1_000_000.0), validator: None,
     editor: Some(Editor { group: "Session", label: "Open live pages per side per server",
-        help: "Staff and customer portals each have this many places, so a full portal never uses staff places.",
+        help: "Staff and portal places are counted separately.",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, LIVE_MESSAGES_PER_MINUTE_KEY, provenance!(), &Setting::Definition(Definition {
@@ -138,7 +138,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, crate::TRUSTED_PROXIES_KEY, 
     minimum: None, maximum: None,
     validator: Some(Validator { accepts: |value| value.as_str().is_some_and(|list| list.len() <= 4_096 && crate::TrustedProxies::parse(list).is_some()), message: "List addresses or networks, such as 10.0.0.5 or 10.1.0.0/16, separated by commas" }),
     editor: Some(Editor { group: "Session", label: "Trusted proxy addresses",
-        help: "Comma-separated proxy addresses or networks on other machines (blank if local). Requests from them use the reported client IP, so list only yours since anyone listed can spoof clients.",
+        help: "Your proxy addresses, separated by commas. Blank if local. List only your own.",
         capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::PLACE_DATABASE_PATH_KEY, provenance!(), &Setting::Definition(Definition {

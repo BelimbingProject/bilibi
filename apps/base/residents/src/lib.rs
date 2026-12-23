@@ -167,7 +167,7 @@ inventory::submit! { Contribution::new(ROUTES, "base/residents.index", provenanc
 }) }
 bilibi_menu::contribute!(
     "base/residents",
-    bilibi_menu::MenuItem::page("admin.system.readers", "Resident readers", web::PATH)
+    bilibi_menu::MenuItem::page("admin.system.readers", "Live connections", web::PATH)
         .icon("signal")
         .under("admin.system")
         .requires(bilibi_menu::Requirement::Capability(VIEW))

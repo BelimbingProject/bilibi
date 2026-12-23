@@ -1323,7 +1323,7 @@ impl Show {
             return alert(
                 "report-oversight-live",
                 StatusKind::Info,
-                "Oversight downloads are live and bounded. Prepared files and scheduled deliveries are unavailable: child data is not retained in this tenant.",
+                "Download only. You cannot schedule another tenant's data.",
             );
         }
         let display = self.pages.display(db, scope).await?;

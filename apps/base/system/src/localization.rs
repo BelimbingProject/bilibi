@@ -72,7 +72,7 @@ impl Editor {
         };
         Ok(render(LocalePage {
             header: render(Header {
-                title: Html::text("Language & Region"),
+                title: Html::text("Language and region"),
                 subtitle: DESCRIPTION,
                 ..Header::default()
             })?,

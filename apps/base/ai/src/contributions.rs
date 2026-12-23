@@ -101,7 +101,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, COMPANY_ENABLED, provenance!
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Company], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI for this company",
-        help: "Allow sending text for this company to configured AI providers while installation AI is on. Off also stops Watchers and Domain callers for these records.",
+        help: "Send this company's text to AI providers. Off also stops watchers that use AI.",
         capability: Some(COMPANY_UPDATE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, AUTOMATION_ENABLED, provenance!(), &Setting::Definition(Definition {
@@ -115,14 +115,14 @@ inventory::submit! { Contribution::new(DEFINITIONS, DOMAIN_ENABLED, provenance!(
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI for domain principals",
-        help: "Allow approved Domain callers to use configured AI providers for this organisation while installation AI and any handled company have AI on.",
+        help: "Let installed modules send text to AI providers while installation and company AI are on.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, SYSTEM_CALLS_PER_DAY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(SYSTEM_CALLS_DEFAULT), nullable: false, encrypted: false,
     minimum: Some(0.0), maximum: Some(SYSTEM_CALLS_MAX as f64), validator: None,
     editor: Some(Editor { group: "AI", label: "AI system calls per day",
-        help: "Daily UTC limit for unattended Watchers and approved Domain callers (0 stops them).",
+        help: "Daily UTC limit for automatic AI calls. Enter 0 to turn them off.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, PROVIDERS, provenance!(), &Setting::Definition(Definition {

@@ -551,7 +551,7 @@ impl Panel {
     ) -> Result<Html> {
         let heading_id = format!("{}-suppressions", self.anchor);
         let mut html = render(SectionHeading {
-            title: "Suppressions",
+            title: "Do not contact",
             id: &heading_id,
             count: (!standing.suppressions.is_empty()).then_some(standing.suppressions.len()),
             description: if standing.suppressions.is_empty() {

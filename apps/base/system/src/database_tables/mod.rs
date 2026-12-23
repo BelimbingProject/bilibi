@@ -20,8 +20,6 @@ use bilibi_ui::{
 use std::sync::Arc;
 
 pub(crate) const INDEX: &str = "/system/database-tables";
-/// The line under the page title, shared with `Page::description` so page search matches it.
-pub(crate) const DESCRIPTION: &str = "Read-only tables list.";
 
 #[derive(Clone)]
 pub(crate) struct DatabaseTables {
