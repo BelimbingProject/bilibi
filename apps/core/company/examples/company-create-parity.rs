@@ -357,6 +357,43 @@ async fn main() -> Result<(), Error> {
 
     println!("== browser duplicate confirmation");
     let mut page = mount(db, &pages, &manager).await?;
+    let initial = page
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    checks.check(
+        "create form collapses secondary and additional-data folds by default",
+        initial
+            .html
+            .contains(r#"<details id="company-create-more" data-hook="Fold" class="group">"#)
+            && initial
+                .html
+                .contains(r#"<details id="company-create-data" data-hook="Fold" class="group">"#),
+        (),
+    );
+    let bad_data = send(
+        db,
+        &mut page,
+        &manager,
+        &login.token,
+        &json!({"type":"create_company","name":"Fold check","scope_activities":"not-json"}),
+    )
+    .await?;
+    checks.check(
+        "validation error on folded field opens Additional data fold and matches summary anchor",
+        bad_data.html.contains(
+            r#"<details id="company-create-data" data-hook="Fold" open data-open class="group">"#,
+        ) && bad_data
+            .html
+            .contains(r##"href="#company-scope-activities""##)
+            && bad_data.html.contains(r#"id="company-scope-activities""#),
+        (),
+    );
+    let mut page = mount(db, &pages, &manager).await?;
     let browser_form = json!({
         "name":format!("Browser reviewed {stamp}"),
         "code":format!("browser_new_{stamp}"),

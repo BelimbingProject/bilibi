@@ -6,7 +6,7 @@
 //! transaction. Once the operator stands on a company the page sends the
 //! reader to that company.
 use super::{
-    views::{allowed, render},
+    views::{allowed, options, render},
     Flash,
 };
 use crate::{agent_operations::administration, primary, FieldError};
@@ -19,27 +19,27 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    BackLink, Button, ButtonVariant, Choice, Field, FlashMap, Header, Html, InputKind,
-    RestrictedField, StatusKind,
+    BackLink, Button, ButtonVariant, Card, Choice, Combobox, ErrorSummary, Field, FlashMap, Form,
+    Header, Html, InputKind, RestrictedField, StatusKind,
 };
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
 pub(super) const DESCRIPTION: &str = "Set the primary operator company.";
-/// The create form's fields as (name, label, kind, maxlength), in
-/// order: two identity columns, then three contact columns.
+/// The create form's fields as (name, label, kind, maxlength): name sits full
+/// width at the top, followed by three two-column rows.
 const FIELDS: [(&str, &str, InputKind, &str); 7] = [
     ("name", "Name", InputKind::Text, "255"),
-    ("legal_name", "Legal Name", InputKind::Text, "255"),
+    ("legal_name", "Legal name", InputKind::Text, "255"),
+    ("jurisdiction", "Jurisdiction", InputKind::Select, "2"),
     (
         "registration_number",
-        "Registration Number",
+        "Registration number",
         InputKind::Text,
         "255",
     ),
     ("tax_id", "Tax ID", InputKind::Text, "255"),
-    ("jurisdiction", "Jurisdiction", InputKind::Text, "2"),
     ("email", "Email", InputKind::Email, "255"),
     ("website", "Website", InputKind::Text, "255"),
 ];
@@ -49,13 +49,18 @@ const FIELDS: [(&str, &str, InputKind, &str); 7] = [
 struct View<'a> {
     flash: FlashMap<'a>,
     header: Html,
-    select_mode: bool,
-    has_companies: bool,
-    company: Html,
-    designate: Html,
-    identity: Vec<Html>,
-    contacts: Vec<Html>,
-    save: Html,
+    summary: Html,
+    card: Html,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"{{ lead }}<div class="grid gap-x-4 sm:grid-cols-2">{% for field in rest %}{{ field }}{% endfor %}</div>"#,
+    ext = "html"
+)]
+struct CreateFields {
+    lead: Html,
+    rest: Vec<Html>,
 }
 
 #[derive(Template)]
@@ -72,6 +77,7 @@ pub(crate) struct Setup {
     contracts: Arc<PageContracts>,
     /// `None` until the first draw decides it from whether any company exists.
     select_mode: Option<bool>,
+    company_id: String,
     form: HashMap<String, String>,
     errors: Vec<FieldError>,
     flash: Flash,
@@ -81,6 +87,7 @@ impl Setup {
         Self {
             contracts,
             select_mode: None,
+            company_id: String::new(),
             form: HashMap::new(),
             errors: Vec::new(),
             flash: Flash::default(),
@@ -106,7 +113,7 @@ impl Setup {
         }
         let companies = client
             .query(
-                "SELECT id, name, legal_name FROM companies WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY id",
+                "SELECT id, code, name, legal_name FROM companies WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY id",
                 &[&scope.tenant()],
             )
             .await?;
@@ -114,7 +121,7 @@ impl Setup {
         let select_mode = *self.select_mode.get_or_insert(has_companies);
         let masked = bilibi_authz::restrictions(&**client, scope).await?;
         let header = render(&Header {
-            title: Html::text("Set Up Platform Operator"),
+            title: Html::text("Set up platform operator"),
             subtitle: DESCRIPTION,
             actions: render(&BackLink {
                 id: "platform-operator-back",
@@ -124,80 +131,153 @@ impl Setup {
             })?,
             ..Header::default()
         })?;
-        let options = companies
-            .iter()
-            .map(|row| {
-                let id: i64 = row.get(0);
-                Choice::new(
-                    crate::organisation::display_name(row.get(2), row.get(1)),
-                    id.to_string(),
-                )
-            })
-            .collect();
-        let company = render(
-            &Field::named("company_id")
-                .id("platform-operator-company")
-                .kind(InputKind::Select)
-                .label("Company")
-                .prompt("Select a company...")
-                .options(options),
-        )?;
-        let designate = render(&Button {
-            id: "platform-operator-designate",
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Saving…",
-            body: Html::text("Set as Primary Company"),
-            ..Button::default()
-        })?;
-        let mut fields = Vec::with_capacity(FIELDS.len());
-        for (name, label, kind, maxlength) in FIELDS {
-            let id = format!("platform-operator-{}", name.replace('_', "-"));
-            if masked.contains(name) {
-                fields.push(render(
-                    &RestrictedField::new(format!("{id}-restricted"), label)
-                        .grid_field(format!("companies.{name}")),
-                )?);
-                continue;
+        let (summary, card) = if select_mode && has_companies {
+            let choices = companies
+                .iter()
+                .map(|row| {
+                    let id: i64 = row.get(0);
+                    let code: Option<&str> = row.get(1);
+                    let choice = Choice::new(
+                        crate::organisation::display_name(row.get(3), row.get(2)),
+                        id.to_string(),
+                    );
+                    match code.filter(|c| !c.trim().is_empty()) {
+                        Some(code) => choice.detail(code),
+                        None => choice,
+                    }
+                })
+                .collect();
+            let company = render(
+                &Combobox::new("platform-operator-company", "company_id")
+                    .label("Company")
+                    .value(&self.company_id)
+                    .options(choices)
+                    .placeholder("Select a company…"),
+            )?;
+            let mut actions = render(&Button {
+                id: "platform-operator-designate",
+                button_type: "submit",
+                variant: ButtonVariant::Primary,
+                working: "Saving…",
+                body: Html::text("Set as primary company"),
+                ..Button::default()
+            })?;
+            actions.push(&render(&Button {
+                id: "platform-operator-switch-create",
+                button_type: "button",
+                event: "set_mode",
+                data_key: "create",
+                body: Html::text("Create a new company"),
+                ..Button::default()
+            })?);
+            let form = render(&Form {
+                id: "platform-operator-designate-form",
+                event: "designate",
+                body: company,
+                actions,
+                ..Form::default()
+            })?;
+            let card = render(&Card {
+                id: "platform-operator-select",
+                title: "Select existing company",
+                body: form,
+                ..Card::default()
+            })?;
+            (Html::EMPTY, card)
+        } else {
+            let countries = options(&**client, true).await?.countries;
+            let mut fields = Vec::with_capacity(FIELDS.len());
+            for (name, label, kind, maxlength) in FIELDS {
+                let id = format!("platform-operator-{}", name.replace('_', "-"));
+                if masked.contains(name) {
+                    fields.push(render(
+                        &RestrictedField::new(format!("{id}-restricted"), label)
+                            .grid_field(format!("companies.{name}")),
+                    )?);
+                    continue;
+                }
+                let field_errors: Vec<String> = self
+                    .errors
+                    .iter()
+                    .filter(|error| error.field == name)
+                    .map(|error| error.message.clone())
+                    .collect();
+                let current = self.form.get(name).cloned().unwrap_or_default();
+                if name == "jurisdiction" {
+                    fields.push(render(
+                        &Combobox::new(&id, name)
+                            .grid_field("companies.jurisdiction")
+                            .label(label)
+                            .value(&current)
+                            .options(countries.clone())
+                            .placeholder("Select country…")
+                            .errors(field_errors),
+                    )?);
+                    continue;
+                }
+                let mut field = Field::named(name)
+                    .grid_field(format!("companies.{name}"))
+                    .id(id)
+                    .kind(kind)
+                    .label(label)
+                    .value(current)
+                    .attr("maxlength", maxlength)
+                    .errors(field_errors);
+                if name == "name" {
+                    field = field.required();
+                    field.attrs.autofocus = true;
+                }
+                fields.push(render(&field)?);
             }
-            let mut field = Field::named(name)
-                .grid_field(format!("companies.{name}"))
-                .id(id)
-                .kind(kind)
-                .label(label)
-                .value(self.form.get(name).cloned().unwrap_or_default())
-                .attr("maxlength", maxlength)
-                .errors(
-                    self.errors
-                        .iter()
-                        .filter(|error| error.field == name)
-                        .map(|error| error.message.clone())
-                        .collect(),
+            let rest = fields.split_off(1);
+            let lead = fields.pop().unwrap_or(Html::EMPTY);
+            let mut actions = render(&Button {
+                id: "platform-operator-save",
+                button_type: "submit",
+                variant: ButtonVariant::Primary,
+                working: "Creating…",
+                body: Html::text("Create primary company"),
+                ..Button::default()
+            })?;
+            if has_companies {
+                actions.push(&render(&Button {
+                    id: "platform-operator-switch-select",
+                    button_type: "button",
+                    event: "set_mode",
+                    data_key: "select",
+                    body: Html::text("Select an existing company"),
+                    ..Button::default()
+                })?);
+            }
+            let form = Form {
+                id: "platform-operator-create-form",
+                event: "create",
+                body: render(&CreateFields { lead, rest })?,
+                actions,
+                ..Form::default()
+            }
+            .submit_event_unvalidated("")
+            .map_err(|_| Error::Internal)?;
+            let mut summary = ErrorSummary::new("platform-operator-errors");
+            for error in &self.errors {
+                summary.push(
+                    format!("platform-operator-{}", error.field.replace('_', "-")),
+                    error.message.clone(),
                 );
-            if name == "name" {
-                field = field.required();
             }
-            fields.push(render(&field)?);
-        }
-        let contacts = fields.split_off(4);
-        let save = render(&Button {
-            id: "platform-operator-save",
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Creating…",
-            body: Html::text("Create Primary Company"),
-            ..Button::default()
-        })?;
+            let card = render(&Card {
+                id: "platform-operator-create",
+                title: "Create primary company",
+                body: form,
+                ..Card::default()
+            })?;
+            (render(&summary)?, card)
+        };
         let html = render(&View {
             flash: self.flash.map(),
             header,
-            select_mode,
-            has_companies,
-            company,
-            designate,
-            identity: fields,
-            contacts,
-            save,
+            summary,
+            card,
         })?;
         Ok(LiveBody {
             html: html.to_string(),
@@ -217,16 +297,22 @@ impl Setup {
         let get = |key| value.get(key).and_then(Value::as_str).unwrap_or("");
         match get("type") {
             "set_mode" => {
-                self.select_mode = Some(match get("mode") {
+                let mode = match get("key") {
+                    "" => get("mode"),
+                    other => other,
+                };
+                self.select_mode = Some(match mode {
                     "select" => true,
                     "create" => false,
                     _ => return Err(Error::Invalid),
                 });
                 // A refusal of the form being left does not follow the reader.
                 self.flash.clear();
+                self.errors.clear();
             }
             "designate" => {
-                let Some(id) = get("company_id").parse::<i64>().ok().filter(|id| *id > 0) else {
+                self.company_id = get("company_id").to_owned();
+                let Some(id) = self.company_id.parse::<i64>().ok().filter(|id| *id > 0) else {
                     self.flash
                         .put(StatusKind::Error, "Select a company in this workspace.");
                     return Ok(None);

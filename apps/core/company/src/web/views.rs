@@ -704,7 +704,7 @@ pub(super) async fn options(client: &(impl GenericClient + Sync), create: bool) 
     .await?
     .into_iter()
     .filter(|t| !create || t.is_active)
-    .map(|t| Choice::new(t.name, t.id.to_string()))
+    .map(|t| Choice::new(t.name, t.id.to_string()).detail(t.code))
     .collect();
     let countries = client
         .query(
@@ -713,7 +713,7 @@ pub(super) async fn options(client: &(impl GenericClient + Sync), create: bool) 
         )
         .await?
         .into_iter()
-        .map(|r| Choice::new(r.get::<_, String>(1), r.get::<_, String>(0)))
+        .map(|r| Choice::new(r.get::<_, &str>(1), r.get::<_, &str>(0)).detail(r.get::<_, &str>(0)))
         .collect();
     Ok(Options { types, countries })
 }

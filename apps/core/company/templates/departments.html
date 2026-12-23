@@ -9,9 +9,9 @@
 {% call ui::page(variant=bilibi_ui::PageVariant::Detail) %}
 {% call workspace::announce(kind="core/company", record_id=company_id) %}{% endcall %}
 {% call ui::header(subtitle_html=code, actions=back) %}{{ title }}{% endcall %}
-{{ archived|safe }}
-{{ card|safe }}
-{{ modal|safe }}
-{{ confirm|safe }}
+{{ archived }}
+{{ card }}
+{{ modal }}
+{{ confirm }}
 {% endcall %}
 </div>

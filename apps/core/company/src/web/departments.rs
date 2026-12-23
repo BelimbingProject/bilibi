@@ -5,6 +5,7 @@
 //! operation again, which
 //! authorizes the company as the target and refuses an archived company in
 //! these words. A department's head comes from the bound `HeadDirectory`.
+mod forms;
 use super::{allowed, render, Flash};
 use crate::departments::{self, Department, HeadCandidate, STATUSES};
 use crate::reference_types::DepartmentType;
@@ -19,8 +20,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ConfirmDialog, EmptyState, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, InputKind,
-    ListColumns, Modal, Restricted, RestrictedField, SectionHeading, StatusKind, TableEmpty,
+    ConfirmDialog, FlashMap, FlexRow, FlexTable, Html, IconButton, ListColumns, Modal, Restricted,
+    SectionHeading, StatusKind, TableEmpty,
 };
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -76,21 +77,6 @@ struct View<'a> {
 struct CardBody {
     heading: Html,
     table: Html,
-}
-#[derive(Template)]
-#[template(path = "department_form.html")]
-struct FormView {
-    department_type: Field,
-    /// The initial status select, or the restricted marker for a reader
-    /// restricted from it (the department then starts active).
-    status: Html,
-    /// Shown instead of the fields when the tenant has no department type.
-    no_types: Html,
-}
-#[derive(Template)]
-#[template(path = "department_head_form.html")]
-struct HeadFormView {
-    head: Field,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -604,141 +590,18 @@ impl Departments {
         types: &[DepartmentType],
         no_types: Option<NoTypes>,
     ) -> Result<Html> {
-        let status_restricted = self
-            .shown
-            .as_ref()
-            .is_some_and(|shown| shown.status_restricted);
-        let field = |key: &str| {
-            Field::in_form(FORM, key)
-                .value(values.get(key).cloned().unwrap_or_default())
-                .errors(
-                    errors
-                        .iter()
-                        .filter(|error| error.field == key)
-                        .map(|error| error.message.clone())
-                        .collect(),
-                )
-        };
-        render(&FormView {
-            department_type: field("department_type_id")
-                .id("department-type-id")
-                .kind(InputKind::Select)
-                .label("Department Type")
-                .prompt("Select a department type")
-                .options(
-                    types
-                        .iter()
-                        .map(|department_type| {
-                            Choice::new(
-                                format!("{} ({})", department_type.name, department_type.code),
-                                department_type.id.to_string(),
-                            )
-                        })
-                        .collect(),
-                )
-                .required(),
-            status: if status_restricted {
-                render(
-                    &RestrictedField::new("department-status", "Initial Status")
-                        .grid_field("departments.status"),
-                )?
-            } else {
-                render(
-                    &field("status")
-                        .id("department-status")
-                        .kind(InputKind::Select)
-                        .label("Initial Status")
-                        .grid_field("departments.status")
-                        .options(status_options())
-                        .required(),
-                )?
-            },
-            no_types: if types.is_empty() {
-                let can_add_types = self.shown.as_ref().is_some_and(|shown| shown.can_add_types);
-                let can_activate_types = self
-                    .shown
-                    .as_ref()
-                    .is_some_and(|shown| shown.can_activate_types);
-                let (empty, action) = match no_types.unwrap_or(NoTypes::NoneExist) {
-                    NoTypes::NoneExist => (
-                        EmptyState::missing(
-                            "No department types yet",
-                            "Add a department type first, then add the department.",
-                        ),
-                        can_add_types.then_some((
-                            "/companies/department-types?new=1",
-                            "Add a department type",
-                        )),
-                    ),
-                    NoTypes::NoneActive => (
-                        EmptyState::missing(
-                            "No active department types",
-                            "Department types exist, but none is active. Activate one in Department Types, then add the department.",
-                        ),
-                        if can_activate_types {
-                            Some(("/companies/department-types", "Open Department Types"))
-                        } else if can_add_types {
-                            Some((
-                                "/companies/department-types?new=1",
-                                "Add a department type",
-                            ))
-                        } else {
-                            None
-                        },
-                    ),
-                    NoTypes::AllUsed => (
-                        EmptyState::missing(
-                            "No department types left",
-                            "Every active department type is already in this company. Add a new type to add another department.",
-                        ),
-                        can_add_types.then_some((
-                            "/companies/department-types?new=1",
-                            "Add a department type",
-                        )),
-                    ),
-                };
-                render(&if let Some((href, label)) = action {
-                    empty.action(render(&Button {
-                        id: "department-types-link",
-                        href,
-                        body: Html::text(label),
-                        ..Button::default()
-                    })?)
-                } else {
-                    empty
-                })?
-            } else {
-                Html::EMPTY
-            },
+        forms::add_department(forms::AddFormState {
+            values,
+            errors,
+            types,
+            no_types,
+            status_restricted: self.shown.as_ref().is_some_and(|s| s.status_restricted),
+            can_add_types: self.shown.as_ref().is_some_and(|s| s.can_add_types),
+            can_activate_types: self.shown.as_ref().is_some_and(|s| s.can_activate_types),
         })
     }
     fn head_form(&self, department: &Department, options: &[HeadCandidate]) -> Result<Html> {
-        let mut head = Field::in_form(HEAD_FORM, "head_id")
-            .id("department-head-id")
-            .kind(InputKind::Select)
-            .label("Department Head")
-            .prompt("No department head")
-            .value(
-                department
-                    .head_affiliation_id
-                    .map(|id| id.to_string())
-                    .unwrap_or_default(),
-            )
-            .options(
-                options
-                    .iter()
-                    .map(|candidate| {
-                        Choice::new(
-                            candidate.label.clone(),
-                            candidate.affiliation_id.to_string(),
-                        )
-                    })
-                    .collect(),
-            );
-        if options.is_empty() {
-            head = head.hint("Add people to this company before choosing a head.");
-        }
-        render(&HeadFormView { head })
+        forms::head(department, options)
     }
 
     pub async fn view(&mut self, db: &mut Db, scope: &Scope, requery: bool) -> Result<String> {
@@ -777,7 +640,7 @@ impl Departments {
                     variant: ButtonVariant::Primary,
                     button_type: "button",
                     event: "new",
-                    body: Html::text("Add Department"),
+                    body: Html::text("Add department"),
                     ..Button::default()
                 })?
             } else {
@@ -951,7 +814,7 @@ impl Departments {
                 };
                 render(&Modal {
                     id: "department-modal",
-                    title: "Add Department",
+                    title: "Add department",
                     cancel_event: "close_modal",
                     description: &description,
                     flash: Some(self.flash.map()),
@@ -964,7 +827,7 @@ impl Departments {
                 options,
             }) => render(&Modal {
                 id: "department-head-modal",
-                title: "Set Department Head",
+                title: "Set department head",
                 cancel_event: "close_modal",
                 description:
                     "Choose the person responsible for this department, or clear the current head.",

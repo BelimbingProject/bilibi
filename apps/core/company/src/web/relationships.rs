@@ -18,6 +18,7 @@
 //! `core.company.relationship.*`, ADR 01), called with the sealed scope; the
 //! `can_update` flag only decides which controls render. A denial, an archived company and a stale
 //! version are flash messages, never a fatal `Error`.
+mod modals;
 use crate::{
     organisation,
     relationship_roles::RelationshipRole,
@@ -52,10 +53,10 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     params, ActionLink, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
-    Card, Choice, ConfirmDialog, CreateButton, Field, FilterToolbar, FlashGroup, FlashMap, FlexRow,
-    FlexTable, Header, Html, IconButton, IconKind, InputKind, ListColumns, ListSpec, ListState,
-    Modal, Page, PageCounts, PageVariant, Pagination, RadioGroup, RecordLink, RecordPicker,
-    RowMode, SectionHeading, StatusKind, TableEmpty, Toggle, ToolbarControl,
+    Card, Choice, ConfirmDialog, CreateButton, FilterToolbar, FlashGroup, FlashMap, FlexRow,
+    FlexTable, Header, Html, IconButton, IconKind, ListColumns, ListSpec, ListState, Page,
+    PageCounts, PageVariant, Pagination, RecordLink, RowMode, SectionHeading, StatusKind,
+    TableEmpty, Toggle, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -583,41 +584,6 @@ struct TextAction<'a> {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<form id="{{ id }}" data-event="{{ event }}"{% if !submit_event.is_empty() %} data-change data-submit-event="{{ submit_event }}"{% endif %} class="ui-before ui-form">{% for field in fields %}{{ field }}{% endfor %}<div class="ui-before flex justify-end gap-2">{{ cancel }}{{ save }}</div></form>"#,
-    ext = "html"
-)]
-/// `submit_event` names a validating form's submission (`phx-submit` beside `phx-change`). Neither event is `save`, which the
-/// transport reserves for the inline-edit shape.
-struct Form<'a> {
-    id: &'a str,
-    event: &'a str,
-    submit_event: &'a str,
-    fields: Vec<Html>,
-    cancel: Html,
-    save: Html,
-}
-fn form_buttons(save_disabled: bool) -> Result<(Html, Html)> {
-    Ok((
-        render(&Button {
-            id: "relationship-form-cancel",
-            event: "close_modal",
-            button_type: "button",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?,
-        render(&Button {
-            id: "relationship-form-save",
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Saving…",
-            disabled: save_disabled,
-            body: Html::text("Save"),
-            ..Button::default()
-        })?,
-    ))
-}
-#[derive(Template)]
-#[template(
     source = r#"<div class="inline-flex items-center gap-2"><label for="{{ id }}" class="text-xs font-medium text-ink-muted">{{ label }}</label>{{ toggle }}</div>"#,
     ext = "html"
 )]
@@ -850,83 +816,7 @@ impl RolesPage {
         })
     }
     fn role_modal(&self, modal: &RoleModal) -> Result<Html> {
-        let value = |key: &str| modal.values.get(key).cloned().unwrap_or_default();
-        let mut fields = Vec::new();
-        let mut code = Field::named("code")
-            .id("relationship-role-code")
-            .label("Code")
-            .placeholder("e.g. vendor, reseller")
-            .hint("Lowercase letters, digits, '_', '-' and '.', fixed once created.")
-            .errors(errors_for(&modal.errors, "code"))
-            .required();
-        code = match &modal.editing {
-            Some(role) => code.value(&role.code).disabled(),
-            None => code.value(value("code")),
-        };
-        fields.push(render(&code)?);
-        for (key, label, placeholder, hint) in [
-            (
-                "name",
-                "Label",
-                "e.g. Vendor",
-                "What the related party is to this company.",
-            ),
-            (
-                "inverse_name",
-                "Inverse label",
-                "e.g. Customer",
-                "What this company is to the related party.",
-            ),
-        ] {
-            fields.push(render(
-                &Field::named(key)
-                    .id(format!("relationship-role-{}", key.replace('_', "-")))
-                    .label(label)
-                    .placeholder(placeholder)
-                    .hint(hint)
-                    .value(match &modal.editing {
-                        Some(role) if !modal.values.contains_key(key) => {
-                            if key == "name" {
-                                role.name.clone()
-                            } else {
-                                role.inverse_name.clone()
-                            }
-                        }
-                        _ => value(key),
-                    })
-                    .attr("maxlength", "160")
-                    .errors(errors_for(&modal.errors, key))
-                    .required(),
-            )?);
-        }
-        let (cancel, save) = form_buttons(false)?;
-        let body = render(&Form {
-            id: "relationship-role-form",
-            event: "save_role",
-            submit_event: "",
-            fields,
-            cancel,
-            save,
-        })?;
-        let (title, description) = match &modal.editing {
-            Some(_) => (
-                "Edit Relationship Role",
-                "Renaming keeps the code and existing relationships.",
-            ),
-            None => (
-                "New Relationship Role",
-                "Add a way a company can relate to another company or a person.",
-            ),
-        };
-        render(&Modal {
-            id: "relationship-role-modal",
-            title,
-            description,
-            cancel_event: "close_modal",
-            flash: Some(self.flash.map()),
-            body,
-            ..Modal::default()
-        })
+        modals::role_modal(self.flash.map(), modal)
     }
     async fn event(
         &mut self,
@@ -1381,7 +1271,7 @@ impl LinksPage {
             .relationship_roles(db, scope, false)
             .await?
             .into_iter()
-            .map(|role| Choice::new(role.name, role.id.get().to_string()))
+            .map(|role| Choice::new(role.name, role.id.get().to_string()).detail(role.code))
             .collect())
     }
     async fn links(&self, db: &Db, scope: &Scope) -> Result<Links> {
@@ -1460,7 +1350,7 @@ impl LinksPage {
                 event: "new",
                 button_type: "button",
                 variant: ButtonVariant::Primary,
-                body: Html::text("Add Relationship"),
+                body: Html::text("Add relationship"),
                 ..Button::default()
             })?);
         }
@@ -1562,116 +1452,7 @@ impl LinksPage {
         })
     }
     fn link_modal(&self, company: &str, modal: &LinkModal) -> Result<Html> {
-        let value = |key: &str| modal.values.get(key).cloned().unwrap_or_default();
-        let mut fields = Vec::new();
-        let mut save_disabled = false;
-        if modal.editing.is_none() {
-            let kind = if value("target_kind") == "person" {
-                "person"
-            } else {
-                "organisation"
-            };
-            fields.push(render(
-                &RadioGroup::new(
-                    "relationship-target-kind",
-                    "target_kind",
-                    vec![
-                        Choice::new("Company", "organisation"),
-                        Choice::new("Person", "person"),
-                    ],
-                )
-                .label("Related To")
-                .value(kind),
-            )?);
-            let selected = modal.chosen.as_ref().map(|chosen| {
-                (
-                    format!("{}:{}", chosen.reference.kind, chosen.id),
-                    chosen.pill("relationship-party-pill", false),
-                )
-            });
-            fields.push(render(&RecordPicker::new(
-                "relationship-party",
-                PARTY_FORM,
-                "party",
-                if kind == "person" {
-                    "Related Person"
-                } else {
-                    "Related Company"
-                },
-                &modal.query,
-                &self.shared.records.picker_hits(&modal.hits),
-                selected
-                    .as_ref()
-                    .map(|(value, pill)| (value.as_str(), pill.clone())),
-                ("pick_party", "clear_party"),
-                errors_for(&modal.errors, "target"),
-            ))?);
-            save_disabled = modal.roles.is_empty();
-            fields.push(render(
-                &Field::named("role_id")
-                    .id("relationship-role-id")
-                    .kind(InputKind::Select)
-                    .label("Relationship Role")
-                    .prompt("Select relationship role")
-                    .hint("What the related party is to this company.")
-                    .options(modal.roles.clone())
-                    .value(value("role_id"))
-                    .errors(errors_for(&modal.errors, "role_id"))
-                    .required(),
-            )?);
-        }
-        for key in [link_fields::EFFECTIVE_FROM.id, link_fields::EFFECTIVE_TO.id] {
-            let label = link_fields::get(key).label;
-            if modal.ending && key == "effective_from" {
-                continue;
-            }
-            fields.push(render(
-                &Field::named(key)
-                    .id(format!("relationship-{}", key.replace('_', "-")))
-                    .kind(InputKind::Date)
-                    .label(label)
-                    .value(value(key))
-                    .errors(errors_for(&modal.errors, key)),
-            )?);
-        }
-        let (cancel, save) = form_buttons(save_disabled)?;
-        let body = render(&Form {
-            id: "relationship-form",
-            event: "validate",
-            submit_event: "save_relationship",
-            fields,
-            cancel,
-            save,
-        })?;
-        let (title, description) = match &modal.editing {
-            Some(entry) if modal.ending => (
-                "End Relationship".to_owned(),
-                format!(
-                    "The relationship with {} ends on the chosen date, inclusive; its history is kept.",
-                    entry.other_name
-                ),
-            ),
-            Some(entry) => (
-                "Edit Relationship Dates".to_owned(),
-                format!(
-                    "Change the dates of the relationship with {}.",
-                    entry.other_name
-                ),
-            ),
-            None => (
-                "Add Relationship".to_owned(),
-                format!("Link {company} to another company or a person."),
-            ),
-        };
-        render(&Modal {
-            id: "relationship-modal",
-            title: &title,
-            description: &description,
-            cancel_event: "close_modal",
-            flash: Some(self.flash.map()),
-            body,
-            ..Modal::default()
-        })
+        modals::link_modal(&self.shared.records, self.flash.map(), company, modal)
     }
     /// The two checks every write's opening makes again:
     /// reach over the company, and the company unarchived.

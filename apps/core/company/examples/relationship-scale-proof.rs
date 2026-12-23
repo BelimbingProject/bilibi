@@ -265,7 +265,7 @@ async fn main() -> Result<(), Error> {
                     Ok((html, _)) => checks.check(
                         "a link past the page opens for editing",
                         html.contains("id=\"relationship-modal\"")
-                            && html.contains("Edit Relationship Dates")
+                            && html.contains("Edit relationship dates")
                             && html.contains(&format!("Scale Person {PEOPLE:04}")),
                         (),
                     ),
