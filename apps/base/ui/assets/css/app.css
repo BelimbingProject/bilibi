@@ -1209,37 +1209,48 @@ dialog .ui-form > [data-form-actions] {
   gap: --spacing(4);
 }
 
-/* Dashboard widgets. One column in reading order below xl; from xl, two
- * columns of the same flat order (even indexes left, odd right) so a short
- * card does not leave an empty row beside a tall one. The order attributes
- * put the flat order back when the columns are `display: contents`. While
- * someone is dragging, order follows the DOM so the card tracks the pointer. */
+/* Dashboard widgets. One column on phones, two on medium viewports, and three
+ * from xl so each declared Widget.size has a distinct width: Small = 1/3,
+ * Medium = 2/3 (wide enough for embedded FlexTables to stay tabular), and
+ * Large = full row. Cards stay in flat DOM order so Move up/down and
+ * drag-to-reorder always match visual order. */
 .ui-dashboard {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
   gap: --spacing(4);
 }
 
-.ui-dashboard [data-dashboard-column] {
-  display: contents;
+.ui-dashboard > [data-widget-id] {
+  min-width: 0;
+}
+
+@media (min-width: 48rem) {
+  .ui-dashboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ui-dashboard > [data-widget-size="medium"],
+  .ui-dashboard > [data-widget-size="large"] {
+    grid-column: span 2;
+  }
 }
 
 @media (min-width: 80rem) {
   .ui-dashboard {
-    flex-direction: row;
-    align-items: flex-start;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .ui-dashboard [data-dashboard-column] {
-    display: flex;
-    flex: 1 1 0;
-    flex-direction: column;
-    gap: --spacing(4);
-    min-width: 0;
+  .ui-dashboard > [data-widget-size="small"] {
+    grid-column: span 1;
   }
 
-  .ui-dashboard [data-dashboard-column]:empty {
-    display: none;
+  .ui-dashboard > [data-widget-size="medium"] {
+    grid-column: span 2;
+  }
+
+  .ui-dashboard > [data-widget-size="large"] {
+    grid-column: span 3;
   }
 }
 
@@ -1247,39 +1258,19 @@ dialog .ui-form > [data-form-actions] {
   display: none;
 }
 
-@media (max-width: 79.999rem) {
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="0"] { order: 0; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="1"] { order: 1; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="2"] { order: 2; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="3"] { order: 3; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="4"] { order: 4; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="5"] { order: 5; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="6"] { order: 6; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="7"] { order: 7; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="8"] { order: 8; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="9"] { order: 9; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="10"] { order: 10; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="11"] { order: 11; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="12"] { order: 12; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="13"] { order: 13; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="14"] { order: 14; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="15"] { order: 15; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="16"] { order: 16; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="17"] { order: 17; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="18"] { order: 18; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="19"] { order: 19; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="20"] { order: 20; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="21"] { order: 21; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="22"] { order: 22; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="23"] { order: 23; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="24"] { order: 24; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="25"] { order: 25; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="26"] { order: 26; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="27"] { order: 27; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="28"] { order: 28; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="29"] { order: 29; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="30"] { order: 30; }
-  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="31"] { order: 31; }
+/* Reserve right space on section headings while Customize is open so the
+ * floating reorder/remove toolbar never overlaps a panel's subtitle on
+ * narrow (1/3 desktop or phone) cards. */
+.ui-dashboard[data-sort-enabled="true"] [data-section-heading],
+[data-section-id]:has(> [id^="controls-"]) [data-section-heading] {
+  padding-right: calc(4 * var(--spacing-button) + 1.5rem);
+}
+
+@media (pointer: coarse) {
+  .ui-dashboard[data-sort-enabled="true"] [data-section-heading],
+  [data-section-id]:has(> [id^="controls-"]) [data-section-heading] {
+    padding-right: calc(4 * var(--spacing-control) + 1.5rem);
+  }
 }
 
 /* A compact row of `flex_table/1` is as short as eighteen pixels, so a badge

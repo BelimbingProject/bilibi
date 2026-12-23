@@ -274,10 +274,58 @@ async fn main() -> Result<()> {
         .iter()
         .find(|page| page["url"] == "/companies")
         .ok_or("companies not offered for landing")?;
-    assert!(!dashboard["grid"]["default"]
-        .as_array()
-        .ok_or("no grid choices")?
-        .is_empty());
+    fn ids(list: &Value) -> Vec<&str> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["id"].as_str())
+            .collect()
+    }
+    assert_eq!(
+        ids(&dashboard["grid"]["default"]),
+        vec![
+            "my-work",
+            "recently-opened",
+            "base-dashboard-company-stats",
+            "base-dashboard-recent-audit",
+        ]
+    );
+    assert_eq!(dashboard["grid"]["placed"], dashboard["grid"]["default"]);
+    let spare_grid = ids(&dashboard["grid"]["available"]);
+    for opt_in in [
+        "base-dashboard-user-stats",
+        "base-dashboard-session-stats",
+        "base-perf-health",
+    ] {
+        assert!(
+            spare_grid.contains(&opt_in),
+            "opt-in widget {opt_in} should be offered in Customize"
+        );
+    }
+    assert_eq!(dashboard["sections"]["default"], json!([]));
+    assert_eq!(dashboard["sections"]["placed"], json!([]));
+    let spare_sections = ids(&dashboard["sections"]["available"]);
+    for opt_in in ["current-company", "recent-users"] {
+        assert!(
+            spare_sections.contains(&opt_in),
+            "opt-in section {opt_in} should be offered in Customize"
+        );
+    }
+    // Saving an arrangement containing opt-in entries preserves them untouched.
+    let saved_opt_in = json!([
+        {"key":"base.dashboard_agent.set","input":{"version":dashboard["grid"]["version"],"region":"grid","entry_ids":["my-work","base-dashboard-session-stats"]}},
+        {"key":"base.dashboard_agent.set","input":{"version":dashboard["sections"]["version"],"region":"sections","entry_ids":["current-company"]}}
+    ]);
+    connector.write(db, &saved_opt_in).await?;
+    let dashboard = connector.read(db, "base.dashboard_agent.read").await?;
+    assert_eq!(
+        ids(&dashboard["grid"]["placed"]),
+        vec!["my-work", "base-dashboard-session-stats"]
+    );
+    assert_eq!(
+        ids(&dashboard["sections"]["placed"]),
+        vec!["current-company"]
+    );
     let proposed = json!([
         {"key":"core.user.pins.set","input":{"version":pins["version"],"pins":[
             {"url":"/workspace/shared/service-desk","label":"Service desk"},

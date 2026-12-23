@@ -318,6 +318,7 @@ bilibi_dashboard::contribute!(
     )
     .order(10)
     .requires(UPDATE)
+    .on_default_home()
     .refresh(60_000)
 );
 bilibi_dashboard::contribute!(

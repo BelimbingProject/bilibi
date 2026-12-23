@@ -22,8 +22,8 @@
 
 {% if !widgets.is_empty() %}
 <div id="dashboard-widgets" data-hook="DashboardSort" data-sort-enabled="{{ editing }}" class="ui-dashboard">
-<div data-dashboard-column>{% for widget in widgets %}{% if widget.column == 0 %}
-<div id="widget-{{ widget.id }}" data-widget-id="{{ widget.id }}" data-dashboard-order="{{ widget.order }}" class="relative">
+{% for widget in widgets %}
+<div id="widget-{{ widget.id }}" data-widget-id="{{ widget.id }}" data-widget-size="{{ widget.size }}" class="relative">
 {% if editing %}<div id="controls-{{ widget.id }}" class="absolute right-1 top-1 z-10 flex gap-0.5">
 {% call ui::icon_button(icon="bars-3", label="Drag to reorder {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="drag-{}"|format(widget.id), draggable=true, data_role="drag-handle", title="Drag to reorder (saves on drop).", class="cursor-grab touch-none active:cursor-grabbing") %}{% endcall %}
 <div class="flex gap-0.5">
@@ -34,20 +34,7 @@
 </div>{% endif %}
 <div id="slot-{{ widget.id }}" data-live-ignore><div id="{{ widget.panel }}"></div></div>
 </div>
-{% endif %}{% endfor %}</div>
-<div data-dashboard-column>{% for widget in widgets %}{% if widget.column == 1 %}
-<div id="widget-{{ widget.id }}" data-widget-id="{{ widget.id }}" data-dashboard-order="{{ widget.order }}" class="relative">
-{% if editing %}<div id="controls-{{ widget.id }}" class="absolute right-1 top-1 z-10 flex gap-0.5">
-{% call ui::icon_button(icon="bars-3", label="Drag to reorder {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="drag-{}"|format(widget.id), draggable=true, data_role="drag-handle", title="Drag to reorder (saves on drop).", class="cursor-grab touch-none active:cursor-grabbing") %}{% endcall %}
-<div class="flex gap-0.5">
-{% call ui::icon_button(icon="chevron-up", label="Move {} up"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="move-up-{}"|format(widget.id), event="move_up", name="id", value=widget.id, title="Move up") %}{% endcall %}
-{% call ui::icon_button(icon="chevron-down", label="Move {} down"|format(widget.label), context=bilibi_ui::IconContext::Inline, id="move-down-{}"|format(widget.id), event="move_down", name="id", value=widget.id, title="Move down") %}{% endcall %}
-{% call ui::icon_button(icon="close", label="Remove {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Danger, id="remove-{}"|format(widget.id), event="remove_widget", name="id", value=widget.id, title="Remove widget", class="ml-1") %}{% endcall %}
-</div>
-</div>{% endif %}
-<div id="slot-{{ widget.id }}" data-live-ignore><div id="{{ widget.panel }}"></div></div>
-</div>
-{% endif %}{% endfor %}</div>
+{% endfor %}
 </div>
 {% endif %}
 

@@ -55,6 +55,15 @@ pub enum Size {
     Medium,
     Large,
 }
+impl Size {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Widget {
     /// Durable preference key. Keep stable when the label changes.
@@ -70,6 +79,9 @@ pub struct Widget {
     /// Milliseconds the dashboard waits between refreshes of its panels while
     /// this entry is shown; zero asks for no refresh of its own.
     pub refresh_interval: u32,
+    /// Placed on the default Home dashboard when an account has no saved
+    /// arrangement. Entries are opt-in (offered in Customize) by default.
+    pub on_default_home: bool,
 }
 impl Widget {
     pub const fn new(id: &'static str, label: &'static str, embed: &'static str) -> Self {
@@ -82,6 +94,7 @@ impl Widget {
             order: 0,
             capability: None,
             refresh_interval: 0,
+            on_default_home: false,
         }
     }
     pub const fn section(self) -> Self {
@@ -105,6 +118,14 @@ impl Widget {
     pub const fn refresh(self, milliseconds: u32) -> Self {
         Self {
             refresh_interval: milliseconds,
+            ..self
+        }
+    }
+    /// Show this entry on the default dashboard for accounts with no saved
+    /// arrangement. Leave unset for opt-in entries offered in Customize.
+    pub const fn on_default_home(self) -> Self {
+        Self {
+            on_default_home: true,
             ..self
         }
     }
@@ -187,6 +208,8 @@ pub(crate) struct Item {
     pub label: String,
     pub embed: &'static str,
     pub placement: Placement,
+    pub size: Size,
+    pub on_default_home: bool,
     pub refresh_interval: u32,
     pub revision: Option<String>,
 }
@@ -197,6 +220,8 @@ impl Item {
             label: widget.label.into(),
             embed: widget.embed,
             placement: widget.placement,
+            size: widget.size,
+            on_default_home: widget.on_default_home,
             refresh_interval: widget.refresh_interval,
             revision: None,
         }
@@ -209,6 +234,8 @@ impl Item {
             label: entry.label,
             embed: provider.embed,
             placement: provider.placement,
+            size: Size::Medium,
+            on_default_home: false,
             refresh_interval: provider.refresh_interval,
             revision: entry.revision,
         })

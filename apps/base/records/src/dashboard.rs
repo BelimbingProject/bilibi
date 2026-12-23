@@ -15,7 +15,7 @@ bilibi_table_columns::table_columns! { "base/records",
     static RECENTS = bilibi_table_columns::TableColumns::new("record_recents")
         .key(&["user_id", "record_kind", "record_id"])
         .labels(&[("opened_at", "Opened")])
-        .shown(&[("record_id", "record"), ("record_kind", "kind")])
+        .shown(&[("record_id", "record"), ("record_kind", "record")])
         .exclude(&[("user_id", "Every row is the reader's own")]);
 }
 
@@ -48,10 +48,7 @@ impl Panel {
             // columns: RECENTS
             columns: ListColumns::mount(
                 "recently-opened",
-                vec![
-                    BuiltinColumn::new("record", "Record"),
-                    BuiltinColumn::new("kind", "Kind"),
-                ],
+                vec![BuiltinColumn::new("record", "Record")],
             )
             .map_err(|_| Error::Internal)?,
             framed: request.framed,
@@ -89,17 +86,9 @@ impl Panel {
                     &shown.reference.id,
                 ]),
             ));
-            rows.push(
-                FlexRow::new(&id)
-                    .slot(
-                        "record",
-                        render(shown.pill(format!("recently-opened-{id}"), self.framed))?,
-                    )
-                    .slot(
-                        "kind",
-                        Html::text(&self.records.kind_noun_title(&shown.reference.kind)),
-                    ),
-            );
+            let pill = render(shown.pill(format!("recently-opened-{id}"), self.framed))?;
+            let kind = self.records.kind_noun_title(&shown.reference.kind);
+            rows.push(FlexRow::new(&id).slot("record", render(RecentEntry { pill, kind: &kind })?));
         }
         let mut body = render(SectionHeading {
             id: "recently-opened-heading",
@@ -111,7 +100,7 @@ impl Panel {
             .load_keyed(db, scope, &mut self.columns, keys)
             .await?;
         let mut table = FlexTable::new("recently-opened", self.columns.flex_columns(), rows)
-            .phone_columns(&["record", "kind"]);
+            .phone_columns(&["record"]);
         self.columns.apply_to(&mut table);
         table.caption = "Recently opened";
         table.framed = false;
@@ -130,6 +119,16 @@ impl Panel {
 
 fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">{{ pill }}{% if !kind.is_empty() %}<span class="shrink-0 text-xs font-normal text-ink-muted">{{ kind }}</span>{% endif %}</span>"#,
+    ext = "html"
+)]
+struct RecentEntry<'a> {
+    pill: Html,
+    kind: &'a str,
 }
 
 #[derive(Template)]
@@ -229,5 +228,6 @@ bilibi_dashboard::contribute!(
         "base/records.dashboard-recently-opened"
     )
     .order(6)
+    .on_default_home()
     .refresh(60_000)
 );

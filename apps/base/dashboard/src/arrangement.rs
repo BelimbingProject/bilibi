@@ -119,7 +119,8 @@ impl Arrangements {
                 .filter(|i| i.placement == placement)
                 .cloned()
                 .collect();
-            defaults.insert(key, own.clone());
+            let default_own: Vec<_> = own.iter().filter(|i| i.on_default_home).cloned().collect();
+            defaults.insert(key, default_own.clone());
             let ids: Option<Vec<String>> = stored
                 .overridden
                 .then(|| serde_json::from_value(stored.value))
@@ -130,16 +131,18 @@ impl Arrangements {
                 .chain(provided.iter().filter(|i| i.placement == placement))
                 .cloned()
                 .collect();
-            // No stored row shows the whole authorized catalogue of contributed
-            // entries (never a provided one); a stored row keeps its order and
-            // withholds ids the account can no longer see without forgetting them.
+            // No stored row shows only the authorized default-home entries
+            // (opt-in contributed entries and provided entries are offered in
+            // Customize); a stored row keeps its order — including any opt-in
+            // entries the account already placed — and withholds ids the
+            // account can no longer see without forgetting them.
             let placed: Vec<Item> = if let Some(ids) = &ids {
                 ids.iter()
                     .filter_map(|id| available.iter().find(|item| item.id == *id))
                     .cloned()
                     .collect()
             } else {
-                own
+                default_own
             };
             if let Some(ids) = &ids {
                 hidden += ids.len() - placed.len();
