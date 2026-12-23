@@ -151,6 +151,15 @@ impl LiveState<Scope, Error> for Stats {
                 .cache
                 .summary(request.db, request.scope, &self.args, LIST, true)
                 .await?;
+            let mut items = vec![
+                StatItem::number("Total", read.total),
+                StatItem::number("Active", read.active),
+            ];
+            if let Some(company) = read.company.as_ref() {
+                items.push(StatItem::text("Current", company.name.as_str()));
+            } else if read.total == 0 {
+                items.push(StatItem::text("Current", "—"));
+            }
             let strip = render(&StatStrip {
                 id: "stat-companies",
                 title: "Companies",
@@ -159,18 +168,7 @@ impl LiveState<Scope, Error> for Stats {
                 } else {
                     ""
                 },
-                items: vec![
-                    StatItem::number("Total", read.total),
-                    StatItem::number("Active", read.active),
-                    StatItem::text(
-                        "Current",
-                        read.company
-                            .as_ref()
-                            .map_or(if read.total > 0 { "No desk" } else { "—" }, |c| {
-                                c.name.as_str()
-                            }),
-                    ),
-                ],
+                items,
             })?;
             let id = self.args.id();
             Ok(LiveBody {
@@ -206,6 +204,18 @@ impl LiveState<Scope, Error> for CurrentCompany {
                 .cache
                 .summary(request.db, request.scope, &self.args, VIEW, false)
                 .await?;
+            let id = self.args.id();
+            if read.company.is_none() && read.total > 0 && !self.args.editing {
+                return Ok(LiveBody {
+                    html: render(&View {
+                        id: &id,
+                        body: Html::EMPTY,
+                    })?
+                    .to_string(),
+                    rows: 0,
+                    ..LiveBody::default()
+                });
+            }
             let actions = match &read.company {
                 Some(company) if linked && !self.args.editing => {
                     let href = format!("/companies/{}", company.id);
@@ -292,7 +302,6 @@ impl LiveState<Scope, Error> for CurrentCompany {
                 body: card_body,
                 ..Card::default()
             })?;
-            let id = self.args.id();
             Ok(LiveBody {
                 html: render(&View { id: &id, body })?.to_string(),
                 rows: 1,

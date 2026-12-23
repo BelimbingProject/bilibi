@@ -1243,6 +1243,10 @@ dialog .ui-form > [data-form-actions] {
   }
 }
 
+[data-section-id]:not(:has(> [id^="controls-"])):has(> [data-live-ignore] > :empty) {
+  display: none;
+}
+
 @media (max-width: 79.999rem) {
   .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="0"] { order: 0; }
   .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="1"] { order: 1; }
