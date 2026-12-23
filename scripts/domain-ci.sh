@@ -130,17 +130,24 @@ if [[ "$phase" == lint ]]; then
   exit 0
 fi
 
+# Optional Cargo target arguments let a mounted CI build its own proof binaries
+# with the app in one feature-unified build. Keep the app explicitly selected.
+build_targets=(-p bilibi-web)
+if (( $# )); then
+  build_targets+=(--bin bilibi-web "$@")
+fi
+
 if [[ "$build" == release ]]; then
   # Clippy (--all-targets) already checks every workspace member including
-  # disposable walkthrough fixtures; release only builds the composed app.
+  # disposable walkthrough fixtures; absent extra targets, release builds only the app.
   step 'Locked release build of the composed app'
-  cargo build --release --locked -p bilibi-web
+  cargo build --release --locked "${build_targets[@]}"
   app="${CARGO_TARGET_DIR:-$root/target}/release/bilibi-web"
 else
   # Clippy only typechecks. The boot checks need a binary, and a debug build
   # is enough on a pull request; main and tags still prove the release binary.
   step 'Debug build of the composed app for the boot checks'
-  cargo build --locked -p bilibi-web
+  cargo build --locked "${build_targets[@]}"
   app="${CARGO_TARGET_DIR:-$root/target}/debug/bilibi-web"
 fi
 if [[ ! -x "$app" ]]; then
