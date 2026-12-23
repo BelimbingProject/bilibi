@@ -276,7 +276,7 @@ impl QueryService {
         Ok(())
     }
     pub async fn list(&self, db: &mut Db, actor: &Scope, query: &ListQuery) -> Result<QueryPage> {
-        let client = db.get_mut().await.map_err(Error::from)?;
+        let client = db.get_mut_to_read().await.map_err(Error::from)?;
         self.gate(&**client, actor, LIST).await?;
         if query.search.chars().count() > SEARCH_LIMIT
             || query.page < 1

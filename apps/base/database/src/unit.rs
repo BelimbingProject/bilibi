@@ -219,31 +219,45 @@ impl Db {
     /// The unit's connection, borrowed exclusively: for a transaction, which
     /// then holds the unit until it ends, so nested work must take the
     /// transaction (ADR 38).
+    ///
+    /// During a live page event this counts as a write, so the reply redraws
+    /// the shell and the panels: a read takes [`Db::get_mut_to_read`].
     #[track_caller]
     pub fn get_mut(
         &mut self,
     ) -> impl Future<Output = Result<&mut ClientWrapper, PoolError>> + Send + '_ {
-        let site = Location::caller();
-        async move {
-            // A guard that could not end its session lock closes the
-            // connection (as the server may): the unit takes another, as the
-            // next unit would, and never hands out a closed one for a write.
-            if self
-                .connection
-                .get()
-                .is_some_and(|held| held.object.is_closed())
-            {
-                self.discard();
-            }
-            if self.connection.get().is_none() {
-                let held = self.acquire(site, true).await?;
-                // Nothing else can reach the cell while it is borrowed mutably.
-                let _ = self.connection.set(held);
-            }
-            match self.connection.get_mut() {
-                Some(held) => Ok(&mut *held.object),
-                None => Err(refused("the unit's connection was not kept".into())),
-            }
+        crate::page_write::note();
+        self.exclusive(Location::caller())
+    }
+    /// [`Db::get_mut`] for a transaction that only reads (one snapshot for a
+    /// list and its count) and may log evidence such as an access decision:
+    /// a live page event that takes nothing else is answered without
+    /// redrawing the shell and the panels around the page.
+    #[track_caller]
+    pub fn get_mut_to_read(
+        &mut self,
+    ) -> impl Future<Output = Result<&mut ClientWrapper, PoolError>> + Send + '_ {
+        self.exclusive(Location::caller())
+    }
+    async fn exclusive(&mut self, site: Site) -> Result<&mut ClientWrapper, PoolError> {
+        // A guard that could not end its session lock closes the
+        // connection (as the server may): the unit takes another, as the
+        // next unit would, and never hands out a closed one for a write.
+        if self
+            .connection
+            .get()
+            .is_some_and(|held| held.object.is_closed())
+        {
+            self.discard();
+        }
+        if self.connection.get().is_none() {
+            let held = self.acquire(site, true).await?;
+            // Nothing else can reach the cell while it is borrowed mutably.
+            let _ = self.connection.set(held);
+        }
+        match self.connection.get_mut() {
+            Some(held) => Ok(&mut *held.object),
+            None => Err(refused("the unit's connection was not kept".into())),
         }
     }
     /// Returns the connection to the pool now, before a slow wait outside
@@ -286,8 +300,9 @@ impl Db {
                 let mut child = Db::new(self.pool.clone(), self.kind);
                 child.cancel_on_drop = true;
                 let work = work.clone();
+                let watch = crate::page_write::watch();
                 tasks.spawn(async move {
-                    let result = work(&mut child, item).await;
+                    let result = crate::page_write::watched_by(watch, work(&mut child, item)).await;
                     child.finish_parallel();
                     result
                 });
@@ -389,6 +404,17 @@ impl Independent {
             !why.trim().is_empty(),
             "an independent write needs its reason"
         );
+        crate::page_write::note();
+        self.open_to_read(why)
+    }
+    /// [`Independent::open`] for a check that only reads but may be asked
+    /// while the caller holds its connection (whether step-up's window still
+    /// holds): it does not count as a write of the page event that asked.
+    pub fn open_to_read(&self, why: &'static str) -> Db {
+        debug_assert!(
+            !why.trim().is_empty(),
+            "an independent read needs its reason"
+        );
         Db::new(self.pool.clone(), Kind::Independent)
     }
 }
@@ -415,6 +441,7 @@ impl Background {
         Fut: Future<Output = ()> + Send + 'static,
     {
         debug_assert!(!why.trim().is_empty(), "background work needs its name");
+        crate::page_write::note();
         let db = Db::new(self.pool.clone(), Kind::Pooled);
         tokio::spawn(async move { work(db).await });
     }

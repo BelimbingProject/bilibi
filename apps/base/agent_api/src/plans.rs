@@ -158,6 +158,19 @@ struct CommitSession<'a> {
     claimed: Option<crate::review_batches::ClaimedBatch>,
     save_without_review: bool,
 }
+/// Drops a connection whose transaction could not be recovered, so the unit
+/// takes a fresh one.
+fn discard_unrecovered<T>(db: &mut Db, result: &Result<T>) {
+    if matches!(
+        result,
+        Err(Error::Backend(
+            bilibi_database::Error::UnrecoveredTransaction(_)
+        ))
+    ) {
+        db.discard();
+    }
+}
+
 impl Plans {
     pub fn new(
         boundary: Arc<MutationBoundary>,
@@ -572,11 +585,17 @@ impl Plans {
         let prepared = self
             .prepare_previews(db, None, authority, operations, None)
             .await?;
-        self.on_connection(db, async |client| {
-            self.preview_on(client, authority, operations, &prepared)
-                .await
-        })
-        .await
+        // A simulated step opens a mutation transaction, which counts as a
+        // write of the page event by itself; any other preview only reads.
+        let client = db
+            .get_mut_to_read()
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        let result = self
+            .preview_on(client, authority, operations, &prepared)
+            .await;
+        discard_unrecovered(db, &result);
+        result
     }
     pub(crate) fn bind_defaults(&self, operations: &mut [PlannedOperation]) {
         for op in operations {
@@ -614,14 +633,7 @@ impl Plans {
     ) -> Result<T> {
         let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let result = work(client).await;
-        if matches!(
-            result,
-            Err(Error::Backend(
-                bilibi_database::Error::UnrecoveredTransaction(_)
-            ))
-        ) {
-            db.discard();
-        }
+        discard_unrecovered(db, &result);
         result
     }
     async fn preview_on(

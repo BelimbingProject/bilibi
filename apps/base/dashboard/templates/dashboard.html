@@ -32,7 +32,7 @@
 {% call ui::icon_button(icon="close", label="Remove {}"|format(widget.label), context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Danger, id="remove-{}"|format(widget.id), event="remove_widget", name="id", value=widget.id, title="Remove widget", class="ml-1") %}{% endcall %}
 </div>
 </div>{% endif %}
-<div id="slot-{{ widget.id }}" data-live-ignore><div id="{{ widget.panel }}"></div></div>
+<div id="slot-{{ widget.id }}" data-live-ignore data-live-panel-slot><div id="{{ widget.panel }}"></div></div>
 </div>
 {% endfor %}
 </div>
@@ -59,7 +59,7 @@
 {% call ui::icon_button(icon="chevron-down", label="Move {} down"|format(section.label), context=bilibi_ui::IconContext::Inline, id="move-section-down-{}"|format(section.id), event="move_section_down", name="id", value=section.id, title="Move down") %}{% endcall %}
 {% call ui::icon_button(icon="close", label="Remove {}"|format(section.label), context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Danger, id="remove-section-{}"|format(section.id), event="remove_section", name="id", value=section.id, title="Remove section") %}{% endcall %}
 </div>{% endif %}
-<div id="slot-{{ section.id }}" data-live-ignore><div id="{{ section.panel }}"></div></div>
+<div id="slot-{{ section.id }}" data-live-ignore data-live-panel-slot><div id="{{ section.panel }}"></div></div>
 </div>
 {% endfor %}
 {% endcall %}

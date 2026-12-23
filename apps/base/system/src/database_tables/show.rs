@@ -208,7 +208,7 @@ impl Show {
             title: "All tables",
             class: "",
         })?;
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let table = catalog::table(&**client, &self.name).await?;
         let found = catalog::columns(&**client, &table).await?;
         let indexes = catalog::indexes(&**client, &table).await?;

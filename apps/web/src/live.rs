@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     any::Any,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -809,6 +809,13 @@ fn permitted<F: std::future::Future>(
     }
 }
 
+/// What a target's owner answered, and whether an event it handled may have
+/// written (`page_write::watched`). A refresh or params change is no event.
+struct Updated {
+    body: LiveBody,
+    wrote: bool,
+}
+
 async fn update_state<S: Side>(
     db: &mut Db,
     app: &App,
@@ -816,19 +823,23 @@ async fn update_state<S: Side>(
     scope: &S::Context,
     token: &str,
     input: LiveInput<'_>,
-) -> Result<LiveBody> {
+) -> Result<Updated> {
     // A refresh or params change is not an action.
     let LiveInput::Event(payload) = input else {
-        return dispatch::<S>(db, app, state, scope, token, input).await;
+        let body = dispatch::<S>(db, app, state, scope, token, input).await?;
+        return Ok(Updated { body, wrote: false });
     };
-    let (answer, refusal) =
-        page::watching(event_state::<S>(db, app, state, scope, token, payload)).await;
+    // The refusal recorded below is evidence, not the event's own write.
+    let ((answer, refusal), wrote) = page_write::watched(Box::pin(page::watching(
+        event_state::<S>(db, app, state, scope, token, payload),
+    )))
+    .await;
     let event = payload
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
     page::record(db, S::scope(scope), state.service, event, &answer, refusal).await;
-    answer
+    answer.map(|body| Updated { body, wrote })
 }
 
 /// One event the person sent, with an inline field's save retried while
@@ -1112,6 +1123,10 @@ struct Session<S: Side> {
     /// and for each panel, by target. A sent page forgets the panels', since
     /// the shell around it carries the shell panels' markup again.
     sent: HashMap<String, u64>,
+    /// The page panels whose [`anchored`] target the browser's page body
+    /// holds: a body patch keeps what they show, so an event that wrote
+    /// nothing need not refresh them.
+    anchored: HashSet<String>,
 }
 impl<S: Side> Session<S> {
     /// Hands this socket's page state to the resume cache, if it is one a
@@ -1196,8 +1211,15 @@ impl<S: Side> Session<S> {
         self.resume_id = Some(saved.id);
         self.step_up = None;
         self.sent.clear();
+        self.anchored.clear();
         self.background = false;
     }
+}
+/// Whether `html` holds the shared target of panel `id` (`live_panel_anchor`
+/// in `base/ui`), whose content the browser keeps through a page patch. A
+/// target a page wrote by hand is emptied by one, so it never counts.
+fn anchored(html: &str, id: &str) -> bool {
+    html.contains(&format!("data-live-panel-slot><div id=\"{id}\"></div>"))
 }
 /// A digest of rendered parts, to tell an unchanged render from a new one.
 fn digest(parts: &[&str]) -> u64 {
@@ -1684,7 +1706,8 @@ impl<S: Side> Session<S> {
         if target == "page" {
             let opened = matches!(input, LiveInput::Event(_));
             let page = self.page.as_mut().ok_or(Error::Invalid)?;
-            let mut body = update_state::<S>(db, app, page, scope, token, input).await?;
+            let Updated { mut body, wrote } =
+                update_state::<S>(db, app, page, scope, token, input).await?;
             if opened && S::records_opens() {
                 crate::recents::remember(app, db, S::scope(scope), &self.path).await;
             }
@@ -1697,13 +1720,34 @@ impl<S: Side> Session<S> {
                     return Err(Error::Invalid);
                 }
             }
+            // A person's event that wrote nothing cannot have changed the
+            // shell or a panel beside the page: it is answered with the page
+            // body, and they follow their own wakes and the timer.
+            let quiet = opened && !wrote && !moved && body.redirect.is_none();
+            let reply = if quiet { PageReply::BodyOnly } else { reply };
+            let untouched = if quiet && self.address.is_none() {
+                self.anchored
+                    .iter()
+                    .filter(|id| anchored(&body.html, id))
+                    .cloned()
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             // Canonicalize child namespaces before the combined URL, but send
             // the parent first so its anchors exist when fragments arrive.
-            let fragments = self.sync_panels(db, app, token, scope).await?;
+            let fragments = self.sync_panels(db, app, token, scope, &untouched).await?;
+            self.anchored = self
+                .panels
+                .keys()
+                .filter(|id| anchored(&body.html, id))
+                .cloned()
+                .collect();
             // A timer or wake render whose body is what the browser already
             // holds sends no page and does not render the shell around it:
             // the shell is drawn on a mount, a navigation and a person's own
-            // event, and a shell panel follows its own wakes.
+            // event that may have written, and a shell panel follows its own
+            // wakes.
             let digest = body_digest(&body);
             let unchanged = self.background
                 && !moved
@@ -1774,7 +1818,8 @@ impl<S: Side> Session<S> {
             Some(panel) => panel,
             None => self.panels.get_mut(target).ok_or(Error::Invalid)?,
         };
-        let mut body = update_state::<S>(db, app, &mut panel.mounted, scope, token, input).await?;
+        let Updated { mut body, .. } =
+            update_state::<S>(db, app, &mut panel.mounted, scope, token, input).await?;
         hold_flash(app, token, &mut body);
         let owns_query = self.merge_panel_query(target, &body.query)?;
         let mut message = fragment(target, body);
@@ -1970,18 +2015,21 @@ impl<S: Side> Session<S> {
         self.canonical = canonical;
         url
     }
+    /// Mounts, refreshes and drops page panels to match what the page now
+    /// declares. An unchanged panel named in `untouched` is left as it is.
     async fn sync_panels(
         &mut self,
         db: &mut Db,
         app: &App,
         token: &str,
         scope: &S::Context,
+        untouched: &HashSet<String>,
     ) -> Result<Vec<Value>> {
         let specs = self.page.as_ref().ok_or(Error::Invalid)?.state.panels();
         if specs.len() > PanelSpec::MAX_PER_PAGE {
             return Err(Error::Invalid);
         }
-        let mut ids = std::collections::HashSet::new();
+        let mut ids = HashSet::new();
         for spec in &specs {
             if spec.id.is_empty()
                 || spec.id.len() > 128
@@ -2001,6 +2049,9 @@ impl<S: Side> Session<S> {
         let mut messages = Vec::new();
         for spec in specs {
             let id = spec.id.clone();
+            if untouched.contains(&id) && self.panels.contains_key(&id) {
+                continue;
+            }
             let result = async {
                 let newly_mounted = !self.panels.contains_key(&id);
                 if newly_mounted {
@@ -2786,6 +2837,7 @@ pub async fn run<S: Side>(
         upload_budget: (app.live.uploads.clone(), policy.upload_buffer),
         background: false,
         sent: HashMap::new(),
+        anchored: HashSet::new(),
     };
     // Whether the browser said its tab is out of view (`Event::Visibility`).
     let mut hidden = false;
@@ -2991,6 +3043,7 @@ pub async fn run<S: Side>(
         // A failed render may have counted a page the browser never got.
         if result.is_err() {
             session.sent.clear();
+            session.anchored.clear();
         }
         // An owner's facade asked for step-up during this event: the
         // browser confirms (or enrolls) and comes back to this address, where

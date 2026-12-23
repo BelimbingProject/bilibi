@@ -118,7 +118,7 @@ impl Editor {
             return Ok(read);
         };
         let engine = &self.pages.engine;
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         if let Dialog::Version(version) = self.dialog {
             read.version = Some(

@@ -246,7 +246,7 @@ impl Index {
 
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.may_copy = self.pages.capabilities(db, scope).await?.contains(MANAGE);
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         self.rows = self.pages.engine.definitions_in(&sql, scope).await?;
         sql.commit().await?;

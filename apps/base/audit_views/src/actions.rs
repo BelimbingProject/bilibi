@@ -228,7 +228,7 @@ impl Actions {
     /// out-of-range page (a stale link, a shrunk filter) lands on the last real
     /// page instead of an empty one with no pager.
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let display = self.pages.display(&**client, scope).await?;
         let can_manage = effective_capabilities(&**client, scope)
             .await?

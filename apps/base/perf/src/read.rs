@@ -149,7 +149,7 @@ impl Recorder {
         query: impl for<'a> FnOnce(&'a Client) -> Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>,
     ) -> Result<T> {
         let deadline = Instant::now() + READ_TIMEOUT;
-        let client = timeout_at(deadline, db.get_mut())
+        let client = timeout_at(deadline, db.get_mut_to_read())
             .await
             .map_err(|_| Error::Internal)??;
         let completed = timeout_at(deadline, async {

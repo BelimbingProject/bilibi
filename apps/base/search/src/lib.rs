@@ -327,7 +327,7 @@ impl Search {
     /// The kinds this person may search, and whether they keep each in their
     /// results, for their own settings page.
     pub async fn preferences(&self, db: &mut Db, scope: &Scope) -> Result<Vec<Preference>> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         authorize_key(&**client, scope, SEARCH).await?;
         let tx = client
             .build_transaction()
@@ -458,7 +458,7 @@ impl Search {
     }
 
     async fn run(&self, db: &mut Db, scope: &Scope, text: &str, mode: Mode<'_>) -> Result<Found> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         // The owner decides again, logged, after the contract's own decision.
         authorize_key(&**client, scope, SEARCH).await?;
         // Not read-only: naming a related record logs its owner's decision.

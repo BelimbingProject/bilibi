@@ -473,11 +473,17 @@ impl StepUp {
              that write rolls back; each call returns the connection before the next",
         )
     }
+    /// The same connection for a check that leaves nothing behind.
+    fn reading(&self) -> Db {
+        self.independent.open_to_read(
+            "step-up is asked while the caller's write holds its connection; this check only reads",
+        )
+    }
     /// Whether one provider holds an enrollment for the scope's account holder.
     /// The connection is released on return, so a caller may then ask the
     /// provider for destinations that read through its owner's facade.
     async fn provider_enrolled(&self, provider: &dyn Provider, scope: &Scope) -> Result<bool> {
-        let unit = self.connection();
+        let unit = self.reading();
         let client = unit.try_get().await?;
         provider
             .enrolled(
@@ -496,7 +502,7 @@ impl StepUp {
         let mut choices = Vec::new();
         for (method, provider) in self.providers()? {
             let available = {
-                let unit = self.connection();
+                let unit = self.reading();
                 let client = unit.try_get().await?;
                 provider
                     .available(
@@ -628,7 +634,7 @@ impl StepUp {
         }
         match self.enforcement.get() {
             Some(policy) => {
-                let unit = self.connection();
+                let unit = self.reading();
                 let client = unit.try_get().await?;
                 policy.enforced(client).await
             }
@@ -1372,7 +1378,7 @@ impl StepUp {
     }
 
     async fn stored(&self, scope: &Scope) -> Result<(Map<String, Value>, Map<String, Value>)> {
-        let unit = self.connection();
+        let unit = self.reading();
         let client = unit.try_get().await?;
         self.stored_on(&**client, scope).await
     }
@@ -1440,7 +1446,7 @@ impl StepUp {
 
     /// The tenant's web window after the installation limits.
     pub async fn window(&self, scope: &Scope) -> Result<Window> {
-        let unit = self.connection();
+        let unit = self.reading();
         let client = unit.try_get().await?;
         self.window_on(&**client, scope).await
     }

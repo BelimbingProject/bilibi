@@ -206,7 +206,7 @@ impl Editor {
     /// without dropping unsaved changes.
     pub async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.held = self.pages.capabilities(db, scope).await?;
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let definition = match self.pages.engine.definition_in(&sql, scope, self.id).await {
             Ok(definition) => Some(definition),
@@ -293,7 +293,7 @@ impl Editor {
     }
 
     async fn check(&self, db: &mut Db, scope: &Scope, document: &Document) -> Result<Vec<Problem>> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let problems = self
             .pages
@@ -310,7 +310,7 @@ impl Editor {
         };
         let empty = Document::new(definition.key.clone(), definition.subject.clone());
         let before = definition.published.as_ref().map_or(&empty, |(_, d)| d);
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let names = self
             .pages

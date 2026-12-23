@@ -1043,6 +1043,8 @@ impl AgentAccess {
         }
         let client = db.get().await?;
         let owner = self.viewer_connections_owner(&**client, scope).await?;
+        // Written on the shared connection, so the page event says so itself.
+        bilibi_database::page_write::note();
         let _ = client
             .execute(
                 "UPDATE core_agent_confirmations c SET status='cancelled',ended_at=now() FROM core_agent_connections conn WHERE c.id=$1 AND conn.id=c.connection_id AND (($4::bigint IS NOT NULL AND conn.identity_id=$4) OR (conn.identity_id IS NULL AND c.tenant_id=$2 AND c.user_id=$3)) AND c.status='pending'",

@@ -366,7 +366,7 @@ impl Engine {
         case: &str,
         company: i64,
     ) -> Result<(i64, ApprovalPolicy)> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let result = self.approval_policy_on(&sql, scope, case, company).await?;
         sql.commit().await?;
@@ -885,7 +885,7 @@ impl Engine {
         scope: &Scope,
         query: &ApprovalQuery,
     ) -> Result<ApprovalPage> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let page = self.my_approvals_on(&sql, scope, query).await?;
         sql.commit().await?;
@@ -1111,7 +1111,7 @@ impl Engine {
         scope: &Scope,
         id: i64,
     ) -> Result<ApprovalItem> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let item = self.approval_detail_on(&sql, scope, id).await?;
         sql.commit().await?;
@@ -1148,7 +1148,7 @@ impl Engine {
         after: i64,
         limit: i64,
     ) -> Result<ApprovalHistory> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let history = self
             .approval_history_on(&sql, scope, id, after, limit)
@@ -1411,7 +1411,7 @@ impl Engine {
         case_filter: Option<&str>,
         unreviewed: bool,
     ) -> Result<(Vec<ApprovalException>, Option<i64>)> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let value = self
             .approval_exceptions_on(&sql, scope, after, limit, company, case_filter, unreviewed)
@@ -1968,7 +1968,7 @@ impl Engine {
         after: i64,
         limit: i64,
     ) -> Result<Vec<Value>> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let value = self
             .approval_delegations_on(&sql, scope, case, company, after, limit)

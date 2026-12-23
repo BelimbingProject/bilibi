@@ -14,9 +14,13 @@
 //!   anchor for the refusing panel, with no error frame (no "Access denied"
 //!   notice on load);
 //! - the page's own action is answered under its request ID with the page and
-//!   its confirmation, the refusing panel again only an empty anchor;
+//!   its confirmation, the refusing panel again only an empty anchor. It wrote
+//!   nothing, so the page comes without the shell and the panel in a shared
+//!   anchor (`live_panel_anchor`) is not sent again;
 //! - a panel whose permission is withdrawn while mounted becomes an empty
 //!   anchor on the next page action, which still opens its confirmation;
+//! - a page action that takes a connection to write is answered with the shell
+//!   and every permitted panel;
 //! - a background refresh sends nothing more for a refused panel.
 //!
 //! Each line says what was sent and what came back; a line starting `FAIL`
@@ -98,7 +102,13 @@ impl Page<Scope, Error> for Reference {
 fn body(open: bool) -> String {
     let anchors: String = [SHOWN, REFUSED, LATER]
         .iter()
-        .map(|id| format!("<div id={id}-slot data-live-ignore><div id={id}></div></div>"))
+        .map(|id| match *id {
+            // The shared anchor's markup; the others stand for a page's own.
+            SHOWN => format!(
+                "<div id=\"{id}-slot\" data-live-ignore data-live-panel-slot><div id=\"{id}\"></div></div>"
+            ),
+            _ => format!("<div id={id}-slot data-live-ignore><div id={id}></div></div>"),
+        })
         .collect();
     let confirm = if open {
         format!("<dialog id={CONFIRM} open>Retire?</dialog>")
@@ -117,6 +127,9 @@ impl LiveState<Scope, Error> for PageState {
                 match event["type"].as_str() {
                     Some("open") => self.open = true,
                     Some("cancel") => self.open = false,
+                    Some("write") => {
+                        request.db.get_mut().await?;
+                    }
                     _ => return Err(Error::Invalid),
                 }
             }
@@ -285,6 +298,12 @@ fn has(summary: &[String], entry: &str) -> bool {
 fn errors(summary: &[String]) -> bool {
     summary.iter().any(|seen| seen.starts_with("error:"))
 }
+/// Whether the page frame came without the shell around it.
+fn body_only(frames: &[Value]) -> bool {
+    frames
+        .iter()
+        .any(|frame| frame["type"] == "page" && frame["body_only"] == true)
+}
 fn confirming(frames: &[Value]) -> bool {
     frames.iter().any(|frame| {
         frame["type"] == "page"
@@ -361,6 +380,11 @@ async fn main() -> Result<()> {
         has(&saw, &format!("{REFUSED}:empty")) && !errors(&saw),
         saw.join(", "),
     );
+    run.expect(
+        "it wrote nothing: no shell, and the shared anchor's panel is not sent again",
+        body_only(&reply) && !has(&saw, SHOWN),
+        saw.join(", "),
+    );
     send(
         &mut socket,
         json!({"type": "event", "target": "page", "payload": {"type": "cancel"}, "request_id": 3}),
@@ -381,8 +405,21 @@ async fn main() -> Result<()> {
         saw.join(", "),
     );
     run.expect(
-        "the withdrawn panel becomes an empty anchor, its sibling still renders, no error",
-        has(&saw, &format!("{LATER}:empty")) && has(&saw, SHOWN) && !errors(&saw),
+        "the withdrawn panel becomes an empty anchor, its sibling is left alone, no error",
+        has(&saw, &format!("{LATER}:empty")) && !has(&saw, SHOWN) && !errors(&saw),
+        saw.join(", "),
+    );
+
+    println!("== a page action that may have written");
+    let reply = send(
+        &mut socket,
+        json!({"type": "event", "target": "page", "payload": {"type": "write"}, "request_id": 5}),
+    )
+    .await?;
+    let saw = summary(&reply);
+    run.expect(
+        "the page comes with the shell and the permitted panel",
+        answered(&reply, 5) && has(&saw, "page") && !body_only(&reply) && has(&saw, SHOWN),
         saw.join(", "),
     );
 

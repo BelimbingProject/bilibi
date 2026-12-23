@@ -120,7 +120,7 @@ impl Engine {
         after: Option<i64>,
         limit: i64,
     ) -> Result<Page> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let page = self.history_on(&sql, scope, kind, id, after, limit).await?;
         sql.commit().await?;

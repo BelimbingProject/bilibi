@@ -747,7 +747,7 @@ impl Detail {
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let object = db.get_mut().await?;
+        let object = db.get_mut_to_read().await?;
         let client: &tokio_postgres::Client = object;
         let mut run = pages.bulk.run(client, scope, self.id).await?;
         // The start message is about work in progress; once the run ends it

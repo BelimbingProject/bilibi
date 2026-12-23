@@ -378,7 +378,7 @@ impl Engine {
     /// version or run fingerprint, and `Invalid` for a missing definition or
     /// a saved graph that disagrees with it.
     pub async fn get_run(&self, db: &mut Db, scope: &Scope, run_id: i64) -> Result<RunView> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let (run, _, _, items) = self.proven_run(&sql, scope, run_id).await?;
         sql.commit().await?;
@@ -399,7 +399,7 @@ impl Engine {
         if !(1..=500).contains(&limit) || after.is_some_and(|v| v < 0) {
             return Err(Error::Invalid);
         }
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let (run, _, _, _) = self.proven_run(&sql, scope, run_id).await?;
         let rows=sql.query(&format!("SELECT {EVENT_COLUMNS} FROM base_workflow_process_events WHERE run_id=$1 AND tenant_id=$2 AND sequence>$3 ORDER BY sequence LIMIT $4"),&[&run.id,&run.tenant,&after.unwrap_or(0),&(limit+1)]).await?;

@@ -192,7 +192,7 @@ pub async fn project_lenses<S: AsRef<str>>(
     specs: &[S],
     lenses: &Lenses,
 ) -> Result<Projection, QueryError> {
-    let client = db.get_mut().await.map_err(Error::from)?;
+    let client = db.get_mut_to_read().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(true)
@@ -473,7 +473,7 @@ pub async fn stats<S: AsRef<str>>(
     if specs.len() > MAX_COLUMNS {
         return Err(QueryError::Limit("more than 32 column specs"));
     }
-    let client = db.get_mut().await.map_err(Error::from)?;
+    let client = db.get_mut_to_read().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(true)

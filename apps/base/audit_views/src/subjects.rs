@@ -380,7 +380,7 @@ pub(crate) async fn resolve_search(
     }
 
     // 2. Database-backed actor candidates, live roles and withheld name fields.
-    let client = db.get_mut().await?;
+    let client = db.get_mut_to_read().await?;
     let candidates = bilibi_audit::mutation_principal_candidates(
         &mut *client,
         scope,

@@ -250,7 +250,7 @@ impl Mutations {
                     )
                     .await?
                 };
-                let client = db.get_mut().await?;
+                let client = db.get_mut_to_read().await?;
                 let mut page = bilibi_audit::list_mutations(
                     &mut *client,
                     scope,

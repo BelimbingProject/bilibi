@@ -1623,7 +1623,10 @@ impl Registry {
             return Err(Error::WritesNotEnabled.into());
         };
         let output = if handler.requires_transaction() {
-            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let client = db
+                .get_mut_to_read()
+                .await
+                .map_err(bilibi_database::Error::from)?;
             let result = transactional_read(&mut **client, handler, scope, input).await;
             if matches!(
                 result,

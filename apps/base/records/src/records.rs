@@ -397,7 +397,7 @@ impl Records {
         scope: &Scope,
         references: &[Reference],
     ) -> Result<Vec<Resolved>> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -561,7 +561,7 @@ impl Records {
         kinds: &[&str],
         text: &str,
     ) -> Result<Vec<Hit>> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)

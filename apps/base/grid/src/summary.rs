@@ -332,7 +332,7 @@ async fn summarize_with_mode(
     spec: &SummarySpec,
     report: bool,
 ) -> Result<Summary, QueryError> {
-    let client = db.get_mut().await.map_err(Error::from)?;
+    let client = db.get_mut_to_read().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(!report)
@@ -607,7 +607,7 @@ pub async fn page_keys(
     root: &str,
     spec: &PageSpec,
 ) -> Result<KeyPage, QueryError> {
-    let client = db.get_mut().await.map_err(Error::from)?;
+    let client = db.get_mut_to_read().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .read_only(true)
@@ -632,7 +632,7 @@ pub async fn report_page<S: AsRef<str>>(
     file_cap: Option<usize>,
 ) -> Result<(KeyPage, crate::Projection, Vec<Value>), QueryError> {
     spec.bounds.check()?;
-    let client = db.get_mut().await.map_err(Error::from)?;
+    let client = db.get_mut_to_read().await.map_err(Error::from)?;
     let tx = client
         .build_transaction()
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
