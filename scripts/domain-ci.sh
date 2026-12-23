@@ -117,6 +117,9 @@ cat .local/composition/manifest.txt
 step 'Only hosts reach the process pool (ADR 38)'
 python3 scripts/db-hosts.py
 
+step 'Money is rounded only by the shared rule (ADR 48)'
+python3 scripts/money-rounding.py --mounted
+
 if [[ "$phase" != build ]]; then
   step "Format and lint every workspace member (profile: ${build})"
   cargo fmt --all -- --check

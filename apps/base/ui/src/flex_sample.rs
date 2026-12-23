@@ -138,6 +138,7 @@ impl Value {
             Self::Missing => String::new(),
             Self::Text(text) => text.clone(),
             Self::Int(n) => n.to_string(),
+            // money-rounding: a sample binary number, not an amount.
             Self::Float(n) => format!("{n:.2}"),
             Self::At(seconds) => iso_date(seconds.div_euclid(86_400)),
         }
@@ -495,8 +496,10 @@ fn cell(
         _ => (flex_table::category(&value.text()), Scale::Categorical),
     };
     let band = if scale == Scale::Sequential {
+        // money-rounding: a colour band, not money
         ((n * 5.0).trunc() as u8).min(4)
     } else {
+        // money-rounding: a colour band, not money
         (n * 7.0).round() as u8
     };
     let mut cell = base.at(n, band, scale);

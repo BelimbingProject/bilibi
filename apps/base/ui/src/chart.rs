@@ -562,6 +562,7 @@ impl Chart {
         let step = if span == 0.0 { 1.0 } else { nice(span / 4.0) };
         let (hi, lo) = ((hi / step).ceil() * step, (lo / step).floor() * step);
         let (hi, lo) = if hi == lo { (step, 0.0) } else { (hi, lo) };
+        // money-rounding: a count of axis steps, not money
         let steps = ((hi - lo) / step).round();
         if !(span.is_finite() && step.is_finite() && step > 0.0 && (hi - lo).is_finite())
             || steps > MAX_TICKS
@@ -1205,6 +1206,7 @@ fn short(text: &str) -> String {
 
 /// An SVG coordinate: one decimal, so markup stays small and stable.
 fn num(value: f64) -> String {
+    // money-rounding: a chart coordinate, not money
     format!("{:.1}", (value * 10.0).round() / 10.0)
 }
 
@@ -1222,6 +1224,7 @@ pub fn sparkline(series: &[f64]) -> Option<String> {
     let span = if hi == lo { 1.0 } else { hi - lo };
     let step = 60.0 / (series.len() - 1) as f64;
     // One decimal, always written.
+    // money-rounding: a chart coordinate, not money
     let one = |value: f64| format!("{:.1}", (value * 10.0).round() / 10.0);
     Some(
         series

@@ -8,7 +8,12 @@ edited and saved. A typed or pasted comma decimal (12,50) stays 12,50, and
 a grouped formula (1,234) still evaluates. A price finer than money (0.0125)
 keeps its digits, typed, summed or pasted, and the line rounds half away from
 zero. Text that is not a number stays as typed. Also checks focus and a TSV
-paste.
+paste, that a dinar sheet rounds and totals at three places and a yen sheet at
+none, that a column with no declared places never rounds, keeps a value's zeros
+and writes a tiny sum without an exponent, that a quantity total
+keeps its own places, and that a read-only sheet shows its stored figures even
+where working them out again would give others, calculating only the missing
+ones.
 
 Run from a Platform checkout:
 
@@ -78,7 +83,7 @@ COLUMNS = [
         "placeholder": "",
         "default_value": "0.00",
         "formula": "qty * price",
-        "decimals": 2,
+        "decimals": None,
         "multiline": False,
     },
 ]
@@ -93,13 +98,51 @@ SUMMARY = [
 ]
 
 
+def attribute(value):
+    return json.dumps(value, separators=(",", ":")).replace("&", "&amp;").replace('"', "&quot;")
+
+
+def small_sheet(name, currency, places, rows, stored=None, columns=COLUMNS, extra=()):
+    """An editable sheet of (price, quantity) rows, or a read-only one of stored figures."""
+    value = "0" if stored is None else stored
+    readonly = stored is not None
+    summary = [{**SUMMARY[0], "value": value, "row_formula": "line"}, *extra]
+    totals = "".join(f'<dd data-grid-total="{s["id"]}">{s["value"]}</dd>' for s in summary)
+    body = ""
+    for price, qty, *line in rows:
+        cells = "".join(
+            f'<td><span data-grid-computed="{key}">{value}</span></td>'
+            if readonly
+            else f'<td><input type="text" data-grid-cell="{key}" data-cell-kind="number" value="{value}"></td>'
+            for key, value in (("price", price), ("qty", qty))
+        )
+        body += f'<tr data-grid-row>{cells}<td><span data-grid-computed="line">{"".join(line)}</span></td></tr>'
+    return f"""<div id="{name}" data-hook="Worksheet" data-save-event="save-{name}" data-columns="{attribute(columns)}" data-summary="{attribute(summary)}" data-currency="{currency}" data-places="{places}" data-readonly="{"true" if readonly else "false"}">
+<table><tbody data-grid-body>{body}</tbody></table>
+<dl data-grid-summary>{totals}</dl>
+</div>"""
+
+
 def page():
-    columns = json.dumps(COLUMNS, separators=(",", ":")).replace("&", "&amp;").replace('"', "&quot;")
-    summary = json.dumps(SUMMARY, separators=(",", ":")).replace("&", "&amp;").replace('"', "&quot;")
+    undeclared = [{**c, "decimals": None} if c["kind"] == "number" else c for c in COLUMNS]
+    quantity = {"id": "quantity", "label": "Total quantity", "value": "0", "row_formula": "qty", "decimals": 1}
+    columns, summary = attribute(COLUMNS), attribute(SUMMARY)
+    others = (
+        small_sheet("dinar", "KWD", 3, [("0.3335", "1"), ("0.3335", "1")])
+        + small_sheet("yen", "JPY", 0, [("0.5", "1"), ("1250", "1")])
+        # Worked out again, these lines are 5.03 each and total 10.06.
+        + small_sheet("stored", "RM", 2, [("5.025", "1", "5.02"), ("5.025", "1", "5.02")], "1210.04")
+        # No stored second line or total: only those are worked out.
+        + small_sheet("partial", "RM", 2, [("5.025", "1", "5.02"), ("5.025", "1", "")], "")
+        + small_sheet("plain", "JPY", 0, [("=1.001+0.004", "1.5"), ("=0.0125*1", "1.5")],
+                      columns=undeclared, extra=[quantity])
+        + small_sheet("entered", "RM", 2, [("1210.00", "47.60")], columns=undeclared)
+        + small_sheet("entered-stored", "RM", 2, [("1210.00", "47.60")], "0", columns=undeclared)
+    )
     return f"""<!doctype html>
 <meta charset="utf-8">
 <title>Worksheet money locale</title>
-<div id="sheet" data-hook="Worksheet" data-save-event="save-lines" data-columns="{columns}" data-summary="{summary}" data-currency="RM" data-readonly="false" data-min-rows="0" data-max-rows="100">
+<div id="sheet" data-hook="Worksheet" data-save-event="save-lines" data-columns="{columns}" data-summary="{summary}" data-currency="RM" data-places="2" data-readonly="false" data-min-rows="0" data-max-rows="100">
 <div data-grid-toolbar><span data-grid-status></span></div>
 <table><tbody data-grid-body>
 <tr data-grid-row>
@@ -119,6 +162,7 @@ def page():
 </tbody></table>
 <dl data-grid-summary><dd data-grid-total="total">RM 2,469.00</dd></dl>
 </div>
+{others}
 <pre id="saved"></pre>
 <output id="result">waiting</output>
 <script src="/assets/ui.js"></script>
@@ -137,7 +181,7 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
   const fails = [];
   const check = (label, ok, saw) => {{ if (!ok) fails.push(label + '=' + saw); }};
   const finish = () => {{
-    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept';
+    out.textContent = fails.length ? ('FAIL: ' + fails.join('; ')) : 'PASS: price 1234.50 unchanged; 12,50 kept; 0.0125 kept; KWD, JPY, stored, missing and quantity totals right; undeclared places never round';
   }};
   try {{
     const sample = new Intl.NumberFormat(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}).format(1234.5);
@@ -148,6 +192,54 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
     const line = document.querySelector('tr[data-grid-row]:not([data-grid-ghost]) [data-grid-computed="line"]');
     const total = document.querySelector('[data-grid-total="total"]');
     check('shown price', price.value === '1,234.50', price.value);
+    const read = (sheet, what) => [...document.querySelectorAll(`#${{sheet}} [data-grid-${{what}}]`)].map((el) => el.textContent.trim()).join(' | ');
+    check('dinar lines', read('dinar', 'computed="line"') === '0.334 | 0.334', read('dinar', 'computed="line"'));
+    check('dinar total', read('dinar', 'total') === 'KWD 0.668', read('dinar', 'total'));
+    check('yen lines', read('yen', 'computed="line"') === '1 | 1,250', read('yen', 'computed="line"'));
+    check('yen total', read('yen', 'total') === 'JPY 1,251', read('yen', 'total'));
+    check('stored lines', read('stored', 'computed="line"') === '5.02 | 5.02', read('stored', 'computed="line"'));
+    check('stored prices', read('stored', 'computed="price"') === '5.025 | 5.025', read('stored', 'computed="price"'));
+    check('stored total', read('stored', 'total') === 'RM 1,210.04', read('stored', 'total'));
+    check('partial lines', read('partial', 'computed="line"') === '5.02 | 5.03', read('partial', 'computed="line"'));
+    check('partial total', read('partial', 'total') === 'RM 10.05', read('partial', 'total'));
+    const sums = [...document.querySelectorAll('#plain [data-grid-cell="price"]')].map((el) => el.value).join(' | ');
+    check('undeclared sums', sums === '1.005 | 0.0125', sums);
+    check('quantity total', read('plain', 'total="quantity"') === '3.0', read('plain', 'total="quantity"'));
+    const stored = read('entered-stored', 'computed="price"') + ' | ' + read('entered-stored', 'computed="qty"');
+    check('stored as entered', stored === '1,210.00 | 47.60', stored);
+    const enteredSheet = document.getElementById('entered');
+    let enteredSaved = '';
+    enteredSheet.addEventListener('bilibi:event', (event) => {{
+      enteredSaved = event.detail.rows || '';
+      event.detail.onReply?.();
+    }});
+    const cell = (key) => enteredSheet.querySelector(`[data-grid-cell="${{key}}"]`);
+    const shown = () => cell('price').value + ' | ' + cell('qty').value;
+    const saved = () => {{
+      const row = JSON.parse(enteredSaved || '[]')[0] || {{}};
+      return row.price + ' | ' + row.qty;
+    }};
+    const blur = (text) => {{
+      cell('price').dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+      cell('price').value = text;
+      cell('price').dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
+    }};
+    const paste = (text) => {{
+      const data = new DataTransfer();
+      data.setData('text/plain', text);
+      cell('price').dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: data}}));
+    }};
+    check('shown as entered', shown() === '1,210.00 | 47.60', shown());
+    blur('1210.00');
+    check('blurred as entered', shown() === '1,210.00 | 47.60', shown());
+    blur('=1/2000000');
+    check('tiny sum', cell('price').value === '0.0000005', cell('price').value);
+    paste('1210.00\t2.50');
+    check('pasted as entered', shown() === '1,210.00 | 2.50', shown());
+    check('saved as entered', saved() === '1210.00 | 2.50', saved());
+    paste('=1/2000000\t=2.50*2');
+    check('pasted tiny sum', shown() === '0.0000005 | 5', shown());
+    check('saved tiny sum', saved() === '0.0000005 | 5', saved());
     check('shown qty', qty.value === '2.00', qty.value);
     check('line', (line.textContent || '').trim() === '2,469.00', (line.textContent || '').trim());
     check('total', (total.textContent || '').trim() === 'RM 2,469.00', (total.textContent || '').trim());

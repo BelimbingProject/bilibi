@@ -51,17 +51,18 @@ impl Numbers {
     }
 
     /// `value` is a plain decimal literal such as `-1234567.891`. With
-    /// `fraction_digits`, the value is rounded half-even then zero padded to
-    /// exactly that many digits; without, its written precision is kept.
+    /// `fraction_digits`, the value is rounded half away from zero, as
+    /// [`round_money`](crate::round_money) does, and zero padded to exactly
+    /// that many digits; without, its written precision is kept.
     pub fn decimal(&self, value: &str, fraction_digits: Option<u8>) -> Result<String> {
         let mut decimal = Decimal::try_from_str(value).map_err(|_| Error::Invalid)?;
         if let Some(digits) = fraction_digits {
             if digits > 20 {
                 return Err(Error::Invalid);
             }
-            let position = -i16::from(digits);
-            decimal.round(position);
-            decimal.pad_end(position);
+            let exact: rust_decimal::Decimal = value.parse().map_err(|_| Error::Invalid)?;
+            let rounded = crate::round_money(exact, u32::from(digits)).to_string();
+            decimal = Decimal::try_from_str(&rounded).map_err(|_| Error::Invalid)?;
         }
         Ok(self.formatter.format(&decimal).to_string())
     }

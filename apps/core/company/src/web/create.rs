@@ -482,6 +482,7 @@ pub(super) async fn create(
                 let mut row = FlexRow::new(c.id.to_string())
                     .slot("name", Html::text(&c.name))
                     .slot("status", badge(&c.status)?)
+                    // money-rounding: a match score, not an amount.
                     .slot("score", Html::text(&format!("{:.2}", c.score)))
                     .slot(
                         "facts",

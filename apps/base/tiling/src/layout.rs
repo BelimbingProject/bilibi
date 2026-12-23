@@ -645,6 +645,7 @@ fn rects_of(root: &Node) -> Rects<'_> {
 
 fn round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
+    // money-rounding: a layout measure, not money
     (value * scale).round() / scale
 }
 

@@ -324,7 +324,7 @@ A host reads lenses in three steps:
    not format a date into text yourself. Numbers position on the range (dates
    as days, timestamps as seconds; equal ends are 0.5), sequential bands are
    `min(trunc(n*5), 4)`, text/enum/list values band categorically by Erlang
-   `phash2` (`bilibi_ui::flex_table::category`) and booleans binary. Decimals and floats show two places; the delta
+   `phash2` (`bilibi_ui::flex_table::category`) and booleans binary. A decimal shows every digit it holds and at least two, an average up to four, a float two; the delta
    lens appends the signed change (`+3`, `−2.50`, `±0`).
 
 The reference movements carry `moved_on` (date, the time field) and

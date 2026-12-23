@@ -4,6 +4,7 @@
 //! its lines with subtotals and the total, or a matrix (one grouping down,
 //! one across). A group, a total or a chart bar drills into the records
 //! behind it: the page names a line it drew, never a value from the browser.
+use super::figures::{plain, shown};
 use super::render;
 use crate::{ColumnInfo, RunResult};
 use bilibi_database::{Error, Result};
@@ -11,6 +12,7 @@ use bilibi_ui::{
     BuiltinColumn, Chart, ChartKind, ColumnType, FlexRow, FlexTable, Html, IconButton, IconKind,
     ListColumns, PageCounts, Pagination, RecordLink, Series, TableEmpty,
 };
+use rust_decimal::Decimal;
 use serde_json::Value;
 
 /// One line of a summary as a run carries it: keys, subtotal flag, record
@@ -115,6 +117,7 @@ pub(crate) fn row_columns(columns: &[ColumnInfo]) -> Vec<BuiltinColumn> {
 
 /// One page of a list, as the result carries it.
 pub(crate) struct RowsPage<'a> {
+    pub columns: &'a [ColumnInfo],
     pub rows: &'a [(Value, Vec<Value>)],
     pub pages: &'a [bilibi_records::Resolved],
     pub workspace: bool,
@@ -127,11 +130,12 @@ pub(crate) struct RowsPage<'a> {
 /// A list report's page, with its totals line and pager. The first cell of
 /// a row links to the record's page when Base Records names one for it.
 pub(crate) fn rows(host: &ListColumns, list: &RowsPage<'_>, sizes: &[u64]) -> Result<Html> {
+    let ty = |i: usize| list.columns.get(i).map_or("", |c| c.ty);
     let mut flex = Vec::with_capacity(list.rows.len() + 1);
     for (n, (_, cells)) in list.rows.iter().enumerate() {
         let mut row = FlexRow::new(n.to_string());
         for (i, value) in cells.iter().enumerate() {
-            let text = cell(value);
+            let text = shown(value, ty(i), None);
             let html = match list.pages.get(n).filter(|r| r.path.is_some()) {
                 Some(record) if i == 0 => render(RecordLink {
                     workspace: list.workspace,
@@ -155,9 +159,9 @@ pub(crate) fn rows(host: &ListColumns, list: &RowsPage<'_>, sizes: &[u64]) -> Re
             let text = if Some(i) == label {
                 "Total".to_owned()
             } else if i == 0 && label.is_none() {
-                format!("Total: {}", cell(value))
+                format!("Total: {}", shown(value, ty(i), None))
             } else {
-                cell(value)
+                shown(value, ty(i), None)
             };
             last = last.slot(&format!("c{i}"), Html::text(&text));
         }
@@ -274,6 +278,10 @@ pub(crate) fn summary(
             mode,
         ))?);
     }
+    let figure = |i: usize, value: &Value| {
+        let (ty, agg) = measures.get(i).map_or(("", ""), |(c, agg)| (c.ty, *agg));
+        Html::text(&shown(value, ty, Some(agg)))
+    };
     let mut flex = Vec::new();
     for (n, (keys, subtotal, count, values)) in lines.iter().enumerate() {
         let mut row = FlexRow::new(n.to_string());
@@ -304,7 +312,7 @@ pub(crate) fn summary(
         }
         row = row.slot("rows", Html::text(&count.to_string()));
         for (i, value) in values.iter().enumerate() {
-            row = row.slot(&format!("m{i}"), Html::text(&cell(value)));
+            row = row.slot(&format!("m{i}"), figure(i, value));
         }
         row.dom_id = Some(format!("report-line-{n}"));
         flex.push(row);
@@ -340,7 +348,7 @@ pub(crate) fn summary(
         ),
     };
     for (i, value) in total.1.iter().enumerate() {
-        last = last.slot(&format!("m{i}"), Html::text(&cell(value)));
+        last = last.slot(&format!("m{i}"), figure(i, value));
     }
     last.dom_id = Some("report-line-total".into());
     flex.push(last);
@@ -419,8 +427,20 @@ pub(crate) struct Pivot {
     /// Per row down: its subtotal line (the row total), the drill target.
     pub subtotals: Vec<Option<usize>>,
     pub row_totals: Vec<Option<Value>>,
-    pub column_totals: Vec<String>,
+    pub column_totals: Vec<Option<Value>>,
     pub grand: Value,
+    ty: &'static str,
+    agg: Option<&'static str>,
+}
+impl Pivot {
+    /// A cell or a total as the page shows it; all of them read one way.
+    fn shown(&self, value: Option<&Value>) -> String {
+        value.map_or_else(String::new, |v| shown(v, self.ty, self.agg))
+    }
+    /// The same figure as a file holds it.
+    pub fn plain(&self, value: Option<&Value>) -> String {
+        value.map_or_else(String::new, |v| plain(v, self.ty, self.agg))
+    }
 }
 
 pub(crate) fn pivot(
@@ -437,7 +457,7 @@ pub(crate) fn pivot(
         }
     };
     let Axes { down, across } = axes(lines);
-    let mut sums: Vec<Option<f64>> = vec![None; across.len()];
+    let mut sums: Vec<Option<Decimal>> = vec![None; across.len()];
     let (mut cells, mut subtotals, mut row_totals) = (Vec::new(), Vec::new(), Vec::new());
     // One pass over the lines: the first line of each (down, across) pair and
     // the first subtotal of each down value, so a large matrix is not rescanned
@@ -461,12 +481,12 @@ pub(crate) fn pivot(
             let shown = cell_of
                 .get(&(d, c))
                 .map(|&line| value(lines[line].2, &lines[line].3));
-            if let Some(v) = shown.as_ref().and_then(number) {
+            if let Some(v) = shown.as_ref().and_then(bilibi_grid::lens::exact) {
                 *slot = Some(match (agg, *slot) {
                     (_, None) => v,
                     (Some("min"), Some(t)) => t.min(v),
                     (Some("max"), Some(t)) => t.max(v),
-                    (_, Some(t)) => t + v,
+                    (_, Some(t)) => t.saturating_add(v),
                 });
             }
             row.push(shown);
@@ -480,8 +500,8 @@ pub(crate) fn pivot(
     let column_totals = sums
         .iter()
         .map(|sum| match sum {
-            Some(v) if adds_up => format_total(*v),
-            _ => String::new(),
+            Some(v) if adds_up => v.to_string().parse().ok().map(Value::Number),
+            _ => None,
         })
         .collect();
     Pivot {
@@ -492,6 +512,8 @@ pub(crate) fn pivot(
         row_totals,
         column_totals,
         grand: value(total.0, &total.1),
+        ty: measures.first().map_or("integer", |(c, _)| c.ty),
+        agg,
     }
 }
 
@@ -547,22 +569,19 @@ pub(crate) fn matrix(
             },
         );
         for (c, shown) in pivot.cells[r].iter().enumerate() {
-            row = row.slot(
-                &format!("a{c}"),
-                Html::text(&shown.as_ref().map(cell).unwrap_or_default()),
-            );
+            row = row.slot(&format!("a{c}"), Html::text(&pivot.shown(shown.as_ref())));
         }
         if let Some(total) = &pivot.row_totals[r] {
-            row = row.slot("total", Html::text(&cell(total)));
+            row = row.slot("total", Html::text(&pivot.shown(Some(total))));
         }
         row.dom_id = Some(format!("report-down-{r}"));
         flex.push(row);
     }
     let mut last = FlexRow::new("total").slot("down", drill_cell("Total", "total")?);
-    for (c, text) in pivot.column_totals.iter().enumerate() {
-        last = last.slot(&format!("a{c}"), Html::text(text));
+    for (c, total) in pivot.column_totals.iter().enumerate() {
+        last = last.slot(&format!("a{c}"), Html::text(&pivot.shown(total.as_ref())));
     }
-    last = last.slot("total", Html::text(&cell(&pivot.grand)));
+    last = last.slot("total", Html::text(&pivot.shown(Some(&pivot.grand))));
     last.dom_id = Some("report-line-total".into());
     flex.push(last);
     let mut table = FlexTable::new("report-matrix", host.flex_columns(), flex);
@@ -571,14 +590,6 @@ pub(crate) fn matrix(
     table.framed = false;
     out.push(&render(table)?);
     Ok((render(Stack { parts: vec![out] })?, drillables(lines)))
-}
-
-fn format_total(v: f64) -> String {
-    if v.fract() == 0.0 && v.abs() < 1e15 {
-        format!("{}", v as i64)
-    } else {
-        format!("{v:.2}")
-    }
 }
 
 #[derive(askama::Template)]

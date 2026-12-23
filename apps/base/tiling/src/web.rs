@@ -1006,6 +1006,7 @@ impl Workspace {
                     place: handle_place(split.direction, split.ratio, *rect),
                     rect: [rect.x, rect.y, rect.w, rect.h]
                         .iter()
+                        // money-rounding: a layout ratio, not money
                         .map(|v| format!("{}", (v * 10_000.0).round() / 10_000.0))
                         .collect::<Vec<_>>()
                         .join(" "),
@@ -1176,6 +1177,7 @@ fn workspace_page(path: &str) -> bool {
 }
 
 fn pct(fraction: f64) -> String {
+    // money-rounding: a layout width, not money
     format!("{}%", (fraction * 100_000.0).round() / 1000.0)
 }
 

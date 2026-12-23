@@ -383,6 +383,7 @@ impl Scale {
         let decimals = (0..=6)
             .find(|d| {
                 let s = scaled * 10f64.powi(*d as i32);
+                // money-rounding: an axis step test, not money
                 (s - s.round()).abs() < 1e-6 * s.abs().max(1.0)
             })
             .unwrap_or(6);
@@ -402,6 +403,7 @@ impl Scale {
         if self.scientific {
             return format!("{value:.1e}");
         }
+        // money-rounding: an f64 axis tick, not a stored figure
         let text = format!("{:.*}", self.decimals, (value / self.unit).abs());
         format!("{}{}", grouped(value < 0.0, &text), self.suffix)
     }

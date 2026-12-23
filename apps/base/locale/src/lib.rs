@@ -14,7 +14,7 @@ mod money;
 mod numbers;
 
 pub use catalog::{Entry, SUPPORTED};
-pub use money::money;
+pub use money::{money, money_in_full, round_money, unit_price, UNIT_PRICE_PLACES};
 pub use numbers::{grouped, Numbers};
 
 use bilibi_database::{Error, MutationTransaction, Result};

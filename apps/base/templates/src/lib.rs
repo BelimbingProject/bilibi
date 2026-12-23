@@ -48,7 +48,7 @@ use provenance;
 inventory::submit! {
     Module {
         id: MODULE, layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/agent_api","base/artifacts","base/authz","base/branding","base/database","base/datetime","base/labels","base/menu","base/module_registry","base/party_ids","base/queue","base/schedule","base/settings","base/tenancy","base/ui"],
+        dependencies: &["base/agent_api","base/artifacts","base/authz","base/branding","base/database","base/datetime","base/labels","base/locale","base/menu","base/module_registry","base/party_ids","base/queue","base/schedule","base/settings","base/tenancy","base/ui"],
         migrations: &[
             ("base-templates-001-revisions", include_str!("../migrations/001-revisions.sql")),
             ("base-templates-002-print-revisions", include_str!("../migrations/002-print-revisions.sql")),

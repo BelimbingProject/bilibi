@@ -1,5 +1,27 @@
-//! Money as pages, documents and exports for people show it.
+//! Money as pages, documents and exports for people show it, and the one
+//! rounding of a money amount (ADR 48).
 use rust_decimal::{Decimal, RoundingStrategy};
+
+/// The most decimal places a unit price or unit cost keeps, in any currency.
+pub const UNIT_PRICE_PLACES: u32 = 4;
+
+/// Round an amount half away from zero to exactly `places` decimals.
+///
+/// The only rounding of money in Bilibi: 0.125 is 0.13 and -0.125 is -0.13.
+/// Take `places` from the currency or the company's book. A module that may
+/// depend on Core rounds a line, a tax or a split with
+/// `bilibi_currency::Places`, which is built on this.
+///
+/// Shared helper: `let share = bilibi_locale::round_money(amount, currency.minor_units);`
+pub fn round_money(amount: Decimal, places: u32) -> Decimal {
+    let mut fixed = amount.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero);
+    fixed.rescale(places);
+    if fixed.is_zero() {
+        // A tiny negative rounds to 0.00, never -0.00.
+        fixed.set_sign_positive(true);
+    }
+    fixed
+}
 
 /// Show an amount with exactly `places` decimals and comma thousands groups.
 ///
@@ -7,12 +29,11 @@ use rust_decimal::{Decimal, RoundingStrategy};
 ///
 /// Shared helper: `let shown = bilibi_locale::money(total, currency.minor_units);`
 pub fn money(amount: Decimal, places: u32) -> String {
-    let mut fixed = amount.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero);
-    fixed.rescale(places);
+    let fixed = round_money(amount, places);
     let digits = fixed.abs().to_string();
     let (whole, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
     let mut out = String::with_capacity(digits.len() + whole.len() / 3 + 1);
-    if fixed.is_sign_negative() && !fixed.is_zero() {
+    if fixed.is_sign_negative() {
         out.push('-');
     }
     for (i, digit) in whole.char_indices() {
@@ -26,4 +47,24 @@ pub fn money(amount: Decimal, places: u32) -> String {
         out.push_str(fraction);
     }
     out
+}
+
+/// Show a unit price or unit cost with at least `places` decimals and up to 4.
+///
+/// With 2 places, `47.6` shows `47.60` and `0.0125` shows `0.0125`.
+///
+/// Shared helper: `let shown = bilibi_locale::unit_price(price, currency.minor_units);`
+pub fn unit_price(price: Decimal, places: u32) -> String {
+    let kept = round_money(price, places.max(UNIT_PRICE_PLACES));
+    money_in_full(kept, places)
+}
+
+/// Show an amount with every digit it holds, and at least `places` decimals.
+///
+/// For a figure that is already settled, such as one on an issued document:
+/// it is never rounded again.
+///
+/// Shared helper: `let shown = bilibi_locale::money_in_full(stored, currency.minor_units);`
+pub fn money_in_full(amount: Decimal, places: u32) -> String {
+    money(amount, amount.normalize().scale().max(places))
 }

@@ -133,7 +133,14 @@ impl Html {
             PrintValue::Text(text) => self.multiline(text),
             PrintValue::Integer(number) => write!(self, "{number}"),
             PrintValue::Decimal(number) => write!(self, "{number}"),
-            PrintValue::Money { amount, currency } => write!(self, "{currency} {amount}"),
+            PrintValue::Money {
+                amount,
+                currency,
+                places,
+            } => {
+                let shown = bilibi_locale::money_in_full(amount, places);
+                write!(self, "{currency} {shown}")
+            }
             PrintValue::Date(date) => write!(self, "{date}"),
             PrintValue::Boolean(flag) => write!(self, "{flag}"),
             PrintValue::Address(lines) => {

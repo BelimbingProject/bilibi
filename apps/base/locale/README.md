@@ -36,7 +36,10 @@ those rows directly, and do not keep a second locale list in a template or host.
   catalogue is not a translation claim. `language()` is what a future copy
   adapter would use.
 - `grouped(locale, value)` shows a whole number with the locale's digit grouping (`1,240`), and plain digits for a locale outside the catalogue. It is the one count display for pages.
+- `round_money(amount, places)` is the one rounding of a money amount, half away from zero ([ADR 48](../../../docs/architecture/decisions/48-one-money-rounding-rule.md)). A module that may depend on Core uses `bilibi_currency::Places` for a line, a tax or a split.
 - `money(amount, places)` shows an amount with exactly `places` decimals, rounded half away from zero, with comma thousands groups (`-1,234.57`). It is the one money display for pages, documents and exports for people; it is not locale-aware yet.
+- `unit_price(price, places)` shows a unit price or unit cost with at least `places` decimals and up to 4 (`47.60`, `0.0125`).
+- `money_in_full(amount, places)` shows every digit an already settled figure holds, with at least `places` decimals. Printed documents use it, so a reprint never rounds an issued figure.
 - The definition leaves `editor` unset. The settings editor (P3) and the System
   localization page (O5) contribute editor metadata and its capability together.
 

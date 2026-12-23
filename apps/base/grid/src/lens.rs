@@ -14,6 +14,7 @@ use crate::{Agg, Column, ColumnKind, FieldType};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::flex_table::{self, Cell, ColumnType, FlexColumn, Scale};
 use jiff::{civil, Timestamp};
+use rust_decimal::Decimal;
 use serde_json::Value;
 
 pub use bilibi_ui::flex_table::Lens;
@@ -149,22 +150,41 @@ pub fn cell(
     cell
 }
 
+/// The places a figure shows at least: a column does not say whose currency it
+/// is in, and most have two.
+const FIGURE_PLACES: u32 = 2;
+
 /// The text of a value as a cell shows it when it is not a date or timestamp.
-/// Figures follow the column's type: decimals and floats with two places.
+/// A decimal shows every digit it holds, because rounding to two would show a
+/// wrong amount in a currency with three. An average or a float is rounded.
 pub fn text(value: &Value, column: &Column) -> String {
     match value {
         Value::Null => String::new(),
         Value::Bool(true) => "Yes".into(),
         Value::Bool(false) => "No".into(),
-        Value::Number(number) => match column.ty {
-            FieldType::Decimal | FieldType::Float => {
-                number.as_f64().map(two_places).unwrap_or_default()
+        Value::Number(number) => match (column.agg, column.ty, exact(value)) {
+            (Some(Agg::Avg), _, Some(average)) => bilibi_locale::unit_price(average, FIGURE_PLACES),
+            (_, FieldType::Decimal, Some(figure)) => {
+                bilibi_locale::money_in_full(figure, FIGURE_PLACES)
             }
+            (_, FieldType::Float, Some(figure)) => bilibi_locale::money(figure, FIGURE_PLACES),
             _ => number.to_string(),
         },
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
+}
+
+/// A projected number as an exact decimal, so sums and rounding never run on
+/// binary floating point. `None` for anything else, or a figure past 28 digits.
+pub fn exact(value: &Value) -> Option<Decimal> {
+    let Value::Number(number) = value else {
+        return None;
+    };
+    let text = number.to_string();
+    Decimal::from_str_exact(&text)
+        .or_else(|_| Decimal::from_scientific(&text))
+        .ok()
 }
 
 /// A projected date or timestamp keeps its type; everything else is text.
@@ -191,39 +211,37 @@ fn timestamp(raw: &str) -> Option<Timestamp> {
 
 /// The change under the delta lens: a rollup's value now against the same
 /// aggregate as of the date (nothing before it counts from zero).
-fn delta(value: &Value, column: &Column, lens: Lens, extras: Extras<'_>) -> Option<f64> {
+fn delta(value: &Value, column: &Column, lens: Lens, extras: Extras<'_>) -> Option<Decimal> {
     if lens != Lens::Delta || column.kind != ColumnKind::Rollup {
         return None;
     }
-    let now = number(value, column.ty)?;
-    Some(
-        match extras.before.and_then(|before| number(before, column.ty)) {
-            Some(before) => now - before,
-            None => now,
-        },
-    )
-}
-
-/// A change with its sign: whole changes as integers, others to two places,
-/// a minus sign (U+2212) below zero and ± at zero.
-fn signed(delta: f64) -> String {
-    let rounded = (delta * 100.0).round() / 100.0;
-    let sign = if rounded < 0.0 {
-        "−"
-    } else if rounded > 0.0 {
-        "+"
-    } else {
-        "±"
+    let now = exact(value)?;
+    let change = match extras.before.and_then(exact) {
+        Some(before) => now.checked_sub(before)?,
+        None => now,
     };
-    if rounded == rounded.trunc() {
-        format!("{sign}{}", rounded.abs() as i64)
-    } else {
-        format!("{sign}{:.2}", rounded.abs())
-    }
+    Some(match (column.agg, column.ty) {
+        (Some(Agg::Avg), _) => bilibi_locale::round_money(change, bilibi_locale::UNIT_PRICE_PLACES),
+        (_, FieldType::Float) => bilibi_locale::round_money(change, FIGURE_PLACES),
+        _ => change,
+    })
 }
 
-fn two_places(value: f64) -> String {
-    format!("{:.2}", (value * 100.0).round() / 100.0)
+/// A change with its sign: whole changes as integers, others in full with at
+/// least two places, a minus sign (U+2212) below zero and ± at zero.
+fn signed(delta: Decimal) -> String {
+    let sign = if delta.is_zero() {
+        "±"
+    } else if delta.is_sign_negative() {
+        "−"
+    } else {
+        "+"
+    };
+    let places = if delta.is_integer() { 0 } else { FIGURE_PLACES };
+    format!(
+        "{sign}{}",
+        bilibi_locale::money_in_full(delta.abs(), places)
+    )
 }
 
 /// A value on the column's number line: figures as themselves, a date as its
@@ -291,7 +309,9 @@ fn band(n: f64, scale: Scale, value: &Value) -> u8 {
                 0
             }
         }
+        // money-rounding: a colour band, not money
         Scale::Categorical => (n * 7.0).round() as u8,
+        // money-rounding: a colour band, not money
         Scale::Sequential => ((n * f64::from(BANDS)).trunc() as u8).min(BANDS - 1),
     }
 }

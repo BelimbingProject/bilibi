@@ -15,6 +15,7 @@ bilibi-branding.workspace = true
 bilibi-database.workspace = true
 bilibi-datetime.workspace = true
 bilibi-labels.workspace = true
+bilibi-locale.workspace = true
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-party-ids.workspace = true

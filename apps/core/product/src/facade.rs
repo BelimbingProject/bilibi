@@ -1,6 +1,6 @@
 use crate::{MANAGE, PRICES_MANAGE, VIEW};
 use bilibi_authz::authorize_key;
-use bilibi_currency::Currencies;
+use bilibi_currency::{Currencies, Places};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -90,9 +90,7 @@ pub struct Price {
 }
 impl Price {
     fn row(row: &Row) -> Result<Self> {
-        let scale = row.get::<_, i16>("minor_units") as u32;
-        let mut amount: Decimal = row.get("amount");
-        amount.rescale(scale);
+        let minor_units = row.get::<_, i16>("minor_units") as u32;
         Ok(Self {
             id: row.get("id"),
             product: row.get("product_id"),
@@ -102,12 +100,16 @@ impl Price {
                 .get::<_, String>("effective_on")
                 .parse()
                 .map_err(|_| Error::Internal)?,
-            amount,
+            amount: padded(row.get("amount"), minor_units),
         })
     }
     pub fn to_json(&self) -> Value {
         json!({"id":self.id,"product":self.product,"selling_company":self.selling_company,"currency":self.currency,"effective_on":self.effective_on.to_string(),"amount":self.amount.to_string()})
     }
+}
+/// A price keeps its own decimals, and at least the currency's.
+fn padded(price: Decimal, minor_units: u32) -> Decimal {
+    bilibi_locale::round_money(price, price.normalize().scale().max(minor_units))
 }
 /// Tenant-wide product identity and company-authorized dated selling prices.
 pub struct ProductQuery<'a> {
@@ -410,18 +412,18 @@ impl Products {
         }
         if input.amount < Decimal::ZERO
             || input.amount >= Decimal::from(1_000_000_000_000_000i64)
-            || input.amount.normalize().scale() > currency.minor_units
+            || Places::UNIT_PRICE.check(input.amount).is_err()
         {
             return Ok(Err(invalid(
                 "amount",
                 &format!(
-                    "Use a nonnegative amount with up to {} decimal places.",
-                    currency.minor_units
+                    "Enter 0 or more, with up to {} decimal places.",
+                    Places::UNIT_PRICE.get()
                 ),
             )));
         }
         if client.query_opt("SELECT id FROM core_product_prices WHERE tenant_id=$1 AND product_id=$2 AND selling_company=$3 AND currency=$4 AND effective_on=$5::text::date",&[&scope.tenant(),&input.product,&input.selling_company,&input.currency,&input.effective_on.to_string()]).await?.is_some() {return Ok(Err(invalid("effective_on","A price already starts on this date for this company and currency.")));}
-        input.amount.rescale(currency.minor_units);
+        input.amount = padded(input.amount, currency.minor_units);
         Ok(Ok(input))
     }
     /// Add a dated amount. Earlier prices are never overwritten.

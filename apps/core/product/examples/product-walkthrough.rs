@@ -263,10 +263,11 @@ async fn main() -> Result<(), Error> {
         amount: "1200.00".parse()?,
     };
     for (currency, amount) in [
-        ("MYR", "12.345"),
+        ("MYR", "0.0125"),
+        ("MYR", "12.5"),
         ("JPY", "12.1"),
-        ("KWD", "12.3456"),
         ("USD", "12.00"),
+        ("MYR", "0.01255"),
         ("MYR", "-1.00"),
     ] {
         let attempt = PriceInput {
@@ -275,7 +276,7 @@ async fn main() -> Result<(), Error> {
             ..price.clone()
         };
         println!(
-            "invalid {currency} {amount}: {:?}",
+            "price {currency} {amount}: {:?}",
             products
                 .preview_price(&**client, &manager, &attempt)
                 .await?

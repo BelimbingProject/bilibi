@@ -17,6 +17,9 @@ Before writing a small helper, use one of these. To add one, give a public Base 
 | `bilibi_datetime::utc_offset_label` | Show a zone's offset from UTC at an instant, such as `UTC+08:00`. | `let offset = bilibi_datetime::utc_offset_label(zone, Timestamp::now());` | [datetime/src/lib.rs](datetime/src/lib.rs) |
 | `bilibi_locale::grouped` | Show a whole number with the locale's digit grouping (`1,240`). | `let shown = bilibi_locale::grouped(locale, count);` | [locale/src/numbers.rs](locale/src/numbers.rs) |
 | `bilibi_locale::money` | Show an amount with exactly `places` decimals and comma thousands groups. | `let shown = bilibi_locale::money(total, currency.minor_units);` | [locale/src/money.rs](locale/src/money.rs) |
+| `bilibi_locale::money_in_full` | Show an amount with every digit it holds, and at least `places` decimals. | `let shown = bilibi_locale::money_in_full(stored, currency.minor_units);` | [locale/src/money.rs](locale/src/money.rs) |
+| `bilibi_locale::round_money` | Round an amount half away from zero to exactly `places` decimals. | `let share = bilibi_locale::round_money(amount, currency.minor_units);` | [locale/src/money.rs](locale/src/money.rs) |
+| `bilibi_locale::unit_price` | Show a unit price or unit cost with at least `places` decimals and up to 4. | `let shown = bilibi_locale::unit_price(price, currency.minor_units);` | [locale/src/money.rs](locale/src/money.rs) |
 | `bilibi_search::terms` | Read what a person typed into a safe `tsquery` and plain-lookup text. | `let terms = bilibi_search::terms(&query.search);` | [search/src/query.rs](search/src/query.rs) |
 | `bilibi_ui::active_badge` | Render the Active (success) or Inactive (neutral) status badge. | `.slot("status", bilibi_ui::active_badge(account.active))` | [ui/src/components.rs](ui/src/components.rs) |
 | `bilibi_ui::file_size` | Show a byte count as B, KB or MB. | `let size = bilibi_ui::file_size(48_213);` | [ui/src/components.rs](ui/src/components.rs) |

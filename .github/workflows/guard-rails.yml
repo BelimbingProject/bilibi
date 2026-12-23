@@ -1,7 +1,8 @@
 # Checks that turn a repeated review correction into a deterministic rule, with no
 # compile: forbidden code (scripts/forbidden-code.py), page templates that set
 # their own vertical gap (scripts/page-spacing.py, DESIGN.md Spacing), only host
-# crates reaching the process pool (scripts/db-hosts.py, ADR 38), ratchets that
+# crates reaching the process pool (scripts/db-hosts.py, ADR 38), money rounded
+# outside the shared rule (scripts/money-rounding.py, ADR 48), ratchets that
 # may only fall (scripts/ratchets.py) and the list of new escape hatches the pull
 # request body must explain under "## Exceptions" (scripts/exceptions.py). Its own
 # workflow so it
@@ -36,6 +37,8 @@ jobs:
         run: python3 scripts/page-spacing.py
       - name: Only hosts reach the process pool (ADR 38)
         run: python3 scripts/db-hosts.py
+      - name: Money is rounded only by the shared rule (ADR 48)
+        run: python3 scripts/money-rounding.py
       - name: Escape hatches may only shrink
         run: python3 scripts/ratchets.py --base "origin/${{ github.base_ref }}"
       - name: New escape hatches are explained in the pull request
