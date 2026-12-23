@@ -27,9 +27,10 @@ fn require(ok: bool, detail: impl Into<String>) -> Result<()> {
 
 /// The keys Tenant Admin holds, each for a stated job.
 const HOLDS: &[(&str, &str)] = &[
+    ("tenancy.tenant.view", "read its own tenant's details"),
     (
-        "tenancy.tenant.view",
-        "open the tenant page and its desk overview",
+        "admin.user.list",
+        "open the Users page to manage staff and desks",
     ),
     ("admin.user.view", "read a staff account of its tenant"),
     (

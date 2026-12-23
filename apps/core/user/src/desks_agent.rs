@@ -131,7 +131,7 @@ impl WriteHandler for Set {
         "core/user"
     }
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
-        Some(bilibi_agent_api::ResultPage::fixed("/tenant"))
+        Some(bilibi_agent_api::ResultPage::fixed("/users"))
     }
     fn resolve_page(&self, input: &Value, _output: &Value) -> Option<bilibi_agent_api::ResultPage> {
         if input.get("person_id").and_then(Value::as_i64).is_some() {

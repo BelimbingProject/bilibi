@@ -608,7 +608,7 @@ impl Panel {
         Ok(html)
     }
 
-    fn no_desk(&self, can_open_tenant: bool) -> Result<LiveBody> {
+    fn no_desk(&self, can_manage_desks: bool) -> Result<LiveBody> {
         let heading_id = format!("{}-heading", self.anchor);
         let mut top = render(SectionHeading {
             title: "Consent",
@@ -626,18 +626,18 @@ impl Panel {
         }
         let mut empty = EmptyState::missing(
             "No desk",
-            if can_open_tenant {
-                "Assign a desk in Tenant to view company consent."
+            if can_manage_desks {
+                "Assign a desk in Users to view company consent."
             } else {
-                "Ask a tenant owner for a desk to view company consent."
+                "Ask an administrator for a desk to view company consent."
             },
         )
         .id(format!("{}-no-desk", self.anchor));
-        if can_open_tenant {
+        if can_manage_desks {
             empty = empty.action(render(Button {
-                id: &format!("{}-tenant", self.anchor),
-                href: "/tenant",
-                body: Html::text("Open Tenant"),
+                id: &format!("{}-users", self.anchor),
+                href: "/users",
+                body: Html::text("Open Users"),
                 ..Button::default()
             })?);
         }
@@ -685,9 +685,10 @@ impl Panel {
         let Some(company) = self.company else {
             self.draft = None;
             self.lift = None;
-            let can_open_tenant =
-                bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await?;
-            return self.no_desk(can_open_tenant);
+            let can_manage_desks =
+                bilibi_authz::holds_proof(&**client, scope, bilibi_user::DESK_MANAGE).await?
+                    && bilibi_authz::holds_proof(&**client, scope, bilibi_user::LIST).await?;
+            return self.no_desk(can_manage_desks);
         };
         let standing = consent.for_person(db, scope, company, self.person).await?;
         let versions = consent

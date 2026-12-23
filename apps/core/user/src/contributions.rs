@@ -62,11 +62,11 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
         role("user_viewer", "User Viewer", "Read-only access to user management.", READ),
         role("user_editor", "User Editor", "Read-write access to user management.", ALL),
         role("tenant_owner", "Tenant Owner", "Contributed system role; reconciled explicitly", ALL),
-        // Runs the tenant's people and desks without owning it: read and update
-        // staff accounts, link a Person (the picker is admin.person.list) and
-        // give or take a desk. No account creation, invitation, deletion or
+        // Runs the tenant's people and desks without owning it: list, read and
+        // update staff accounts, link a Person (the picker is admin.person.list)
+        // and give or take a desk. No account creation, invitation, deletion or
         // credential key.
-        RoleDefinition::extension("tenant_admin", &[VIEW, UPDATE, DESK_MANAGE]),
+        RoleDefinition::extension("tenant_admin", &[LIST, VIEW, UPDATE, DESK_MANAGE]),
     ],
     system_principals: &[],
 }) }
@@ -83,16 +83,6 @@ bilibi_menu::contribute!(
         .icon("users")
         .requires(bilibi_menu::Requirement::Capability(LIST))
         .order(30)
-);
-
-// The tenant owner's own page, beside the platform operator's Tenancy group.
-bilibi_menu::contribute!(
-    "core/user",
-    bilibi_menu::MenuItem::page(crate::tenant_desks::MENU_ID, "Tenant", "/tenant")
-        .under("admin.tenancy")
-        .icon("building-office-2")
-        .requires(bilibi_menu::Requirement::Capability(bilibi_tenancy::VIEW))
-        .order(5)
 );
 
 // What Core User puts in the Grid catalog:
@@ -147,11 +137,6 @@ inventory::submit! {
         validator: Some(Validator { accepts: invitation_days_accepts, message: "must be from 1 to 60 days" }),
         editor: None,
     }))
-}
-inventory::submit! {
-    Contribution::new(ROUTES, "core/user.tenant_desks", Provenance { module: "core/user", source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
-        method: Method::Get, path: "/tenant", service: "core/user.pages", operation: "tenant_desks", access: Access::Capability(bilibi_tenancy::VIEW), framed: true,
-    })
 }
 inventory::submit! {
     Contribution::new(ROUTES, "core/user.detail", Provenance { module: "core/user", source: file!(), line: line!() }, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,

@@ -218,10 +218,10 @@ impl Panel {
             ..SectionHeading::default()
         })?;
         if may_manage && !has_desk {
-            let can_open_tenant = self.pages.can_open_tenant(db, scope).await?;
+            let can_manage_desks = self.pages.can_manage_desks(db, scope).await?;
             body.push(&no_desk_alert(
                 &format!("{anchor}-no-desk"),
-                can_open_tenant,
+                can_manage_desks,
             )?);
         }
         let table_id = format!("{anchor}-table");

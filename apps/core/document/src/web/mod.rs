@@ -179,10 +179,13 @@ impl Pages {
         let client = db.get().await?;
         self.picklists.choices(&**client, scope, list, parent).await
     }
-    /// Whether the signed-in reader can open `/tenant` to assign a desk.
-    pub(crate) async fn can_open_tenant(&self, db: &Db, scope: &Scope) -> Result<bool> {
+    /// Whether the signed-in reader can open `/users` to assign a desk.
+    pub(crate) async fn can_manage_desks(&self, db: &Db, scope: &Scope) -> Result<bool> {
         let client = db.get().await?;
-        bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await
+        Ok(
+            bilibi_authz::holds_proof(&**client, scope, bilibi_user::DESK_MANAGE).await?
+                && bilibi_authz::holds_proof(&**client, scope, bilibi_user::LIST).await?,
+        )
     }
     /// How a stored code shows: its label, marked when retired.
     async fn label(
@@ -345,17 +348,17 @@ pub(crate) fn refusal(error: bilibi_agent_api::Error, failed: &str) -> Result<Re
 }
 
 /// Upfront notice when a manager has no desk and cannot file documents yet.
-pub(crate) fn no_desk_alert(id: &str, can_open_tenant: bool) -> Result<Html> {
-    let mut body = Html::text(if can_open_tenant {
+pub(crate) fn no_desk_alert(id: &str, can_manage_desks: bool) -> Result<Html> {
+    let mut body = Html::text(if can_manage_desks {
         "Documents cannot be added yet because your account has no desk. "
     } else {
         crate::model::NO_DESK
     });
-    if can_open_tenant {
+    if can_manage_desks {
         body.push(&render(ActionLink {
-            id: &format!("{id}-tenant"),
-            href: "/tenant",
-            body: Html::text("Open Tenant"),
+            id: &format!("{id}-users"),
+            href: "/users",
+            body: Html::text("Open Users"),
             ..ActionLink::default()
         })?);
         body.push(&Html::text(" to assign a desk in a company."));
@@ -369,17 +372,17 @@ pub(crate) fn no_desk_alert(id: &str, can_open_tenant: bool) -> Result<Html> {
 }
 
 /// Unfiltered empty state on `/documents` when a manager has no desk yet.
-pub(crate) fn no_desk_empty(can_open_tenant: bool) -> Result<EmptyState> {
-    if can_open_tenant {
+pub(crate) fn no_desk_empty(can_manage_desks: bool) -> Result<EmptyState> {
+    if can_manage_desks {
         Ok(EmptyState::missing(
             "No documents yet",
-            "Documents cannot be added yet because your account has no desk. Open Tenant to assign a desk in a company.",
+            "Documents cannot be added yet because your account has no desk. Open Users to assign a desk in a company.",
         )
         .action(render(Button {
             id: "documents-setup-desk",
-            href: "/tenant",
+            href: "/users",
             variant: ButtonVariant::Primary,
-            body: Html::text("Open Tenant"),
+            body: Html::text("Open Users"),
             ..Button::default()
         })?))
     } else {

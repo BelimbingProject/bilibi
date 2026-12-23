@@ -161,9 +161,23 @@ impl Profile {
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
         let pages: Vec<LandingPage> = self.pages.users.landing_pages(&**client, scope).await?;
         let image_url = self.pages.users.profile_image_url(&**client, scope).await;
-        let can_open_tenant = scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
+        let desk_href = if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
             && scope.current_company().is_none()
-            && bilibi_authz::holds_proof(&**client, scope, bilibi_tenancy::VIEW).await?;
+            && bilibi_authz::holds_proof(&**client, scope, crate::contributions::DESK_MANAGE)
+                .await?
+        {
+            if bilibi_authz::holds_proof(&**client, scope, crate::contributions::VIEW).await? {
+                Some(format!("/users/{}", scope.user()))
+            } else if bilibi_authz::holds_proof(&**client, scope, crate::contributions::LIST)
+                .await?
+            {
+                Some("/users".to_owned())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         db.release();
         let name = render(
             &Field::in_form("profile", "name")
@@ -270,18 +284,18 @@ impl Profile {
         let desk_notice = if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
             && scope.current_company().is_none()
         {
-            let body = if can_open_tenant {
+            let body = if let Some(href) = desk_href.as_deref() {
                 let mut html = Html::text("Your account has no desk yet. ");
                 html.push(&render(&ActionLink {
-                    id: "profile-no-desk-tenant",
-                    href: "/tenant",
-                    body: Html::text("Open Tenant"),
+                    id: "profile-no-desk-users",
+                    href,
+                    body: Html::text("Add a desk"),
                     ..ActionLink::default()
                 })?);
-                html.push(&Html::text(" to assign a desk in a company."));
+                html.push(&Html::text(" to work in a company."));
                 html
             } else {
-                Html::text("Your account has no desk yet, so ask a tenant owner for a desk.")
+                Html::text("Your account has no desk yet. Ask an administrator for a desk.")
             };
             render(&Alert {
                 id: "profile-no-desk-notice",

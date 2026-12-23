@@ -542,8 +542,8 @@ impl Index {
         let marks = self.pages.documents.marks(db, scope, &ids).await?;
         let may_manage = self.pages.documents.may_manage(db, scope).await?;
         let has_desk = scope.current_company().is_some();
-        let can_open_tenant = if may_manage && !has_desk {
-            self.pages.can_open_tenant(db, scope).await?
+        let can_manage_desks = if may_manage && !has_desk {
+            self.pages.can_manage_desks(db, scope).await?
         } else {
             false
         };
@@ -639,7 +639,7 @@ impl Index {
             ..Header::default()
         })?);
         if may_manage && !has_desk && !empty_unfiltered {
-            body.push(&no_desk_alert("documents-no-desk", can_open_tenant)?);
+            body.push(&no_desk_alert("documents-no-desk", can_manage_desks)?);
         }
         let form = self.list.filters_form();
         let mut show_choices = vec![
@@ -769,7 +769,7 @@ impl Index {
                 };
                 EmptyState::missing(title, detail).action(clear)
             } else if may_manage && !has_desk {
-                no_desk_empty(can_open_tenant)?
+                no_desk_empty(can_manage_desks)?
             } else {
                 let empty = EmptyState::missing(
                     "No documents yet",

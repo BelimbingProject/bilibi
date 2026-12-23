@@ -95,7 +95,7 @@ Do not build a step list, step form or path renumbering of your own. The editor 
 
 ### Doors
 
-- Page: `/workflow/definitions` under Administration, and a link from the Tenant page.
+- Page: `/workflow/definitions` under Administration.
 - Agent operations: `base.workflow.definitions.{list,versions,get,validate,diff,draft.save,draft.discard,publish,restore,copy}`.
 - History: the audit record history of `base/workflow.definition`.
 

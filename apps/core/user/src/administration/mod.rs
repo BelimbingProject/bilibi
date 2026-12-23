@@ -4,6 +4,8 @@
 //! Visibility is the scope's tenant: every live staff account of the tenant,
 //! with its explicit desks and visible roles. Accounts without desks remain
 //! listed so an administrator can still reach them.
+mod bulk_desks;
+mod cells;
 mod query;
 mod web;
 
@@ -174,6 +176,6 @@ inventory::submit! {
 // the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, SERVICE, bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: SERVICE,
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("reset_two_factor", crate::two_factor::recovery::RESET), ("revoke", crate::invitations_agent::REVOKE), ("resend", crate::invitations_agent::RESEND), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ],
+    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("reset_two_factor", crate::two_factor::recovery::RESET), ("revoke", crate::invitations_agent::REVOKE), ("resend", crate::invitations_agent::RESEND), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ("assign_desks", "core.user.desk.set")],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

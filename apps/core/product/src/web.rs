@@ -125,7 +125,7 @@ impl Pages {
             total: 0,
             company: None,
             has_company: false,
-            can_open_tenant: false,
+            can_manage_desks: false,
             can_manage: false,
             can_price: false,
             company_archived: false,
@@ -226,8 +226,8 @@ struct State {
     company: Option<i64>,
     /// Whether the person can reach any company, so the desk switcher has a choice.
     has_company: bool,
-    /// Whether the viewer can open `/tenant` to assign a desk.
-    can_open_tenant: bool,
+    /// Whether the viewer can open `/users` to assign a desk.
+    can_manage_desks: bool,
     can_manage: bool,
     can_price: bool,
     company_archived: bool,
@@ -298,8 +298,8 @@ impl State {
                     .reachable_organisations(client, scope)
                     .await?
                     .is_empty();
-                self.can_open_tenant =
-                    bilibi_authz::holds_proof(client, scope, bilibi_tenancy::VIEW).await?;
+                self.can_manage_desks =
+                    held.contains("admin.user.desk.manage") && held.contains("admin.user.list");
             }
             self.product = Some(self.pages.products.get(client, scope, id).await?);
             if let Some(company) = self.company {
@@ -1048,18 +1048,18 @@ impl State {
                     "Selling company",
                     if self.has_company {
                         "Choose a company in the desk switcher at the top of the page to see selling prices."
-                    } else if self.can_open_tenant {
-                        "Assign a desk in Tenant to see selling prices."
+                    } else if self.can_manage_desks {
+                        "Assign a desk in Users to see selling prices."
                     } else {
-                        "You have no desk yet. Ask a tenant owner for a desk in a company."
+                        "You have no desk yet. Ask an administrator for a desk in a company."
                     },
                 )
                 .id("product-selling-company");
-                if !self.has_company && self.can_open_tenant {
+                if !self.has_company && self.can_manage_desks {
                     empty = empty.action(render(Button {
-                        id: "product-selling-company-tenant",
-                        href: "/tenant",
-                        body: Html::text("Open Tenant"),
+                        id: "product-selling-company-users",
+                        href: "/users",
+                        body: Html::text("Open Users"),
                         ..Button::default()
                     })?);
                 }

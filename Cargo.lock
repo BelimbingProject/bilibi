@@ -2486,7 +2486,6 @@ dependencies = [
  "bilibi-ui",
  "bilibi-walkthrough-fixture",
  "bilibi-web",
- "bilibi-workflow",
  "data-encoding",
  "futures-util",
  "getrandom 0.4.3",
