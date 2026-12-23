@@ -291,6 +291,37 @@ async fn main() -> Result<()> {
         ]
     );
     assert_eq!(dashboard["grid"]["placed"], dashboard["grid"]["default"]);
+    // The Companies stat strip shows Total and Active counts only; the top bar
+    // already names the current company so it does not repeat or truncate it.
+    let company_pages = app
+        .services
+        .get::<PageService<Scope, Error>>("core/company.pages")?;
+    let stats_path = HashMap::from([("entry".into(), "base-dashboard-company-stats".into())]);
+    let stats_query = HashMap::from([
+        ("editing".into(), "false".into()),
+        ("refresh".into(), "60000".into()),
+    ]);
+    let stats_page = company_pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "dashboard_companies",
+            scope: Some(&manager),
+            path: &stats_path,
+            query: &stats_query,
+            body: &[],
+            framed: false,
+        })
+        .await?;
+    assert!(
+        stats_page.html.contains("id=\"stat-companies\"")
+            && stats_page.html.contains(">Total<")
+            && stats_page.html.contains(">Active<")
+            && !stats_page.html.contains("stat-companies-item-2")
+            && !stats_page.html.contains("Current"),
+        "unexpected Companies stat strip HTML: {}",
+        stats_page.html
+    );
     let spare_grid = ids(&dashboard["grid"]["available"]);
     for opt_in in [
         "base-dashboard-user-stats",

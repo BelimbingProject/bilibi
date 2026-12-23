@@ -1,17 +1,16 @@
 //! The dashboard entries (embed
 //! `dashboard.companies`, and `DashboardCompanyPanel`, embed
-//! `dashboard.company`): the tenant's live company counts beside the viewer's
-//! company name, and that company's facts. The viewer's company is the one
-//! they are working in (`Scope::current_company`: the chosen, remembered or
-//! first valid desk). A missing desk is not a refusal: the card has no
-//! current company to show. Both read
-//! `summary` once per refresh period the dashboard asks for; `dashboard.companies`
+//! `dashboard.company`): the tenant's live company counts, and the viewer's
+//! current company facts. The viewer's company is the one they are working in
+//! (`Scope::current_company`: the chosen, remembered or first valid desk). A
+//! missing desk is not a refusal: the card has no current company to show.
+//! Both refresh at the period the dashboard asks for; `dashboard.companies`
 //! requires `admin.company.update`, `dashboard.company` needs no capability to
 //! read, and each link is offered only to a reader its page admits.
 use super::views::render;
 use crate::{organisation::display_name, LIST, VIEW};
 use askama::Template;
-use bilibi_dashboard::PanelArgs;
+use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::RecordWords;
 use bilibi_tenancy::Scope;
@@ -23,6 +22,16 @@ use bilibi_ui::{
 use std::time::Instant;
 use tokio_postgres::GenericClient;
 
+async fn counts(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<(i64, i64)> {
+    let row = client
+        .query_one(
+            "SELECT count(*), count(*) FILTER (WHERE status = 'active') FROM companies WHERE tenant_id = $1 AND deleted_at IS NULL",
+            &[&scope.tenant()],
+        )
+        .await?;
+    Ok((row.get(0), row.get(1)))
+}
+
 /// The one company a panel shows.
 struct Current {
     id: i64,
@@ -30,36 +39,23 @@ struct Current {
     name: String,
     status: String,
 }
-/// What a panel shows, read in one statement and so one snapshot: the
-/// viewer's current company by id, and either the tenant's live company counts
-/// (the strip) or only whether it has any (the card). The card never counts.
+/// What the current-company card shows, read in one statement and so one
+/// snapshot: the viewer's current company by id and whether the tenant has any
+/// live company. The card never counts.
 struct Summary {
-    /// Live companies and active ones; the card reads `(1, 0)` when any exists.
-    total: i64,
-    active: i64,
+    has_any: bool,
     company: Option<Current>,
 }
-async fn summary(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    counts: bool,
-) -> Result<Summary> {
+async fn summary(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<Summary> {
     let current = scope.current_company().map_or(0, |id| id.get());
-    let totals = if counts {
-        "(SELECT count(*) AS total, count(*) FILTER (WHERE status = 'active') AS active FROM companies WHERE tenant_id = $1 AND deleted_at IS NULL)"
-    } else {
-        "(SELECT count(*) AS total, 0::int8 AS active FROM (SELECT 1 FROM companies WHERE tenant_id = $1 AND deleted_at IS NULL LIMIT 1) one)"
-    };
     let row = client
         .query_one(
-            &format!("SELECT c.id, c.code, c.name, c.legal_name, c.status, t.total, t.active FROM {totals} t LEFT JOIN companies c ON c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL"),
+            "SELECT c.id, c.code, c.name, c.legal_name, c.status, t.has_any FROM (SELECT EXISTS (SELECT 1 FROM companies WHERE tenant_id = $1 AND deleted_at IS NULL) AS has_any) t LEFT JOIN companies c ON c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL",
             &[&scope.tenant(), &current],
         )
         .await?;
-    let total: i64 = row.get(5);
     Ok(Summary {
-        total,
-        active: row.get(6),
+        has_any: row.get(5),
         company: row.get::<_, Option<i64>>(0).map(|id| Current {
             id,
             code: row.get(1),
@@ -81,8 +77,6 @@ impl Cache {
         db: &Db,
         scope: &Scope,
         args: &PanelArgs,
-        link: &str,
-        counts: bool,
     ) -> Result<(&Summary, bool, bool, &RecordWords)> {
         let fresh = self
             .read
@@ -90,11 +84,10 @@ impl Cache {
             .is_some_and(|(_, _, _, _, at)| args.refresh.is_zero() || at.elapsed() < args.refresh);
         if !fresh {
             let client = db.get().await?;
-            let read = summary(&**client, scope, counts).await?;
-            let linked = bilibi_authz::holds(&**client, scope, link).await?;
-            let can_manage_desks = !counts
-                && read.company.is_none()
-                && read.total > 0
+            let read = summary(&**client, scope).await?;
+            let linked = bilibi_authz::holds(&**client, scope, VIEW).await?;
+            let can_manage_desks = read.company.is_none()
+                && read.has_any
                 && bilibi_authz::holds(&**client, scope, "admin.user.desk.manage").await?
                 && bilibi_authz::holds(&**client, scope, "admin.user.list").await?;
             let words = RecordWords::load(&**client, scope, "companies").await?;
@@ -133,13 +126,13 @@ fn only_refresh(input: &LiveInput<'_>) -> Result<()> {
 
 pub(crate) struct Stats {
     args: PanelArgs,
-    cache: Cache,
+    cache: PanelCache,
 }
 impl Stats {
     pub fn new(request: &PageRequest<'_, Scope>) -> Result<Self> {
         Ok(Self {
             args: PanelArgs::from_request(request)?,
-            cache: Cache { read: None },
+            cache: PanelCache::default(),
         })
     }
 }
@@ -147,19 +140,19 @@ impl LiveState<Scope, Error> for Stats {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             only_refresh(&request.input)?;
-            let (read, linked, _, _) = self
-                .cache
-                .summary(request.db, request.scope, &self.args, LIST, true)
-                .await?;
-            let mut items = vec![
-                StatItem::number("Total", read.total),
-                StatItem::number("Active", read.active),
-            ];
-            if let Some(company) = read.company.as_ref() {
-                items.push(StatItem::text("Current", company.name.as_str()));
-            } else if read.total == 0 {
-                items.push(StatItem::text("Current", "—"));
+            if let Some(html) = self.cache.fresh(&self.args) {
+                return Ok(LiveBody {
+                    html: html.to_owned(),
+                    rows: 1,
+                    ..LiveBody::default()
+                });
             }
+            let (total, active, linked) = {
+                let client = request.db.get().await?;
+                let (total, active) = counts(&**client, request.scope).await?;
+                let linked = bilibi_authz::holds(&**client, request.scope, LIST).await?;
+                (total, active, linked)
+            };
             let strip = render(&StatStrip {
                 id: "stat-companies",
                 title: "Companies",
@@ -168,15 +161,19 @@ impl LiveState<Scope, Error> for Stats {
                 } else {
                     ""
                 },
-                items,
+                items: vec![
+                    StatItem::number("Total", total),
+                    StatItem::number("Active", active),
+                ],
             })?;
             let id = self.args.id();
+            let html = render(&View {
+                id: &id,
+                body: strip,
+            })?
+            .to_string();
             Ok(LiveBody {
-                html: render(&View {
-                    id: &id,
-                    body: strip,
-                })?
-                .to_string(),
+                html: self.cache.store(html),
                 rows: 1,
                 ..LiveBody::default()
             })
@@ -202,10 +199,10 @@ impl LiveState<Scope, Error> for CurrentCompany {
             only_refresh(&request.input)?;
             let (read, linked, can_manage_desks, words) = self
                 .cache
-                .summary(request.db, request.scope, &self.args, VIEW, false)
+                .summary(request.db, request.scope, &self.args)
                 .await?;
             let id = self.args.id();
-            if read.company.is_none() && read.total > 0 && !self.args.editing {
+            if read.company.is_none() && read.has_any && !self.args.editing {
                 return Ok(LiveBody {
                     html: render(&View {
                         id: &id,
@@ -237,7 +234,7 @@ impl LiveState<Scope, Error> for CurrentCompany {
                 ..SectionHeading::default()
             })?;
             let content = match &read.company {
-                None if read.total == 0 => render(
+                None if !read.has_any => render(
                     &EmptyState::missing("No company yet.", "")
                         .id("dashboard-current-company-none"),
                 )?,
