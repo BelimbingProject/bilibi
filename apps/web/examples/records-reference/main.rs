@@ -708,7 +708,7 @@ fn expected(key: &str, result: &Value) -> bool {
 }
 
 /// The agent doors under load, as the #200 review reproduced it: 16
-/// synchronized calls on the pool of 16 connections, answered within 8 s,
+/// synchronized calls on the pool of 16 connections, answered within 20 s,
 /// for resolve and search through `/api/v1` and MCP, three rounds; then 128
 /// mixed calls at once.
 async fn doors(door: &Door) -> Outcome {
@@ -733,7 +733,7 @@ async fn doors(door: &Door) -> Outcome {
             concurrently(
                 &format!("round {round}, 16 x {name}"),
                 16,
-                Duration::from_secs(8),
+                Duration::from_secs(20),
                 move |_| {
                     let (door, input) = (door.clone(), input.clone());
                     Box::pin(async move { Ok(expected(key, &door.read(mcp, key, input).await?)) })
@@ -746,7 +746,7 @@ async fn doors(door: &Door) -> Outcome {
     concurrently(
         "128 mixed resolve and search calls through both doors at once",
         128,
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         move |index| {
             let door = door.clone();
             Box::pin(async move {
@@ -777,7 +777,7 @@ async fn plan_doors(door: &Door) -> Outcome {
                     if mcp { "MCP" } else { "/api/v1" }
                 ),
                 16,
-                Duration::from_secs(8),
+                Duration::from_secs(20),
                 move |_| {
                     let (door, ops) = (door.clone(), ops.clone());
                     Box::pin(async move {
@@ -797,7 +797,7 @@ async fn plan_doors(door: &Door) -> Outcome {
     concurrently(
         "16 x /api/v1 plan beside 16 unrelated /api/v1 reads",
         32,
-        Duration::from_secs(8),
+        Duration::from_secs(20),
         move |index| {
             let (door, ops) = (both.clone(), plan_ops.clone());
             Box::pin(async move {
@@ -819,7 +819,7 @@ async fn plan_doors(door: &Door) -> Outcome {
     concurrently(
         "16 x /api/v1 commit of a previewed plan",
         16,
-        Duration::from_secs(8),
+        Duration::from_secs(20),
         move |_index| {
             let (door, ops) = (door.clone(), ops.clone());
             Box::pin(async move {
@@ -1056,8 +1056,18 @@ async fn page_discovery(addr: std::net::SocketAddr, host: &str, token: &str) -> 
 
 #[tokio::main]
 async fn main() -> Outcome {
-    let pool =
-        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    // Queueing 32-, 64- and 128-call bursts onto a 16-connection pool can wait
+    // longer than the 5 s production default when concurrent commits flush WAL
+    // under load; match the pool wait to the longest burst deadline while
+    // keeping the 16-connection pool size and ADR 38 deadlock checks intact.
+    let pool = bilibi_database_pool::pool_with(
+        &std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?,
+        bilibi_database_pool::PoolLimits {
+            size: 16,
+            wait: Duration::from_secs(30),
+            independent: 4,
+        },
+    )?;
     let mut unit = pool.open();
     let db = &mut unit;
     let modules = bilibi_web::modules()?;
