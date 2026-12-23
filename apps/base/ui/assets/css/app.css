@@ -810,10 +810,10 @@ body:has(#app-shell[data-framed="true"]) {
   }
 }
 
-/* Toasts sit at the top right, in one column, so feedback is immediately visible. */
+/* Toasts sit at the bottom right, above the status bar, in one column, so feedback never covers header actions. */
 .ui-toast-rail {
   position: fixed;
-  top: 1rem;
+  bottom: calc(2rem + env(safe-area-inset-bottom));
   right: 1rem;
   z-index: 40;
   display: flex;

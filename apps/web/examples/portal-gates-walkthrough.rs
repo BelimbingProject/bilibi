@@ -918,7 +918,7 @@ async fn main() -> Result<std::process::ExitCode> {
     // 6. Completing gate 2 opens /portal, /portal/account and /portal/documents.
     SECOND_REQUIRED.store(false, Ordering::SeqCst);
     for path in ["/portal", "/portal/account", "/portal/documents"] {
-        let (status, _, _) = http_req(
+        let (status, _, body) = http_req(
             public_port,
             public_host,
             "GET",
@@ -929,6 +929,18 @@ async fn main() -> Result<std::process::ExitCode> {
         )
         .await?;
         assert_eq!(status, 200, "{path} opens once gates pass");
+        if path == "/portal" {
+            assert!(
+                body.contains("Your portal") && !body.contains("Your customer portal"),
+                "/portal must use plain 'Your portal' copy"
+            );
+        }
+        if path == "/portal/account" {
+            assert!(
+                body.contains("None (individual)") && !body.contains("None (private customer)"),
+                "/portal/account must use plain 'None (individual)' copy"
+            );
+        }
     }
     let (status, _, body) = http_req(
         public_port,

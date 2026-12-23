@@ -347,9 +347,9 @@ and the `dashboard.company` section (`current-company`: name, code, status and
 Open company). The current company is the one the session works in
 (`Scope::current_company`: the chosen, remembered or first valid desk). An
 account with no live desk sees "No company" and is told to ask a tenant
-owner for one. No account is shown a guessed company. The widget and section need no
-capability to read; the links show only to a reader holding
-`admin.company.list` / `admin.company.view`.
+owner for one. No account is shown a guessed company. The Companies widget requires
+`admin.company.update`; the Your Company section needs no capability to read; the links
+show only to a reader holding `admin.company.list` / `admin.company.view`.
 
 Workplace liveness (`reachable`) checks the live company before the desk assignment on the handed connection. Writable transactions lock both `FOR KEY SHARE` in company-before-desk order; read-only transactions check their snapshot without locks.
 

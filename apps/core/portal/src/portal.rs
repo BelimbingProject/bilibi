@@ -144,7 +144,7 @@ impl Home {
         }
         let mut body = render(&Header {
             title: Html::text(&format!("Welcome, {}", scope.user_name)),
-            subtitle: "Your customer portal",
+            subtitle: "Your portal",
             ..Header::default()
         })?;
         let mut card = Html::text(&notice["body"]);
@@ -309,7 +309,7 @@ impl Pages {
         items.push(Fact {
             title: "Company",
             id: "portal-account-company",
-            value: Html::text(company.as_deref().unwrap_or("None (private customer)")),
+            value: Html::text(company.as_deref().unwrap_or("None (individual)")),
         });
         let mut card = render(&Facts {
             id: "portal-account-facts",
