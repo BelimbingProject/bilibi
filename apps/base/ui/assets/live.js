@@ -329,7 +329,9 @@
   window.addEventListener('bilibi:tenant-switched', reconnectTenant);
 
   function enqueue(intent, meta = {}) {
-    const entry = {intent, source: meta.source || null, form: meta.form || null,
+    const form = meta.form || null;
+    const entry = {intent, source: meta.source || null, form,
+      submitDialog: form ? form.closest('dialog') : null,
       loading: !!meta.loading, navigation: !!meta.navigation, onReply: meta.onReply,
       prepareOriginal: meta.prepareOriginal, asked: !!meta.asked,
       history: meta.history === 'replace' ? 'replace' : null};
@@ -545,9 +547,11 @@
     }
     // A form whose submission the server accepted gives up its draft and shows
     // the stored value; a rejected submission keeps the person's input.
+    const submitted = entry && entry.form && message.type !== 'error'
+      && !preservedForms.has(entry.form) && !newerDrafts.has(entry.form) ? entry.form : null;
     const options = {
-      submitted: entry && entry.form && message.type !== 'error'
-        && !preservedForms.has(entry.form) && !newerDrafts.has(entry.form) ? entry.form : null,
+      submitted,
+      submittedDialog: submitted ? entry.submitDialog : null,
       navigation: !!(entry && entry.navigation),
       anchor: entry?.navigation && entry.intent.type === 'mount' ? location.hash.slice(1) : '',
     };
@@ -620,6 +624,8 @@
           stepUpComplete: entry?.intent.step_up_complete,
         });
         lastHTML = message.html;
+      } else if (options.submitted) {
+        revealSubmitError(document.getElementById('app'), options.submitted, options.submittedDialog);
       }
       if (entry?.intent.type === 'mount') replayDialogs('page');
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
@@ -736,6 +742,8 @@
     // the form then stays off screen, so the press looks ignored.
     const revealId = "company-duplicates";
     const hadReveal = !!root.querySelector("#" + revealId);
+    const submitFormId = options.submitted ? key(options.submitted) : '';
+    const submitDialogId = options.submittedDialog ? key(options.submittedDialog) : '';
     const context = {
       submitted: options.submitted,
       touched: new Set(),
@@ -766,14 +774,19 @@
     // A navigation replaces the page without parsing it, so the browser never
     // honours autofocus. Focus that control when the new page has none.
     if (options.navigation) focusAutofocus(root);
+    let revealedDuplicate = false;
     if (!hadReveal) {
       const reveal = document.getElementById(revealId);
       if (reveal) {
+        revealedDuplicate = true;
         const box = reveal.getBoundingClientRect();
         if (box.bottom < 0 || box.top > window.innerHeight) reveal.scrollIntoView({block: "center"});
       }
     }
     if (window.BilibiUI) window.BilibiUI.patched(context.touched);
+    if (!revealedDuplicate && options.submitted) {
+      revealSubmitError(root, options.submitted, options.submittedDialog, submitFormId, submitDialogId);
+    }
   }
 
   // A live panel's target, by the panel it holds (`live_panel_anchor`).
@@ -1028,6 +1041,140 @@
       if (el && el !== box.el) { el.scrollTop = box.top; el.scrollLeft = box.left; }
     }
     if (window.scrollX !== saved.x || window.scrollY !== saved.y) window.scrollTo(saved.x, saved.y);
+  }
+
+  // Open any closed <details> ancestors so an error control or notice inside a
+  // collapsed fold becomes visible and focusable.
+  function openFolds(el) {
+    for (let fold = el.closest('details:not([open])'); fold; fold = fold.parentElement?.closest('details:not([open])')) {
+      fold.open = true;
+    }
+  }
+
+  function elementHidden(el, boundary) {
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return true;
+    for (let node = el; node && node !== document.documentElement; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true;
+      if (node === boundary) break;
+    }
+    if (!el.closest('details:not([open])') && !el.getClientRects().length) return true;
+    return false;
+  }
+
+  function scrollContainer(el) {
+    for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if ((style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay')
+        && node.scrollHeight > node.clientHeight + 1) {
+        return node;
+      }
+      if (node.tagName === 'DIALOG' || style.position === 'fixed') return null;
+    }
+    return null;
+  }
+
+  function viewportOf(container) {
+    if (!container) return {top: 0, bottom: window.innerHeight, height: window.innerHeight};
+    const rect = container.getBoundingClientRect();
+    return {top: rect.top, bottom: rect.bottom, height: container.clientHeight};
+  }
+
+  function visibleIn(box, view) {
+    return box.top >= view.top - 1 && box.bottom <= view.bottom + 1;
+  }
+
+  function resolveSubmitScope(root, form, dialog, formId = form ? key(form) : '', dialogId = dialog ? key(dialog) : '') {
+    if (!root) return null;
+    let liveForm = form?.isConnected && root.contains(form) ? form : null;
+    if (!liveForm && formId) {
+      const el = document.getElementById(formId);
+      if (el && root.contains(el)) liveForm = el;
+    }
+    let liveDialog = liveForm?.closest('dialog') || null;
+    if (!liveDialog && dialog?.isConnected && root.contains(dialog)) liveDialog = dialog;
+    if (!liveDialog && dialogId) {
+      const el = document.getElementById(dialogId);
+      if (el?.tagName === 'DIALOG' && root.contains(el)) liveDialog = el;
+    }
+    if (liveDialog && liveDialog.open) return liveDialog;
+    return liveForm;
+  }
+
+  const invalidControlSelector = '[aria-invalid="true"]:not([hidden]):not([disabled]):not([tabindex="-1"]):not([aria-hidden="true"])';
+  const submitAlertSelector = '[data-alert][role="alert"], [data-flash][role="alert"]:not([hidden]):not([data-connection]):not([data-updating]), [data-panel-notice][role="alert"]:not([hidden])';
+
+  function findInvalidControl(scope) {
+    for (const el of scope.querySelectorAll(invalidControlSelector)) {
+      if (el.tagName === 'INPUT' && el.type === 'hidden') continue;
+      if (el.tabIndex < 0 || el.matches(':disabled')) continue;
+      if (!elementHidden(el, scope)) return el;
+    }
+    return null;
+  }
+
+  function findErrorSummary(root, scope) {
+    const inside = scope.querySelector('[data-error-summary]');
+    if (inside && !elementHidden(inside, scope)) return inside;
+    if (scope.tagName !== 'FORM') return null;
+    const card = scope.closest('[data-card]');
+    for (const candidate of root.querySelectorAll('[data-error-summary]')) {
+      if (elementHidden(candidate, root)) continue;
+      const targetsScope = [...candidate.querySelectorAll('a[data-focus-link][href^="#"]')].some((link) => {
+        const id = link.getAttribute('href').slice(1);
+        const target = id && document.getElementById(id);
+        return target && scope.contains(target);
+      });
+      if (targetsScope || candidate === scope.previousElementSibling || (card && candidate === card.previousElementSibling)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  function findErrorAlert(scope) {
+    for (const el of scope.querySelectorAll(submitAlertSelector)) {
+      if (!elementHidden(el, scope)) return el;
+    }
+    return null;
+  }
+
+  // After an explicit form submit, a validation refusal or error banner above
+  // the submit button can sit scrolled out of view. Reveal the summary and
+  // focus the first invalid control (or reveal the refusal alert when no
+  // field is marked invalid), scoped strictly to that form or open dialog.
+  function revealSubmitError(root, form, dialog, formId, dialogId) {
+    const scope = resolveSubmitScope(root, form, dialog, formId, dialogId);
+    if (!scope) return;
+    const invalid = findInvalidControl(scope);
+    const summary = findErrorSummary(root, scope);
+    if (invalid) {
+      openFolds(invalid);
+      if (summary) openFolds(summary);
+      const container = scrollContainer(invalid);
+      const view = viewportOf(container);
+      const invalidRect = invalid.getBoundingClientRect();
+      const summaryRect = summary && scrollContainer(summary) === container ? summary.getBoundingClientRect() : null;
+      if (summaryRect && summaryRect.top < invalidRect.top && invalidRect.bottom - summaryRect.top + 36 <= view.height) {
+        if (!visibleIn(summaryRect, view) || !visibleIn(invalidRect, view)) {
+          summary.scrollIntoView({block: 'start'});
+          if (!visibleIn(invalid.getBoundingClientRect(), viewportOf(container))) {
+            invalid.scrollIntoView({block: 'center'});
+          }
+        }
+      } else if (!visibleIn(invalidRect, view)) {
+        invalid.scrollIntoView({block: 'center'});
+      }
+      invalid.focus({preventScroll: true});
+      return;
+    }
+    const notice = summary || findErrorAlert(scope);
+    if (!notice) return;
+    openFolds(notice);
+    const view = viewportOf(scrollContainer(notice));
+    if (!visibleIn(notice.getBoundingClientRect(), view)) {
+      notice.scrollIntoView({block: 'center'});
+    }
   }
 
   // ---- Intent sources ------------------------------------------------------
@@ -1351,7 +1498,7 @@
     const target = link && document.getElementById(link.getAttribute('href').slice(1));
     if (!target) return;
     event.preventDefault();
-    for (let fold = target.closest('details:not([open])'); fold; fold = fold.parentElement && fold.parentElement.closest('details:not([open])')) fold.open = true;
+    openFolds(target);
     target.scrollIntoView({block: 'center'});
     target.focus({preventScroll: true});
   });
