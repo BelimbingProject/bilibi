@@ -68,6 +68,7 @@ than opening or committing an inner transaction.
 | To read | Take `db: &Db` and call `db.get().await?`. Futures sharing `&Db` share its one connection. |
 | To refuse immediately when no pool slot is free | Call `db.try_get().await?`; creating or checking an available connection can still take time. |
 | A transaction | Take `db: &mut Db` and begin it on `db.get_mut().await?`. It borrows the unit exclusively, so nested work takes the transaction (`&mut MutationTransaction`, `&Transaction`), as the `_in` methods do. |
+| A transaction that only reads (one snapshot for a list and its count) | Begin it on `db.get_mut_to_read().await?`. A click that takes `get_mut()` counts as a write, so its live page redraws the shell and every panel ([What a click redraws](../../../docs/live-pages.md#what-a-click-redraws)). |
 | A read that must commit audit evidence before returning | Start through `MutationBoundary::begin_audited_read`. Keep business data unchanged. |
 | Part of the work to undo on its own | A savepoint of the caller's transaction, never a transaction of your own. |
 | A review that must run the owner’s write to calculate its answer | Use the plan’s preview savepoint. The same mutation code runs on the caller’s transaction, then the savepoint rolls back before the review returns. |
@@ -77,7 +78,7 @@ than opening or committing an inner transaction.
 | To drop a connection whose transaction could not be rolled back | `db.discard()`. |
 | A connection that was closed (a guard that could not end its session lock closes it, as the server may) | Nothing: the next `db.get_mut()` takes another. |
 | To survive an owner's panic in a sweep over many owners | `db.isolated(async \|db\| ..)`, never a spawned task. |
-| A write that must commit even when the unit rolls back (an audited reveal, a spent code, a capture failure, an exchange) | `Independent` (service `bilibi_database::INDEPENDENT`): `independent.open("why")`, one short write, after the unit's own connection. |
+| A write that must commit even when the unit rolls back (an audited reveal, a spent code, a capture failure, an exchange) | `Independent` (service `bilibi_database::INDEPENDENT`): `independent.open("why")`, one short write, after the unit's own connection. A check that may be asked while the caller holds its connection but only reads takes `independent.open_to_read("why")`. |
 | Work nobody waits for (an alert mailed after a sign-in, a listener) | `Background` (service `bilibi_database::BACKGROUND`): `background.spawn("why", move \|db\| async move { .. })`, a fresh unit in a new task. |
 | To refresh a page when PostgreSQL reports a commit | Subscribe to a code-declared channel through `Notifications` (`bilibi_database::NOTIFICATIONS`). The host shares one listener per channel and passes subscribers a payload or a refresh hint. |
 

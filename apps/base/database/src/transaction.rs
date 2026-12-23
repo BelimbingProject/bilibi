@@ -287,6 +287,7 @@ impl<'a> MutationTransaction<'a> {
     }
 
     fn from_transaction(tx: Transaction<'a>, context: Context, capture: Arc<dyn Capture>) -> Self {
+        crate::page_write::note();
         Self {
             tx,
             context,

@@ -113,7 +113,10 @@ impl Plans {
             return Ok(prepared);
         }
         let (work_scope, eligible) = {
-            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let client = db
+                .get_mut_to_read()
+                .await
+                .map_err(bilibi_database::Error::from)?;
             let client: &mut tokio_postgres::Client = client;
             let tx = client
                 .transaction()

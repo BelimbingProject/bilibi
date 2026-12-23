@@ -63,7 +63,7 @@ impl Engine {
         scope: &Scope,
         query: &PendingQuery,
     ) -> Result<PendingPage> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let value = self.pending_work_on(&sql, scope, query).await?;
         sql.commit().await?;

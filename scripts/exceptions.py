@@ -41,7 +41,7 @@ HATCHES = [
     ("safe", re.compile(r"\|\s*safe\b")),
 ]
 CONNECTION_HATCHES = [
-    ("Independent", re.compile(r'(?i)\bindependent\b(?:\s*(?:\.\s*\w+|\(\s*\)))*?\s*\.\s*open\s*\(\s*"|\bbilibi_database\s*::\s*INDEPENDENT\b|"base/database\.independent"')),
+    ("Independent", re.compile(r'(?i)\bindependent\b(?:\s*(?:\.\s*\w+|\(\s*\)))*?\s*\.\s*open(?:_to_read)?\s*\(\s*"|\bbilibi_database\s*::\s*INDEPENDENT\b|"base/database\.independent"')),
     ("Background", re.compile(r'(?i)\bbackground\b(?:\s*(?:\.\s*\w+|\(\s*\)))*?\s*\.\s*spawn\s*\(\s*"|\bbilibi_database\s*::\s*BACKGROUND\b|"base/database\.background"')),
     ("Notifications", re.compile(r"\bbilibi_database\s*::\s*NOTIFICATIONS\b")),
 ]

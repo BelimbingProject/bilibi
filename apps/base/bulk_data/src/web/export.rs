@@ -42,7 +42,7 @@ impl ExportPage {
     }
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let run = self.pages.bulk.export(&mut *client, scope, self.id).await?;
         let pg: &tokio_postgres::Client = client;
         let company = self

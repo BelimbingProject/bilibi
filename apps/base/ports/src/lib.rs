@@ -319,7 +319,7 @@ impl Ports {
                     let id = id.clone();
                     Box::pin(async move {
                         let value = std::panic::AssertUnwindSafe(async {
-                            let client = db.get_mut().await.ok()?;
+                            let client = db.get_mut_to_read().await.ok()?;
                             let tx = client
                                 .build_transaction()
                                 .read_only(true)

@@ -26,7 +26,7 @@
 ### The unit of work
 
 - `bilibi_database::Db` is now the unit of work, not the pool. It holds at most one pooled connection, taken on first use and returned when the unit ends. It is not `Clone`, and no method of it yields a second connection.
-- `db.get()` (shared borrow) is the unit's connection for reads; several futures sharing `&Db` share it. `db.get_mut()` (exclusive borrow) is the same connection for a transaction.
+- `db.get()` (shared borrow) is the unit's connection for reads; several futures sharing `&Db` share it. `db.get_mut()` (exclusive borrow) is the same connection for a transaction; `db.get_mut_to_read()` is that borrow for a transaction that only reads, so a live page's click is not taken for a write.
 - Module and Domain code takes `db: &Db` or `db: &mut Db` as a parameter, or a client or transaction borrowed from it. Facades, page states, job handlers and providers keep no `Db` field, and the registry offers no pool service.
 - The host opens the unit:
 

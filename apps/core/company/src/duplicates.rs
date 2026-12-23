@@ -90,7 +90,7 @@ impl CompanyService {
         scope: &Scope,
         query: &DuplicateQuery,
     ) -> Result<Vec<DuplicateCandidate>> {
-        let pooled = db.get_mut().await?;
+        let pooled = db.get_mut_to_read().await?;
         let client: &mut tokio_postgres::Client = pooled;
         let tx = client.transaction().await?;
         let result = duplicates(&tx, scope, query).await;
@@ -102,7 +102,7 @@ impl CompanyService {
         scope: &Scope,
         new: &NewCompany,
     ) -> Result<CreateMatches> {
-        let pooled = db.get_mut().await?;
+        let pooled = db.get_mut_to_read().await?;
         let client: &mut tokio_postgres::Client = pooled;
         let tx = client.transaction().await?;
         let result = create_matches(&tx, scope, new).await;

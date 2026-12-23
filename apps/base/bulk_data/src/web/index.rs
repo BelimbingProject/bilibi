@@ -385,7 +385,7 @@ impl Index {
 
     pub(super) async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let pages = self.pages.clone();
-        let object = db.get_mut().await?;
+        let object = db.get_mut_to_read().await?;
         let client: &tokio_postgres::Client = object;
         if self.history != History::Imports {
             return self.render_history(db, scope).await;
@@ -565,7 +565,7 @@ impl Index {
     }
 
     async fn render_history(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let display = self.pages.display(client, scope).await?;
         let limit = self.state.page_size as i64;
         let (rows, total, empty) = match self.history {

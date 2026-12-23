@@ -249,7 +249,7 @@ impl Engine {
         kind: &str,
         id: i64,
     ) -> Result<AvailableActions> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let result = self.available_actions_on(&sql, scope, kind, id).await?;
         sql.commit().await?;

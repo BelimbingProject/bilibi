@@ -50,9 +50,16 @@ impl SessionProvider for Authenticator {
         proof: SessionProof,
     ) -> ProofFuture<'a, WindowState> {
         Box::pin(async move {
-            let unit = self.0.independent.open(
-                "session proof is consumed independently so it survives the caller's rollback",
-            );
+            const WHY: &str =
+                "session proof is consumed independently so it survives the caller's rollback";
+            // Only an extended window or a spent check leaves anything behind.
+            let unit = match proof {
+                SessionProof::Window { extend: false, .. }
+                | SessionProof::Fresh { consume: false, .. } => {
+                    self.0.independent.open_to_read(WHY)
+                }
+                _ => self.0.independent.open(WHY),
+            };
             let client = unit.try_get().await?;
             Ok(match proof {
                 SessionProof::Window {
@@ -98,7 +105,7 @@ impl Provider for Authenticator {
     }
     fn start<'a>(&'a self, scope: &'a Scope, _purpose: Purpose<'a>) -> ProofFuture<'a, Challenge> {
         Box::pin(async move {
-            let unit = self.0.independent.open(STEP_UP_CONNECTION);
+            let unit = self.0.independent.open_to_read(STEP_UP_CONNECTION);
             unit.try_get().await?;
             Ok(Challenge {
                 availability: if self.0.two_factor_status(&unit, scope).await?.enabled {

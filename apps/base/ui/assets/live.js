@@ -747,7 +747,9 @@
       const id = key(el);
       if (id) context.lookup.set(id, el);
     }
+    const slots = panelSlots(root);
     morph(root, next, context);
+    keepPanels(root, slots);
     if (context.submitted && context.submitted.isConnected) {
       const form = context.submitted;
       if (form.hasAttribute('data-draft-saved')) {
@@ -772,6 +774,27 @@
       }
     }
     if (window.BilibiUI) window.BilibiUI.patched(context.touched);
+  }
+
+  // A live panel's target, by the panel it holds (`live_panel_anchor`).
+  function panelSlots(root) {
+    const slots = new Map();
+    for (const slot of root.querySelectorAll('[data-live-panel-slot]')) {
+      const panel = slot.firstElementChild;
+      if (panel && key(panel)) slots.set(key(panel), slot);
+    }
+    return slots;
+  }
+
+  // A patch that redraws the part of the page around a panel (another tab's
+  // section) draws an empty target. The server sends a panel again only when
+  // it may have changed, so the target keeps what it already showed.
+  function keepPanels(root, before) {
+    if (!before.size) return;
+    for (const [id, slot] of panelSlots(root)) {
+      const held = before.get(id);
+      if (held && held !== slot && !held.isConnected) slot.replaceWith(held);
+    }
   }
 
   function touch(node, context) {

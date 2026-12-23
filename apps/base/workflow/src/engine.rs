@@ -473,7 +473,7 @@ impl Engine {
         kind: &str,
         id: i64,
     ) -> Result<Vec<Transition>> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let scope = self.live(&sql, scope).await?;
         let (owner, flow) = self.registry.subject(kind)?;

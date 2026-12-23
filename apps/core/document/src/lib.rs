@@ -1636,7 +1636,7 @@ impl Documents {
         filter: &PortalFilter,
     ) -> Result<SharedPage> {
         let rules = self.records.unverified_portal_rules(portal).await?;
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         bilibi_authz::authorize_portal(&**client, portal, PORTAL_VIEW).await?;
         let tx = client
             .build_transaction()

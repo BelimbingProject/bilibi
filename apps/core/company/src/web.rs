@@ -907,7 +907,7 @@ impl CompanyPage {
                 None => self.parent_chosen = Some((id, "Restricted".into())),
             }
         }
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
         let html = match self.operation {
             "list" => {

@@ -66,7 +66,7 @@ async fn primary_read<'a>(
     db: &'a mut Db,
     portal: &PortalScope,
 ) -> Result<(Transaction<'a>, PortalScope, i64)> {
-    let client = db.get_mut().await?;
+    let client = db.get_mut_to_read().await?;
     let tx = (**client)
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)

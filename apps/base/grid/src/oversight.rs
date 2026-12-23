@@ -379,7 +379,7 @@ impl OversightQueries {
             })
             .collect();
         let mut values = Vec::new();
-        let client = db.get_mut().await.map_err(Error::from)?;
+        let client = db.get_mut_to_read().await.map_err(Error::from)?;
         let tx = client.build_transaction().read_only(true).start().await?;
         tx.batch_execute(&Bounds::default().sql()).await?;
         for (i, measure) in spec.measures.iter().enumerate() {
