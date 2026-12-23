@@ -274,7 +274,7 @@ impl Plans {
                 .await
                 .map(|output| {
                     let preview = output.envelope(&op.key);
-                    json!({"result":{"owner_preview":preview["result"],"references":&step.references,"notice":"New record IDs and owner eligibility are checked when these steps save together."},"meta":preview["meta"]})
+                    json!({"result":{"owner_preview":preview["result"],"references":&step.references},"meta":preview["meta"]})
                 })
         };
         preview.map_err(|error| match error {

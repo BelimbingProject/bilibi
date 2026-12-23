@@ -150,7 +150,7 @@ struct When<'a> {
 /// The purge confirmation, opening with the installation it purges on.
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="media-quarantine-purge-confirm", consequence=consequence, detail="The file's contents are removed for good. Its record, its scan verdict and the audit trail stay as evidence.", confirm="Purge", working="Purging…", confirm_event="purge", cancel_event="cancel_purge") %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="media-quarantine-purge-confirm", consequence=consequence, detail="This cannot be undone.", confirm="Delete file", working="Deleting…", confirm_event="purge", cancel_event="cancel_purge") %}{% endcall %}"#,
     ext = "html"
 )]
 struct PurgeConfirm<'a> {
@@ -334,10 +334,7 @@ impl Index {
                 StatusKind::Success,
                 format!("{name} is being scanned again. It stays unavailable until the scanner calls it clean."),
             ),
-            Ok(_) => self.flash(
-                StatusKind::Success,
-                format!("{name}'s contents are being removed for good. Its record stays as evidence."),
-            ),
+            Ok(_) => self.flash(StatusKind::Success, format!("Deleting {name}.")),
             Err(ContractError::Backend(error @ (Error::StepUpRequired { .. } | Error::Unauthorized))) => {
                 return Err(error)
             }
@@ -486,8 +483,8 @@ impl Index {
             let requested = file.purge_requested_at.is_some();
             let purged = file.purged_at.is_some();
             let status = render(match (file.state, requested, purged) {
-                (_, _, true) => Badge::status(BadgeKind::Neutral, "Purged"),
-                (_, true, _) => Badge::status(BadgeKind::Plain, "Purging"),
+                (_, _, true) => Badge::status(BadgeKind::Neutral, "File deleted"),
+                (_, true, _) => Badge::status(BadgeKind::Plain, "Deleting"),
                 (ScanState::Infected, ..) => Badge::status(BadgeKind::Danger, "Quarantined"),
                 (ScanState::Failed, ..) => Badge::status(BadgeKind::Warning, "Scan failed"),
                 (ScanState::Pending, ..) => Badge::status(BadgeKind::Plain, "Being checked"),
@@ -558,7 +555,7 @@ impl Index {
                     event: "request_purge",
                     name: "key",
                     value: &key,
-                    ..IconButton::delete("Purge contents")
+                    ..IconButton::delete("Delete file")
                 })?);
             }
             let mut row = FlexRow::new(key.clone())
@@ -604,7 +601,7 @@ impl Index {
         })?;
         let dialog = match &self.request {
             Some(request) => {
-                let consequence = format!("Purge the contents of {}?", request.name);
+                let consequence = format!("Delete {}?", request.name);
                 render(PurgeConfirm {
                     consequence: &consequence,
                 })?

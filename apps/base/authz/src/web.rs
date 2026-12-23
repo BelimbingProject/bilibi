@@ -548,7 +548,6 @@ impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "decision-logs" => DECISION_LOGS_DESCRIPTION,
-            "roles" => crate::roles_web::DESCRIPTION,
             "role-create" => crate::roles_web::CREATE_DESCRIPTION,
             restrictions_web::OPERATION => restrictions_web::DESCRIPTION,
             crate::step_up_web::OPERATION => crate::step_up_web::DESCRIPTION,

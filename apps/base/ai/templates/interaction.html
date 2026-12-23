@@ -4,7 +4,7 @@
 {% call ui::page(id="interaction-detail", variant=bilibi_ui::PageVariant::Detail) %}
 {% call ui::header(subtitle=interaction_id, actions=all_link) %}AI Interaction{% endcall %}
 {% call ui::card(id="interaction-summary", role="region", labelledby="interaction-heading") %}
-{% call ui::section_heading(title="Interaction", id="interaction-heading", description="Caller, provider and outcome (no instructions, text or replies stored).") %}{% endcall %}
+{% call ui::section_heading(title="Interaction", id="interaction-heading") %}{% endcall %}
 {{ facts }}
 {% endcall %}
 {% endcall %}

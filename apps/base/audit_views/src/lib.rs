@@ -98,7 +98,7 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "base/audit_views",
-    bilibi_menu::MenuItem::page("admin.audit.mutation", "Data Mutations", "/audit/mutations")
+    bilibi_menu::MenuItem::page("admin.audit.mutation", "Data changes", "/audit/mutations")
         .under("admin.audit")
         .requires(bilibi_menu::Requirement::Capability(LIST))
         .order(20)

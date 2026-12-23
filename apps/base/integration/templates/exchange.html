@@ -13,8 +13,8 @@
 {{ facts|safe }}
 {% endcall %}
 {% call ui::card(id="exchange-payload-card", role="region", labelledby="exchange-payload-heading") %}
-{% call ui::section_heading(title="Retained payload", id="exchange-payload-heading", description="A preview with sensitive values hidden is kept for a limited time.") %}{% endcall %}
-{% if can_payload %}{% call ui::button(id="exchange-view-payload", button_type="button", event="payload") %}Inspect retained payload{% endcall %}{% else %}{% call lists::empty_state(e=payload_restricted) %}{% endcall %}{% endif %}
+{% call ui::section_heading(title="Saved message", id="exchange-payload-heading", description="A preview with sensitive values hidden is kept for a limited time.") %}{% endcall %}
+{% if can_payload %}{% call ui::button(id="exchange-view-payload", button_type="button", event="payload") %}View saved message{% endcall %}{% else %}{% call lists::empty_state(e=payload_restricted) %}{% endcall %}{% endif %}
 {% if let Some(payload) = payload %}<pre id="exchange-payload" class="overflow-x-auto bg-surface-sunken p-2 text-xs">{{ payload }}</pre>{% endif %}
 {% endcall %}
 {% if can_delete %}{% call ui::button(id="exchange-delete", button_type="button", event="confirm_delete") %}Delete exchange{% endcall %}{% else %}{% call lists::empty_state(e=delete_restricted) %}{% endcall %}{% endif %}

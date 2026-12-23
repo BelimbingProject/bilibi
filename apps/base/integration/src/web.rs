@@ -750,8 +750,8 @@ impl Show {
             can_delete,
             payload: self.payload.as_deref(),
             payload_restricted: EmptyState::missing(
-                "Payload inspection restricted",
-                "Ask your administrator for the payload inspection permission.",
+                "You cannot see this message",
+                "Ask your administrator for access.",
             ),
             delete_restricted: EmptyState::missing(
                 "Deletion restricted",
@@ -795,7 +795,7 @@ impl Show {
                     Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                     Err(error) => self.flash(
                         StatusKind::Error,
-                        format!("Payload unavailable: {}.", reason(&error)),
+                        format!("Message not available: {}.", reason(&error)),
                     ),
                 }
             }

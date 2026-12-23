@@ -1328,7 +1328,7 @@ impl RequestPage {
                 Err(_) => {
                     self.flash = Some((
                         StatusKind::Warning,
-                        "The stores could not be searched for this person just now. Select Find again to retry.".into(),
+                        "Search failed. Select Find again.".into(),
                     ));
                     Vec::new()
                 }
@@ -2756,7 +2756,7 @@ impl Retention {
         table.framed = false;
         if counts.total_entries == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(if search.is_empty() {
-                "No mounted module keeps records on a retention clock."
+                "No records here have a retention period."
             } else {
                 "No record classes match this search."
             })));

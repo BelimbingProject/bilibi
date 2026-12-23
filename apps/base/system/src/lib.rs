@@ -149,9 +149,14 @@ impl Page<Scope, Error> for SystemPages {
             "localization" => localization::DESCRIPTION,
             "inspector" => inspector::DESCRIPTION,
             "feedback" => feedback_web::DESCRIPTION,
-            "tables" => database_tables::DESCRIPTION,
             _ => return None,
         })
+    }
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "localization" => &["localization", "locale"],
+            _ => &[],
+        }
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
@@ -159,7 +164,7 @@ impl Page<Scope, Error> for SystemPages {
             "installation" => "Installation policy",
             "info" => "System Info",
             "feedback" => "Feedback",
-            "localization" => "Language & Region",
+            "localization" => "Language and region",
             "inspector" => "Menu Inspector",
             "tables" | "table" => "Database Tables",
             _ => return None,
@@ -336,7 +341,7 @@ bilibi_menu::contribute!(
     "base/system",
     bilibi_menu::MenuItem::page(
         "admin.system.localization",
-        "Localization",
+        "Language and region",
         "/system/localization"
     )
     .under("admin.system")

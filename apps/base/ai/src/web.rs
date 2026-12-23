@@ -70,8 +70,6 @@ const REFERENCES: [&str; 5] = [
     "tenant_id",
     "user_id",
 ];
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Review AI calls made by modules (no text stored).";
 pub const INDEX_PATH: &str = "/system/ai-interactions";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 const OUTCOMES: [&str; 3] = ["", "generated", "unavailable"];
@@ -540,9 +538,6 @@ fn interaction_id(request: &PageRequest<'_, Scope>) -> Result<String> {
 }
 
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "interactions").then_some(DESCRIPTION)
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "interactions" => "AI Interactions",

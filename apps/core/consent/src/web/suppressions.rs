@@ -356,7 +356,7 @@ impl Index {
             flash,
         })?;
         body.push(&render(Header {
-            title: Html::text("Suppressions"),
+            title: Html::text("Do not contact"),
             subtitle: DESCRIPTION,
             ..Header::default()
         })?);
@@ -432,7 +432,7 @@ impl Index {
             );
         table.event = "grid";
         self.columns.apply_to(&mut table);
-        table.caption = "Suppressions";
+        table.caption = "Do not contact";
         table.actions = true;
         table.framed = false;
         if row_count == 0 {

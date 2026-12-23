@@ -19,7 +19,7 @@ const VARIES: [&str; 2] = ["/dashboard", "/privacy/retention"];
 
 /// Common first-week task queries and the page each must find directly
 /// (without falling back to close-spelling matches).
-const COMMON_TASKS: [(&str, &str); 16] = [
+const COMMON_TASKS: [(&str, &str); 20] = [
     ("company", "/companies"),
     ("companies", "/companies"),
     ("add a company", "/companies"),
@@ -36,6 +36,10 @@ const COMMON_TASKS: [(&str, &str); 16] = [
     ("add contact", "/contacts"),
     ("connect ai", "/settings/ai-connections"),
     ("permissions", "/authz/roles"),
+    ("localization", "/system/localization"),
+    ("suppressions", "/consent/suppressions"),
+    ("data mutations", "/audit/mutations"),
+    ("resident readers", "/system/readers"),
 ];
 
 const PARITY_EXTRA: [&str; 3] = ["approvals", "roles", "custmr fields"];

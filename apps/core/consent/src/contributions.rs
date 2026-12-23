@@ -110,7 +110,7 @@ bilibi_menu::contribute!(
     "core/consent",
     bilibi_menu::MenuItem::page(
         "admin.consent.suppressions",
-        "Suppressions",
+        "Do not contact",
         "/consent/suppressions"
     )
     .under("admin.consent")

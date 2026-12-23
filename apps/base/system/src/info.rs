@@ -272,7 +272,7 @@ pub(super) async fn page(db: &mut Db, pages: &SystemPages, scope: &Scope) -> Res
                 ("Database", text(connected)),
                 ("Cache", text("Settings read directly from PostgreSQL")),
                 ("Queue", queue),
-                ("Resident readers", readers),
+                ("Live connections", readers),
                 ("Mail", mail),
                 ("Performance", text(performance)),
             ],

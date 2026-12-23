@@ -26,7 +26,7 @@ const GLOBAL: &[ScopeKind] = &[ScopeKind::Global];
 inventory::submit! { Contribution::new(DEFINITIONS, MAX_BYTES, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(10_485_760), nullable: false, encrypted: false,
     minimum: Some(1024.0), maximum: Some(bilibi_ui::upload::MAX_FILE_SIZE as f64), validator: None,
-    editor: Some(Editor { group: "Bulk data", label: "Largest import file", help: "Maximum CSV bytes, also capped by artifacts.max_bytes.", capability: None, reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Bulk data", label: "Largest import file", help: "Largest CSV file, in bytes.", capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, MAX_ROWS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(10_000), nullable: false, encrypted: false,
@@ -47,7 +47,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, UPDATE_MAX_RECORDS, provenan
 inventory::submit! { Contribution::new(DEFINITIONS, FILE_DAYS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(30), nullable: false, encrypted: false,
     minimum: Some(1.0), maximum: Some(3650.0), validator: None,
-    editor: Some(Editor { group: "Bulk data", label: "Days run files are kept", help: "Days to keep import and export files, capped by artifacts.retention_days.", capability: None, reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Bulk data", label: "Days run files are kept", help: "Days to keep import and export files.", capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, UNDO_DAYS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(7), nullable: false, encrypted: false,
