@@ -793,6 +793,7 @@ body:has(#app-shell[data-framed="true"]) {
   [data-shared-ui] label:has(input:is([type="checkbox"], [type="radio"])),
   [data-pagination] button,
   [data-pagination] select,
+  [data-table-customize] > button[aria-controls],
   .ui-compact-controls .ui-field:not(:where(dialog:not([data-filter-sheet])) .ui-field) {
     min-height: var(--spacing-control);
   }
@@ -801,8 +802,28 @@ body:has(#app-shell[data-framed="true"]) {
   .ui-touch-target,
   .ui-choice-target,
   .ui-tab-scroll,
-  [data-pagination] button {
+  [data-pagination] button,
+  [data-table-customize] > button[aria-controls] {
     min-width: var(--spacing-control);
+  }
+
+  [data-table-customize] > button[aria-controls] > svg {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  /* Keep the top-of-grid record count vertically centred beside the 40 px notch. */
+  [data-table-customize] > span {
+    min-height: var(--spacing-control);
+  }
+
+  [data-table-frame][data-unframed] > [data-table-customize] > button[aria-controls] {
+    top: calc(-1 * var(--spacing-control));
+  }
+
+  [data-table-frame][data-unframed] > [data-table-customize] > span {
+    top: calc(-1 * var(--spacing-control));
+    left: calc(var(--spacing-control) + --spacing(2));
   }
 
   .ui-field-reveal {
@@ -1193,6 +1214,59 @@ dialog .ui-form > [data-form-actions] {
   [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
 ) {
   margin-top: 0.875rem !important;
+}
+
+/* On coarse pointers the unframed notch grows from 14 px to 40 px, so reserve
+ * the matching 26 px of extra top clearance above unframed tables and titleless
+ * cards that wrap them to keep the same 14 px of air below preceding content. */
+@media (pointer: coarse) {
+  [data-table-frame][data-unframed] {
+    margin-top: calc(var(--spacing-control) + 0.875rem);
+  }
+
+  [data-card] > [data-card-body]:first-child > :is(
+    [data-table-frame][data-unframed]:first-child,
+    .sr-only:first-child + [data-table-frame][data-unframed]
+  ) {
+    margin-top: 0;
+  }
+
+  .ui-wide-stack > :is(
+    [data-table-frame][data-unframed],
+    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  ),
+  [data-page] > :is(
+    [data-table-frame][data-unframed],
+    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  ),
+  [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :is(
+    [data-table-frame][data-unframed],
+    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  ) {
+    margin-top: calc(var(--spacing-control) + 0.125rem) !important;
+  }
+
+  .ui-wide-stack > :not([hidden], [data-live-panel-slot]:has(> :empty)) ~ :is(
+    [data-table-frame][data-unframed],
+    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  ),
+  [data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :is(
+    [data-table-frame][data-unframed],
+    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  ),
+  [data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :is(
+    [data-table-frame][data-unframed],
+    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  ) {
+    margin-top: calc(var(--spacing-control) + 0.875rem) !important;
+  }
+
+  :is(.ui-stack, .ui-surface, .ui-form) > :is(
+    [data-table-frame][data-unframed],
+    [data-card]:has(> [data-card-body]:first-child > :is([data-table-frame][data-unframed]:first-child, .sr-only:first-child + [data-table-frame][data-unframed]))
+  ) {
+    margin-top: var(--spacing-control) !important;
+  }
 }
 
 .ui-form :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
