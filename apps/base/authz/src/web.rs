@@ -555,6 +555,12 @@ impl Page<Scope, Error> for Pages {
             _ => return None,
         })
     }
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "roles" => &["permissions", "access control"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "decision-logs" => "Decision Logs",

@@ -696,6 +696,12 @@ impl LiveState<Scope, Error> for CurrencyPage {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "currencies" => &["exchange rate", "currency converter", "fx"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "currencies" => Some("Currencies"),

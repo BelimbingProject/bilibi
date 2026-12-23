@@ -1,6 +1,32 @@
 //! Tenant-admin UI for the per-tenant AI Connect switch on `/settings/ai-connections`.
 use bilibi_database::{Error, Result};
-use bilibi_ui::{Html, SectionHeading, Toggle};
+use bilibi_ui::{FlashMap, Html, SectionHeading, StatusKind, Toggle, NO_FLASH};
+
+/// The page's one flash, shown until dismissed or the page is left.
+#[derive(Clone, Copy)]
+pub(crate) struct Flash {
+    pub(crate) kind: StatusKind,
+    pub(crate) message: &'static str,
+}
+
+pub(crate) fn flash_map(flash: Option<Flash>) -> FlashMap<'static> {
+    let mut messages = NO_FLASH;
+    if let Some(flash) = flash {
+        match flash.kind {
+            StatusKind::Success => messages.success = flash.message,
+            StatusKind::Error => messages.error = flash.message,
+            StatusKind::Warning => messages.warning = flash.message,
+            StatusKind::Info => messages.info = flash.message,
+        }
+    }
+    messages
+}
+
+pub(crate) fn clear_flash(flash: &mut Option<Flash>, key: &str) {
+    if flash.is_some_and(|f| f.kind.name() == key) {
+        *flash = None;
+    }
+}
 
 pub(crate) fn render_heading(tenant: &str) -> Result<Html> {
     let administration = format!("Tenant administration · {tenant}");

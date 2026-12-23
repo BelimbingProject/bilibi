@@ -240,6 +240,22 @@ impl Pages {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "password" => &["change password", "reset password"],
+            "two_factor" => &["set up 2fa", "two factor", "authenticator", "mfa"],
+            "appearance" => &[
+                "dark mode",
+                "light mode",
+                "appearance",
+                "language",
+                "time zone",
+                "timezone",
+            ],
+            "invite" | "create" => &["add user", "new user", "invite staff", "team member"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "create" => Some("Create User"),

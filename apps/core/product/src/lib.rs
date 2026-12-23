@@ -1,6 +1,7 @@
 //! Shared product identity and dated selling prices. Contract: README.md; ADR 22.
 mod facade;
 mod operations;
+mod panels;
 mod records;
 mod web;
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};

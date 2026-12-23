@@ -186,6 +186,13 @@ impl Page<Scope, Error> for Pages {
             _ => None,
         }
     }
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "index" | "new" => &["import csv", "bulk import"],
+            "exports" => &["export csv"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "index" | "exports" | "updates" => {
