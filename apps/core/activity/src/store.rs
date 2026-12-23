@@ -24,6 +24,7 @@ use std::time::SystemTime;
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
 mod listing;
+mod system_close;
 mod visibility;
 pub(crate) use listing::{day_counts, list, my_work};
 use visibility::shared_readable;

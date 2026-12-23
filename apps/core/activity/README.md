@@ -76,6 +76,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `create_system_task` | A named principal with `core.activity.system.create` creates a task for an active originating account in an explicitly checked company, within the caller's transaction. The account is the creator and defaults as assignee. |
 | `create_system_event` | The same for one uniform event: its shape comes from its tags, exactly as for a person (`SystemEventInput`). |
 | `create_system_call` | The same for a verified call event: it sets the locked `call` tag (removing any other shape tag), direction, outcome and times, and a held call must already have ended (`SystemCallInput`). |
+| `close_system_task(id, related, reason)` | For the named principal that filed the task, under the same `core.activity.system.create`, when what the task was for has passed: closes it as `deferred` (nobody did it, so it is not `completed` and records no `core/activity.happened`) and adds `reason` as the last line of its description, so the assignee sees why. A task gone, already closed or no longer about `related` is left alone (`false`) |
 | `update` | Changes the fields a `Patch` names, fenced on `version`; reassigning keeps the old assignee as a guest. A status that is no longer a closing one clears `closed_at`, which the record page's **Reopen** does |
 | `close` | Calls and meetings to `held`, tasks to `completed` |
 | `close_and_create_new` | Closes, and returns an unsaved copy with the same values and guests |

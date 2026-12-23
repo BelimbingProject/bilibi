@@ -3,7 +3,7 @@
 //! record page they loaded.
 use bilibi_activity::{
     Activities, Common, Direction, Draft, EventInput, MyWork, Reference, Shape, Status,
-    SystemCallInput, SYSTEM_CREATE,
+    SystemCallInput, SystemTaskInput, WriteError, SYSTEM_CREATE,
 };
 use bilibi_authz::{
     SystemAuthentication, SystemPrincipalDefinition, SystemScope, VocabularyContribution,
@@ -23,7 +23,7 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 const CALLER: &str = "walkthrough-caller";
 inventory::submit! { Contribution::new(VOCABULARY, "walkthrough.system-caller", Provenance { module: "base/authz", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &[], capabilities: &[], roles: &[],
-    system_principals: &[SystemPrincipalDefinition { name: CALLER, capabilities: &[SYSTEM_CREATE] }],
+    system_principals: &[SystemPrincipalDefinition { name: CALLER, capabilities: &[SYSTEM_CREATE, bilibi_person::VIEW] }],
 }) }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -77,9 +77,11 @@ async fn main() -> Result<()> {
             .authenticate(&**client, 1, 4, String::new())
             .await?
     };
-    grants
-        .set_system(db, &administrator, CALLER, SYSTEM_CREATE, Some(true))
-        .await?;
+    for capability in [SYSTEM_CREATE, bilibi_person::VIEW] {
+        grants
+            .set_system(db, &administrator, CALLER, capability, Some(true))
+            .await?;
+    }
     let system_call = {
         let client = db.get_mut().await?;
         let identity = SystemScope::rehydrate(&**client, scope.tenant(), Some(CALLER)).await?;
@@ -122,6 +124,90 @@ async fn main() -> Result<()> {
     assert_eq!(system_call.assignee_user_id, scope.user());
 
     let company = Reference::new("company", "1");
+    let person = Reference::new("person", "1");
+    // The same principal files a task and closes it once its reason passed:
+    // deferred, with the reason for its assignee, once, and only while it is
+    // still about the record it was filed for. A person may not close it so.
+    let filed = {
+        let client = db.get_mut().await?;
+        let identity = SystemScope::rehydrate(&**client, scope.tenant(), Some(CALLER)).await?;
+        let authentication = app
+            .services
+            .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+        let system = authentication.for_system(&**client, &identity).await?;
+        let mut tx = app
+            .mutations
+            .begin(
+                &mut *client,
+                identity.mutation_context("activity.home-work.system-task"),
+            )
+            .await?;
+        let task = activities
+            .create_system_task(
+                &mut tx,
+                &system,
+                SystemTaskInput {
+                    company: OrganisationId::new(1)?,
+                    originating_user: scope.user(),
+                    task: EventInput {
+                        common: Common {
+                            title: "Follow up".into(),
+                            description: Some("Call them back.".into()),
+                            tags: vec![Shape::Task.tag()],
+                            related: Some(person.clone()),
+                            ..Common::default()
+                        },
+                        due_at: Some(now),
+                        ..EventInput::default()
+                    },
+                },
+            )
+            .await?;
+        let elsewhere = Reference::new("person", "999999");
+        let why = "Closed: no longer needed.";
+        assert!(
+            !activities
+                .close_system_task(&mut tx, &system, task.id, &elsewhere, why)
+                .await?,
+            "a task about another record is left alone"
+        );
+        assert!(
+            activities
+                .close_system_task(&mut tx, &system, task.id, &person, why)
+                .await?
+        );
+        assert!(
+            !activities
+                .close_system_task(&mut tx, &system, task.id, &person, why)
+                .await?,
+            "a closed task is left alone"
+        );
+        tx.commit().await?;
+        task.id
+    };
+    let closed = activities.get(db, &scope, filed).await?;
+    assert_eq!(closed.status, Some(Status::Deferred));
+    assert!(closed.is_closed());
+    assert_eq!(
+        closed.description.as_deref(),
+        Some("Call them back.\n\nClosed: no longer needed.")
+    );
+    {
+        let client = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(
+                &mut *client,
+                scope.mutation_context("activity.home-work.person-close"),
+            )
+            .await?;
+        assert!(matches!(
+            activities
+                .close_system_task(&mut tx, &scope, filed, &person, "")
+                .await,
+            Err(WriteError::Access(bilibi_database::Error::Forbidden))
+        ));
+    }
     {
         let client = db.get_mut().await?;
         let mut tx = app
