@@ -59,10 +59,12 @@ pub struct WorksheetColumn {
     /// Decimal places of a computed cell (default: the worksheet currency's;
     /// declare them for a figure that is not money), or of an in-cell sum such
     /// as `=12.5/1000` in a `Number` cell. A `Number` cell with none declared
-    /// (the default) never rounds: give a money column the currency's places
-    /// and a unit price 4. It pads to the declared places, no further than the
-    /// currency's, and keeps every digit typed; the server refuses what it
-    /// cannot hold.
+    /// (the default) never rounds and shows and saves a value as entered,
+    /// zeros included, adding only thousands commas for display; an in-cell
+    /// sum's result has no zeros to keep. Give a money column the currency's
+    /// places and a unit price 4: it then pads to the declared places, no
+    /// further than the currency's, and drops zeros past them. Every other
+    /// typed digit stays; the server refuses what it cannot hold.
     pub decimals: Option<u8>,
     /// When true, renders an auto-growing `<textarea>` instead of `<input>`
     /// so long descriptions wrap cleanly and support `Shift+Enter` / `Alt+Enter`

@@ -9,7 +9,8 @@ a grouped formula (1,234) still evaluates. A price finer than money (0.0125)
 keeps its digits, typed, summed or pasted, and the line rounds half away from
 zero. Text that is not a number stays as typed. Also checks focus and a TSV
 paste, that a dinar sheet rounds and totals at three places and a yen sheet at
-none, that a column with no declared places never rounds, that a quantity total
+none, that a column with no declared places never rounds, keeps a value's zeros
+and writes a tiny sum without an exponent, that a quantity total
 keeps its own places, and that a read-only sheet shows its stored figures even
 where working them out again would give others, calculating only the missing
 ones.
@@ -135,6 +136,8 @@ def page():
         + small_sheet("partial", "RM", 2, [("5.025", "1", "5.02"), ("5.025", "1", "")], "")
         + small_sheet("plain", "JPY", 0, [("=1.001+0.004", "1.5"), ("=0.0125*1", "1.5")],
                       columns=undeclared, extra=[quantity])
+        + small_sheet("entered", "RM", 2, [("1210.00", "47.60")], columns=undeclared)
+        + small_sheet("entered-stored", "RM", 2, [("1210.00", "47.60")], "0", columns=undeclared)
     )
     return f"""<!doctype html>
 <meta charset="utf-8">
@@ -202,6 +205,41 @@ if (new URLSearchParams(location.search).get('drive') === '1') {{
     const sums = [...document.querySelectorAll('#plain [data-grid-cell="price"]')].map((el) => el.value).join(' | ');
     check('undeclared sums', sums === '1.005 | 0.0125', sums);
     check('quantity total', read('plain', 'total="quantity"') === '3.0', read('plain', 'total="quantity"'));
+    const stored = read('entered-stored', 'computed="price"') + ' | ' + read('entered-stored', 'computed="qty"');
+    check('stored as entered', stored === '1,210.00 | 47.60', stored);
+    const enteredSheet = document.getElementById('entered');
+    let enteredSaved = '';
+    enteredSheet.addEventListener('bilibi:event', (event) => {{
+      enteredSaved = event.detail.rows || '';
+      event.detail.onReply?.();
+    }});
+    const cell = (key) => enteredSheet.querySelector(`[data-grid-cell="${{key}}"]`);
+    const shown = () => cell('price').value + ' | ' + cell('qty').value;
+    const saved = () => {{
+      const row = JSON.parse(enteredSaved || '[]')[0] || {{}};
+      return row.price + ' | ' + row.qty;
+    }};
+    const blur = (text) => {{
+      cell('price').dispatchEvent(new FocusEvent('focusin', {{bubbles: true}}));
+      cell('price').value = text;
+      cell('price').dispatchEvent(new FocusEvent('focusout', {{bubbles: true}}));
+    }};
+    const paste = (text) => {{
+      const data = new DataTransfer();
+      data.setData('text/plain', text);
+      cell('price').dispatchEvent(new ClipboardEvent('paste', {{bubbles: true, cancelable: true, clipboardData: data}}));
+    }};
+    check('shown as entered', shown() === '1,210.00 | 47.60', shown());
+    blur('1210.00');
+    check('blurred as entered', shown() === '1,210.00 | 47.60', shown());
+    blur('=1/2000000');
+    check('tiny sum', cell('price').value === '0.0000005', cell('price').value);
+    paste('1210.00\t2.50');
+    check('pasted as entered', shown() === '1,210.00 | 2.50', shown());
+    check('saved as entered', saved() === '1210.00 | 2.50', saved());
+    paste('=1/2000000\t=2.50*2');
+    check('pasted tiny sum', shown() === '0.0000005 | 5', shown());
+    check('saved tiny sum', saved() === '0.0000005 | 5', saved());
     check('shown qty', qty.value === '2.00', qty.value);
     check('line', (line.textContent || '').trim() === '2,469.00', (line.textContent || '').trim());
     check('total', (total.textContent || '').trim() === 'RM 2,469.00', (total.textContent || '').trim());

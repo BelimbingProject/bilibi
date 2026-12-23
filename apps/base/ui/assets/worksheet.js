@@ -149,12 +149,17 @@
 
   // An editable cell's own value is what gets saved, so showing it must not
   // change it: every typed digit stays, `least` places only pad with zeros.
-  // Returns null when the text is not a plain decimal.
-  function formatTyped(text, least, grouping = true) {
-    const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(text);
-    if (!match || !(match[2] || match[3])) return null;
+  // With `asEntered`, only commas and padding are added. Returns null when the
+  // text is not a plain decimal.
+  function formatTyped(text, least, grouping = true, asEntered = false) {
+    const match = /^([+-]?)(\d*)(\.?)(\d*)$/.exec(text);
+    if (!match || !(match[2] || match[4])) return null;
+    if (asEntered) {
+      const kept = match[4].padEnd(least, '0');
+      return `${match[1]}${grouping ? groupThousands(match[2]) : match[2]}${kept ? `.${kept}` : match[3]}`;
+    }
     const whole = match[2].replace(/^0+(?=\d)/, '') || '0';
-    const fraction = (match[3] || '').replace(/0+$/, '').padEnd(least, '0');
+    const fraction = match[4].replace(/0+$/, '').padEnd(least, '0');
     const sign = match[1] === '-' && /[1-9]/.test(whole + fraction) ? '-' : '';
     return `${sign}${grouping ? groupThousands(whole) : whole}${fraction ? `.${fraction}` : ''}`;
   }
@@ -169,7 +174,10 @@
     if (!value.startsWith('=') && !/[+\-*/()]/.test(value.slice(1))) return value;
     const places = col?.decimals ?? null;
     const result = roundTo(evalExpr(value, null), places === null ? 10 : Math.min(20, places));
-    return formatTyped(places === null ? String(result) : result.toFixed(Math.min(20, places)), least, false);
+    // `String` writes a small result with an exponent.
+    const written = places !== null ? result.toFixed(Math.min(20, places))
+      : Math.abs(result) < 1e-6 ? result.toFixed(10) : String(result);
+    return formatTyped(written, least, false);
   }
 
   function normalizeRowMeta(meta) {
@@ -648,7 +656,8 @@
       const {decimals, grouping} = this.colFormat(colKey);
       const col = this.columns.find((c) => c.key === colKey);
       const held = cellNumber(raw, col, this.padding(col));
-      return held === null ? null : formatTyped(held, decimals, grouping);
+      const asEntered = col?.kind === 'number' && col.decimals === null;
+      return held === null ? null : formatTyped(held, decimals, grouping, asEntered);
     },
 
     formatNumericCell(field) {
