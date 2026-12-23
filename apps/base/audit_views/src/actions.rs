@@ -342,7 +342,7 @@ impl Actions {
                     "Filter by event family",
                     &form["event_family"],
                     choices(&[
-                        ("All Events", ""),
+                        ("All events", ""),
                         ("HTTP", "http"),
                         ("Authentication", "auth"),
                         ("Console", "console"),
@@ -357,7 +357,7 @@ impl Actions {
                     "Filter by result",
                     &form["result"],
                     choices(&[
-                        ("All Results", ""),
+                        ("All results", ""),
                         ("Failures", "failure"),
                         ("Retained", "retained"),
                     ]),
@@ -367,7 +367,7 @@ impl Actions {
                     "diagnostics",
                     "Diagnostic traffic",
                     &form["diagnostics"],
-                    choices(&[("Hide Diagnostics", "hide"), ("Show Diagnostics", "show")]),
+                    choices(&[("Hide diagnostics", "hide"), ("Show diagnostics", "show")]),
                 ),
                 ToolbarControl::select(
                     "actions-actor-type",
@@ -427,7 +427,7 @@ impl Actions {
             } else if narrowed {
                 "No actions in this period match the filters."
             } else {
-                "No actions in this period. Choose a longer period, or Show Diagnostics to include background traffic."
+                "No actions in this period. Choose a longer period, or Show diagnostics to include background traffic."
             })));
         }
         ActionsView {
@@ -582,7 +582,7 @@ impl Page<Scope, Error> for Pages {
         (operation == "actions").then_some(DESCRIPTION)
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
-        (operation == "actions").then_some("Audit Actions")
+        (operation == "actions").then_some("Audit actions")
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {

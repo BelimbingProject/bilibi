@@ -58,7 +58,7 @@ pub(crate) fn record(kind: &str, id: &str) -> Result<(String, String), &'static 
 /// The actor type choices, `extra` (Actions' AI Connect) last.
 pub(crate) fn actor_types(extra: &[(&'static str, &'static str)]) -> Vec<Choice> {
     let mut all = vec![
-        ("All Actor Types", ""),
+        ("All actor types", ""),
         ("User", "user"),
         ("Employee", "agent"),
         ("Guest", "guest"),

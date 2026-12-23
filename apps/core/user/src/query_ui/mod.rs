@@ -57,7 +57,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, SERVICE, Provenance {
 
 bilibi_menu::contribute!(
     "core/user",
-    bilibi_menu::MenuItem::page("admin.system.database-query", "Database Queries", ROOT)
+    bilibi_menu::MenuItem::page("admin.system.database-query", "Database queries", ROOT)
         .under("admin.system.database")
         .icon("circle-stack")
         .requires(bilibi_menu::Requirement::Capability(queries::LIST))
@@ -157,7 +157,7 @@ impl Pages {
                 .await?;
                 let title = match &detail.saved {
                     Some(saved) => saved.draft.name.clone(),
-                    None => "New Query".into(),
+                    None => "New query".into(),
                 };
                 Ok((Box::new(detail), Some(title)))
             }
@@ -171,7 +171,7 @@ impl Page<Scope, Error> for Pages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         // A query page is titled "New Query" or the query's name (PageBody.title).
-        (operation == "index").then_some("Database Queries")
+        (operation == "index").then_some("Database queries")
     }
     fn render<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {

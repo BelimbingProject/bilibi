@@ -294,7 +294,7 @@ impl Create {
         .collect::<Vec<_>>()
         .join(" · ");
         let header = render(Header {
-            title: Html::text("Create Address"),
+            title: Html::text("Create address"),
             actions: render(BackLink {
                 href: "/addresses",
                 id: "address-back",
@@ -330,7 +330,7 @@ impl Create {
                 variant: ButtonVariant::Primary,
                 disabled: !can_create,
                 working: "Creating…",
-                body: Html::text("Create Address"),
+                body: Html::text("Create address"),
                 ..Button::default()
             })?,
         }

@@ -203,7 +203,7 @@ impl MyWork {
                 render(ActionLink {
                     id: "my-work-calendar",
                     href: CALENDAR_ADDRESS,
-                    body: Html::text("Open Calendar"),
+                    body: Html::text("Open calendar"),
                     ..ActionLink::default()
                 })
                 .unwrap_or(Html::EMPTY),

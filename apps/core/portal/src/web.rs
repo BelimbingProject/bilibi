@@ -1038,9 +1038,9 @@ impl PortalPage {
             requests,
             invite,
             invite_title: if approving {
-                "Approve Request"
+                "Approve request"
             } else {
-                "Invite Customer"
+                "Invite customer"
             },
             invite_submit: if approving {
                 "Approve and invite"

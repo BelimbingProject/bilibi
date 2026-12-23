@@ -1,6 +1,6 @@
 # Table columns contract
 
-**Use it for:** offering every column of a list's database table, and of the records it refers to, in the list's table tab ("Customize table").
+**Use it for:** offering every column of a list's database table, and of the records it refers to, in the list's table tab ("Customise table").
 
 **Not for:** a record page's facts (`bilibi_ui::record_fields!`), reports, or a list with no database table behind it.
 

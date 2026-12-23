@@ -126,7 +126,7 @@ impl PasswordView {
             heading: if portal {
                 "Choose a new password"
             } else {
-                "Update Password"
+                "Update password"
             },
             subheading: if portal {
                 "At least 8 characters. You stay signed in here and are signed out everywhere else."
@@ -258,8 +258,8 @@ impl Page<Scope, Error> for Pages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "create" => Some("Create User"),
-            "invite" => Some("Invite User"),
+            "create" => Some("Create user"),
+            "invite" => Some("Invite user"),
             "detail" => Some("User"),
             "profile" => Some("Profile"),
             "ownership" => Some("Installation ownership"),

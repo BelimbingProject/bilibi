@@ -333,7 +333,7 @@ impl Invite {
             format!("{name} has not accepted yet. Change the roles and send again: the new invitation replaces the open one, and its earlier link stops working.")
         });
         let mut body = render(&Header {
-            title: Html::text("Invite User"),
+            title: Html::text("Invite user"),
             subtitle: replacing.as_deref().unwrap_or_default(),
             actions: render(&BackLink {
                 href: "/users",
@@ -356,7 +356,7 @@ impl Invite {
                 variant: ButtonVariant::Primary,
                 disabled: !can_invite || self.invited || !self.withheld.is_empty(),
                 working: "Sending…",
-                body: Html::text("Send Invitation"),
+                body: Html::text("Send invitation"),
                 ..Button::default()
             })?,
             csrf: scope.csrf.as_str(),

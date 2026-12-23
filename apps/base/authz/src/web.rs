@@ -464,7 +464,7 @@ fn render_page(
     total: u64,
 ) -> Result<String> {
     let mut html = render(Header {
-        title: Html::text("Decision Logs"),
+        title: Html::text("Decision logs"),
         subtitle: DECISION_LOGS_DESCRIPTION,
         ..Header::default()
     })?;
@@ -562,11 +562,11 @@ impl Page<Scope, Error> for Pages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "decision-logs" => "Decision Logs",
+            "decision-logs" => "Decision logs",
             "capabilities" => "Capabilities",
             "roles" => "Roles",
-            "role-create" => "Create Role",
-            restrictions_web::OPERATION => "Field Restrictions",
+            "role-create" => "Create role",
+            restrictions_web::OPERATION => "Field restrictions",
             crate::step_up_web::OPERATION => "Step-up 2FA",
             // A role page is titled by the role's name (PageBody.title).
             _ => return None,

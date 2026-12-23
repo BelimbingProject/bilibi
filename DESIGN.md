@@ -419,7 +419,8 @@ The rest of the standard:
 - **Scan before reading.** Headings, labels, badges, counts and table structure carry the workflow. Do not explain what a visible label already says.
 - **Put information where it acts.** A page title stays true across tabs. Tab guidance lives in the tab.
 - **Consistency.** Same thing, same look, same place.
-- **Sentence case.** Titles, buttons, labels, options and badges raise only the first word and names: "Set up", "Past due", "Debits equal credits", never "Set Up". The shared badge raises the first letter of a stored lower-case value ("draft" reads "Draft") and nothing else.
+- **Sentence case.** Titles, buttons, labels, options and badges raise only the first word, proper names and acronyms ("Set up", "Past due", "Step-up 2FA", "AI Connect", "Tax ID"), never "Set Up" or "All Events". The shared badge raises the first letter of a stored lower-case value ("draft" reads "Draft") and nothing else. Stored data such as role names stays as written.
+- **British spelling.** Use British spelling across every screen: "customise", "customisation", "finalise", "finalised", "ageing", "organisation" (when referring to external organisations), "colour", "cancelled". Keep code identifiers, URLs, JSON keys and HTML standard attribute values (such as `autocomplete="organization"`) as their protocols expect.
 - **Labels and names.** Use “Label” for display text someone chooses for a defined thing, with an example such as “Example: Sales Manager”. Keep “Name” for people, companies, tenants, products and files.
 - **Calm.** No urgency, no badge spam, no dark patterns.
 - **Values.** Values say what they are: never show a lone code, number, date or word the reader has to decode; put what it is beside it.

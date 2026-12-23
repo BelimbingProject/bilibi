@@ -140,7 +140,7 @@ pub(super) fn control(
                         .unwrap_or_else(|| form::input_value(field)),
                 )
                 .hint(if install_seeded_global {
-                    "Edit to replace this installation value, which Restore Defaults keeps."
+                    "Edit to replace this installation value, which Restore defaults keeps."
                 } else {
                     "Clear this field to use the inherited value."
                 })

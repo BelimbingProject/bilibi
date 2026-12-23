@@ -198,7 +198,7 @@ pub(super) async fn index(
     IndexView {
         flash: flash(success, error)?,
         header: fragment(&Header {
-            title: Html::text("Database Queries"),
+            title: Html::text("Database queries"),
             subtitle: super::DESCRIPTION,
             actions: create,
             title_actions: Html::EMPTY,
@@ -426,7 +426,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
                 name: "play",
                 class: "size-3.5 mr-1",
             })?;
-            body.push(&Html::text("Run Query"));
+            body.push(&Html::text("Run query"));
             fragment(&Button {
                 id: "btn-run-query",
                 event: "run_query",

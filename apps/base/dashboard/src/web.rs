@@ -525,7 +525,7 @@ fn render(
             );
             actions
         } else {
-            button("customize-layout", "Customize").map_err(render_error)?
+            button("customize-layout", "Customise").map_err(render_error)?
         },
         no_desk,
         editing,
@@ -538,7 +538,7 @@ fn render(
         all_withheld: widgets_empty && spare_grid_empty && !arrangement.catalogue_empty,
         withheld: withheld_wording(&arrangement.withheld),
         catalogue_empty: arrangement.catalogue_empty,
-        empty_action: button("dashboard-widgets-customize", "Customize dashboard")
+        empty_action: button("dashboard-widgets-customize", "Customise dashboard")
             .map_err(render_error)?,
     }
     .render()

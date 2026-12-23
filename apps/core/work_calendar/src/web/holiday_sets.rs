@@ -381,7 +381,7 @@ impl Sets {
         };
         let actions = if can_manage {
             render(CreateButton {
-                noun: "Holiday Set",
+                noun: "Holiday set",
                 id: "holiday-set-new",
                 event: "new",
                 button_type: "button",

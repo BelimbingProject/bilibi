@@ -424,7 +424,7 @@ impl RoleShow {
         html.push(&section(
             "role-details-heading",
             "role-summary",
-            "Role Details",
+            "Role details",
             "",
             facts,
         )?);

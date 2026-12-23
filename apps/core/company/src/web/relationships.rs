@@ -174,7 +174,7 @@ bilibi_menu::contribute!(
     "core/company",
     MenuItem::page(
         "admin.company.relationship-type",
-        "Relationship Roles",
+        "Relationship roles",
         "/companies/relationship-types"
     )
     .under("admin.company")
@@ -366,7 +366,7 @@ impl page::Page<Scope, Error> for RelationshipPages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "roles" => Some("Relationship Roles"),
+            "roles" => Some("Relationship roles"),
             "company" => Some("Relationships"),
             _ => None,
         }
@@ -737,7 +737,7 @@ impl RolesPage {
             })?);
         }
         html.push(&render(&Header {
-            title: Html::text("Relationship Roles"),
+            title: Html::text("Relationship roles"),
             subtitle: ROLES_DESCRIPTION,
             actions: render(&Wrap {
                 class: "flex flex-wrap items-center gap-2 sm:gap-3",
@@ -768,7 +768,7 @@ impl RolesPage {
             .await?;
         let mut table = FlexTable::new("relationship-types", self.columns.flex_columns(), rows);
         self.columns.apply_to(&mut table);
-        table.caption = "Relationship Roles";
+        table.caption = "Relationship roles";
         table.framed = false;
         table.actions = can_update;
         if roles.is_empty() {
@@ -1008,10 +1008,10 @@ use super::link_fields;
 fn link_columns(id: &str, page: bool) -> Result<ListColumns> {
     let columns = if page {
         vec![
-            BuiltinColumn::new("other", "Related Party"),
+            BuiltinColumn::new("other", "Related party"),
             BuiltinColumn::new("direction", "Direction"),
             BuiltinColumn::new("role", "Relationship Role"),
-            BuiltinColumn::new("effective", "Effective Period"),
+            BuiltinColumn::new("effective", "Effective period"),
             BuiltinColumn::new("status", "Status"),
         ]
     } else {
@@ -1400,7 +1400,7 @@ impl LinksPage {
             &link_table(
                 &self.columns,
                 rows,
-                "Company Relationships",
+                "Company relationships",
                 can_update,
                 if !self.list.search.trim().is_empty() {
                     "No relationships match this search."

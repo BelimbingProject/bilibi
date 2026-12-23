@@ -234,8 +234,8 @@ impl Page<Scope, Error> for Pages {
         Some(match operation {
             "create" => "Create company",
             "detail" => "Company",
-            "legal_entity_types" => "Legal Entity Types",
-            "department_types" => "Department Types",
+            "legal_entity_types" => "Legal entity types",
+            "department_types" => "Department types",
             "departments" => "Departments",
             "platform_operator_setup" => "Set up platform operator",
             _ => "Companies",

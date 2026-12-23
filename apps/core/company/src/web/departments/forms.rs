@@ -35,10 +35,10 @@ pub(super) fn add_department(state: AddFormState<'_>) -> Result<Html> {
             NoTypes::NoneActive => (
                 EmptyState::missing(
                     "No active department types",
-                    "Department types exist, but none is active. Activate one in Department Types, then add the department.",
+                    "Department types exist, but none is active. Activate one in Department types, then add the department.",
                 ),
                 if state.can_activate_types {
-                    Some(("/companies/department-types", "Open Department Types"))
+                    Some(("/companies/department-types", "Open department types"))
                 } else if state.can_add_types {
                     Some(("/companies/department-types?new=1", "Add a department type"))
                 } else {

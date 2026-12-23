@@ -46,7 +46,7 @@ For record mutations, use `History::records` with `RecordEvent` and the shared `
 
 ## Table tab
 
-The "Customize table" notch opens one tab with three sections ([`DESIGN.md`, Flexible columns](../../../DESIGN.md#flexible-columns)). The page supplies the columns; the component draws the tab.
+The "Customise table" notch opens one tab with three sections ([`DESIGN.md`, Flexible columns](../../../DESIGN.md#flexible-columns)). The page supplies the columns; the component draws the tab.
 
 Call `ListColumns::set_defaults(&[...])` to trim optional built-ins from the initial view while keeping them in the tab and preserving reader customizations.
 

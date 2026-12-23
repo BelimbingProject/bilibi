@@ -184,8 +184,8 @@ fn builtins() -> Vec<BuiltinColumn> {
     vec![
         sortable("user_id", "User", ColumnType::String),
         sortable("ip_address", "IP address", ColumnType::String),
-        sortable("user_agent", "User Agent", ColumnType::String),
-        sortable("last_activity", "Last Activity", ColumnType::Datetime),
+        sortable("user_agent", "User agent", ColumnType::String),
+        sortable("last_activity", "Last activity", ColumnType::Datetime),
         BuiltinColumn::new("status", "Status"),
     ]
 }
@@ -200,8 +200,8 @@ fn own_builtins() -> Vec<BuiltinColumn> {
     vec![
         sortable("device", "Device", ColumnType::String),
         sortable("ip_address", "IP address", ColumnType::String),
-        sortable("signed_in", "Signed In", ColumnType::Datetime),
-        sortable("last_activity", "Last Active", ColumnType::Datetime),
+        sortable("signed_in", "Signed in", ColumnType::Datetime),
+        sortable("last_activity", "Last active", ColumnType::Datetime),
         BuiltinColumn::new("status", "Status"),
     ]
 }

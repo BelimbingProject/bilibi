@@ -778,7 +778,7 @@ impl Departments {
             .await?;
         let mut table = FlexTable::new("company-departments", self.columns.flex_columns(), rows);
         self.columns.apply_to(&mut table);
-        table.caption = "Company Departments";
+        table.caption = "Company departments";
         table.framed = false;
         table.actions = true;
         if shown.departments.is_empty() {

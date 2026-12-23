@@ -325,7 +325,7 @@ impl Mutations {
                     "Filter by event",
                     &form["event"],
                     choices(&[
-                        ("All Events", ""),
+                        ("All events", ""),
                         ("Created", "created"),
                         ("Updated", "updated"),
                         ("Deleted", "deleted"),
