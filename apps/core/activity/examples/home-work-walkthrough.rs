@@ -2,16 +2,18 @@
 //! planned calls, not a task they only created, and Recently opened keeps a
 //! record page they loaded.
 use bilibi_activity::{
-    Activities, Common, Direction, Draft, EventInput, MyWork, Reference, Shape, Status,
-    SystemCallInput, SYSTEM_CREATE,
+    Activities, Common, Direction, Draft, EventInput, MyWork, Patch, Reference, Shape, Status,
+    SystemCallInput, SystemTaskInput, WriteError, SYSTEM_CREATE,
 };
 use bilibi_authz::{
     SystemAuthentication, SystemPrincipalDefinition, SystemScope, VocabularyContribution,
     VOCABULARY,
 };
+use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
 use bilibi_records::Records;
+use bilibi_tenancy::Scope;
 use bilibi_web::App;
 use jiff::{Timestamp, ToSpan};
 use std::{env, sync::Arc};
@@ -21,9 +23,14 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 /// A named worker the walkthrough lets create a verified call event.
 const CALLER: &str = "walkthrough-caller";
+/// A second one with the same permission, which filed nothing.
+const OTHER: &str = "walkthrough-other";
 inventory::submit! { Contribution::new(VOCABULARY, "walkthrough.system-caller", Provenance { module: "base/authz", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &[], capabilities: &[], roles: &[],
-    system_principals: &[SystemPrincipalDefinition { name: CALLER, capabilities: &[SYSTEM_CREATE] }],
+    system_principals: &[
+        SystemPrincipalDefinition { name: CALLER, capabilities: &[SYSTEM_CREATE, bilibi_person::VIEW] },
+        SystemPrincipalDefinition { name: OTHER, capabilities: &[SYSTEM_CREATE, bilibi_person::VIEW] },
+    ],
 }) }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -40,7 +47,7 @@ async fn main() -> Result<()> {
     db.get()
         .await?
         .execute(
-            "INSERT INTO role_capabilities(tenant_id, role_id, capability) VALUES (1, 1, 'core.activity.view'), (1, 1, 'core.activity.manage') ON CONFLICT DO NOTHING",
+            "INSERT INTO role_capabilities(tenant_id, role_id, capability) VALUES (1, 1, 'core.activity.view'), (1, 1, 'core.activity.manage'), (1, 1, 'admin.person.view') ON CONFLICT DO NOTHING",
             &[],
         )
         .await?;
@@ -77,9 +84,13 @@ async fn main() -> Result<()> {
             .authenticate(&**client, 1, 4, String::new())
             .await?
     };
-    grants
-        .set_system(db, &administrator, CALLER, SYSTEM_CREATE, Some(true))
-        .await?;
+    for principal in [CALLER, OTHER] {
+        for capability in [SYSTEM_CREATE, bilibi_person::VIEW] {
+            grants
+                .set_system(db, &administrator, principal, capability, Some(true))
+                .await?;
+        }
+    }
     let system_call = {
         let client = db.get_mut().await?;
         let identity = SystemScope::rehydrate(&**client, scope.tenant(), Some(CALLER)).await?;
@@ -122,6 +133,7 @@ async fn main() -> Result<()> {
     assert_eq!(system_call.assignee_user_id, scope.user());
 
     let company = Reference::new("company", "1");
+    system_close(&app, db, &scope, &administrator, &activities).await?;
     {
         let client = db.get_mut().await?;
         let mut tx = app
@@ -337,5 +349,204 @@ async fn main() -> Result<()> {
         "a saved grid gains both panels in front of its own ids"
     );
     println!("home work: my work and recently opened");
+    Ok(())
+}
+
+/// A principal closes the task it filed once its reason passed: deferred, with
+/// the reason for its assignee, once, and only while the task is still about
+/// the record it was filed for. Nobody else's task, and nobody else, may.
+async fn system_close(
+    app: &App,
+    db: &mut Db,
+    scope: &Scope,
+    administrator: &Scope,
+    activities: &Activities,
+) -> Result<()> {
+    const WHY: &str = "Closed: no longer needed.";
+    let person = Reference::new("person", "1");
+    let elsewhere = Reference::new("person", "2");
+    let task = |title: &str| EventInput {
+        common: Common {
+            title: title.into(),
+            description: Some("Call them back.".into()),
+            tags: vec![Shape::Task.tag()],
+            related: Some(person.clone()),
+            ..Common::default()
+        },
+        due_at: Some(Timestamp::now()),
+        ..EventInput::default()
+    };
+    let authentication = app
+        .services
+        .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+    let client = db.get_mut().await?;
+    let identity = SystemScope::rehydrate(&**client, scope.tenant(), Some(CALLER)).await?;
+    let system = authentication.for_system(&**client, &identity).await?;
+    let other_identity = SystemScope::rehydrate(&**client, scope.tenant(), Some(OTHER)).await?;
+    let other = authentication
+        .for_system(&**client, &other_identity)
+        .await?;
+
+    // The principal files two tasks; a person makes one about the same record.
+    let mut tx = app
+        .mutations
+        .begin(
+            &mut *client,
+            identity.mutation_context("activity.home-work.system-file"),
+        )
+        .await?;
+    let mut filed = Vec::new();
+    for title in ["Follow up", "Follow up again"] {
+        let input = SystemTaskInput {
+            company: OrganisationId::new(1)?,
+            originating_user: scope.user(),
+            task: task(title),
+        };
+        filed.push(
+            activities
+                .create_system_task(&mut tx, &system, input)
+                .await?
+                .id,
+        );
+    }
+    tx.commit().await?;
+    let mut tx = app
+        .mutations
+        .begin(
+            &mut *client,
+            scope.mutation_context("activity.home-work.person-file"),
+        )
+        .await?;
+    let own = activities
+        .create(&mut tx, scope, &Draft::event(&task("My own")))
+        .await?
+        .id;
+    tx.commit().await?;
+
+    // The upgrade gives open work its filer back from the audited creation.
+    client
+        .batch_execute(&format!(
+            "ALTER TABLE core_activities DROP COLUMN filed_by_principal; {}",
+            include_str!("../migrations/014-filed-by-principal.sql")
+        ))
+        .await?;
+
+    // Another principal with the same permission closes nothing.
+    let mut tx = app
+        .mutations
+        .begin(
+            &mut *client,
+            other_identity.mutation_context("activity.home-work.other-close"),
+        )
+        .await?;
+    assert!(
+        !activities
+            .close_system_task(&mut tx, &other, filed[0], &person, WHY)
+            .await?,
+        "another principal's task is left alone"
+    );
+    // Nor does a principal act through a transaction that names another.
+    assert!(matches!(
+        activities
+            .close_system_task(&mut tx, &system, filed[0], &person, WHY)
+            .await,
+        Err(WriteError::Access(bilibi_database::Error::Forbidden))
+    ));
+    drop(tx);
+
+    let mut tx = app
+        .mutations
+        .begin(
+            &mut *client,
+            identity.mutation_context("activity.home-work.system-close"),
+        )
+        .await?;
+    for (id, related, why) in [
+        (own, &person, "a person's task"),
+        (filed[0], &elsewhere, "a task about another record"),
+    ] {
+        assert!(
+            !activities
+                .close_system_task(&mut tx, &system, id, related, WHY)
+                .await?,
+            "{why} is left alone"
+        );
+    }
+    for reason in ["  ", "Closed\u{1}", "Closed\0"] {
+        assert!(matches!(
+            activities
+                .close_system_task(&mut tx, &system, filed[0], &person, reason)
+                .await,
+            Err(WriteError::Invalid(errors)) if errors[0].field == "reason"
+        ));
+    }
+    for (id, closes) in [(filed[0], true), (filed[0], false), (filed[1], true)] {
+        assert_eq!(
+            activities
+                .close_system_task(&mut tx, &system, id, &person, WHY)
+                .await?,
+            closes
+        );
+    }
+    tx.commit().await?;
+
+    // A person is refused, one who holds everything included, and the refusal
+    // is not logged as an allowed decision.
+    let allowed = "SELECT count(*) FROM authz_decision_log WHERE capability=$1 AND allowed AND principal_type='user'";
+    let before: i64 = client.query_one(allowed, &[&SYSTEM_CREATE]).await?.get(0);
+    for human in [scope, administrator] {
+        let mut tx = app
+            .mutations
+            .begin(
+                &mut *client,
+                human.mutation_context("activity.home-work.person-close"),
+            )
+            .await?;
+        assert!(matches!(
+            activities
+                .close_system_task(&mut tx, human, own, &person, WHY)
+                .await,
+            Err(WriteError::Access(bilibi_database::Error::Forbidden))
+        ));
+        tx.commit().await?;
+    }
+    let after: i64 = client.query_one(allowed, &[&SYSTEM_CREATE]).await?.get(0);
+    assert_eq!(before, after);
+
+    // The assignee reads why, and can reopen it.
+    let closed = activities.get(db, scope, filed[0]).await?;
+    assert_eq!(closed.status, Some(Status::Deferred));
+    assert!(closed.is_closed());
+    assert_eq!(
+        closed.description.as_deref(),
+        Some("Call them back.\n\nClosed: no longer needed.")
+    );
+    let client = db.get_mut().await?;
+    let mut tx = app
+        .mutations
+        .begin(
+            &mut *client,
+            scope.mutation_context("activity.home-work.reopen"),
+        )
+        .await?;
+    let reopened = activities
+        .update(
+            &mut tx,
+            scope,
+            closed.id,
+            closed.version,
+            &Patch {
+                status: Some(Status::NotStarted),
+                ..Patch::default()
+            },
+        )
+        .await?;
+    assert!(!reopened.is_closed());
+    // Everything here ends closed, so My work below counts only its own.
+    for id in [reopened.id, own] {
+        let version = activities.get_on(tx.sql(), scope, id).await?.version;
+        activities.close(&mut tx, scope, id, version).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }

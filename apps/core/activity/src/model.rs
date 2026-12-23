@@ -377,7 +377,15 @@ impl Draft {
     }
 }
 
-fn text(errors: &mut Vec<FieldError>, field: &'static str, value: &Option<String>, max: usize) {
+/// The longest description an activity keeps.
+pub(crate) const DESCRIPTION_MAX: usize = 10_000;
+
+pub(crate) fn text(
+    errors: &mut Vec<FieldError>,
+    field: &'static str,
+    value: &Option<String>,
+    max: usize,
+) {
     if let Some(value) = value {
         if value.chars().count() > max {
             errors.push(FieldError::new(
@@ -499,7 +507,12 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
             ));
         }
     }
-    text(&mut errors, "description", &values.description, 10_000);
+    text(
+        &mut errors,
+        "description",
+        &values.description,
+        DESCRIPTION_MAX,
+    );
     text(
         &mut errors,
         "internal_notes",
