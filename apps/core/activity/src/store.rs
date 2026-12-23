@@ -26,6 +26,16 @@ use tokio_postgres::{types::ToSql, Row, Transaction};
 mod listing;
 mod system_close;
 mod visibility;
+
+/// Where a new activity is filed and who for: the account it is created as
+/// and, when a system principal files it, that principal.
+struct Filing {
+    tenant: i64,
+    company: i64,
+    user: i64,
+    principal: Option<String>,
+}
+
 pub(crate) use listing::{day_counts, list, my_work};
 use visibility::shared_readable;
 pub(crate) use visibility::{readable_proof, readable_proof_many};
@@ -735,7 +745,13 @@ impl Store<'_> {
             .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = filing_company(scope).ok_or(Error::Internal)?;
-        self.insert(tx, draft, tenant, company, user, None).await
+        let filing = Filing {
+            tenant,
+            company,
+            user,
+            principal: None,
+        };
+        self.insert(tx, draft, filing, None).await
     }
 
     pub(crate) async fn create_system_task(
@@ -877,19 +893,28 @@ impl Store<'_> {
             .await?;
         self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
             .await?;
-        self.insert(tx, draft, scope.tenant(), company.get(), user, None)
-            .await
+        let filing = Filing {
+            tenant: scope.tenant(),
+            company: company.get(),
+            user,
+            principal: scope.actor().principal().map(str::to_owned),
+        };
+        self.insert(tx, draft, filing, None).await
     }
 
     async fn insert(
         &self,
         tx: &mut MutationTransaction<'_>,
         draft: Draft,
-        tenant: i64,
-        company: i64,
-        user: i64,
+        filing: Filing,
         series: Option<(i64, i16)>,
     ) -> WriteResult<Activity> {
+        let Filing {
+            tenant,
+            company,
+            user,
+            principal,
+        } = filing;
         let assignee = draft.assignee.ok_or(Error::Internal)?;
         let (series_id, series_index) = series.unzip();
         let closed = draft.status.is_some_and(Status::closed);
@@ -935,8 +960,8 @@ impl Store<'_> {
                     let row = sql
                         .query_one(
                             &format!(
-                                "INSERT INTO core_activities AS a (tenant_id,company_id,subject,status,priority,direction,starts_at,ends_at,due_at,start_at,call_outcome,description,internal_notes,related_kind,related_id,shared,assignee_user_id,created_by,closed_at,location,join_url,meeting_type,series_id,series_index,reminder_minutes,reminder_email)
-                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,CASE WHEN $19 THEN now() END,$20,$21,$22,$23,$24,$25,$26)
+                                "INSERT INTO core_activities AS a (tenant_id,company_id,subject,status,priority,direction,starts_at,ends_at,due_at,start_at,call_outcome,description,internal_notes,related_kind,related_id,shared,assignee_user_id,created_by,closed_at,location,join_url,meeting_type,series_id,series_index,reminder_minutes,reminder_email,filed_by_principal)
+                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,CASE WHEN $19 THEN now() END,$20,$21,$22,$23,$24,$25,$26,$27)
                                  RETURNING {COLUMNS}"
                             ),
                             &[
@@ -966,6 +991,7 @@ impl Store<'_> {
                                 &series_index,
                                 &draft.reminder_minutes,
                                 &draft.reminder_email,
+                                &principal,
                             ],
                         )
                         .await?;
@@ -2508,9 +2534,12 @@ impl Store<'_> {
                 self.insert(
                     tx,
                     occurrence,
-                    tenant,
-                    company,
-                    user,
+                    Filing {
+                        tenant,
+                        company,
+                        user,
+                        principal: None,
+                    },
                     Some((series_id, index)),
                 )
                 .await?,

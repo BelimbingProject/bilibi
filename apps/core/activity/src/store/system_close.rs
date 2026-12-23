@@ -1,21 +1,20 @@
 //! Closing a task a named principal filed, once its reason to exist is gone.
 use super::{audit_values, from_row, stale, Store, COLUMNS, RECORD};
-use crate::{Activities, Reference, Status, WriteResult};
+use crate::model::{text, DESCRIPTION_MAX};
+use crate::{Activities, FieldError, Reference, Status, WriteError, WriteResult};
 use bilibi_authz::authorize_proof;
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 
-/// The longest description an activity keeps (`model::text`).
-const DESCRIPTION_MAX: usize = 10_000;
-
 impl Activities {
     /// Closes open task `id` as deferred, not completed, because nobody did
     /// it, and adds `reason` as the last line of its description so its
-    /// assignee sees why. For the named principal that filed it with
-    /// `create_system_task`, under the same `core.activity.system.create`:
+    /// assignee sees why (left out only when the description has no room).
+    /// For the named principal that filed it with `create_system_task`, under
+    /// the same `core.activity.system.create` and in its own transaction:
     /// `id` and `related` are what the caller kept from filing it. `false`,
-    /// and nothing written, when the task is gone, already closed or no
-    /// longer about `related`.
+    /// and nothing written, when the task is gone, already closed, no longer
+    /// about `related`, or filed by a person or another principal.
     pub async fn close_system_task(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -40,15 +39,35 @@ impl Store<'_> {
         related: &Reference,
         reason: &str,
     ) -> WriteResult<bool> {
-        authorize_proof(tx.sql(), scope, crate::SYSTEM_CREATE).await?;
-        if scope.actor().principal().is_none() || tx.context().tenant != scope.tenant() {
+        // Who asks comes first, so a refused person leaves no allowed decision.
+        let principal = scope.actor().principal().ok_or(Error::Forbidden)?;
+        if tx.context().tenant != scope.tenant()
+            || tx.context().actor.kind != "system"
+            || tx.context().actor.id != principal
+            || tx.context().impersonator.is_some()
+        {
             return Err(Error::Forbidden.into());
+        }
+        authorize_proof(tx.sql(), scope, crate::SYSTEM_CREATE).await?;
+        let reason = reason.trim();
+        let mut errors = Vec::new();
+        if reason.is_empty() {
+            errors.push(FieldError::new("reason", "can't be blank"));
+        }
+        text(
+            &mut errors,
+            "reason",
+            &Some(reason.to_owned()),
+            DESCRIPTION_MAX,
+        );
+        if !errors.is_empty() {
+            return Err(WriteError::Invalid(errors));
         }
         let row = tx
             .sql()
             .query_opt(
-                &format!("SELECT {COLUMNS} FROM core_activities a WHERE a.tenant_id=$1 AND a.id=$2 AND a.related_kind=$3 AND a.related_id=$4 AND a.deleted_at IS NULL AND a.closed_at IS NULL FOR UPDATE"),
-                &[&scope.tenant(), &id, &related.kind, &related.id],
+                &format!("SELECT {COLUMNS} FROM core_activities a WHERE a.tenant_id=$1 AND a.id=$2 AND a.related_kind=$3 AND a.related_id=$4 AND a.filed_by_principal=$5 AND a.deleted_at IS NULL AND a.closed_at IS NULL FOR UPDATE"),
+                &[&scope.tenant(), &id, &related.kind, &related.id, &principal],
             )
             .await
             .map_err(Error::from)?;
@@ -58,13 +77,15 @@ impl Store<'_> {
         if before.shape() != crate::Shape::Task {
             return Ok(false);
         }
-        let reason = reason.trim();
-        let description = match before.description.as_deref() {
-            None => Some(reason.to_owned()).filter(|text| !text.is_empty()),
-            Some(text) => Some(format!("{text}\n\n{reason}").trim_end().to_owned()),
-        }
-        .filter(|text| text.chars().count() <= DESCRIPTION_MAX)
-        .or_else(|| before.description.clone());
+        let text = match before.description.as_deref() {
+            Some(text) => format!("{text}\n\n{reason}"),
+            None => reason.to_owned(),
+        };
+        let description = if text.chars().count() <= DESCRIPTION_MAX {
+            Some(text)
+        } else {
+            before.description.clone()
+        };
         let tenant = scope.tenant();
         let earlier = before.clone();
         tx.mutate(move |sql| {

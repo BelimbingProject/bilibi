@@ -1012,6 +1012,7 @@ inventory::submit! { Module {
         ("core-activity-011-todo-index", include_str!("../migrations/011-todo-index.sql")),
         ("core-activity-012-search", include_str!("../migrations/012-search.sql")),
         ("core-activity-013-uniform-events", include_str!("../migrations/013-uniform-events.sql")),
+        ("core-activity-014-filed-by-principal", include_str!("../migrations/014-filed-by-principal.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;
