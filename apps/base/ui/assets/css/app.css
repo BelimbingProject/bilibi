@@ -802,9 +802,18 @@ body:has(#app-shell[data-framed="true"]) {
   .ui-touch-target,
   .ui-choice-target,
   .ui-tab-scroll,
+  [data-tab],
   [data-pagination] button,
   [data-table-customize] > button[aria-controls] {
     min-width: var(--spacing-control);
+  }
+
+  /* Centre short tab labels inside the 40 px coarse-pointer box. */
+  [data-tab] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
   }
 
   [data-table-customize] > button[aria-controls] > svg {
