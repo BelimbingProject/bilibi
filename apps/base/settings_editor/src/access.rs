@@ -25,6 +25,52 @@ pub(crate) const COMPANY_DENIED: &str =
 pub(crate) const COMPANY_ARCHIVED: &str =
     "This company is archived and read-only, so its settings were not changed.";
 
+/// The scope picker's values besides a company id.
+pub(crate) const GLOBAL: &str = "global";
+pub(crate) const TENANT: &str = "tenant";
+pub(crate) const GLOBAL_LABEL: &str = "Global";
+pub(crate) const TENANT_LABEL: &str = "This tenant";
+
+/// The picked settings scope. A company is an id, never a proof.
+pub(crate) enum Picked {
+    Global,
+    /// The actor's own tenant: the defaults its companies inherit.
+    Tenant,
+    Company(NamedOrganisation),
+}
+impl Picked {
+    /// The picker's value: `global`, `tenant` or the company id.
+    pub(crate) fn value(&self) -> String {
+        match self {
+            Picked::Global => GLOBAL.into(),
+            Picked::Tenant => TENANT.into(),
+            Picked::Company(company) => company.id.get().to_string(),
+        }
+    }
+    pub(crate) fn company(&self) -> Option<&NamedOrganisation> {
+        match self {
+            Picked::Company(company) => Some(company),
+            _ => None,
+        }
+    }
+    /// The scope as the picker and the Applies to column name it.
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Picked::Global => GLOBAL_LABEL,
+            Picked::Tenant => TENANT_LABEL,
+            Picked::Company(company) => &company.name,
+        }
+    }
+    /// The scope's name in audit actions: `settings.<name>.save`, `.restore`.
+    pub(crate) fn audit_name(&self) -> &'static str {
+        match self {
+            Picked::Global => "global",
+            Picked::Tenant => "tenant",
+            Picked::Company(_) => "company",
+        }
+    }
+}
+
 /// Unlogged check for whether `scope` currently holds operator standing and
 /// `base.settings.global.manage`. Never writes a denial row for delegated
 /// company administrators.

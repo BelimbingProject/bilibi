@@ -10,6 +10,24 @@ use std::sync::{Arc, OnceLock};
 /// Approvals one bell render reads. The bell lists five and counts up to
 /// this many, then shows `N+`.
 const BELL_APPROVALS: usize = 99;
+
+pub(crate) fn encode_cursor(c: PendingCursor) -> String {
+    format!("{}:{}:{}", c.priority, c.available_at_micros, c.id)
+}
+
+pub(crate) fn decode_cursor(s: &str) -> Option<PendingCursor> {
+    let mut parts = s.split(':');
+    let cursor = PendingCursor {
+        priority: parts.next()?.parse().ok()?,
+        available_at_micros: parts.next()?.parse().ok()?,
+        id: parts.next()?.parse().ok()?,
+    };
+    if parts.next().is_some() {
+        None
+    } else {
+        Some(cursor)
+    }
+}
 pub(crate) struct ApprovalTodos(pub Arc<Engine>);
 impl bilibi_notifications::TodoSource for ApprovalTodos {
     fn read<'a>(

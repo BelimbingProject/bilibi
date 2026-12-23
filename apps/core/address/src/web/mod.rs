@@ -201,6 +201,12 @@ impl Pages {
     }
 }
 impl Page<Scope, Error> for Pages {
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "list" | "create" => &["add address", "new address"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "list" => "Addresses",

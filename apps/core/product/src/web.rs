@@ -3,10 +3,7 @@ use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::{PageColumns, PageViews};
-use bilibi_module_registry::{
-    contributions::{Access, Embed, EmbedContext, Viewer, EMBEDS},
-    Contribution,
-};
+use bilibi_module_registry::contributions::Viewer;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, *};
 use serde_json::{json, Value};
@@ -52,35 +49,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .shared()
     .expect("product list spec")
 });
-#[derive(Clone)]
-pub(crate) struct RecordPanel {
-    id: String,
-    embed: &'static str,
-    access: Access,
-}
-pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
-    let mut panels = Vec::new();
-    for c in inventory::iter::<Contribution>
-        .into_iter()
-        .filter(|c| c.consumer == EMBEDS)
-    {
-        let e = c.get::<Embed>()?;
-        if matches!(
-            e.context,
-            EmbedContext::Record {
-                kind: "core/product"
-            }
-        ) {
-            panels.push(RecordPanel {
-                id: format!("product-panel-{}", c.id.replace(['.', '/'], "-")),
-                embed: c.id,
-                access: e.access,
-            });
-        }
-    }
-    panels.sort_by(|a, b| a.embed.cmp(b.embed));
-    Ok(panels)
-}
+pub(crate) use crate::panels::{record_panels, RecordPanel};
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub products: Arc<Products>,
@@ -143,6 +112,12 @@ impl Pages {
     }
 }
 impl bilibi_ui::page::Page<Scope, Error> for Pages {
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "list" => &["add product", "new product", "item", "sku"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(if operation == "list" {
             "Products"

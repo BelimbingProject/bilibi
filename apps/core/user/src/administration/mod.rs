@@ -162,6 +162,32 @@ pub(crate) fn service(
     ))))
 }
 
+/// At most 100 unique positive ids, in the order given; anything else is dropped.
+pub(super) fn normalize_role_ids<'a>(values: impl Iterator<Item = &'a str>) -> Vec<i64> {
+    let mut ids = Vec::new();
+    for value in values {
+        let Some(id) = bilibi_ui::params::positive_id(Some(value.trim())) else {
+            continue;
+        };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+        if ids.len() == MAX_ROLE_IDS {
+            break;
+        }
+    }
+    ids
+}
+
+/// The typed text cut to 255 bytes on a character boundary.
+pub(super) fn bounded_search(text: &str) -> String {
+    let mut end = text.len().min(MAX_SEARCH_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
 inventory::submit! {
     bilibi_module_registry::Contribution::new(
         bilibi_module_registry::contributions::ROUTES, "core/user.index",

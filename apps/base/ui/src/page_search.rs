@@ -26,6 +26,9 @@ pub struct SearchPage {
     /// The page's own description (`Page::description`); empty for none and
     /// for a section row. Matched after the labels.
     pub description: String,
+    /// Task phrases (`Page::keywords`); empty for none and for a section row.
+    /// Matched alongside labels and description without appearing on the row.
+    pub keywords: &'static [&'static str],
     /// A personal settings page, listed under Account.
     pub account: bool,
     /// Section aliases. `None` identifies a page, whose menu path also matches.
@@ -47,6 +50,10 @@ impl SearchPage {
             .chain(additional)
             .collect::<Vec<_>>()
             .join("\n")
+    }
+    /// The searchable task phrases, one per line.
+    pub fn keywords_text(&self) -> String {
+        self.keywords.join("\n")
     }
 }
 

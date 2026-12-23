@@ -26,7 +26,7 @@ use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{ScopeKind, Settings, Target};
 use bilibi_step_up::StepUp;
-use bilibi_tenancy::{NamedOrganisation, PartyProofs, Scope};
+use bilibi_tenancy::{PartyProofs, Scope};
 use bilibi_ui::{
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
@@ -77,51 +77,7 @@ fn list(values: &HashMap<String, String>) -> Result<ListState> {
 const COMPANY_GONE: &str =
     "That company is no longer available. Choose another company or settings scope.";
 const UNAVAILABLE: &str = "Settings are unavailable; nothing was changed.";
-/// The scope picker's values besides a company id.
-pub(super) const GLOBAL: &str = "global";
-pub(super) const TENANT: &str = "tenant";
-pub(super) const GLOBAL_LABEL: &str = "Global";
-pub(super) const TENANT_LABEL: &str = "This tenant";
-
-/// The picked settings scope. A company is an id, never a proof.
-pub(super) enum Picked {
-    Global,
-    /// The actor's own tenant: the defaults its companies inherit.
-    Tenant,
-    Company(NamedOrganisation),
-}
-impl Picked {
-    /// The picker's value: `global`, `tenant` or the company id.
-    pub(super) fn value(&self) -> String {
-        match self {
-            Picked::Global => GLOBAL.into(),
-            Picked::Tenant => TENANT.into(),
-            Picked::Company(company) => company.id.get().to_string(),
-        }
-    }
-    pub(super) fn company(&self) -> Option<&NamedOrganisation> {
-        match self {
-            Picked::Company(company) => Some(company),
-            _ => None,
-        }
-    }
-    /// The scope as the picker and the Applies to column name it.
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Picked::Global => GLOBAL_LABEL,
-            Picked::Tenant => TENANT_LABEL,
-            Picked::Company(company) => &company.name,
-        }
-    }
-    /// The scope's name in audit actions: `settings.<name>.save`, `.restore`.
-    fn audit_name(&self) -> &'static str {
-        match self {
-            Picked::Global => "global",
-            Picked::Tenant => "tenant",
-            Picked::Company(_) => "company",
-        }
-    }
-}
+pub(super) use crate::access::{Picked, GLOBAL, GLOBAL_LABEL, TENANT, TENANT_LABEL};
 
 pub(crate) const PAGES: &str = "base/settings_editor.pages";
 
@@ -1492,6 +1448,12 @@ impl Editor {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "global" => &["company settings", "smtp", "email settings", "mail"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "global").then_some(TITLE)
     }

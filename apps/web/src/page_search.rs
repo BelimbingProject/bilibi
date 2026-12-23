@@ -193,6 +193,7 @@ pub(crate) fn pages(
             .description(route.operation)
             .unwrap_or_default()
             .to_owned();
+        let keywords = bound.page.0.keywords(route.operation);
         if let Some(at) = settings.iter().position(|(_, href)| *href == route.path) {
             let label = settings[at].0;
             let page = SearchPage {
@@ -204,6 +205,7 @@ pub(crate) fn pages(
                     .collect(),
                 href: route.path.to_owned(),
                 description,
+                keywords,
                 account: true,
                 section_keywords: None,
             };
@@ -240,6 +242,7 @@ pub(crate) fn pages(
                 location: location.into_iter().map(str::to_owned).collect(),
                 href: route.path.to_owned(),
                 description,
+                keywords,
                 account: false,
                 section_keywords: None,
             },
@@ -280,6 +283,7 @@ fn search_rows(page: SearchPage, sections: &[&PageSection]) -> Vec<SearchPage> {
             location,
             href: format!("{}{query}#{}", page.href, section.anchor),
             description: String::new(),
+            keywords: &[],
             account: page.account,
             section_keywords: Some(section.keywords),
         });
@@ -313,10 +317,14 @@ fn menu_rows(
 enum PageMatch {
     Exact,
     Substring,
-    /// Every word of the query is in the page's description.
-    Description,
+    /// Matches one of the page's declared task phrases (`Page::keywords`).
+    Keyword,
+    /// Every query word matches the page's names, task keywords or description.
+    Words,
     Close,
 }
+
+const SEARCH_STOP_WORDS: [&str; 10] = ["a", "an", "the", "my", "to", "for", "of", "in", "on", "up"];
 
 fn search_word_parts(text: &str) -> impl Iterator<Item = &str> {
     const WORDS: GeneralCategoryGroup = GeneralCategoryGroup::Letter
@@ -325,6 +333,53 @@ fn search_word_parts(text: &str) -> impl Iterator<Item = &str> {
     let categories = CodePointMapData::<GeneralCategory>::new();
     text.split(move |ch| !WORDS.contains(categories.get(ch)))
         .filter(|word| !word.is_empty())
+}
+
+fn normalize_search_word(word: &str) -> String {
+    let len = word.chars().count();
+    if len > 4 {
+        if let Some(stem) = word.strip_suffix("ies") {
+            return format!("{stem}y");
+        }
+        if ["sses", "uses", "xes", "ches", "shes"]
+            .iter()
+            .any(|suffix| word.ends_with(suffix))
+        {
+            return word[..word.len() - 2].to_owned();
+        }
+    }
+    if len > 3
+        && word.ends_with('s')
+        && !word.ends_with("ss")
+        && !word.ends_with("us")
+        && !word.ends_with("is")
+    {
+        return word[..word.len() - 1].to_owned();
+    }
+    word.to_owned()
+}
+
+fn search_query_words(query: &str) -> Vec<String> {
+    let raw: Vec<&str> = search_word_parts(query).collect();
+    let kept: Vec<&str> = if raw.len() > 1 {
+        let filtered: Vec<&str> = raw
+            .iter()
+            .copied()
+            .filter(|word| !SEARCH_STOP_WORDS.contains(word))
+            .collect();
+        if filtered.is_empty() {
+            raw
+        } else {
+            filtered
+        }
+    } else {
+        raw
+    };
+    kept.into_iter().map(normalize_search_word).collect()
+}
+
+fn normalized_search_words(text: &str) -> Vec<String> {
+    search_word_parts(text).map(normalize_search_word).collect()
 }
 
 fn close_word(query: &str, label: &str) -> bool {
@@ -357,30 +412,72 @@ fn close_word(query: &str, label: &str) -> bool {
     previous[to.len()] <= limit
 }
 
-fn page_match(page: &SearchPage, query: &str, words: &[&str]) -> Option<PageMatch> {
-    let labels = page.labels();
-    let labels = labels.to_lowercase();
-    let described = || {
-        let description = page.description.to_lowercase();
-        !words.is_empty() && words.iter().all(|word| description.contains(word))
-    };
-    let mut names = labels.split('\n');
-    if names.clone().any(|label| label == query) {
+fn page_match(page: &SearchPage, query: &str, words: &[String]) -> Option<PageMatch> {
+    if query.is_empty() {
+        return None;
+    }
+    let labels = page.labels().to_lowercase();
+    let names: Vec<&str> = labels.split('\n').collect();
+    if names.contains(&query) {
         return Some(PageMatch::Exact);
     }
-    if names.clone().any(|label| label.contains(query)) {
+    if names.iter().any(|label| label.contains(query)) {
         return Some(PageMatch::Substring);
     }
-    if described() {
-        return Some(PageMatch::Description);
+    if !words.is_empty()
+        && names.iter().any(|label| {
+            let parts = normalized_search_words(label);
+            words.iter().all(|word| parts.contains(word))
+        })
+    {
+        return Some(PageMatch::Substring);
+    }
+    let keywords: Vec<String> = page
+        .keywords
+        .iter()
+        .map(|keyword| keyword.to_lowercase())
+        .collect();
+    if keywords.iter().any(|keyword| keyword.contains(query)) {
+        return Some(PageMatch::Keyword);
+    }
+    if !words.is_empty()
+        && keywords.iter().any(|keyword| {
+            let parts = normalized_search_words(keyword);
+            words.iter().all(|word| parts.contains(word))
+        })
+    {
+        return Some(PageMatch::Keyword);
+    }
+    let description = page.description.to_lowercase();
+    if !words.is_empty() {
+        let mut tokens: Vec<String> = Vec::new();
+        for label in &names {
+            tokens.extend(normalized_search_words(label));
+        }
+        for keyword in &keywords {
+            tokens.extend(normalized_search_words(keyword));
+        }
+        if !description.is_empty() {
+            tokens.extend(normalized_search_words(&description));
+        }
+        if words
+            .iter()
+            .all(|word| tokens.iter().any(|token| token.starts_with(word.as_str())))
+        {
+            return Some(PageMatch::Words);
+        }
     }
     (!words.is_empty()
-        && names.any(|label| {
-            let parts: Vec<_> = search_word_parts(label).collect();
-            words
-                .iter()
-                .all(|word| parts.iter().any(|part| close_word(word, part)))
-        }))
+        && names
+            .iter()
+            .copied()
+            .chain(keywords.iter().map(String::as_str))
+            .any(|text| {
+                let parts = normalized_search_words(text);
+                words
+                    .iter()
+                    .all(|word| parts.iter().any(|part| close_word(word, part)))
+            }))
     .then_some(PageMatch::Close)
 }
 
@@ -445,7 +542,7 @@ pub(crate) async fn hits(
         owner,
     };
     let origin = crate::api::origin(app);
-    let words: Vec<_> = search_word_parts(&query).collect();
+    let words = search_query_words(&query);
     let mut matches: Vec<_> = pages(app, &tree, viewer, special, operator_company_missing)
         .into_iter()
         .filter_map(|page| {

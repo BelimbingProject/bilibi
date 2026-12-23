@@ -58,6 +58,14 @@ pub trait Page<Context, Error>: Send + Sync {
     fn description(&self, _operation: &str) -> Option<&'static str> {
         None
     }
+    /// Plain task phrases people type in page search to find this page
+    /// (`"change password"`, `"log a call"`, `"exchange rate"`). Matched
+    /// alongside the page's names and description without changing what the
+    /// search row shows. Keep `description` for the visible subtitle under the
+    /// page title.
+    fn keywords(&self, _operation: &str) -> &'static [&'static str] {
+        &[]
+    }
     /// The title retained behind a step-up cover. The default is the static
     /// document title; an owner may derive a more specific title only from
     /// route parameters, never by reading the protected record or store.

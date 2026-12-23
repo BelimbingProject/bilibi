@@ -437,6 +437,19 @@ fn record_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "list" => &[
+                "activities",
+                "log a call",
+                "call",
+                "task",
+                "meeting",
+                "note",
+            ],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "list" => Some("Calendar"),

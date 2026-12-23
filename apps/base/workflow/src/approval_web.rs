@@ -1,6 +1,7 @@
 //! Shared approval pages extend the Workflow reference page using Base UI.
 //! Every business event calls a statically declared owner operation contract.
 use crate::approval_dialog::Dialog;
+use crate::approval_reads::{decode_cursor, encode_cursor};
 use crate::*;
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
@@ -2023,23 +2024,13 @@ fn detail_rule_summary(stages: &[ApprovalStage]) -> String {
         .join(", then ");
     format!("Approval needs {steps}. One rejection ends the request.")
 }
-fn encode_cursor(c: PendingCursor) -> String {
-    format!("{}:{}:{}", c.priority, c.available_at_micros, c.id)
-}
-fn decode_cursor(s: &str) -> Option<PendingCursor> {
-    let mut parts = s.split(':');
-    let cursor = PendingCursor {
-        priority: parts.next()?.parse().ok()?,
-        available_at_micros: parts.next()?.parse().ok()?,
-        id: parts.next()?.parse().ok()?,
-    };
-    if parts.next().is_some() {
-        None
-    } else {
-        Some(cursor)
-    }
-}
 impl bilibi_ui::page::Page<Scope, Error> for Pages {
+    fn keywords(&self, op: &str) -> &'static [&'static str] {
+        match op {
+            "inbox" => &["approve", "approval inbox"],
+            _ => &[],
+        }
+    }
     fn title(&self, op: &str) -> Option<&'static str> {
         Some(match op {
             "rules" => "Approval rules",

@@ -424,6 +424,12 @@ fn record_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
 }
 
 impl Page<Scope, Error> for Pages {
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "list" => &["upload document", "add document", "files"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "list" | "detail" => Some("Documents"),

@@ -496,6 +496,29 @@
 
   // The agent's page and section results use the same rules in web/src/page_search.rs.
   const searchWords = (text) => text.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  const SEARCH_STOP_WORDS = new Set(['a', 'an', 'the', 'my', 'to', 'for', 'of', 'in', 'on', 'up']);
+
+  function normalizeSearchWord(word) {
+    const len = Array.from(word).length;
+    if (len > 4 && word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+    if (len > 4 && (
+      word.endsWith('sses') || word.endsWith('uses') || word.endsWith('xes')
+      || word.endsWith('ches') || word.endsWith('shes')
+    )) return word.slice(0, -2);
+    if (len > 3 && word.endsWith('s')
+      && !word.endsWith('ss') && !word.endsWith('us') && !word.endsWith('is')) {
+      return word.slice(0, -1);
+    }
+    return word;
+  }
+
+  function searchQueryWords(query) {
+    const raw = searchWords(query);
+    const kept = raw.length > 1 ? raw.filter((word) => !SEARCH_STOP_WORDS.has(word)) : raw;
+    return (kept.length ? kept : raw).map(normalizeSearchWord);
+  }
+
+  const normalizedSearchWords = (text) => searchWords(text).map(normalizeSearchWord);
 
   // Compare whole words for typos, with adjacent swaps counting as one edit.
   function closeSearchWord(query, label) {
@@ -526,13 +549,32 @@
     const labels = option.dataset.pageSearchLabels.toLowerCase().split('\n');
     if (labels.includes(query)) return 0;
     if (labels.some((label) => label.includes(query))) return 1;
-    // The page's own description, after a direct label match and before a close spelling: each word of the query is in it.
-    const description = option.dataset.pageSearchDescription?.toLowerCase();
-    if (description && words.length && words.every((word) => description.includes(word))) return 2;
     if (words.length && labels.some((label) => {
-      const parts = searchWords(label);
+      const parts = normalizedSearchWords(label);
+      return words.every((word) => parts.includes(word));
+    })) return 1;
+    const keywords = option.dataset.pageSearchKeywords
+      ? option.dataset.pageSearchKeywords.toLowerCase().split('\n')
+      : [];
+    if (keywords.some((keyword) => keyword.includes(query))) return 2;
+    if (words.length && keywords.some((keyword) => {
+      const parts = normalizedSearchWords(keyword);
+      return words.every((word) => parts.includes(word));
+    })) return 2;
+    const description = option.dataset.pageSearchDescription?.toLowerCase() ?? '';
+    // Cross-field all-words match across labels, task keywords and description,
+    // after a direct label or keyword match and before a close spelling.
+    if (words.length) {
+      const tokens = [];
+      for (const label of labels) tokens.push(...normalizedSearchWords(label));
+      for (const keyword of keywords) tokens.push(...normalizedSearchWords(keyword));
+      if (description) tokens.push(...normalizedSearchWords(description));
+      if (words.every((word) => tokens.some((token) => token.startsWith(word)))) return 3;
+    }
+    if (words.length && [...labels, ...keywords].some((text) => {
+      const parts = normalizedSearchWords(text);
       return words.every((word) => parts.some((part) => closeSearchWord(word, part)));
-    })) return 3;
+    })) return 4;
     return Infinity;
   }
 
@@ -633,7 +675,7 @@
     }
 
     rankPages(query) {
-      const words = searchWords(query);
+      const words = searchQueryWords(query);
       const groups = new Map();
       for (const option of this.options()) {
         const home = option.dataset.pageSearchHome;
@@ -641,7 +683,7 @@
         const rank = pageSearchRank(option, query, words);
         const hidden = rank === Infinity;
         if (option.hidden !== hidden) option.hidden = hidden;
-        const group = rank === 3 ? 'close' : home;
+        const group = rank === 4 ? 'close' : home;
         if (!groups.has(group)) groups.set(group, []);
         groups.get(group).push({
           option, rank, account: home === 'account', position: Number(option.dataset.pageSearchPosition),

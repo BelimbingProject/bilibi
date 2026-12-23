@@ -316,6 +316,13 @@ impl Page<Scope, Error> for Pages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         (operation == "holiday_sets").then_some(holiday_sets::DESCRIPTION)
     }
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "calendars" => &["working hours", "business hours", "opening hours"],
+            "holiday_sets" => &["public holidays"],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
             "calendars" => "Work calendars",

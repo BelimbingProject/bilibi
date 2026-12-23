@@ -13,10 +13,10 @@
 //! `impersonate`); the control is drawn and disabled by the same rules as
 //! the other row actions.
 use super::{
+    bounded_search,
     bulk_desks::{self, BulkDesksModal, Flash},
     cells::{Actions, Body, CardBody, CreatedCell, Muted, NameCell, PlainName, RolesCell},
-    list_users, Entry, Membership, Options, Sort, MAX_PAGE, MAX_ROLE_IDS, MAX_SEARCH_BYTES,
-    PAGE_SIZES,
+    list_users, normalize_role_ids, Entry, Membership, Options, Sort, MAX_PAGE, PAGE_SIZES,
 };
 use crate::{contributions, UserService};
 use askama::Template;
@@ -118,6 +118,20 @@ impl Pages {
     }
 }
 impl Page<Scope, Error> for Pages {
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "index" => &[
+                "add user",
+                "new user",
+                "invite staff",
+                "team member",
+                "desks",
+                "assign desk",
+                "workplace",
+            ],
+            _ => &[],
+        }
+    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         (operation == "index").then_some("User Management")
     }
@@ -171,33 +185,6 @@ fn event(event: &Value) -> Result<&str> {
         .get("type")
         .and_then(Value::as_str)
         .ok_or(Error::Invalid)
-}
-
-/// At most 100 unique positive ids, in the order given
-/// `normalize_role_ids`); anything else is dropped.
-fn normalize_role_ids<'a>(values: impl Iterator<Item = &'a str>) -> Vec<i64> {
-    let mut ids = Vec::new();
-    for value in values {
-        let Some(id) = params::positive_id(Some(value.trim())) else {
-            continue;
-        };
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-        if ids.len() == MAX_ROLE_IDS {
-            break;
-        }
-    }
-    ids
-}
-
-/// The typed text cut to 255 bytes on a character boundary.
-fn bounded_search(text: &str) -> String {
-    let mut end = text.len().min(MAX_SEARCH_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
 }
 
 /// The initials: the first letter of the first two words.

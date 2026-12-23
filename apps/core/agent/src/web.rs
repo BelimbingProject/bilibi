@@ -7,8 +7,9 @@
 use crate::{
     connect_log::{self, Trail, Who},
     device_page::{DevicePage, DEVICE_TITLE},
-    setup_prompt, AgentAccess, AuthorizationRequest, AuthorizeParams, ConnectionSummary,
-    OAuthError,
+    setup_prompt,
+    tenant_switch_ui::{clear_flash, flash_map, Flash},
+    AgentAccess, AuthorizationRequest, AuthorizeParams, ConnectionSummary, OAuthError,
 };
 use askama::Template;
 use bilibi_agent_api::{
@@ -29,7 +30,7 @@ use bilibi_ui::{
     },
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Choice, CommitStates,
     CommitStatus, EmptyState, FlashMap, FlexRow, FlexTable, Html, IconButton, InlineEdit,
-    InlineField, ListColumns, RadioGroup, StatusKind, TableEmpty, Toggle, NO_FLASH,
+    InlineField, ListColumns, RadioGroup, StatusKind, TableEmpty, Toggle,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -94,6 +95,13 @@ impl Page<Scope, Error> for Pages {
         match operation {
             "device" | "authorize" | "confirm" => PageChrome::StandaloneReview,
             _ => PageChrome::Workspace,
+        }
+    }
+    fn keywords(&self, operation: &str) -> &'static [&'static str] {
+        match operation {
+            "connections" => &["connect ai", "ai bot", "mcp"],
+            "chat_list" => &["ask ai", "bot chat"],
+            _ => &[],
         }
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
@@ -654,29 +662,6 @@ pub(crate) fn instant(
     })
 }
 
-/// The page's one flash, shown until dismissed or the page is left.
-#[derive(Clone, Copy)]
-struct Flash {
-    kind: StatusKind,
-    message: &'static str,
-}
-fn flash_map(flash: Option<Flash>) -> FlashMap<'static> {
-    let mut messages = NO_FLASH;
-    if let Some(flash) = flash {
-        match flash.kind {
-            StatusKind::Success => messages.success = flash.message,
-            StatusKind::Error => messages.error = flash.message,
-            StatusKind::Warning => messages.warning = flash.message,
-            StatusKind::Info => messages.info = flash.message,
-        }
-    }
-    messages
-}
-fn clear_flash(flash: &mut Option<Flash>, key: &str) {
-    if flash.is_some_and(|f| f.kind.name() == key) {
-        *flash = None;
-    }
-}
 /// A storage failure stays an error for the host; every OAuth refusal becomes
 /// page copy.
 pub(crate) fn refusal(error: OAuthError) -> Result<OAuthError> {
