@@ -1572,7 +1572,7 @@ impl State {
                     bilibi_ui::list_state::FILTERS_FORM,
                     bilibi_ui::params::FIELD_LIMIT,
                 )
-                .map_err(|_| Error::Invalid)?;
+                .map_err(Error::refused)?;
                 self.list.apply_filters(&posted);
                 self.list.filters.insert("cursor".into(), String::new());
                 self.load(request.db, request.scope).await?;

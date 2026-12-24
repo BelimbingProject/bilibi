@@ -8,6 +8,9 @@ Domain or Extension runs the Platform's copy over its own checkout):
 - `window.confirm` in Rust, templates and scripts: use `ConfirmDialog`.
 - `TODO(copy)` in Rust, templates and scripts, outside a comment: a marker left for
   missing wording must not be rendered.
+- a refused form read that is skipped (`if let Ok(…) = params::form_values_checked(…)`,
+  `let Ok(…) = … else`, `.ok()`, `.unwrap_or…`): the save then runs on the values the
+  form was opened with, not on what the person typed.
 
 Comment lines are skipped. Usage: forbidden-code.py
 """
@@ -34,6 +37,16 @@ RULES = [
         "Replace TODO(copy) with the sentence the page shows. A marker in a string or template is rendered.",
     ),
 ]
+# Read over the whole file, because the call usually wraps over several lines.
+READER = r"(?:form|string)_values_checked"
+ARGUMENTS = r"\((?:[^()]|\([^()]*\))*\)"
+SKIPPED_READ = re.compile(
+    rf"\blet\s+Ok\([^()]*\)\s*=\s*(?:\w+::)*{READER}\b|\b{READER}\s*{ARGUMENTS}\s*\.(?:ok|unwrap_or\w*)\b"
+)
+SKIPPED_READ_MESSAGE = (
+    "Return a refused form with `.map_err(Error::refused)?`. Skipping it saves the values the form was opened with, "
+    "not what the person typed (apps/base/ui/README.md, Form size)."
+)
 COMMENT = ("//", "/*", "*")
 
 
@@ -55,6 +68,11 @@ def main():
                 if pattern.search(line):
                     print(f"::error file={path},line={number}::{message}")
                     failures += 1
+        if path.endswith(".rs"):
+            for found in SKIPPED_READ.finditer(text):
+                number = text.count("\n", 0, found.start()) + 1
+                print(f"::error file={path},line={number}::{SKIPPED_READ_MESSAGE}")
+                failures += 1
     print(f"forbidden-code: {failures} forbidden use(s).")
     sys.exit(1 if failures else 0)
 

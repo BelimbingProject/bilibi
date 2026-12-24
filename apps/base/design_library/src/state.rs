@@ -373,7 +373,7 @@ impl State {
             "sample_change" => {
                 if let Some(object) = event.as_object() {
                     // Bound values only from the copied sample form; secrets never enter notices.
-                    for (key, value) in object.iter().take(96) {
+                    for (key, value) in object {
                         if let Some(key) = key
                             .strip_prefix("sample[")
                             .and_then(|k| k.strip_suffix("][]").or_else(|| k.strip_suffix(']')))

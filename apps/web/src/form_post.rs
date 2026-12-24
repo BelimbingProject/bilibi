@@ -18,8 +18,6 @@ use bilibi_ui::{Html, PortalDocument};
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, future::Future, sync::Arc};
 
-const MAX_FIELDS: usize = 64;
-
 pub(crate) enum Posted {
     /// The token matched and the body named no event. Render the page.
     Show,
@@ -279,9 +277,6 @@ fn payload(pairs: &[(String, String)], event: &str) -> Result<Value> {
     let mut fields = Map::new();
     for (key, value) in pairs {
         if key == "csrf" || key == "_event" {
-            continue;
-        }
-        if !fields.contains_key(key) && fields.len() >= MAX_FIELDS {
             continue;
         }
         if key.ends_with("[]") {

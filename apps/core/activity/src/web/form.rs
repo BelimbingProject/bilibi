@@ -682,7 +682,6 @@ impl Dialog {
             self.tags = codes
                 .iter()
                 .filter_map(Value::as_str)
-                .take(20)
                 .map(str::to_owned)
                 .collect();
         }

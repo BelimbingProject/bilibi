@@ -75,7 +75,7 @@ pub fn copy_for(status: u16) -> ErrorCopy {
         413 => (
             "too-large",
             "Request too large",
-            Cow::Borrowed("That request was larger than this workspace accepts."),
+            Cow::Borrowed("That was too much to send at once. Go back, send less, then try again."),
         ),
         423 => (
             "file-held",

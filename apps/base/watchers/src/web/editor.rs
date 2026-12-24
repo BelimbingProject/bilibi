@@ -5,8 +5,7 @@
 //! (conditions in words, actions, how each example comes out, warnings and
 //! problems) and saves with the same contract. It never writes a watcher table.
 //!
-//! Every row is its own small live form, so a watcher with 20 conditions, 10
-//! actions and 10 examples never meets the 64-field cap of one form event;
+//! Every row is its own small live form, so a change posts that row alone;
 //! the server keeps the draft between events, and any edit discards the
 //! review, so only what was reviewed is saved.
 use super::*;

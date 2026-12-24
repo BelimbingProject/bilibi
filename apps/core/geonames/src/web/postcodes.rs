@@ -819,31 +819,26 @@ impl Postcodes {
     /// The picker form changed: the search text, and every checkbox the
     /// search showed as `true`/`false`. A country the search hid posted
     /// nothing and keeps its tick.
-    fn pick(&mut self, event: &Value) {
+    fn pick(&mut self, event: &Value) -> Result<()> {
+        let ticks = params::form_values_checked(event, PICKER_FORM, params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
         let Some(picker) = &mut self.picker else {
-            return;
+            return Ok(());
         };
         if let Some(search) = event.get(PICKER_SEARCH).and_then(Value::as_str) {
             picker.search = search.chars().take(100).collect();
         }
-        // Read every `country[XX]` key here: `params::form_values_checked` keeps
-        // 64 fields, and an unfiltered grid posts one per country.
-        let keys = event.as_object().into_iter().flatten();
-        for (key, value) in keys {
-            let Some(iso) = key
-                .strip_prefix(PICKER_FORM)
-                .and_then(|key| key.strip_prefix('['))
-                .and_then(|key| key.strip_suffix(']'))
-                .and_then(crate::normalize_iso)
-            else {
+        for (key, tick) in ticks {
+            let Some(iso) = crate::normalize_iso(&key) else {
                 continue;
             };
-            if value.as_str() == Some("true") {
+            if tick == "true" {
                 picker.selected.insert(iso);
             } else {
                 picker.selected.remove(&iso);
             }
         }
+        Ok(())
     }
 
     /// Import pressed with the picker open: run the ticked countries, in
@@ -1539,7 +1534,7 @@ impl LiveState<Scope, Error> for Postcodes {
                             requery = false;
                         }
                         Some("pick-countries") => {
-                            self.pick(event);
+                            self.pick(event)?;
                             requery = false;
                         }
                         Some("import-postcodes") => {

@@ -680,6 +680,10 @@ impl Field {
         self
     }
 
+    /// Ticks a checkbox. A checkbox always posts `true` or `false`, never
+    /// [`Field::value`], so a group names each box for its record
+    /// (`form[code]`), not every box alike with its code as the value. A
+    /// switch takes its state from `value` instead.
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
