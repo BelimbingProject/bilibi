@@ -13,6 +13,7 @@ mod identity_lifecycle;
 mod impersonation;
 mod landing;
 mod live;
+mod live_frame;
 mod mcp;
 mod media;
 mod page_outcome;
@@ -986,6 +987,7 @@ async fn upgrade(
                 identity,
                 socket,
                 options.get("framed").is_some_and(|v| v == "true"),
+                live_frame::accepted(&options),
                 slot,
                 policy,
             )

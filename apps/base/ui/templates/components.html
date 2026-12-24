@@ -158,10 +158,12 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 
 {#- A read-only text the person copies whole, in the field look at body size
     (the floating-field label is 11 px, the text 12 px), with the copy icon
-    after the label. Same contract as copy_button. -#}
-{% macro copy_box(id, label, text, copy_label="Copy") %}
+    after the label. Same contract as copy_button. secret=true for a key or a
+    link that grants access: the reply showing it goes out uncompressed
+    (bilibi_ui::SECRET_SHOWN). -#}
+{% macro copy_box(id, label, text, copy_label="Copy", secret=false) %}
 {%- let copy_id = "{}-copy"|format(id) -%}
-<div id="{{ id }}" class="rounded-md border border-line bg-surface-sunken px-3 pb-2 pt-1.5"><div class="flex items-center gap-1"><span id="{{ id }}-label" class="text-[11px] font-medium leading-4 text-ink-muted">{{ label }}</span>{% call copy_button(id=copy_id, text=text, label=copy_label) %}{% endcall %}</div><p id="{{ id }}-text" aria-labelledby="{{ id }}-label" class="mt-0.5 whitespace-pre-wrap break-words text-sm leading-5 text-ink">{{ text }}</p></div>
+<div id="{{ id }}"{% if secret %} data-secret-shown{% endif %} class="rounded-md border border-line bg-surface-sunken px-3 pb-2 pt-1.5"><div class="flex items-center gap-1"><span id="{{ id }}-label" class="text-[11px] font-medium leading-4 text-ink-muted">{{ label }}</span>{% call copy_button(id=copy_id, text=text, label=copy_label) %}{% endcall %}</div><p id="{{ id }}-text" aria-labelledby="{{ id }}-label" class="mt-0.5 whitespace-pre-wrap break-words text-sm leading-5 text-ink">{{ text }}</p></div>
 {% endmacro %}
 
 {#- A demoted secondary action; an empty icon gives a text-only link.

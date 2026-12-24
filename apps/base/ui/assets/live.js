@@ -152,11 +152,39 @@
     // instead of re-rendering under a stale top bar.
     url.searchParams.set('tenant', document.getElementById('app-shell')?.dataset.tenantId ?? '');
     url.searchParams.set('company', document.getElementById('app-shell')?.dataset.companyId ?? '');
+    if (window.DecompressionStream) url.searchParams.set('deflate', '1');
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
     socket.onopen = opened;
-    socket.onmessage = ({data}) => receive(JSON.parse(data));
-    socket.onclose = closed;
+    listen(socket);
+  }
+
+  // Large replies arrive deflated (apps/web/src/live_frame.rs) and unpack in
+  // the background. Whatever follows one, the close included, waits for it, so
+  // the page still hears everything in the order the server said it.
+  function listen(from) {
+    let last = null; // the newest step still waiting, if any
+    const inOrder = (ready, act) => {
+      const step = Promise.all([ready, last]).then(([value]) => act(value)).catch(reportError)
+        .then(() => { if (last === step) last = null; });
+      last = step;
+    };
+    // dropSocket and sign-out detach onmessage: nothing heard before then is acted on after.
+    const heard = (text) => { if (from.onmessage) receive(JSON.parse(text)); };
+    from.onmessage = ({data}) => {
+      if (typeof data !== 'string') inOrder(inflate(data), heard);
+      else if (last) inOrder(data, heard);
+      else heard(data);
+    };
+    from.onclose = (event) => {
+      if (last) inOrder(null, () => { if (from.onclose) closed(event); });
+      else closed(event);
+    };
+  }
+
+  function inflate(bytes) {
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
   }
 
   function opened() {
