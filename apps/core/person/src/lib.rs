@@ -26,7 +26,8 @@ pub use identity::{
     create_with_code as create_person_with_code, hold_account_person, hold_account_standing,
     lock_for_account_binding, lock_for_account_binding_on, preview as preview_person,
     preview_update as preview_update_person, preview_with_code as preview_person_with_code,
-    read as read_person, search as search_persons, update as update_person, BindingIdentity,
+    read as read_person, read_many as read_persons, search as search_persons,
+    update as update_person, BindingIdentity,
 };
 pub(crate) use model::FieldError;
 pub use model::{

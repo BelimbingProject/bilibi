@@ -1,15 +1,17 @@
 //! Manual caller-connection proof using real app services and the walkthrough
 //! fixture in a disposable database.
 //! No mocks or unit-test runner; failures stop the walkthrough with an error.
-use bilibi_address::{billing_address, AddressInput, AddressKind, AddressService, AttachmentInput};
+use bilibi_address::{
+    billing_address, billing_addresses, AddressInput, AddressKind, AddressService, AttachmentInput,
+};
 use bilibi_company::{
-    assign_relationship, create, create_matches, current_relationship, detail, duplicates,
-    preview_create, relationship_role_by_code, CompanyService, CreateOutcome, DuplicateQuery,
-    NewCompany, TypeOutcome,
+    assign_relationship, create, create_matches, current_relationship, current_relationships,
+    detail, details, duplicates, preview_create, relationship_role_by_code, CompanyService,
+    CreateOutcome, DuplicateQuery, NewCompany, TypeOutcome,
 };
 use bilibi_database::Db;
 use bilibi_database::{Error, MutationBoundary};
-use bilibi_party::{CalendarDate, EffectiveDates, PartyId, RelationshipInput};
+use bilibi_party::{CalendarDate, EffectiveDates, OrganisationId, PartyId, RelationshipInput};
 use bilibi_tenancy::{PartyProofs, Scope};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::Barrier, task::JoinSet};
@@ -54,6 +56,10 @@ async fn main() -> Result<(), Failure> {
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
     let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43231")?;
+    // This proof is about reads; no account here has a second factor.
+    app.services
+        .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
+        .set_enforced(false);
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
@@ -657,6 +663,51 @@ async fn main() -> Result<(), Failure> {
         return Err("company create operation is not a write".into());
     };
 
+    let missing = PartyId::Organisation(OrganisationId::new(i64::MAX)?);
+    let date = day("2024-06-01")?;
+    let client = db.get().await?;
+    let (listed, _) = details(&**client, &manager, &[company.get(), i64::MAX, 1]).await?;
+    prove(
+        "a list of companies answers what each detail answers",
+        listed.len() == 2
+            && format!("{:?}", listed.iter().find(|c| c.id == company.get()))
+                == format!(
+                    "{:?}",
+                    Some(&detail(&**client, &manager, company.get()).await?.0)
+                ),
+    )?;
+    prove(
+        "a list of relationships answers what each read answers",
+        current_relationships(
+            &**client,
+            &manager,
+            source,
+            &[missing, owner, owner],
+            role.id,
+        )
+        .await?
+            == [
+                current_relationship(&**client, &manager, source, owner, role.id)
+                    .await?
+                    .ok_or("relationship missing")?,
+            ],
+    )?;
+    prove(
+        "a list of billing addresses answers what each read answers",
+        serde_json::to_value(
+            billing_addresses(&**client, &manager, &[missing, owner], &date).await?,
+        )? == serde_json::json!([billing_address(&**client, &manager, owner, &date).await?]),
+    )?;
+    prove(
+        "another tenant's list reads find nothing",
+        details(&**client, &other, &[company.get()])
+            .await?
+            .0
+            .is_empty()
+            && billing_addresses(&**client, &other, &[owner], &date)
+                .await?
+                .is_empty(),
+    )?;
     // Every task holds a connection before any read begins. A nested pool
     // acquisition would exhaust the pool and the deadline would fail this run.
     // The walkthrough's own unit gives its connection back first: every slot
@@ -767,12 +818,21 @@ async fn main() -> Result<(), Failure> {
         ) && matches!(
             current_relationship(&**client, &manager, source, owner, role.id).await,
             Err(Error::Forbidden)
+        ) && matches!(
+            details(&**client, &manager, &[company.get()]).await,
+            Err(Error::Forbidden)
+        ) && matches!(
+            current_relationships(&**client, &manager, source, &[owner], role.id).await,
+            Err(Error::Forbidden)
         ),
     )?;
     prove(
         "direct deny refuses billing read",
         matches!(
             billing_address(&**client, &manager, owner, &day("2024-06-01")?).await,
+            Err(Error::Forbidden)
+        ) && matches!(
+            billing_addresses(&**client, &manager, &[owner], &day("2024-06-01")?).await,
             Err(Error::Forbidden)
         ),
     )?;

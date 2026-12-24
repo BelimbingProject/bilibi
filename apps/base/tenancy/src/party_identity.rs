@@ -34,12 +34,12 @@ pub const PARTY_CODE_LOOKUP_LIMIT: usize = 10_000;
 /// Every query must use the sealed scope's tenant on the handed connection.
 /// Archived/retired identities remain readable; removed identities do not.
 pub trait PartyIdentityProvider: Send + Sync {
-    fn by_id<'a>(
+    fn by_ids<'a>(
         &'a self,
         client: &'a dyn ProofClient,
         scope: &'a Scope,
-        id: i64,
-    ) -> ProofFuture<'a, Option<PartyIdentity>>;
+        ids: &'a [i64],
+    ) -> ProofFuture<'a, Vec<PartyIdentity>>;
     fn by_codes<'a>(
         &'a self,
         client: &'a dyn ProofClient,
@@ -84,9 +84,42 @@ impl PartyProofs {
         };
         provider
             .ok_or(Error::NotFound)?
-            .by_id(client, scope, id)
+            .by_ids(client, scope, &[id])
             .await?
+            .pop()
             .ok_or(Error::NotFound)
+    }
+    /// [`Self::party_identity`] for a list: one query to each owner for every
+    /// 10,000 parties, in no particular order. A party named twice is answered
+    /// once; removed records and cross-tenant IDs are left out.
+    pub async fn party_identities(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        parties: &[PartyId],
+    ) -> Result<Vec<PartyIdentity>> {
+        let (mut companies, mut people) = (Vec::new(), Vec::new());
+        for party in parties {
+            match party {
+                PartyId::Organisation(id) => companies.push(id.get()),
+                PartyId::Person(id) => people.push(id.get()),
+            }
+        }
+        let mut result = Vec::new();
+        for (provider, mut ids) in [
+            (&self.company_identities, companies),
+            (&self.person_identities, people),
+        ] {
+            let Some(provider) = provider.get() else {
+                continue;
+            };
+            ids.sort_unstable();
+            ids.dedup();
+            for ids in ids.chunks(PARTY_CODE_LOOKUP_LIMIT) {
+                result.extend(provider.by_ids(client, scope, ids).await?);
+            }
+        }
+        Ok(result)
     }
     /// Exact stored-code matches in the caller's tenant, for both Core kinds,
     /// in one bounded facade call (at most one query to each installed owner).

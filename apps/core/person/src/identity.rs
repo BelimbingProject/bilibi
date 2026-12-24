@@ -68,6 +68,26 @@ pub async fn read(
     let restrictions = read_fields(client, scope).await?;
     Ok(Person::from_row(&row)?.redact(&restrictions))
 }
+/// [`read`] for a list, with one permission check and one read, in no
+/// particular order. A person who no longer exists is left out.
+pub async fn read_many(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    ids: &[PersonId],
+) -> Result<Vec<Person>> {
+    bilibi_authz::authorize_proof(client, scope, VIEW).await?;
+    let ids: Vec<i64> = ids.iter().map(|id| id.get()).collect();
+    let rows = client
+        .query(
+            &format!("SELECT {COLUMNS} FROM persons WHERE tenant_id=$1 AND id=ANY($2)"),
+            &[&scope.tenant(), &ids],
+        )
+        .await?;
+    let restrictions = read_fields(client, scope).await?;
+    rows.iter()
+        .map(|row| Person::from_row(row).map(|person| person.redact(&restrictions)))
+        .collect()
+}
 
 pub async fn search(
     client: &(impl GenericClient + Sync),
