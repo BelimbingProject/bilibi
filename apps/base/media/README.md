@@ -238,7 +238,7 @@ For metadata only, see the [attachment inspection calls](#reads-and-owners).
 
 The Web host serves `GET /media/attachments/{public_id}` for a signed-in
 session only (no session redirects to `/login`; not found and wrong tenant are
-404; an owner refusal is 403, before any range is looked at). It never uses signed links. It serves one byte range on request (below).
+404; an owner refusal is 404 when the owner answers `NotFound`, as for a removed file, and 403 otherwise, before any range is looked at). It never uses signed links. It serves one byte range on request (below).
 
 ### Streamed attachments
 
@@ -272,7 +272,7 @@ session only (no session redirects to `/login`; not found and wrong tenant are
 | Several ranges, another unit, a malformed value, a number past 64 bits, or an `If-Range` | `200`, the whole file (RFC 9110 lets a server ignore a range) |
 
 - Parsing (`ByteRange::parse`) takes digits only, refuses a last byte before the first, and checks every bound against the length the file had when it was opened, so a range never reads outside it.
-- Every request, ranged or not, asks the owner before and after the file is opened, rechecks the scan state and audits a refusal (`media.attachment.download_refused`). A refused reader gets `403` and learns nothing, not even the size.
+- Every request, ranged or not, asks the owner before and after the file is opened, rechecks the scan state and audits a refusal (`media.attachment.download_refused`). A refused reader gets `404` (the owner answered `NotFound`) or `403` and no bytes or size.
 - **Download audit:** a whole download is always recorded as `media.attachment.downloaded`. One playback sends many ranged requests, so a delivered range is recorded (with `range` in the payload) unless the same reader's delivery of the same file was already recorded within the last 10 minutes by any server process (the window is kept in `base_media_playback_windows`, one atomic upsert per ranged request). Every reader who gets bytes is on record at least once per file per 10 minutes; a seek does not add a row. An unsatisfiable range delivers nothing and records nothing.
 
 ### Abandoned drafts

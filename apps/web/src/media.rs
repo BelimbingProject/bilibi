@@ -233,9 +233,11 @@ pub async fn attachment(
             response
         }
         Err(Error::Busy) => busy(),
-        Err(Error::NotFound | Error::StorageUnavailable) => {
-            (StatusCode::NOT_FOUND, "Not found").into_response()
-        }
+        Err(
+            Error::NotFound
+            | Error::Database(bilibi_database::Error::NotFound)
+            | Error::StorageUnavailable,
+        ) => (StatusCode::NOT_FOUND, "Not found").into_response(),
         Err(error) if held(&error) => held_response(&error),
         Err(Error::Postgres(_)) => (StatusCode::SERVICE_UNAVAILABLE, "Unavailable").into_response(),
         Err(Error::Database(bilibi_database::Error::Unauthorized)) => {
