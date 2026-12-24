@@ -59,6 +59,7 @@
   // ---- Transport, queue and acknowledgement --------------------------------
   let socket = null;
   let sequence = 0;
+  let answered = 0;
   const queued = []; // intents not yet sent: {intent, source, form, loading}
   const inflight = new Map(); // request_id -> entry awaiting the server's echo
   // Change forms normally follow server values outside the focused field.
@@ -556,6 +557,7 @@
     let draftReleased = false;
     if (entry) {
       inflight.delete(message.request_id);
+      answered = Math.max(answered, entry.id);
       settle(entry);
       if (entry.ownerForm) {
         if (message.type === 'error') preserve(entry.ownerForm, entry.id);
@@ -876,10 +878,14 @@
   // A control of a data-change form shows what the
   // server rendered unless the person is in it, so Clear,
   // Back and a corrected value reach every filter the person is not typing in.
+  // A value changed after the request being answered was sent waits for its own
+  // answer: on a long form the person is already two fields further.
+  const edits = new WeakMap();
+  const unanswered = (el) => (edits.get(el) || 0) > answered;
   function following(el) {
     return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && !!el.form
       && el.form.hasAttribute('data-change') && !preservedForms.has(el.form)
-      && el !== document.activeElement;
+      && !unanswered(el) && el !== document.activeElement;
   }
 
   function follow(el) {
@@ -900,6 +906,7 @@
     // such as a record version) so a concurrent change still conflicts on save.
     // A date box's posted value is not context: it follows the server whenever
     // the box before it does, so a form never posts other than it shows.
+    if (name === 'value' && el.type === 'hidden' && unanswered(el)) return true;
     if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) {
       if (el.hasAttribute('data-filled-value')) return false;
       return !el.hasAttribute('data-date-value') || dirty(el.previousElementSibling);
@@ -1420,6 +1427,7 @@
       if (!form.hasAttribute('data-change')) return;
       if (kind === 'input') pickedControls.delete(controlKey(control));
       else if (pickedControls.delete(controlKey(control))) return;
+      edits.set(control, ++sequence);
       if (form.matches(draftSelector)) {
         editedDrafts.add(form);
         newerDrafts.set(form, ++sequence);

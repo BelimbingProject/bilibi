@@ -126,7 +126,7 @@ The size of compressed text shows how much of it repeats, so someone who can put
   unkeyed siblings pair by position, and only attributes and text that differ
   are written. The browser's own dirty flags keep typed values, so an unfinished
   draft survives any patch, and the hidden inputs of a form holding a draft keep
-  their values (a record version still conflicts on save); a date box's posted value is the exception and follows the server whenever the box does. The form whose submission was accepted is reset to the stored values unless it holds a newer refused draft. A refused draft stays protected from older replies, uploads and button actions until a later complete form snapshot is accepted; an older reply's redirect also stays on the draft. On an existing element
+  their values (a record version still conflicts on save); in a `data-change` form a value changed after the request being answered was sent also stays, until its own change is answered; a date box's posted value is the exception and follows the server whenever the box does. The form whose submission was accepted is reset to the stored values unless it holds a newer refused draft. A refused draft stays protected from older replies, uploads and button actions until a later complete form snapshot is accepted; an older reply's redirect also stays on the draft. On an existing element
   the patcher leaves an iframe's `src`, a `<details>`/`<dialog>` `open` and a
   `data-live-ignore` subtree (except its `data-*` attributes) alone, keeps the
   `aria-expanded` a person gave the trigger of a `data-live-expanded`
