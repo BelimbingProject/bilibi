@@ -3,7 +3,7 @@
 # kept breaking: the message says what to use instead and why. Cargo.toml
 # `[workspace.lints.clippy]` sets the levels.
 #
-# `Html::raw` is held by `scripts/ratchets.py`, not Clippy: CONTRIBUTING.md,
+# `Html::raw` is held by `scripts/check.py`, not Clippy: CONTRIBUTING.md,
 # "Guard rails".
 
 # A facade with more arguments than this takes a request or options type.

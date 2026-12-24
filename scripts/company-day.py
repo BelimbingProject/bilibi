@@ -22,28 +22,15 @@ A place that is right as it is (a daily budget, a bound over every zone) says so
 in a comment on the line or just above it: `// company-day: <reason>`.
 Walkthroughs (`examples/`, `fixtures/`) and applied migrations are not read.
 
-Without arguments it checks the repository in the current directory (0 allowed).
-With `--mounted` it checks each Domain and Extension mounted in this Platform:
-those in ENFORCED allow 0, those in CEILINGS allow at most their recorded
-baseline (which may only fall), and any other only warns. So does any mounted
-copy without `.git`, or with a `v*` tag at HEAD.
-Usage: company-day.py [--mounted]
+Checks the repository in the current directory. `./bilibi check` applies the
+same rule to a mounted Domain or Extension, where only new dates fail.
+Usage: company-day.py
 """
 from pathlib import Path
 import re
 import subprocess
 import sys
 
-ENFORCED = {
-    "domains/commerce",
-    "domains/finance",
-    "domains/people",
-    "domains/supply_chain",
-}
-CEILINGS = {
-    "domains/factory": 1,
-    "domains/people_connector": 1,
-}
 SUFFIXES = (".rs", ".sql")
 SKIPPED = {"examples", "fixtures", "migrations", "target", "node_modules"}
 UTC = r"(?:(?:jiff::)?tz::)?TimeZone::UTC"
@@ -77,7 +64,7 @@ def explained(lines, first, last):
     return any(REASON.search(line) for line in lines[max(0, first - NEAR) : last + 1])
 
 
-def problems(text):
+def found(text):
     lines = text.splitlines()
     for match in DAY.finditer(text):
         if match["period"]:
@@ -90,74 +77,24 @@ def problems(text):
             yield first + 1, " ".join(match.group(0).split())
 
 
-def check(root, paths, level):
-    count = 0
-    for path in paths:
-        if SKIPPED & set(path.parts):
-            continue
-        try:
-            text = (root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        for line, found in problems(text):
-            print(f"::{level} file={(root / path).as_posix()},line={line}::`{found}`: {MESSAGE}")
-            count += 1
-    return count
-
-
-def git_in(cwd, *args):
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
-
-
-def unreleased(container):
-    """True for a git checkout with no release tag at HEAD."""
-    return (container / ".git").exists() and not git_in(
-        container, "tag", "--points-at", "HEAD", "--list", "v*"
-    ).stdout.strip()
-
-
-def mounted():
-    failures = 0
-    for role in ("domains", "extensions"):
-        for container in sorted(Path("apps", role).glob("*/")):
-            if container.name == "src":  # the generated composition crate
-                continue
-            name = f"{role}/{container.name}"
-            paths = sorted(
-                path.relative_to(container)
-                for path in container.rglob("*")
-                if path.suffix in SUFFIXES and not SKIPPED & set(path.parts)
-            )
-            ceiling = None
-            if unreleased(container):
-                ceiling = 0 if name in ENFORCED else CEILINGS.get(name)
-            level = "error" if (ceiling == 0) else "warning"
-            count = check(container, paths, level)
-            if ceiling is None:
-                print(f"company-day: {name}: {count} date(s) outside the company's day (report only).")
-                continue
-            if count > ceiling:
-                print(
-                    f"::error::company-day: {name} grew from ceiling {ceiling} to {count} date(s) outside the "
-                    f"company's day; it may only fall. {MESSAGE}"
-                )
-                failures += count - ceiling
-            else:
-                note = f" (ratchet ceiling {ceiling}; lower it!)" if count < ceiling else (
-                    f" (ratchet ceiling {ceiling})" if ceiling else ""
-                )
-                print(f"company-day: {name}: {count} date(s) outside the company's day{note}.")
-    return failures
+def problems(path, text):
+    """(line, message) for each business date read from a clock other than the company's, in one file."""
+    if not path.endswith(SUFFIXES) or SKIPPED & set(path.split("/")):
+        return []
+    return [(line, f"`{what}`: {MESSAGE}") for line, what in found(text)]
 
 
 def main():
-    if sys.argv[1:] == ["--mounted"]:
-        sys.exit(1 if mounted() else 0)
-    if sys.argv[1:]:
-        sys.exit(__doc__)
-    cwd = Path(".")
-    files = git_in(cwd, "ls-files", "-z").stdout.decode().split("\0")
-    failures = check(cwd, [Path(p) for p in files if p and p.endswith(SUFFIXES)], "error")
+    files = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout.decode().split("\0")
+    failures = 0
+    for path in filter(None, files):
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line, message in problems(path, text):
+            print(f"::error file={path},line={line}::{message}")
+            failures += 1
     print(f"company-day: {failures} date(s) outside the company's day.")
     sys.exit(1 if failures else 0)
 

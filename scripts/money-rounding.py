@@ -20,11 +20,9 @@ comment on the line or just above it: `// money-rounding: <reason>`. Walkthrough
 It does not read SQL `round(`, or a literal format precision other than 2 or 3
 (those show sizes, times and percentages); review catches money cut that way.
 
-Without arguments it checks the repository in the current directory. With
-`--mounted` it checks each Domain and Extension mounted in this Platform: those
-in ENFORCED fail, any other only warns until its own calls are fixed. The
-change that fixes a Domain adds it to ENFORCED.
-Usage: money-rounding.py [--mounted]
+Checks the repository in the current directory. `./bilibi check` applies the
+same rule to a mounted Domain or Extension, where only new calls fail.
+Usage: money-rounding.py
 """
 from pathlib import Path
 import re
@@ -32,7 +30,6 @@ import subprocess
 import sys
 
 SHARED = {"apps/base/locale/src/money.rs"}
-ENFORCED = {"domains/people", "domains/people_connector"}
 SUFFIXES = (".rs", ".html")
 WALKTHROUGH = {"examples", "fixtures"}
 
@@ -82,10 +79,13 @@ def explained(lines, index):
 
 
 def problems(path, text):
+    """(line, message) for each call in one file outside the shared rule."""
+    if not path.endswith(SUFFIXES) or path in SHARED:
+        return []
     lines = text.splitlines()
     found = {}
     rules = [(ROUNDING, USE)]
-    if not WALKTHROUGH & set(path.parts):
+    if not WALKTHROUGH & set(path.split("/")):
         rules += [(CUT, SHOW), (TYPED, PLACES)]
     for pattern, message in rules:
         for match in pattern.finditer(text):
@@ -94,50 +94,21 @@ def problems(path, text):
             index = text.count("\n", 0, match.start())
             if lines[index].strip().startswith(COMMENT) or explained(lines, index):
                 continue
-            found.setdefault(index + 1, message)
+            found.setdefault(index + 1, message + ESCAPE)
     return sorted(found.items())
 
 
-def check(root, paths, level):
-    count = 0
-    for path in paths:
+def main():
+    files = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout.decode().split("\0")
+    failures = 0
+    for path in filter(None, files):
         try:
-            text = (root / path).read_text(encoding="utf-8")
+            text = Path(path).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         for line, message in problems(path, text):
-            print(f"::{level} file={(root / path).as_posix()},line={line}::{message}{ESCAPE}")
-            count += 1
-    return count
-
-
-def mounted():
-    failures = 0
-    for role in ("domains", "extensions"):
-        for container in sorted(Path("apps", role).glob("*/")):
-            if container.name == "src":  # the generated composition crate
-                continue
-            name = f"{role}/{container.name}"
-            paths = sorted(
-                path.relative_to(container)
-                for path in container.rglob("*")
-                if path.suffix in SUFFIXES and not {"target", "node_modules"} & set(path.parts)
-            )
-            enforced = name in ENFORCED
-            count = check(container, paths, "error" if enforced else "warning")
-            print(f"money-rounding: {name}: {count} call(s) outside the shared rule{'' if enforced else ' (report only)'}.")
-            failures += count if enforced else 0
-    return failures
-
-
-def main():
-    if sys.argv[1:] == ["--mounted"]:
-        sys.exit(1 if mounted() else 0)
-    if sys.argv[1:]:
-        sys.exit(__doc__)
-    files = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout.decode().split("\0")
-    paths = [Path(p) for p in files if p.endswith(SUFFIXES) and p not in SHARED]
-    failures = check(Path("."), paths, "error")
+            print(f"::error file={path},line={line}::{message}")
+            failures += 1
     print(f"money-rounding: {failures} call(s) outside the shared rule.")
     sys.exit(1 if failures else 0)
 

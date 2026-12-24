@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 MOUNT = re.compile(r"\b(?:ListColumns::(?:mount|projection)|PageColumns::mount)\(")
@@ -63,42 +63,58 @@ def early(text: str) -> list[int]:
     return found
 
 
-def check(folder: Path) -> list[str]:
+def check(files: dict[str, str]) -> list[tuple[str, int, str]]:
+    """(path, line, problem) for each list in the files of one repository."""
     found = []
-    for path in sorted(folder.rglob("*.rs")):
-        shown = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
-        if "examples" in path.parts or "target" in path.parts:
+    crates = {str(PurePosixPath(path).parent) for path in files if path.endswith("Cargo.toml")}
+    sources: dict[str, str] = {}
+
+    def source_of(path: str) -> str:
+        crate = next((str(up) for up in PurePosixPath(path).parents if str(up) in crates), ".")
+        if crate not in sources:
+            inside = f"{crate}/src/" if crate != "." else "src/"
+            sources[crate] = "\n".join(
+                files[path] for path in files if path.startswith(inside) and path.endswith(".rs")
+            )
+        return sources[crate]
+
+    for path in sorted(files):
+        if not path.endswith(".rs") or {"examples", "target"} & set(path.split("/")):
             continue
-        text = path.read_text(encoding="utf-8")
+        text = files[path]
         lines = text.splitlines()
         for at in early(text):
-            found.append(
-                f"{shown}:{text.count(chr(10), 0, at) + 1}: `flex_columns()` stands before this "
-                "list's load; read the columns after it"
-            )
+            found.append((path, text.count("\n", 0, at) + 1,
+                          "`flex_columns()` stands before this list's load; read the columns after it"))
         for number, line in enumerate(lines):
             if not MOUNT.search(line) or line.lstrip().startswith("//"):
                 continue
             comment = said(lines, number)
             if comment is None:
-                found.append(
-                    f"{shown}:{number + 1}: say which table the list reads with "
-                    "`// columns: NAME`, or why there is none with `// no table: <reason>`"
-                )
+                found.append((path, number + 1,
+                              "say which table the list reads with `// columns: NAME`, "
+                              "or why there is none with `// no table: <reason>`"))
                 continue
             names = COLUMNS.match(comment)
             if names is None:
                 continue
-            crate = next(up for up in path.parents if (up / "Cargo.toml").is_file())
-            source = "\n".join(
-                file.read_text(encoding="utf-8") for file in (crate / "src").rglob("*.rs")
-            )
+            source = source_of(path)
             for name in NAME.findall(names.group(1)):
                 if not re.search(rf"static {name}\s*(?::[^=]+)?=\s*(?:bilibi_table_columns::)?TableColumns::new", source):
-                    found.append(f"{shown}:{number + 1}: {name} is not a table_columns! declaration of this crate")
+                    found.append((path, number + 1, f"{name} is not a table_columns! declaration of this crate"))
                 if not re.search(rf"\b{name}\s*\.load(?:_keyed)?\(|with_database\(&{name}\)|&{name}\b", source):
-                    found.append(f"{shown}:{number + 1}: {name} is declared and never loaded")
+                    found.append((path, number + 1, f"{name} is declared and never loaded"))
     return found
+
+
+def read(folder: Path) -> dict[str, str]:
+    """The folder's files, named from the Platform's root when they are inside it."""
+    return {
+        (path.relative_to(ROOT) if path.is_relative_to(ROOT) else path).as_posix(): path.read_text(encoding="utf-8")
+        for pattern in ("*.rs", "Cargo.toml")
+        for path in folder.rglob(pattern)
+        if "target" not in path.parts
+    }
 
 
 def main(arguments: list[str]) -> int:
@@ -106,9 +122,9 @@ def main(arguments: list[str]) -> int:
         print(__doc__)
         return 2
     folders = [Path(name).resolve() for name in arguments[1:]] or [ROOT / "apps/base", ROOT / "apps/core"]
-    problems = [problem for folder in folders for problem in check(folder)]
-    for problem in problems:
-        print(problem, file=sys.stderr)
+    problems = [problem for folder in folders for problem in check(read(folder))]
+    for path, number, message in problems:
+        print(f"{path}:{number}: {message}", file=sys.stderr)
     if problems:
         return 1
     print("Every list says which table its rows come from.")

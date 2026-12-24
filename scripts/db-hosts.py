@@ -62,15 +62,20 @@ WHY = {
 }
 
 
-def main():
+def metadata():
+    """The workspace of the current directory, as Cargo reads it."""
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
         check=True,
         capture_output=True,
         text=True,
     ).stdout
-    metadata = json.loads(out)
-    workspace = Path(metadata["workspace_root"])
+    return json.loads(out)
+
+
+def main():
+    read = metadata()
+    workspace = Path(read["workspace_root"])
 
     def fixture(path):
         if not path:
@@ -79,7 +84,7 @@ def main():
         return location.is_relative_to(workspace) and "fixtures" in location.relative_to(workspace).parts
 
     failures = 0
-    for package in metadata["packages"]:
+    for package in read["packages"]:
         is_fixture = fixture(package["manifest_path"])
         for dependency in package["dependencies"]:
             if dependency.get("kind") == "dev":
@@ -106,4 +111,5 @@ def main():
     sys.exit(1 if failures else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

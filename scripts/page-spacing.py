@@ -190,6 +190,24 @@ def rewrite_text(text):
     return CLASS_ATTR.sub(sub, text)
 
 
+MESSAGE = (
+    "Page templates do not set vertical gaps. "
+    "Use the page rhythm, stack(wide=true), card or form (DESIGN.md, Spacing). "
+    "4 px and 8 px steps may stay; 12 px and 16 px belong to the shared layout."
+)
+
+
+def problems(path, text):
+    """(line, message) for each class list in one file that sets its own gap."""
+    if not path.endswith(SUFFIXES) or path.startswith(EXEMPT) or "class" not in text:
+        return []
+    return [
+        (line_at(text, match.start())[1], MESSAGE)
+        for match in CLASS_ATTR.finditer(text)
+        if hits(match.group("body"))
+    ]
+
+
 def main():
     fix = "--fix" in sys.argv
     failures = 0
@@ -203,15 +221,8 @@ def main():
             if rewritten != text:
                 open(path, "w", encoding="utf-8").write(rewritten)
                 text = rewritten
-        for match in CLASS_ATTR.finditer(text):
-            if not hits(match.group("body")):
-                continue
-            _line, number = line_at(text, match.start())
-            print(
-                f"::error file={path},line={number}::Page templates do not set vertical gaps. "
-                "Use the page rhythm, stack(wide=true), card or form (DESIGN.md, Spacing). "
-                "4 px and 8 px steps may stay; 12 px and 16 px belong to the shared layout."
-            )
+        for number, message in problems(path, text):
+            print(f"::error file={path},line={number}::{message}")
             failures += 1
     if fix:
         print(f"page-spacing: rewritten, {failures} line(s) still failing.")

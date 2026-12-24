@@ -4,7 +4,7 @@
 **Status:** Accepted; amended on 2026-10-22 from one front door to two. Implemented across the Platform and the app maker.
 **Agents:** codex/gpt-6 (author); claude/claude-opus-5-5 (2026-10-22 amendment)
 **Scope:** Trying Bilibi, creating an application repository, owning source changes and recording a reproducible composition
-**Last Updated:** 2026-10-22
+**Last Updated:** 2026-12-25
 
 > The `Agents` value is self-reporting. Only known parts are included.
 >
@@ -68,7 +68,7 @@ Direct Domain and Extension clones remain supported for focused contributions. T
 | `./bilibi status` | Show component paths, branches and changes; say no saved application recipe exists and point to `new` | Also show differences from saved versions |
 | `./bilibi update` | Fast-forward safe Platform, official and user-trusted component branches, move clean official mounts detached at a release to a newer recommended one (never a downgrade), leave unsafe and other mounts alone, and regenerate composition | Pull the application and restore sources to saved commits; never advance the saved record |
 | `./bilibi help` | Say which kind of repository this is, then list the commands grouped by when to use them, in plain words; no command and `-h` also work | Same |
-| `./bilibi check` | Refuse and point to `new` | Ask about new commits, save accepted versions and run strict checks |
+| `./bilibi check` | Run the checks CI runs, over the mounted Domains and Extensions, or over the Platform when none is mounted | Ask about new commits, save accepted versions and run strict checks |
 | `./bilibi build` | Refuse and point to `new` | Ask about new commits, save accepted versions and build the verified composition |
 | `./bilibi release` | Refuse and point to `new` | Commit the saved record and start the release workflow |
 

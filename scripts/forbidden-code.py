@@ -50,31 +50,36 @@ SKIPPED_READ_MESSAGE = (
 COMMENT = ("//", "/*", "*")
 
 
+def problems(path, text):
+    """(line, message) for each forbidden use in one file."""
+    found = []
+    wanted = [rule for rule in RULES if path.endswith(rule[1])]
+    # The scripts that name the forbidden code are not using it.
+    if not wanted or path.startswith(("target/", "scripts/forbidden-code.py")):
+        return found
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith(COMMENT):
+            continue
+        found += [(number, message) for pattern, _, message in wanted if pattern.search(line)]
+    if path.endswith(".rs"):
+        found += [(text.count("\n", 0, match.start()) + 1, SKIPPED_READ_MESSAGE) for match in SKIPPED_READ.finditer(text)]
+    return found
+
+
 def main():
     files = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout.decode().split("\0")
     failures = 0
     for path in filter(None, files):
-        wanted = [rule for rule in RULES if path.endswith(rule[1])]
-        if not wanted or path.startswith("target/") or path == "scripts/forbidden-code.py":
-            continue
         try:
             text = open(path, encoding="utf-8").read()
         except (OSError, UnicodeDecodeError):
             continue
-        for number, line in enumerate(text.splitlines(), 1):
-            if line.strip().startswith(COMMENT):
-                continue
-            for pattern, _, message in wanted:
-                if pattern.search(line):
-                    print(f"::error file={path},line={number}::{message}")
-                    failures += 1
-        if path.endswith(".rs"):
-            for found in SKIPPED_READ.finditer(text):
-                number = text.count("\n", 0, found.start()) + 1
-                print(f"::error file={path},line={number}::{SKIPPED_READ_MESSAGE}")
-                failures += 1
+        for number, message in problems(path, text):
+            print(f"::error file={path},line={number}::{message}")
+            failures += 1
     print(f"forbidden-code: {failures} forbidden use(s).")
     sys.exit(1 if failures else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
