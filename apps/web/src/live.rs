@@ -4,6 +4,8 @@
 //! One transport serves both sides (ADR 16): the staff application on `/live`
 //! and a tenant's customer portal on `/portal/live`; a [`Side`] supplies what
 //! differs (the session, routes, access and chrome).
+mod metadata;
+
 use crate::{live_frame, routes, App};
 use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
 use bilibi_base::agent_api::page::{self, PageContracts};
@@ -21,6 +23,7 @@ use bilibi_ui::params;
 use bilibi_ui::upload::{ClientEntry, Registration, UploadError, CHUNK_SIZE, MAX_ENTRIES};
 use bilibi_ui::{LIVE_EVENT_LIMIT, LIVE_EVENT_TOO_LARGE};
 use futures_util::future::Either;
+use metadata::metadata;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -645,18 +648,6 @@ enum Event {
     /// tab's page is not refreshed on the timer; coming back refreshes it at
     /// once. Transport state only: no page sees it and it is not activity.
     Visibility { hidden: bool },
-}
-
-#[derive(Default, Deserialize)]
-struct Metadata {
-    request_id: Option<u64>,
-    target: Option<String>,
-}
-
-/// Deserialize metadata only: ignored payloads are skipped, not allocated as a
-/// Value or delivered to a page handler.
-fn metadata(text: &str) -> Metadata {
-    serde_json::from_str(text).unwrap_or_default()
 }
 
 fn decode(text: &str) -> (Option<u64>, Result<Event>) {
