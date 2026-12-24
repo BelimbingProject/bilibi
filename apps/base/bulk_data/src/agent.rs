@@ -775,11 +775,11 @@ fn list_schema() -> Value {
     json!({"type": "object", "properties": {"page": {"type": "integer", "minimum": 1, "maximum": 100000}, "page_size": {"type": "integer", "minimum": 1, "maximum": 100}}})
 }
 fn get_schema() -> Value {
-    json!({"type": "object", "properties": {"run_id": id_schema(), "id": alias_id_schema("run_id")}})
+    json!({"type": "object", "properties": {"run_id": crate::import_run_id_schema(), "id": alias_id_schema("run_id")}})
 }
 fn rows_schema() -> Value {
     json!({"type": "object", "properties": {
-        "run_id": id_schema(),
+        "run_id": crate::import_run_id_schema(),
         "id": alias_id_schema("run_id"),
         "pass": {"type": "string", "enum": ["preview", "run"]},
         "outcome": {"type": "string", "enum": ["create", "update", "action", "skip", "error"]},
@@ -792,13 +792,13 @@ fn mappings_schema() -> Value {
     json!({"type": "object", "required": ["record_type"], "properties": {"record_type": {"type": "string", "maxLength": 200}}})
 }
 fn pass_schema() -> Value {
-    json!({"type": "object", "required": ["version", "mapping"], "properties": {"run_id": id_schema(), "id": alias_id_schema("run_id"), "version": id_schema(), "mapping": mapping_schema()}})
+    json!({"type": "object", "required": ["version", "mapping"], "properties": {"run_id": crate::import_run_id_schema(), "id": alias_id_schema("run_id"), "version": id_schema(), "mapping": mapping_schema()}})
 }
 fn cancel_schema() -> Value {
-    json!({"type": "object", "required": ["version"], "properties": {"run_id": id_schema(), "id": alias_id_schema("run_id"), "version": id_schema()}})
+    json!({"type": "object", "required": ["version"], "properties": {"run_id": crate::import_run_id_schema(), "id": alias_id_schema("run_id"), "version": id_schema()}})
 }
 fn save_schema() -> Value {
-    json!({"type": "object", "required": ["record_type", "name", "mapping"], "properties": {"record_type": {"type": "string", "maxLength": 200}, "name": {"type": "string", "maxLength": 120}, "mapping": mapping_schema(), "run_id": id_schema()}})
+    json!({"type": "object", "required": ["record_type", "name", "mapping"], "properties": {"record_type": {"type": "string", "maxLength": 200}, "name": {"type": "string", "maxLength": 120}, "mapping": mapping_schema(), "run_id": crate::import_run_id_schema()}})
 }
 fn delete_schema() -> Value {
     json!({"type": "object", "required": ["mapping_id", "version"], "properties": {"mapping_id": id_schema(), "version": id_schema()}})

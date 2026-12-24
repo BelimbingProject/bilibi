@@ -25,6 +25,12 @@ struct RecordedUndo {
     message: Option<String>,
 }
 
+/// The input schema of an import's `run_id`. It names the read that finds one,
+/// which a refusal points its caller to.
+pub fn import_run_id_schema() -> Value {
+    json!({"type": "integer", "minimum": 1, "description": "An import run's id (base.bulk_data.import.list)."})
+}
+
 /// The owner's version-fenced removal operation for records created by an
 /// import. The operation takes `run_id`, the configured id and version fields,
 /// and must ask [`crate::BulkData::claim_undo`] in its mutation transaction

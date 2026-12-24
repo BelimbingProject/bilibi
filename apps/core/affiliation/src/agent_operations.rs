@@ -717,7 +717,7 @@ fn unlink_schema() -> Value {
     json!({"type":"object","required":["affiliation_id","version"],"properties":{"affiliation_id":id_schema(),"version":id_schema()}})
 }
 fn import_undo_schema() -> Value {
-    json!({"type":"object","required":["run_id","affiliation_id","version"],"properties":{"run_id":id_schema(),"affiliation_id":id_schema(),"version":id_schema()}})
+    json!({"type":"object","required":["run_id","affiliation_id","version"],"properties":{"run_id":bilibi_bulk_data::import_run_id_schema(),"affiliation_id":id_schema(),"version":id_schema()}})
 }
 fn one_output() -> Value {
     json!({"type":"object","description":"One affiliation: person_id, organisation_id, title, work contacts, inclusive effective_from/effective_to, unlinked_at and version. A hidden work contact reads as {\"restricted\":true}."})

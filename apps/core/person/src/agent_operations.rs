@@ -516,7 +516,7 @@ fn retire_schema() -> Value {
     json!({"type":"object","required":["person_id","version"],"properties":{"person_id":id_schema(),"version":id_schema()}})
 }
 fn import_undo_schema() -> Value {
-    json!({"type":"object","required":["run_id","person_id","version"],"properties":{"run_id":id_schema(),"person_id":id_schema(),"version":id_schema()}})
+    json!({"type":"object","required":["run_id","person_id","version"],"properties":{"run_id":bilibi_bulk_data::import_run_id_schema(),"person_id":id_schema(),"version":id_schema()}})
 }
 fn one_output() -> Value {
     json!({"type":"object","description":"Person fixed Core code and identity/contact facts; hidden contacts read as {\"restricted\":true}; custom lists the tenant's active custom fields as {key, label, type, value} (value as stored: an array of codes for several choices, a record's id for a record field, which also carries target, its Base Records kind; name it with base.records.resolve). No credentials or grants."})
