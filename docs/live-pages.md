@@ -123,7 +123,7 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   document, including when keyed siblings before it leave (they are removed
   around it rather than it being moved, since a moved frame reloads). Focus and selection are restored by id when the focused element was
   replaced; scroll positions of `id`-bearing containers and the window are
-  restored after ordinary patches. A new mount scrolls to the URL fragment
+  restored after ordinary patches. When an explicit form submission answers with validation errors or an error alert inside that form or its open dialog, the browser opens any closed fold around the error, scrolls the error summary and first invalid control (or the refusal alert) into view, and moves focus to the first invalid control. A new mount scrolls to the URL fragment
   when it names an element on the page. Other navigations start at the top. Hooks are
   mounted and destroyed by the `ui.js` mutation observer; the patcher reports the
   hooks whose attributes it rewrote through `BilibiUI.patched`, so each receives
