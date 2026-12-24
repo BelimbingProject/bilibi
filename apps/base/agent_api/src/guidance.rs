@@ -356,13 +356,10 @@ impl Visible<'_> {
         let to_check = if refused.is_empty() {
             let sent = sent_fields(input);
             let mut suspects = sent.clone();
-            // The version and the company only say which state and where, so
-            // they are not what a missing record was looked up by.
+            // The version only says which state, so it is not what a missing
+            // record was looked up by.
             if code == "not_found" {
                 suspects.retain(|field| field != "version");
-                if suspects.len() > 1 {
-                    suspects.retain(|field| field != "company_id");
-                }
             }
             match suspects.as_slice() {
                 [only] => {

@@ -1566,28 +1566,20 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
             _ => return Err(invalid_request()),
         };
         setup = setup_tenant(&mut fields)?;
-        let answer = match setup {
-            Some(tenant) => match app
+        let scope = match setup {
+            Some(tenant) => app
                 .api
                 .plans
                 .seal_tenant_setup_for_door(db, &agent.scope, tenant)
                 .await
-            {
-                Ok(scope) => {
-                    app.api
-                        .registry
-                        .read_for_door(db, &scope, &key, &input)
-                        .await
-                }
-                Err(error) => Err(error),
-            },
-            None => {
-                app.api
-                    .registry
-                    .read_for_door(db, &agent.scope, &key, &input)
-                    .await
-            }
+                .map_err(door_error)?,
+            None => agent.scope.clone(),
         };
+        let answer = app
+            .api
+            .registry
+            .read_for_door(db, &scope, &key, &input)
+            .await;
         if let Ok(answer) = &answer {
             targets.push(agent_targets::read(
                 &app.api.records,
@@ -1710,7 +1702,10 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
         });
         match planned {
             Ok(answer) => Ok(answer),
-            Err(refused) => Err(guided_single(db, &app, &agent.scope, &operations, refused).await),
+            Err(refused) if tenant.is_none() => {
+                Err(guided_single(db, &app, &agent.scope, &operations, refused).await)
+            }
+            Err(refused) => Err(refused),
         }
     }
     .await;
@@ -1762,6 +1757,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             claims: &agent.claims,
             trace: &agent.trace,
         };
+        let mut unsealed = false;
         let committed = match tenant {
             Some(tenant) => match app
                 .api
@@ -1776,7 +1772,10 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                         .commit_with_review_for_door(db, &scope, &authority, &operations, review)
                         .await
                 }
-                Err(error) => Err(error),
+                Err(error) => {
+                    unsealed = true;
+                    Err(error)
+                }
             },
             None => {
                 app.api
@@ -1816,6 +1815,9 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                         object.insert("committed".into(), json!(false));
                         object.insert("write_outcome".into(), json!("rolled_back"));
                     }
+                }
+                if unsealed {
+                    return Err(refused);
                 }
                 Err(guided_single(db, &app, &scope, &operations, refused).await)
             }

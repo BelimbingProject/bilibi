@@ -354,6 +354,7 @@ async fn invoke(
         },
         _ => None,
     };
+    let tenant = arguments[crate::TENANT_ARGUMENT].as_i64();
     let mut result = run_tool(db, registry, plans, session, name, arguments, trusted_card).await;
     if let Some(scope) = caller {
         let keys: Vec<&str> = named.iter().map(String::as_str).collect();
@@ -375,7 +376,15 @@ async fn invoke(
             (_, [key]) => Some(key),
             _ => None,
         };
-        if let Some(key) = key {
+        // A refused `tenant_id` is no fault of the operation's input.
+        let unsealed = match tenant {
+            Some(tenant) if result.is_err() => plans
+                .seal_tenant_setup_for_door(db, scope, tenant)
+                .await
+                .is_err(),
+            _ => false,
+        };
+        if let Some(key) = key.filter(|_| !unsealed) {
             let attempt = Attempt {
                 key,
                 input: input.as_ref(),
