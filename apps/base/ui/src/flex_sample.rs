@@ -565,6 +565,8 @@ pub struct FlexSpecimens {
     pub phone_cards: Html,
     pub phone_trial_balance: Html,
     pub phone_aged_receivables: Html,
+    pub toolbar_numeric_empty: Html,
+    pub toolbar_numeric_populated: Html,
 }
 
 /// Specimen 3-column trial balance in phone-table mode.
@@ -627,6 +629,10 @@ impl FlexSpecimens {
             "sample-flex-phone-ar",
             false,
         )?;
+        let toolbar_numeric_empty =
+            numeric_toolbar_sample("specimen-toolbar-numeric-empty", "", "")?;
+        let toolbar_numeric_populated =
+            numeric_toolbar_sample("specimen-toolbar-numeric-populated", "0", "0")?;
         Ok(Self {
             selected: Html::render(&selected)?,
             excepted: Html::render(&excepted)?,
@@ -644,8 +650,39 @@ impl FlexSpecimens {
             phone_cards,
             phone_trial_balance,
             phone_aged_receivables,
+            toolbar_numeric_empty,
+            toolbar_numeric_populated,
         })
     }
+}
+
+fn numeric_toolbar_sample(id: &str, min: &str, max: &str) -> askama::Result<Html> {
+    Html::render(&crate::FilterToolbar::new(
+        id,
+        vec![
+            crate::ToolbarControl::search(
+                &format!("{id}-search"),
+                "search",
+                "Search records",
+                "",
+                "Search records…",
+            ),
+            crate::ToolbarControl::text(
+                &format!("{id}-min-score"),
+                "min_score",
+                "Minimum score",
+                min,
+            )
+            .numeric(),
+            crate::ToolbarControl::text(
+                &format!("{id}-max-score"),
+                "max_score",
+                "Maximum score",
+                max,
+            )
+            .numeric(),
+        ],
+    ))
 }
 
 fn phone_cards_sample(sample: &FlexSample) -> askama::Result<Html> {
