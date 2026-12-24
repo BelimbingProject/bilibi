@@ -176,8 +176,9 @@ fn delivered(file: FileStream, private: bool, ranges: bool, player: bool) -> Res
 }
 
 /// Private attachment download. Needs a live session (an anonymous visitor goes
-/// where every page sends one, `auth::sign_in_redirect`), and Media asks the
-/// subject's owner on every request whether this user may download it.
+/// where every page sends one, `auth::sign_in_redirect`).
+/// `open_attachment_range` asks the subject owner about this attachment's
+/// public ID on every request.
 pub async fn attachment(
     State(app): State<App>,
     Path(public_id): Path<String>,

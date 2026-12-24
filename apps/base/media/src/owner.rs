@@ -32,6 +32,22 @@ pub trait SubjectOwner: Send + Sync {
         action: SubjectAction,
         subject_id: &'a str,
     ) -> ProofFuture<'a, ()>;
+
+    /// Authorize a download or inspection of one attachment. Media supplies
+    /// the public ID from the attachment row in the caller's tenant. The
+    /// default checks access to the subject. Owners with per-file rules also
+    /// check that this attachment is still accessible on the live subject.
+    fn authorize_attachment<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+        action: SubjectAction,
+        subject_id: &'a str,
+        _attachment_public_id: &'a str,
+    ) -> ProofFuture<'a, ()> {
+        self.authorize(client, scope, action, subject_id)
+    }
+
     /// Whether `subject_id`, one of this owner's subjects that is not a person
     /// ID (a case about a person), belongs to `person` in `scope`'s tenant, so
     /// an approved request about that person reaches its files for export and
@@ -144,13 +160,34 @@ impl Subjects {
         action: SubjectAction,
         subject_id: &str,
     ) -> Result<()> {
+        self.owner(key, subject_id)?
+            .authorize(client, scope, action, subject_id)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn authorize_attachment(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        key: &str,
+        action: SubjectAction,
+        subject_id: &str,
+        attachment_public_id: &str,
+    ) -> Result<()> {
+        self.owner(key, subject_id)?
+            .authorize_attachment(client, scope, action, subject_id, attachment_public_id)
+            .await?;
+        Ok(())
+    }
+
+    fn owner(&self, key: &str, subject_id: &str) -> Result<&'static dyn SubjectOwner> {
         if subject_id.is_empty() || subject_id.len() > 255 {
             return Err(Error::UnknownSubject);
         }
-        let owner = self.owners.get(key).ok_or(Error::UnknownSubject)?;
-        owner.authorize(client, scope, action, subject_id).await?;
-        Ok(())
+        self.owners.get(key).copied().ok_or(Error::UnknownSubject)
     }
+
     /// Whether the registered owner of `key` takes audio files. An unknown key is no.
     pub(crate) fn accepts_audio(&self, key: &str) -> bool {
         self.owners

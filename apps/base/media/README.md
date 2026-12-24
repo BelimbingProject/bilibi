@@ -194,15 +194,11 @@ private asset as its parent.
 
 ## Subject owners
 
-A module that needs private files for its records depends on `base/media` and
-contributes `Subject { owner: &OWNER }` under a stable lowercase key
-(`orders.order`) to `SUBJECTS`. `Media::authorize_subject` calls the owner's
-`SubjectOwner::authorize` with the caller's sealed scope and a `SubjectAction`.
-The owner resolves its live record and checks its own capability; unknown
-subjects have no access. An owner whose records are about a person answers
-`person_subject` too, so a privacy request reaches their files (Personal-data
-erasure, below). Contributions from modules that do not depend on
-`base/media` fail at boot.
+A module that needs private files for its records depends on `base/media` and contributes `Subject { owner: &OWNER }` under a stable lowercase key (`orders.order`) to `SUBJECTS`. `Media::authorize_subject` calls the owner's `SubjectOwner::authorize` with the caller's sealed scope and a `SubjectAction`. The owner resolves its live record and checks its own capability. Unknown subjects have no access.
+
+For stored attachment downloads (including byte ranges) and metadata inspection, Media calls `SubjectOwner::authorize_attachment` with the subject ID and the attachment's public ID from the caller's tenant. The default delegates to `authorize`. If files can be removed independently from a shared subject, override the method to check access to the live subject and confirm that the specific attachment is still accessible. `count_attachments` is a subject-level count and continues to ask for subject-level authorization.
+
+An owner whose records are about a person answers `person_subject` too, so a privacy request reaches their files (Personal-data erasure, below). Contributions from modules that do not depend on `base/media` fail at boot.
 
 A module that only needs other modules to point at its records, not to hold files for them, registers a record kind with Base Records instead: [`../records/README.md`](../records/README.md). Its `RecordOwner` follows the same access pattern as `SubjectOwner`.
 

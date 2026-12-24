@@ -32,8 +32,8 @@ const PNG: &[u8] = &[
 const TICKET: &str = "walkthrough.ticket";
 
 /// Fixture owner, not a production adapter. A ticket is live while its row is
-/// open in the scope's tenant, and a ticket may deny named actions. It reads
-/// the row on every call, so changing the row changes the very next answer.
+/// open in the scope's tenant. Its deny list holds action names and the public
+/// IDs of removed files. The owner reads the row on every call.
 struct Tickets;
 impl SubjectOwner for Tickets {
     fn authorize<'a>(
@@ -52,6 +52,29 @@ impl SubjectOwner for Tickets {
                 )
                 .await?;
             live.map(|_| ()).ok_or(bilibi_database::Error::Forbidden)
+        })
+    }
+
+    fn authorize_attachment<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+        action: SubjectAction,
+        subject_id: &'a str,
+        attachment_public_id: &'a str,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            self.authorize(client, scope, action, subject_id).await?;
+            let removed = client
+                .query_opt(
+                    "SELECT 1 FROM walkthrough_tickets WHERE id=$1 AND tenant_id=$2 AND $3 = ANY(denied)",
+                    &[&subject_id, &scope.tenant(), &attachment_public_id],
+                )
+                .await?;
+            if removed.is_some() {
+                return Err(bilibi_database::Error::NotFound);
+            }
+            Ok(())
         })
     }
 }
@@ -386,6 +409,51 @@ async fn main() -> DbResult<()> {
         "same-tenant colleague downloads it",
         fetch(&media, db, &peer, &receipt.public_id).await,
     );
+    media
+        .inspect_attachment(&**client, &peer, &note.public_id)
+        .await
+        .map_err(internal)?;
+    fetch(&media, db, &peer, &note.public_id)
+        .await
+        .map_err(internal)?;
+    client
+        .execute(
+            "UPDATE walkthrough_tickets SET denied=ARRAY[$1] WHERE id='1' AND tenant_id=1",
+            &[&note.public_id],
+        )
+        .await?;
+    let removed_download = fetch(&media, db, &peer, &note.public_id).await;
+    let removed_inspect = media
+        .inspect_attachment(&**client, &peer, &note.public_id)
+        .await;
+    if !matches!(
+        removed_download,
+        Err(bilibi_media::Error::Database(
+            bilibi_database::Error::NotFound
+        ))
+    ) || !matches!(
+        removed_inspect,
+        Err(bilibi_media::Error::Database(
+            bilibi_database::Error::NotFound
+        ))
+    ) {
+        println!("owner did not refuse the removed file");
+        return Err(bilibi_database::Error::Internal);
+    }
+    fetch(&media, db, &peer, &receipt.public_id)
+        .await
+        .map_err(internal)?;
+    media
+        .inspect_attachment(&**client, &peer, &receipt.public_id)
+        .await
+        .map_err(internal)?;
+    println!("the removed file is refused while its sibling still opens");
+    client
+        .execute(
+            "UPDATE walkthrough_tickets SET denied='{}' WHERE id='1' AND tenant_id=1",
+            &[],
+        )
+        .await?;
     show(
         "tenant 2 asks for tenant 1's id",
         fetch(&media, db, &other, &receipt.public_id).await,

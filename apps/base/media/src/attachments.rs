@@ -451,12 +451,13 @@ impl Media {
         let row = bound(&row)?;
         let summary = &row.summary;
         self.subjects
-            .authorize(
+            .authorize_attachment(
                 client,
                 scope,
                 &summary.subject_type,
                 SubjectAction::Inspect,
                 &summary.subject_id,
+                &summary.public_id,
             )
             .await?;
         Ok(row)
@@ -490,12 +491,13 @@ impl Media {
         });
         if let Err(error) = self
             .subjects
-            .authorize(
+            .authorize_attachment(
                 client,
                 scope,
                 &summary.subject_type,
                 SubjectAction::Download,
                 &summary.subject_id,
+                &summary.public_id,
             )
             .await
         {
