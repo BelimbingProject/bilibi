@@ -455,7 +455,7 @@ fn migration_failure(version: &'static str, error: &tokio_postgres::Error) -> Er
             "A login email must be unique across tenants. Resolve the accounts that share an email address, then migrate again.",
         ),
         "core-user-028-sign-in-identities" | "core-user-033-portable-identity-authority" => Some(
-            "This release cannot convert existing user accounts. Keep this database on the current release.",
+            "This release requires a fresh database: it cannot convert existing user accounts. Keep an installed site on its current release.",
         ),
         _ => None,
     };
