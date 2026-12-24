@@ -9,7 +9,7 @@
 
 The explicit `@source` paths include **every layer under apps/**, including Rust, Askama and browser adapters. Write complete utility names in source instead of constructing them from pieces. For finite dynamic variants, use a mapping of full class strings or `@source inline(...)` in the CSS entrypoint.
 
-`domain-candidates.txt` lists the classes an official Domain uses and no Platform source does, one per line, so mounting that Domain changes no CSS. No tool writes it: add a class by hand when `--check` fails on a mounted Domain, and drop it when no Domain uses it.
+`domain-candidates.txt` lists the classes a Domain or Extension uses and no Platform source does, one per line, so mounting it changes no CSS. No tool writes it: add a class by hand when a mounted Domain or Extension needs it, and drop it when none does.
 
 Mounted Domain and Extension checkouts are gitignored, which Tailwind honours, so `build.cjs` adds an explicit `@source` for each mounted Domain or Extension (a folder holding `bilibi.container.toml`); a class that only a mounted Domain uses then fails `--check`. Add that class to a Platform component or the pinned candidates in a Platform change. Icons need no candidate list: Cargo embeds their SVGs independently of Tailwind.
 

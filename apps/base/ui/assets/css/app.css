@@ -4,7 +4,7 @@
  * never generated and the markup renders unstyled, without an error. */
 @import "tailwindcss" source(none);
 /* Scan every module's Rust, Askama, CSS and browser adapter sources.
- * `domain-candidates.txt` lists the classes only official Domains use, so
+ * `domain-candidates.txt` lists the classes only Domains and Extensions use, so
  * mounting one adds no CSS. */
 @source "../css";
 @source "../domain-candidates.txt";

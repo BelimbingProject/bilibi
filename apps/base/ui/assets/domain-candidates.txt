@@ -6,6 +6,7 @@ basis-full
 lg:grid-cols-7
 lg:max-w-none
 min-h-14
+min-w-48
 mt-5
 mt-8
 pb-5
