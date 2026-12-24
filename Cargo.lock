@@ -2601,6 +2601,7 @@ dependencies = [
  "bilibi-user",
  "bilibi-walkthrough-fixture",
  "bilibi-workflow",
+ "flate2",
  "futures-util",
  "http-body-util",
  "icu_properties",

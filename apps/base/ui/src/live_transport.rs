@@ -7,6 +7,13 @@
 /// escaping (up to six bytes per UTF-16 code unit), while bounding each event.
 pub const LIVE_EVENT_LIMIT: usize = 1024 * 1024;
 
+/// Marks an element showing a key, a password or a link that grants access.
+/// The host sends a live reply holding one uncompressed, because the size of
+/// a compressed reply can give away what repeats in it. `SecretInput` and any
+/// password field with a value carry it, and so does `copy_box(secret=true)`;
+/// put it on the element yourself when a page shows such a value another way.
+pub const SECRET_SHOWN: &str = "data-secret-shown";
+
 /// The same refusal is served to the browser and returned by the host. A
 /// refusal never clears the page, resets a form or enters a module handler.
 pub const LIVE_EVENT_TOO_LARGE: &str = "This form is too large to send (maximum 1 MiB). Your draft is kept. Shorten the text and try again. Use a file upload for larger content.";

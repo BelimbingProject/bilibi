@@ -10,7 +10,7 @@ use crate::{
 };
 use axum::{
     body::Bytes,
-    extract::{ws::WebSocketUpgrade, Form, State},
+    extract::{ws::WebSocketUpgrade, Form, Query, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
 };
@@ -365,6 +365,7 @@ impl live::Side for Portal {
 pub async fn upgrade(
     State(app): State<App>,
     headers: HeaderMap,
+    Query(options): Query<HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> std::result::Result<Response, HttpError> {
     // This request's unit of work (ADR 38).
@@ -388,7 +389,9 @@ pub async fn upgrade(
         .on_upgrade(move |socket| {
             // The socket runs in its own task: it keeps the site it opened on.
             crate::public::PUBLIC_SITE.scope(site, async move {
-                live::run::<Portal>(app, token, identity, socket, false, slot, policy).await
+                let deflate = crate::live_frame::accepted(&options);
+                live::run::<Portal>(app, token, identity, socket, false, deflate, slot, policy)
+                    .await
             })
         }))
 }

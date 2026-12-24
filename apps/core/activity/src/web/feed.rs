@@ -72,7 +72,7 @@ struct View {
 /// The link just made, as one copy box (the key is shown only here).
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}<div class="ui-surface" data-hook="ClipboardCopy">{% call ui::copy_box(id="feed-link", label="Your calendar feed link", text=link, copy_label="Copy link") %}{% endcall %}</div>"#,
+    source = r#"{% import "components.html" as ui %}<div class="ui-surface" data-hook="ClipboardCopy">{% call ui::copy_box(id="feed-link", label="Your calendar feed link", text=link, copy_label="Copy link", secret=true) %}{% endcall %}</div>"#,
     ext = "html"
 )]
 struct LinkBox<'a> {

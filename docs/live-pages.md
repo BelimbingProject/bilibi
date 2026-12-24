@@ -96,6 +96,20 @@ Web rechecks the encoded length before decoding a module event. A stale or custo
 
 Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-size): field limits must match owner validation, and their combined encoded content must fit the event budget. A per-field character maximum alone cannot bound a repeating form's event.
 
+## Compressed replies
+
+**A live reply of 1 KB or more goes out compressed, about a tenth of its size.** `live.js` asks for it (`deflate=1` on the socket address) when the browser has `DecompressionStream`; any other client, such as a walkthrough or an old browser, keeps getting plain JSON text. A compressed reply is the same JSON as raw deflate in one binary frame. The page unpacks replies in the order they were sent, and handles the close of the socket after the last of them.
+
+The size of compressed text shows how much of it repeats, so someone who can put words on a person's page and watch the size of the encrypted replies could try to guess a secret on the same page. `apps/web/src/live_frame.rs` keeps the two apart:
+
+| On the page | How it is sent |
+| --- | --- |
+| The session's form token (`csrf`) | Stored uncompressed inside the reply. The compressor's memory is emptied before it, so nothing is ever compared with it |
+| A key, a password or an access link | The whole reply goes out uncompressed. The element carries `data-secret-shown` (`bilibi_ui::SECRET_SHOWN`) |
+| Everything else | Compressed, each reply alone: nothing is carried over from an earlier reply |
+
+`SecretInput`, any password field with a value and `copy_box(secret=true)` mark themselves. A page that shows such a value another way puts `data-secret-shown` on the element.
+
 ## Browser adapter
 
 `apps/base/ui/assets/live.js` is the browser half. It owns five behaviours:

@@ -322,6 +322,7 @@ The host compresses textual responses (`text/*`, JSON, JavaScript, XML and `+jso
 
 - Compression runs at a fixed balanced quality (level 4) so a cold stylesheet request does not spend seconds of CPU. Any response with a `Content-Disposition` (private attachments, signed media, archives) and any non-text body (PDF, archives, fonts, images, octet-stream) is never recompressed and keeps its bytes and `Content-Length`, whatever its MIME type.
 - Compression adds `Vary: Accept-Encoding`; already encoded responses and streams such as server-sent events retain their existing handling.
+- Live replies are compressed by the live transport, not by this layer; see [Compressed replies](../../docs/live-pages.md#compressed-replies).
 - Pages and API responses default to `cache-control: no-store`. Private downloads retain `private, no-store` and their sandboxing policy.
 - Only an embedded asset served with its matching content version receives `public, max-age=31536000, immutable`. Unversioned assets keep `no-store`; an unknown asset or incorrect version returns 404 with `no-store`.
 - HTML specimens remain pages with `no-store`, including the embedded specimen.

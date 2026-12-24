@@ -4,7 +4,7 @@
 //! One transport serves both sides (ADR 16): the staff application on `/live`
 //! and a tenant's customer portal on `/portal/live`; a [`Side`] supplies what
 //! differs (the session, routes, access and chrome).
-use crate::{routes, App};
+use crate::{live_frame, routes, App};
 use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
 use bilibi_base::agent_api::page::{self, PageContracts};
 use bilibi_base::media::{Media, StagedUpload, Staging, StagingRequest};
@@ -2801,6 +2801,7 @@ pub async fn run<S: Side>(
     identity: Identity,
     mut socket: WebSocket,
     framed: bool,
+    deflate: bool,
     slot: Slot,
     policy: Policy,
 ) {
@@ -3128,11 +3129,8 @@ pub async fn run<S: Side>(
             if message["type"] == "page" || message["type"] == "fragment" {
                 message["history"] = json!(history);
             }
-            if socket
-                .send(Message::Text(message.to_string().into()))
-                .await
-                .is_err()
-            {
+            let reply = live_frame::frame(message.to_string(), &session.identity.csrf, deflate);
+            if socket.send(reply).await.is_err() {
                 break;
             }
         }
