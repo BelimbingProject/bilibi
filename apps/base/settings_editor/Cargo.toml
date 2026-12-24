@@ -30,8 +30,6 @@ bilibi-core = { path = "../../core" }
 bilibi-database-pool.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-web.workspace = true
-hmac.workspace = true
-sha1.workspace = true
 tokio.workspace = true
 
 [lints]

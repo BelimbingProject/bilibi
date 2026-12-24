@@ -23,7 +23,7 @@ from catalogue import CATALOGUE, Refused, check, expect, load, release_tags, ver
 ROOT = Path(__file__).resolve().parent.parent
 # Files that cannot change what either workflow compiles or boots.
 _HARMLESS_PREFIXES = ('docs/', '.agents/', '.amp/', '.claude/')
-_HARMLESS_FILES = {'.gitignore', '.editorconfig', '.gitattributes', 'compose.yml'}
+_HARMLESS_FILES = {'.gitignore', '.editorconfig', '.gitattributes'}
 
 # The signed-in shell's browser-only files, shared with select-walkthroughs.py
 # (docs/runtime-parity.md, "What a pull request runs"). bilibi-ui compiles them

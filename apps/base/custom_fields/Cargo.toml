@@ -32,7 +32,6 @@ tokio-postgres.workspace = true
 bilibi-database-pool.workspace = true
 tokio.workspace = true
 bilibi-base = { path = ".." }
-bilibi-core = { path = "../../core" }
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-web = { path = "../../web" }
 

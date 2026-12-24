@@ -35,10 +35,8 @@ bilibi-user.workspace = true
 getrandom = "0.4.3"
 inventory.workspace = true
 jiff.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio.workspace = true
 tokio-postgres.workspace = true
 
 [lints]

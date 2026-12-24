@@ -29,7 +29,6 @@ inventory.workspace = true
 jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
 
