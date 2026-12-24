@@ -194,15 +194,11 @@ private asset as its parent.
 
 ## Subject owners
 
-A module that needs private files for its records depends on `base/media` and
-contributes `Subject { owner: &OWNER }` under a stable lowercase key
-(`orders.order`) to `SUBJECTS`. `Media::authorize_subject` calls the owner's
-`SubjectOwner::authorize` with the caller's sealed scope and a `SubjectAction`.
-The owner resolves its live record and checks its own capability; unknown
-subjects have no access. An owner whose records are about a person answers
-`person_subject` too, so a privacy request reaches their files (Personal-data
-erasure, below). Contributions from modules that do not depend on
-`base/media` fail at boot.
+A module that needs private files for its records depends on `base/media` and contributes `Subject { owner: &OWNER }` under a stable lowercase key (`orders.order`) to `SUBJECTS`. `Media::authorize_subject` calls the owner's `SubjectOwner::authorize` with the caller's sealed scope and a `SubjectAction`. The owner resolves its live record and checks its own capability. Unknown subjects have no access.
+
+For stored attachment downloads (including byte ranges) and metadata inspection, Media calls `SubjectOwner::authorize_attachment` with the subject ID and the attachment's public ID from the caller's tenant. The default delegates to `authorize`. If files can be removed independently from a shared subject, override the method to check access to the live subject and confirm that the specific attachment is still accessible. `count_attachments` is a subject-level count and continues to ask for subject-level authorization.
+
+An owner whose records are about a person answers `person_subject` too, so a privacy request reaches their files (Personal-data erasure, below). Contributions from modules that do not depend on `base/media` fail at boot.
 
 A module that only needs other modules to point at its records, not to hold files for them, registers a record kind with Base Records instead: [`../records/README.md`](../records/README.md). Its `RecordOwner` follows the same access pattern as `SubjectOwner`.
 
@@ -242,7 +238,7 @@ For metadata only, see the [attachment inspection calls](#reads-and-owners).
 
 The Web host serves `GET /media/attachments/{public_id}` for a signed-in
 session only (no session redirects to `/login`; not found and wrong tenant are
-404; an owner refusal is 403, before any range is looked at). It never uses signed links. It serves one byte range on request (below).
+404; an owner refusal is 404 when the owner answers `NotFound`, as for a removed file, and 403 otherwise, before any range is looked at). It never uses signed links. It serves one byte range on request (below).
 
 ### Streamed attachments
 
@@ -276,7 +272,7 @@ session only (no session redirects to `/login`; not found and wrong tenant are
 | Several ranges, another unit, a malformed value, a number past 64 bits, or an `If-Range` | `200`, the whole file (RFC 9110 lets a server ignore a range) |
 
 - Parsing (`ByteRange::parse`) takes digits only, refuses a last byte before the first, and checks every bound against the length the file had when it was opened, so a range never reads outside it.
-- Every request, ranged or not, asks the owner before and after the file is opened, rechecks the scan state and audits a refusal (`media.attachment.download_refused`). A refused reader gets `403` and learns nothing, not even the size.
+- Every request, ranged or not, asks the owner before and after the file is opened, rechecks the scan state and audits a refusal (`media.attachment.download_refused`). A refused reader gets `404` (the owner answered `NotFound`) or `403` and no bytes or size.
 - **Download audit:** a whole download is always recorded as `media.attachment.downloaded`. One playback sends many ranged requests, so a delivered range is recorded (with `range` in the payload) unless the same reader's delivery of the same file was already recorded within the last 10 minutes by any server process (the window is kept in `base_media_playback_windows`, one atomic upsert per ranged request). Every reader who gets bytes is on record at least once per file per 10 minutes; a seek does not add a row. An unsatisfiable range delivers nothing and records nothing.
 
 ### Abandoned drafts
@@ -332,12 +328,13 @@ session only (no session redirects to `/login`; not found and wrong tenant are
 owner is the `walkthrough.ticket` rows in a `walkthrough_tickets` table the
 example creates in the disposable database. Run it like `media-walkthrough`
 below (adding `media.attachment_disk` is done for you); it prints outcomes for
-uploads, ULIDs, rejected files, tenant and owner rechecks, submit, retain,
+uploads, ULIDs, rejected files, tenant and owner rechecks (including one removed file refused while its sibling still opens), submit, retain,
 discard, immutability and audit, checks that a delivery (also one made while impersonating) and an owner refusal each record their download action without naming the file, checks that `read_attachment` still returns the file while every stream slot is taken, checks that an uploader's 201st unsubmitted draft is refused until one of their drafts is older than 24 hours (which the next upload then removes), and finishes by printing ids. Then
 `-- serve` (with `APP_ORIGIN` and `BIND_ADDR`) runs the real host with the
 fixture owner registered: sign in with the walkthrough fixture accounts and fetch
 `/media/attachments/{id}`, or change the ticket row with `psql` and watch the
-next request flip to 403. Backdated drafts can then be removed with
+next request flip to 403 (ticket closed) or 404 (the attachment's ID added to
+`denied`). Backdated drafts can then be removed with
 `bilibi-web media-cleanup --tenant 1`.
 
 ### Images from AI Connect

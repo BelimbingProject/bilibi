@@ -176,8 +176,9 @@ fn delivered(file: FileStream, private: bool, ranges: bool, player: bool) -> Res
 }
 
 /// Private attachment download. Needs a live session (an anonymous visitor goes
-/// where every page sends one, `auth::sign_in_redirect`), and Media asks the
-/// subject's owner on every request whether this user may download it.
+/// where every page sends one, `auth::sign_in_redirect`).
+/// `open_attachment_range` asks the subject owner about this attachment's
+/// public ID on every request.
 pub async fn attachment(
     State(app): State<App>,
     Path(public_id): Path<String>,
@@ -232,9 +233,11 @@ pub async fn attachment(
             response
         }
         Err(Error::Busy) => busy(),
-        Err(Error::NotFound | Error::StorageUnavailable) => {
-            (StatusCode::NOT_FOUND, "Not found").into_response()
-        }
+        Err(
+            Error::NotFound
+            | Error::Database(bilibi_database::Error::NotFound)
+            | Error::StorageUnavailable,
+        ) => (StatusCode::NOT_FOUND, "Not found").into_response(),
         Err(error) if held(&error) => held_response(&error),
         Err(Error::Postgres(_)) => (StatusCode::SERVICE_UNAVAILABLE, "Unavailable").into_response(),
         Err(Error::Database(bilibi_database::Error::Unauthorized)) => {
