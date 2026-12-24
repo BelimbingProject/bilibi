@@ -60,6 +60,7 @@
   let socket = null;
   let sequence = 0;
   let answered = 0;
+  let highestAnswered = 0;
   const queued = []; // intents not yet sent: {intent, source, form, loading}
   const inflight = new Map(); // request_id -> entry awaiting the server's echo
   // Change forms normally follow server values outside the focused field.
@@ -250,6 +251,7 @@
     }
     unconfirmed ||= [...inflight.values()].some((entry) => entry.intent.type === 'event');
     inflight.clear();
+    advanceAnswered();
     loading();
     // Hooks that carry work across the drop (upload.js) hear of it at once,
     // and once: a failed reconnect closes again without being a new drop.
@@ -400,12 +402,20 @@
       queued.shift();
       if (entry.prepareOriginal) {
         entry.intent.payload.original = entry.prepareOriginal();
-        if (!encode(entry)) continue;
+        if (!encode(entry)) {
+          advanceAnswered();
+          continue;
+        }
       }
       inflight.set(entry.id, entry);
       socket.send(entry.wire);
     }
     loading();
+  }
+
+  function advanceAnswered() {
+    const waiting = [...inflight.keys(), ...queued.map((entry) => entry.id)];
+    answered = Math.max(answered, Math.min(highestAnswered, ...waiting.map((id) => id - 1)));
   }
 
   // ---- Busy state ----------------------------------------------------------
@@ -557,7 +567,8 @@
     let draftReleased = false;
     if (entry) {
       inflight.delete(message.request_id);
-      answered = Math.max(answered, entry.id);
+      highestAnswered = Math.max(highestAnswered, entry.id);
+      advanceAnswered();
       settle(entry);
       if (entry.ownerForm) {
         if (message.type === 'error') preserve(entry.ownerForm, entry.id);
