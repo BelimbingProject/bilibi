@@ -646,6 +646,19 @@ enum Event {
     /// once. Transport state only: no page sees it and it is not activity.
     Visibility { hidden: bool },
 }
+
+#[derive(Default, Deserialize)]
+struct Metadata {
+    request_id: Option<u64>,
+    target: Option<String>,
+}
+
+/// Deserialize metadata only: ignored payloads are skipped, not allocated as a
+/// Value or delivered to a page handler.
+fn metadata(text: &str) -> Metadata {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
 fn decode(text: &str) -> (Option<u64>, Result<Event>) {
     // Separate transport metadata before decoding the strict module intent. Keep
     // valid request IDs even on rejection so the browser can acknowledge errors.
@@ -2876,25 +2889,18 @@ pub async fn run<S: Side>(
         let mut result = tokio::select! {
             message = heard(&mut socket, &mut last_heard) => match message {
                 Some(Ok(Message::Text(text))) => {
-                    // Over the session's budget: refused before it is read,
+                    // Over the session's budget: refused before it is decoded,
                     // so nothing is admitted, decided, mounted or extended.
                     if !app.live.message(&token, policy.messages, false, usize::from(!S::SHELL)) {
                         refused += 1;
                         if refused > REFUSALS_BEFORE_CLOSE {break;}
-                        let message = json!({"type":"error", "target":"page", "message":TOO_MANY_MESSAGES, "clear":false, "request_id":Value::Null});
+                        let message = json!({"type":"error", "target":"page", "message":TOO_MANY_MESSAGES, "clear":false, "request_id":metadata(&text).request_id});
                         if socket.send(Message::Text(message.to_string().into())).await.is_err() {break;}
                         continue;
                     }
                     refused = 0;
                     if text.len() > LIVE_EVENT_LIMIT {
-                        // Deserialize metadata only: ignored payloads are skipped,
-                        // not allocated as a Value or delivered to a page handler.
-                        #[derive(Default, Deserialize)]
-                        struct Metadata {
-                            request_id: Option<u64>,
-                            target: Option<String>,
-                        }
-                        let metadata = serde_json::from_str::<Metadata>(&text).unwrap_or_default();
+                        let metadata = metadata(&text);
                         let message = json!({"type":"error", "target":metadata.target.as_deref().unwrap_or("page"), "message":LIVE_EVENT_TOO_LARGE, "clear":false, "request_id":metadata.request_id});
                         if socket.send(Message::Text(message.to_string().into())).await.is_err() {break;}
                         continue;

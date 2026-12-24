@@ -212,7 +212,7 @@
     // right behind the remount, which the server answers first.
     if (resumed) window.dispatchEvent(new CustomEvent('bilibi:remounted'));
     for (const entry of held) { queued.push(entry); }
-    if (resumed) {
+    if (resumed || unconfirmed) {
       const lost = unconfirmed ? UNCONFIRMED_CLICK : '';
       // Through the shared flash where the page has one: as plain text in
       // #feedback, after the shell, the line pushed the whole page up.
@@ -223,16 +223,7 @@
     flush();
   }
 
-  function closed(event) {
-    socket = null;
-    if (stopped || !document.getElementById('app')) return;
-    // The server announced a planned stop before closing (code 1012): this is
-    // an update or restart, not a fault.
-    const planned = event?.code === 1012;
-    if (planned && !reconnecting) {
-      plannedStop = true;
-      returnFromUpdate = versionShown();
-    }
+  function releaseInflight() {
     // Drafts survive the drop: a form's values stay on screen and are kept
     // until a retry or a later full snapshot releases them.
     const pending = new Set([...inflight.values(), ...queued].map((entry) => entry.ownerForm));
@@ -253,6 +244,20 @@
     inflight.clear();
     advanceAnswered();
     loading();
+    return hasDraft;
+  }
+
+  function closed(event) {
+    socket = null;
+    if (stopped || !document.getElementById('app')) return;
+    // The server announced a planned stop before closing (code 1012): this is
+    // an update or restart, not a fault.
+    const planned = event?.code === 1012;
+    if (planned && !reconnecting) {
+      plannedStop = true;
+      returnFromUpdate = versionShown();
+    }
+    const hasDraft = releaseInflight();
     // Hooks that carry work across the drop (upload.js) hear of it at once,
     // and once: a failed reconnect closes again without being a new drop.
     if (!reconnecting) window.dispatchEvent(new CustomEvent('bilibi:dropped'));
@@ -349,6 +354,7 @@
       socket.close();
       socket = null;
     }
+    releaseInflight();
   }
   function reconnectTenant() {
     clearTimeout(tenantReconnectTimer);
