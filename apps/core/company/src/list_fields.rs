@@ -373,16 +373,17 @@ async fn read_page(
     let searchable = ["name", "code", "legal_name", "email", "jurisdiction"]
         .into_iter()
         .filter(|name| !masked.contains(*name))
-        .map(|name| format!("r.{name} ILIKE $5"))
+        .map(|name| format!("lower(r.{name}) LIKE lower($5)"))
         .collect::<Vec<_>>()
         .join(" OR ");
-    let search = if searchable.is_empty() {
+    let search = if params.q.is_empty() || searchable.is_empty() {
         // Empty search stays unrestricted; when every searchable field is
         // masked, a nonempty search must match nothing without invalid SQL.
         "$5='%%'".to_owned()
     } else {
         searchable
     };
+    let mut narrowed = !params.q.is_empty();
     let mut predicates = vec![
         "r.tenant_id=$1".into(),
         "r.deleted_at IS NULL".into(),
@@ -404,6 +405,7 @@ async fn read_page(
         if idle(filter, field) || filter_error(filter, field).is_some() {
             continue;
         }
+        narrowed = true;
         if field.kind == ListKind::Choices {
             // Holds this code: containment on the owner's
             // `gin (custom_fields jsonb_path_ops)` index, key and code bound.
@@ -464,11 +466,20 @@ async fn read_page(
     let head =
         "WITH actor AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company)";
     let count = format!("{head} SELECT count(*) {tail}");
-    let binds = refs(&args);
-    if !admit(tx, &count, &binds).await? {
-        return Ok(Page::limited());
-    }
-    let total = tx.query_one(&count, &binds).await?.get(0);
+    let counted = args.len();
+    // A search or filter counts its matches in the page statement, which finds
+    // them all before it sorts them. Given only the limit, PostgreSQL may walk
+    // the tenant's companies in name order instead, testing each one until the
+    // page fills: the whole tenant when little or nothing matches.
+    let total: Option<i64> = if narrowed {
+        None
+    } else {
+        let binds = refs(&args);
+        if !admit(tx, &count, &binds).await? {
+            return Ok(Page::limited());
+        }
+        Some(tx.query_one(&count, &binds).await?.get(0))
+    };
     // A custom sort key is a bound value of the page statement only, so the
     // count statement above has no unused parameter.
     let expression = if let Some(field) = sort_field {
@@ -494,14 +505,25 @@ async fn read_page(
         .map(|column| format!("r.{}", column.trim()))
         .collect::<Vec<_>>()
         .join(",");
-    let sql = format!("{head} SELECT {columns} {tail} ORDER BY {expression} {dir} NULLS LAST, r.id ASC LIMIT ${limit} OFFSET ${}", args.len());
+    let matches = if narrowed {
+        ",count(*) OVER () AS matches"
+    } else {
+        ""
+    };
+    let sql = format!("{head} SELECT {columns}{matches} {tail} ORDER BY {expression} {dir} NULLS LAST, r.id ASC LIMIT ${limit} OFFSET ${}", args.len());
     let binds = refs(&args);
     if !admit(tx, &sql, &binds).await? {
         return Ok(Page::limited());
     }
-    let rows = tx
-        .query(&sql, &binds)
-        .await?
+    let rows = tx.query(&sql, &binds).await?;
+    let total = match (total, rows.first()) {
+        (Some(total), _) => total,
+        (None, Some(row)) => row.get("matches"),
+        (None, None) if params.page <= 1 => 0,
+        // Past the last match, no row carries the count.
+        (None, None) => tx.query_one(&count, &binds[..counted]).await?.get(0),
+    };
+    let rows = rows
         .iter()
         .map(|row| Company::from_row(row, masked))
         .collect();

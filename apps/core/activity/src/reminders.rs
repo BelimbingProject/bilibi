@@ -486,6 +486,27 @@ pub(crate) const NEXT_OPEN: &str = "(a.series_id IS NULL OR a.id IN (SELECT DIST
        AND (n.assignee_user_id=$2 OR (n.starts_at IS NOT NULL AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=n.tenant_id AND g.activity_id=n.id AND g.guest_user_id=$2 AND g.response<>'declined'))) \
      ORDER BY n.series_id, COALESCE(n.starts_at, n.due_at) NULLS LAST, n.id))";
 
+/// The bell's To do rows and their count in one read, on every page. What is
+/// assigned to the reader and what they are invited to are two reads, each
+/// through its own index: joined by an OR, PostgreSQL reads every open
+/// activity of the tenant. A series keeps its next open occurrence, as
+/// [`NEXT_OPEN`] does for the lists. `$1` tenant, `$2` user, `$3` rows.
+const TODO: &str = "WITH mine AS MATERIALIZED (
+        SELECT a.id, a.series_id, COALESCE(a.starts_at, a.due_at) AS at FROM core_activities a
+        WHERE a.tenant_id=$1 AND a.assignee_user_id=$2 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL
+        UNION
+        SELECT a.id, a.series_id, a.starts_at FROM core_activity_guests g JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id
+        WHERE g.tenant_id=$1 AND g.guest_user_id=$2 AND g.response<>'declined' AND a.starts_at IS NOT NULL AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL
+    ), upcoming AS (
+        SELECT id, at FROM mine WHERE series_id IS NULL
+        UNION ALL
+        (SELECT DISTINCT ON (series_id) id, at FROM mine WHERE series_id IS NOT NULL ORDER BY series_id, at NULLS LAST, id)
+    ), shown AS (
+        SELECT id, at, count(*) OVER () AS total FROM upcoming ORDER BY at NULLS LAST, id LIMIT $3
+    )
+    SELECT a.id, (SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id), a.subject, a.related_kind, a.related_id, COALESCE(s.at < now(), false), s.total
+    FROM shown s JOIN core_activities a ON a.tenant_id=$1 AND a.id=s.id ORDER BY s.at NULLS LAST, s.id";
+
 /// The bell's To do: the reader's open tasks, calls and meetings, soonest
 /// first, from the moment they exist. Those assigned to them, and calls and
 /// meetings they are an account guest of and have not declined. A series
@@ -498,29 +519,18 @@ pub(crate) struct Todos {
 impl TodoSource for Todos {
     fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope) -> TodoFuture<'a> {
         Box::pin(async move {
-            let (rows, count) = {
+            let rows = {
                 let client = db.get().await?;
                 let scope = self.authentication.reprove(&**client, scope).await?;
                 if !holds_proof(&**client, &scope, VIEW).await? {
                     return Ok(TodoList::default());
                 }
-                const DUE: &str = "a.tenant_id=$1 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL
-                    AND (a.assignee_user_id=$2 OR (a.starts_at IS NOT NULL AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined')))";
-                let rows = client
-                    .query(
-                        &format!("SELECT a.id, (SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id), a.subject, a.related_kind, a.related_id, COALESCE(COALESCE(a.starts_at, a.due_at) < now(), false) FROM core_activities a WHERE {DUE} AND {NEXT_OPEN} ORDER BY COALESCE(a.starts_at, a.due_at) NULLS LAST, a.id LIMIT $3"),
-                        &[&scope.tenant(), &scope.user(), &TODO_ROWS],
-                    )
-                    .await?;
-                let count: i64 = client
-                    .query_one(
-                        &format!("SELECT count(*) FROM (SELECT 1 FROM core_activities a WHERE {DUE} AND {NEXT_OPEN} LIMIT $3) due"),
-                        &[&scope.tenant(), &scope.user(), &(TODO_COUNT + 1)],
-                    )
+                client
+                    .query(TODO, &[&scope.tenant(), &scope.user(), &TODO_ROWS])
                     .await?
-                    .get(0);
-                (rows, count)
             };
+            // Each row carries the whole count.
+            let count: i64 = rows.first().map_or(0, |row| row.get(6));
             let related: Vec<Reference> = rows
                 .iter()
                 .filter_map(|row| {

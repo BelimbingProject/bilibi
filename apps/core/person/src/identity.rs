@@ -85,9 +85,11 @@ pub async fn search(
     type Arg = Box<dyn tokio_postgres::types::ToSql + Sync + Send>;
     let mut args: Vec<Arg> = vec![Box::new(scope.tenant())];
     let mut predicate = "tenant_id=$1".to_owned();
-    // A term is a top-level `id IN (..)`, never an OR beside the other
-    // conditions, so the planner reads only the matching contacts through the
-    // trigram indexes (migration 008) instead of every contact of the tenant.
+    // A term is a top-level `id = ANY(ARRAY(..))`, never an OR beside the
+    // other conditions: the matches are found first through the trigram
+    // indexes (migration 008), then only those contacts are read. With `IN`
+    // PostgreSQL could walk every contact in name order instead, testing each
+    // against the matches until the page filled.
     if !needle.is_empty() {
         // Work data follows owner-contributed Grid paths so Person never
         // reads affiliation/company tables or bypasses their masking. Its
@@ -110,7 +112,7 @@ pub async fn search(
         args.push(Box::new(email));
         args.push(Box::new(phone));
         args.push(Box::new(pattern));
-        predicate.push_str(&format!(" AND id IN (SELECT id FROM persons WHERE tenant_id=$1 AND (lower(name) LIKE $7 OR lower(code) LIKE $7 OR ($5 AND lower(email) LIKE $7) OR ($6 AND lower(phone) LIKE $7)) UNION ALL {work})"));
+        predicate.push_str(&format!(" AND id = ANY(ARRAY(SELECT id FROM persons WHERE tenant_id=$1 AND (lower(name) LIKE $7 OR lower(code) LIKE $7 OR ($5 AND lower(email) LIKE $7) OR ($6 AND lower(phone) LIKE $7)) UNION {work}))"));
     }
     args.push(Box::new(query.include_retired));
     let retired = args.len();
@@ -148,13 +150,15 @@ pub async fn search(
             .map(|arg| arg.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
             .collect()
     }
-    let total = client
-        .query_one(
-            &format!("SELECT count(*) FROM persons WHERE {predicate}"),
-            &binds(&args),
-        )
-        .await?
-        .get(0);
+    let count = format!("SELECT count(*) FROM persons WHERE {predicate}");
+    let counted = args.len();
+    // A search finds every match before it can sort them, so the page
+    // statement also says how many there are and the search runs once.
+    let total: Option<i64> = if needle.is_empty() {
+        Some(client.query_one(&count, &binds(&args)).await?.get(0))
+    } else {
+        None
+    };
     // Only owner-declared sort expressions reach SQL; contacts never sort
     // through a hidden field, and ties retain stable IDs across pages. A
     // custom sort key is bound in the page statement only, so the count above
@@ -189,12 +193,27 @@ pub async fn search(
     let limit = args.len();
     args.push(Box::new((query.page - 1) * query.page_size));
     let offset = args.len();
+    let matches = if total.is_none() {
+        ",count(*) OVER () AS matches"
+    } else {
+        ""
+    };
     let rows = client
         .query(
-            &format!("SELECT {COLUMNS} FROM persons WHERE {predicate} ORDER BY {sort},id {direction} LIMIT ${limit} OFFSET ${offset}"),
+            &format!("SELECT {COLUMNS}{matches} FROM persons WHERE {predicate} ORDER BY {sort},id {direction} LIMIT ${limit} OFFSET ${offset}"),
             &binds(&args),
         )
         .await?;
+    let total = match (total, rows.first()) {
+        (Some(total), _) => total,
+        (None, Some(row)) => row.get("matches"),
+        (None, None) if query.page <= 1 => 0,
+        // Past the last match, no row carries the count.
+        (None, None) => client
+            .query_one(&count, &binds(&args)[..counted])
+            .await?
+            .get(0),
+    };
     Ok(Page {
         entries: rows
             .iter()
