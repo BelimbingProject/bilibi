@@ -110,7 +110,7 @@ pub struct ToolbarCombobox {
 }
 
 /// One toolbar cell. Framing, the magnifier, debounce, length cap and the
-/// screen-reader-only label are the toolbar's, never the caller's.
+/// label presentation are the toolbar's, never the caller's.
 #[derive(Clone, Debug)]
 pub struct ToolbarControl {
     pub kind: ControlKind,
@@ -216,9 +216,12 @@ impl ToolbarControl {
         Self::new(ControlKind::Text, id, label, field)
     }
 
-    /// A text control for a number: the decimal keypad on a phone.
+    /// A text control for a number: keeps its label visible inline inside the
+    /// box so adjacent numeric filters stay distinct after entry, and gives a
+    /// phone the decimal keypad.
     pub fn numeric(mut self) -> Self {
         self.field = self.field.attr("inputmode", "decimal");
+        self.field.attrs.placeholder = None;
         self
     }
 
@@ -294,6 +297,38 @@ impl ToolbarControl {
 
     pub fn is_date(&self) -> bool {
         matches!(self.kind, ControlKind::Date)
+    }
+
+    /// Whether this text filter takes a numeric value (set via [`Self::numeric`],
+    /// `InputKind::Number`, or a numeric `inputmode`). Numeric toolbar controls
+    /// keep their label visible inline so populated fields stay distinct.
+    pub fn is_numeric(&self) -> bool {
+        matches!(self.kind, ControlKind::Text)
+            && (self.field.kind == InputKind::Number
+                || self.field.attrs.extra.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("inputmode")
+                        && (value.eq_ignore_ascii_case("decimal")
+                            || value.eq_ignore_ascii_case("numeric"))
+                }))
+    }
+
+    /// Attributes for a numeric toolbar input, dropping the default
+    /// label-as-placeholder so the visible inline label is not repeated.
+    pub fn numeric_attrs_html(&self) -> Html {
+        let label = self.label_text();
+        if self
+            .field
+            .attrs
+            .placeholder
+            .as_deref()
+            .is_some_and(|p| p == self.label || p == label)
+        {
+            let mut attrs = self.field.attrs.clone();
+            attrs.placeholder = None;
+            attrs.html()
+        } else {
+            self.field.attrs.html()
+        }
     }
 }
 
