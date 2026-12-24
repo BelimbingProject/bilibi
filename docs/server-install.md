@@ -554,6 +554,22 @@ The address must be the exact public origin people browse, without a path, query
 
 AI bots register themselves without an operator-maintained client list. Their return addresses must use HTTPS, except HTTP callbacks to the person's own loopback address. Each app supplies its own callback paths; loopback ports may vary. See [Agent](../apps/core/agent/README.md#client-registration) for matching and retention rules.
 
+## One connection for the page and its live updates
+
+**Pages go live sooner when the proxy lets the live socket share the connection the page came over.** Otherwise the browser opens a second secure connection for it, which costs several trips to the server on every page load.
+
+| Your proxy | What to do |
+| --- | --- |
+| The Caddy `install-server.sh` manages, version 2.11.7 or later | Nothing. The script sets it, and an existing server gets it the next time you rerun `create` |
+| The same, with an older Caddy | [Update Caddy](#which-certificate-should-i-use), then rerun `create`. Until then live updates use a second connection, as before |
+| Your own Caddy, 2.11.7 or later | Start it with `GODEBUG=http2xconnect=1` in its environment |
+| Another proxy or a CDN that people connect to first | Turn on "WebSocket over HTTP/2" (RFC 8441) there if it offers it. Caddy's setting behind it changes nothing for people |
+
+- **Check it.** In the browser's developer tools, the `/live` request shows status `200` when it shares the connection and `101` when it has its own.
+- **Turn it off.** Create `/etc/systemd/system/caddy.service.d/zz-local.conf` with the lines `[Service]` and `Environment=GODEBUG=http2xconnect=0`, then run `sudo systemctl daemon-reload && sudo systemctl restart caddy`. The installer leaves that file alone.
+- **Why Caddy needs telling.** Go, which Caddy is built with, [leaves it off](https://go.googlesource.com/net/+/68c5fdd8d9ecb4da70d3a7d171e5d9b2063f98d0) because many Go servers would accept such a socket and then fail it. Caddy's proxy passes it on to Bilibi as an ordinary socket, so Bilibi checks the address, origin and session exactly as before.
+- A browser that cannot share the connection opens a second one by itself.
+
 ## A firewall, identity proxy or CDN in front of Bilibi
 
 AI bots are programs, not browsers. A browser check in front of Bilibi lets a person through and blocks the app, usually after its sign-in already worked.
