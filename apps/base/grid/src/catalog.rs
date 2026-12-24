@@ -108,6 +108,13 @@ impl Catalog {
         Ok(catalog)
     }
 
+    /// Whether this catalog was built for the scope's own reader and company.
+    pub(crate) fn is_for(&self, scope: &Scope) -> bool {
+        self.tenant == scope.tenant()
+            && self.user == scope.user()
+            && self.company == scope.current_company().map(|company| company.get())
+    }
+
     pub(crate) fn without_custom_references(mut self) -> Self {
         for table in self.tables.values_mut() {
             table.remove_custom_references();

@@ -243,7 +243,14 @@ fn filter_error(filter: &FieldFilter, field: &AvailableField) -> Option<String> 
     })
 }
 
-pub(crate) async fn list(client: &mut Client, scope: &Scope, params: &Params) -> Result<Page> {
+/// One read of the list, with what the reader may see of it, so the page draws
+/// from the same catalog. `offers` is missing when the read hit its time limit.
+pub(crate) struct Listed {
+    pub page: Page,
+    pub offers: Option<(Catalog, Vec<AvailableField>)>,
+}
+
+pub(crate) async fn list(client: &mut Client, scope: &Scope, params: &Params) -> Result<Listed> {
     params.validate()?;
     bilibi_authz::authorize_key(client, scope, crate::LIST).await?;
     let tx = client
@@ -255,16 +262,19 @@ pub(crate) async fn list(client: &mut Client, scope: &Scope, params: &Params) ->
     tx.batch_execute(bilibi_grid::BOUNDS).await?;
     let result = read(&tx, scope, params).await;
     match result {
-        Ok(page) => {
+        Ok(listed) => {
             tx.commit().await?;
-            Ok(page)
+            Ok(listed)
         }
         Err(error)
             if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
                 || error.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) =>
         {
             tx.rollback().await?;
-            Ok(Page::limited())
+            Ok(Listed {
+                page: Page::limited(),
+                offers: None,
+            })
         }
         Err(error) => Err(error.into()),
     }
@@ -276,10 +286,24 @@ async fn read(
     tx: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
     params: &Params,
-) -> std::result::Result<Page, ReadError> {
+) -> std::result::Result<Listed, ReadError> {
     let masked = field_contributions::effective_restrictions(tx, scope).await?;
     let catalog = Catalog::for_scope(tx, scope).await.map_err(Error::from)?;
     let fields = available(tx, scope, &catalog, &masked).await?;
+    Ok(Listed {
+        page: read_page(tx, scope, params, &masked, &catalog, &fields).await?,
+        offers: Some((catalog, fields)),
+    })
+}
+
+async fn read_page(
+    tx: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    params: &Params,
+    masked: &HashSet<String>,
+    catalog: &Catalog,
+    fields: &[AvailableField],
+) -> std::result::Result<Page, ReadError> {
     let mut errors = Vec::with_capacity(params.field_filters.len());
     let mut notice = String::new();
     let mut used_fields = HashSet::new();
@@ -333,7 +357,7 @@ async fn read(
         let Some(definition) = &field.definition else {
             continue;
         };
-        let join = bilibi_grid::scalar_join(&catalog, "companies", definition.grid_column)
+        let join = bilibi_grid::scalar_join(catalog, "companies", definition.grid_column)
             .map_err(Error::from)?;
         joins.entry(join.alias).or_insert(join.clause);
         expressions.insert(field.id.clone(), join.expression);
@@ -479,7 +503,7 @@ async fn read(
         .query(&sql, &binds)
         .await?
         .iter()
-        .map(|row| Company::from_row(row, &masked))
+        .map(|row| Company::from_row(row, masked))
         .collect();
     Ok(Page {
         rows,

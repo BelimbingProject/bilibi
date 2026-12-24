@@ -913,27 +913,36 @@ impl CompanyPage {
             "list" => {
                 let mut query = query_params(&self.params);
                 query.field_filters = self.field_filters.clone();
-                let mut page = crate::list(&mut *client, scope, &query).await?;
+                let mut listed = crate::list_fields::list(&mut *client, scope, &query).await?;
+                let page = &listed.page;
                 if !page.sort.is_empty() && page.sort != query.sort {
                     self.params.sort_by = Some(page.sort.clone());
                     self.params.sort_dir = Some(SortDir::Asc);
                     query.sort = page.sort.clone();
                     query.dir = "asc".into();
                 }
-                let catalog = bilibi_grid::Catalog::for_scope(&**client, scope).await?;
-                let available =
-                    crate::list_fields::available(&**client, scope, &catalog, &masked).await?;
+                let last = ((page.total + self.params.page_size as i64 - 1)
+                    / self.params.page_size as i64) as u64;
+                if !page.limited && self.params.clamp_to_last_page(last, true) {
+                    query.page = self.params.page as i64;
+                    listed = crate::list_fields::list(&mut *client, scope, &query).await?;
+                }
+                let crate::list_fields::Listed { page, offers } = listed;
+                let (catalog, available) = match offers {
+                    Some(offers) => offers,
+                    None => {
+                        let catalog = bilibi_grid::Catalog::for_scope(&**client, scope).await?;
+                        let available =
+                            crate::list_fields::available(&**client, scope, &catalog, &masked)
+                                .await?;
+                        (catalog, available)
+                    }
+                };
                 self.custom_sorts = available
                     .iter()
                     .filter(|field| field.custom.is_some() && field.kind.sortable())
                     .map(|field| field.id.clone())
                     .collect();
-                let last = ((page.total + self.params.page_size as i64 - 1)
-                    / self.params.page_size as i64) as u64;
-                if !page.limited && self.params.clamp_to_last_page(last, true) {
-                    query.page = self.params.page as i64;
-                    page = crate::list(&mut *client, scope, &query).await?;
-                }
                 let custom = if masked != self.masked {
                     Some(
                         crate::field_contributions::custom_fields()?
@@ -969,9 +978,10 @@ impl CompanyPage {
                     self.masked = masked.clone();
                 }
                 self.columns
-                    .load(
+                    .load_in(
                         db,
                         scope,
+                        catalog,
                         &page
                             .rows
                             .iter()

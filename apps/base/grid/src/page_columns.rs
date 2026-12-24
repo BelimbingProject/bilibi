@@ -202,6 +202,15 @@ impl PageColumns {
         client: &tokio_postgres::Client,
         scope: &Scope,
     ) -> Result<()> {
+        self.offers_from(client, scope, None).await
+    }
+
+    async fn offers_from(
+        &mut self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        catalog: Option<&Catalog>,
+    ) -> Result<()> {
         let Some(table) = self.database else {
             return Ok(());
         };
@@ -214,7 +223,10 @@ impl PageColumns {
             drawn.extend(covered.links.iter().cloned());
             walked = covered.links;
         }
-        let offers = table.offers(client, scope, &drawn).await?;
+        let relations = crate::relations::GridRelations { catalog };
+        let offers = table
+            .offers_by(Some(&relations), client, scope, &drawn)
+            .await?;
         // The catalog walks these links itself, from the same column.
         self.offers = Some(offers.without_links(&walked));
         Ok(())
@@ -388,13 +400,27 @@ impl PageColumns {
         keys: &[Value],
         display: &DisplayContext,
     ) -> Result<()> {
-        let catalog = {
-            let client = db.get().await?;
-            self.refresh_offers(client, scope).await?;
-            Catalog::for_scope(&**client, scope)
-                .await?
-                .without_custom_references()
-        };
+        let catalog = Catalog::for_scope(&**db.get().await?, scope).await?;
+        self.load_in(db, scope, catalog, keys, display).await
+    }
+
+    /// [`Self::load`] with the catalog the owner built for this same scope
+    /// while drawing this same page. Never keep one between draws: it holds
+    /// what the reader may see at the moment it was built.
+    pub async fn load_in(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        catalog: Catalog,
+        keys: &[Value],
+        display: &DisplayContext,
+    ) -> Result<()> {
+        if !catalog.is_for(scope) {
+            return Err(Error::Internal);
+        }
+        let catalog = catalog.without_custom_references();
+        self.offers_from(db.get().await?, scope, Some(&catalog))
+            .await?;
         if let Some(root) = catalog.table(&self.table) {
             self.record_fields = root.record_fields.clone();
         }
