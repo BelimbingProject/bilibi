@@ -71,8 +71,6 @@ bilibi_table_columns::table_columns! { "base/audit_views",
         ]);
 }
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-const DESCRIPTION: &str = "Review recorded data changes in a period, newest first.";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
 
 /// `occurred_at` is the only order (newest first, or oldest first); the
@@ -336,16 +334,14 @@ impl Mutations {
                     RECORD_KIND,
                     "Record kind",
                     &form[RECORD_KIND],
-                )
-                .hint("The whole kind as recorded, such as core.document.document."),
+                ),
                 ToolbarControl::text(
                     "mutations-record-id",
                     RECORD_ID,
                     "Record ID",
                     &form[RECORD_ID],
                 )
-                .numeric()
-                .hint("With a record kind: the number after # under the subject."),
+                .numeric(),
                 ToolbarControl::select(
                     "mutations-actor-type",
                     ACTOR_TYPE,
@@ -687,9 +683,6 @@ fn row(
 }
 
 impl Page<Scope, Error> for Pages {
-    fn description(&self, operation: &str) -> Option<&'static str> {
-        (operation == "mutations").then_some(DESCRIPTION)
-    }
     fn keywords(&self, operation: &str) -> &'static [&'static str] {
         if operation == "mutations" {
             &["data mutations", "mutations"]
