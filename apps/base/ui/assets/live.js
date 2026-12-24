@@ -814,6 +814,7 @@
       }
     }
     if (window.BilibiUI) window.BilibiUI.patched(context.touched);
+    record();
     if (!revealedDuplicate && options.submitted) {
       revealSubmitError(root, options.submitted, options.submittedDialog, submitFormId, submitDialogId);
     }
@@ -882,6 +883,24 @@
   // answer: on a long form the person is already two fields further.
   const edits = new WeakMap();
   const unanswered = (el) => (edits.get(el) || 0) > answered;
+  const seen = new WeakMap();
+  const state = (el) => el.type === 'checkbox' || el.type === 'radio' ? el.checked
+    : el.tagName === 'SELECT' ? JSON.stringify([...el.selectedOptions].map((option) => option.value))
+      : el.value;
+  function sweep(form) {
+    const at = ++sequence;
+    for (const el of form.elements) {
+      const now = state(el);
+      if (seen.get(el) === now) continue;
+      seen.set(el, now);
+      edits.set(el, at);
+    }
+  }
+  function record() {
+    for (const form of document.querySelectorAll('form[data-change]')) {
+      for (const el of form.elements) seen.set(el, state(el));
+    }
+  }
   function following(el) {
     return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && !!el.form
       && el.form.hasAttribute('data-change') && !preservedForms.has(el.form)
@@ -1225,6 +1244,7 @@
   // button adds its value, as a native submission does.
   const editedMarkers = new WeakMap();
   function formValues(form, submitter) {
+    sweep(form);
     const values = {};
     for (const [key, value] of new FormData(form, submitter)) {
       if (value instanceof File) continue;
@@ -1364,10 +1384,13 @@
     const key = JSON.stringify(values);
     const last = changeSent.get(form);
     if (last && last.key === key && performance.now() - last.at < 500
-      && !protectDraft(form)) return;
-    changeSent.set(form, {key, at: performance.now()});
+      && !protectDraft(form)) {
+      for (const el of form.elements) if (edits.get(el) > last.id) edits.set(el, last.id);
+      return;
+    }
     if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true});
     else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, asked: true});
+    changeSent.set(form, {key, at: performance.now(), id: sequence});
   }
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing) return;
@@ -1427,7 +1450,6 @@
       if (!form.hasAttribute('data-change')) return;
       if (kind === 'input') pickedControls.delete(controlKey(control));
       else if (pickedControls.delete(controlKey(control))) return;
-      edits.set(control, ++sequence);
       if (form.matches(draftSelector)) {
         editedDrafts.add(form);
         newerDrafts.set(form, ++sequence);
@@ -1439,6 +1461,10 @@
         changeTimers.set(form, setTimeout(() => sendChange(form), debounce));
       }
       else sendChange(form);
+    });
+    window.addEventListener(kind, (event) => {
+      const form = event.target.form;
+      if (form?.hasAttribute('data-change')) sweep(form);
     });
   }
 
@@ -1622,6 +1648,7 @@
     });
   }
 
+  record();
   restoreStepUpDraft();
   connect();
 })();
