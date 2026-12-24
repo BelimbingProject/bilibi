@@ -255,10 +255,9 @@ impl PageViews {
     /// when the reader may not share (they see no role names).
     pub async fn share_roles(&self, db: &Db, scope: &Scope) -> Result<Option<Vec<(i64, String)>>> {
         let client = db.get().await?;
-        match bilibi_authz::authorize_key(&**client, scope, SHARE).await {
-            Ok(()) => {}
-            Err(Error::Forbidden) => return Ok(None),
-            Err(error) => return Err(error),
+        // Display only and unlogged: saving a shared view authorizes for real.
+        if !bilibi_authz::holds(&**client, scope, SHARE).await? {
+            return Ok(None);
         }
         Ok(Some(bilibi_authz::staff_roles(&**client, scope).await?))
     }

@@ -1,6 +1,7 @@
 //! Sealed identities for a single unit of work. No Base query of Core tables.
 //! Core Tenant composes its pages.
 mod admin;
+mod held_row;
 mod oversight;
 mod parties;
 mod party_identity;
@@ -13,6 +14,7 @@ pub use admin::{
 };
 use bilibi_database::{Context, Error, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
+pub use held_row::held_row;
 pub use oversight::{
     ChildGrant, Oversight, OversightScope, MAX_OVERSIGHT_CHILDREN, OVERSIGHT, OVERSIGHT_GRANT,
     OVERSIGHT_MANAGE, OVERSIGHT_READ, OVERSIGHT_VIEW,
