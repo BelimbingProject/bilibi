@@ -290,6 +290,14 @@ impl Visible<'_> {
                     .flatten()
                     .filter_map(Value::as_str),
             );
+        self.mentioned(texts).find(|key| *key != refused)
+    }
+
+    /// The operations `texts` name by key that this caller may use.
+    fn mentioned<'a>(
+        &'a self,
+        texts: impl Iterator<Item = &'a str> + 'a,
+    ) -> impl Iterator<Item = &'static str> + 'a {
         texts
             .flat_map(|text| {
                 text.split(|c: char| {
@@ -297,9 +305,8 @@ impl Visible<'_> {
                 })
             })
             .map(|word| word.trim_matches(['.', '-']))
-            .filter(|word| *word != refused)
             .filter_map(|word| self.registry.operations.get_key_value(word))
-            .find(|(_, operation)| self.allows(operation))
+            .filter(|(_, operation)| self.allows(operation))
             .map(|(key, _)| *key)
     }
 
@@ -405,7 +412,7 @@ impl Visible<'_> {
         }
     }
 
-    /// The read that finds the record an ID field wants.
+    /// The read that finds the right value for a field.
     fn lookup(&self, registered: &RegisteredOperation, field: &str) -> Option<&'static str> {
         let key = registered.definition.key;
         let node = node_at(&registered.input, field);
@@ -415,22 +422,40 @@ impl Visible<'_> {
         let name = field
             .rsplit('.')
             .find(|part| part.parse::<usize>().is_err())?;
-        if name == "id" {
-            return self.reader(key, &["list", "search"]);
-        }
         let annotated = node["x-bilibi-reference"].as_str();
         let noun = annotated.or_else(|| {
             name.strip_suffix("_ids")
                 .or_else(|| name.strip_suffix("_id"))
-        })?;
-        // A list that takes the sought ID as input cannot find it.
-        let sought = [name, &format!("{noun}_id"), &format!("{noun}_ids")];
+        });
+        // A read that takes the sought ID as input cannot find it.
+        let mut sought = vec![name.to_owned()];
+        if let Some(noun) = noun {
+            sought.extend([format!("{noun}_id"), format!("{noun}_ids")]);
+        }
+        let finds = |read: &&str| {
+            let takes = &self.registry.operations[read].input["properties"];
+            sought.iter().all(|field| takes[field.as_str()].is_null())
+        };
+        // The read the field's own description names beats a guess by noun.
+        let descriptions = [node, &node["items"]]
+            .into_iter()
+            .filter_map(|node| node["description"].as_str());
+        let described = self.mentioned(descriptions).find(|read| {
+            matches!(
+                self.registry.operations[read].definition.handler,
+                Handler::Read(_)
+            ) && finds(read)
+        });
+        if described.is_some() {
+            return described;
+        }
+        if name == "id" {
+            return self.reader(key, &["list", "search"]);
+        }
+        let noun = noun?;
         self.reads()
             .filter(|read| lists(read, noun))
-            .filter(|read| {
-                let takes = &self.registry.operations[read].input["properties"];
-                sought.iter().all(|field| takes[*field].is_null())
-            })
+            .filter(finds)
             .min_by_key(|read| (std::cmp::Reverse(shared(key, read)), read.len()))
             .or_else(|| {
                 annotated?;
