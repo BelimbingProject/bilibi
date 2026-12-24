@@ -328,12 +328,13 @@ session only (no session redirects to `/login`; not found and wrong tenant are
 owner is the `walkthrough.ticket` rows in a `walkthrough_tickets` table the
 example creates in the disposable database. Run it like `media-walkthrough`
 below (adding `media.attachment_disk` is done for you); it prints outcomes for
-uploads, ULIDs, rejected files, tenant and owner rechecks, submit, retain,
+uploads, ULIDs, rejected files, tenant and owner rechecks (including one removed file refused while its sibling still opens), submit, retain,
 discard, immutability and audit, checks that a delivery (also one made while impersonating) and an owner refusal each record their download action without naming the file, checks that `read_attachment` still returns the file while every stream slot is taken, checks that an uploader's 201st unsubmitted draft is refused until one of their drafts is older than 24 hours (which the next upload then removes), and finishes by printing ids. Then
 `-- serve` (with `APP_ORIGIN` and `BIND_ADDR`) runs the real host with the
 fixture owner registered: sign in with the walkthrough fixture accounts and fetch
 `/media/attachments/{id}`, or change the ticket row with `psql` and watch the
-next request flip to 403. Backdated drafts can then be removed with
+next request flip to 403 (ticket closed) or 404 (the attachment's ID added to
+`denied`). Backdated drafts can then be removed with
 `bilibi-web media-cleanup --tenant 1`.
 
 ### Images from AI Connect
