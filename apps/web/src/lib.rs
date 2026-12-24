@@ -805,6 +805,35 @@ pub(crate) fn server_fault(error: &Error) -> bool {
             | Error::StepUpRequired { .. }
     )
 }
+/// Reports a server fault answered with `response`, whether that is the bare
+/// failure or an error card drawn over it: a database failure is left on the
+/// response for the request layer to log, anything else is logged here.
+fn report_fault(error: &Error, response: &mut Response) {
+    use bilibi_module_registry::server_log;
+    if !server_fault(error) {
+        return;
+    }
+    match error {
+        Error::Pool(_) | Error::Database(_) => {
+            response
+                .extensions_mut()
+                .insert(errors::DatabaseFault(error.diagnostic_class().into()));
+        }
+        Error::Registry(_) => {
+            server_log!(Error, "error: HTTP module registry failure: {error:?}")
+        }
+        Error::MigrationDefinition(_) | Error::MigrationOwner { .. } => {
+            server_log!(Error, "error: HTTP migration definition failure: {error:?}")
+        }
+        Error::SeedDefinition(_) => {
+            server_log!(Error, "error: HTTP seed definition failure: {error:?}")
+        }
+        Error::UnrecoveredTransaction(_) => {
+            server_log!(Error, "error: HTTP transaction recovery failed: {error:?}")
+        }
+        _ => server_log!(Error, "error: HTTP request failed: {error:?}"),
+    }
+}
 fn retry_shortly(headers: &mut axum::http::HeaderMap) {
     headers.insert(
         axum::http::header::RETRY_AFTER,
@@ -824,30 +853,7 @@ impl IntoResponse for HttpError {
             retry_shortly(response.headers_mut());
             response.extensions_mut().insert(errors::Busy);
         }
-        if server_fault(&self.0) {
-            use bilibi_module_registry::server_log;
-            let error = &self.0;
-            match error {
-                Error::Pool(_) | Error::Database(_) => {
-                    response
-                        .extensions_mut()
-                        .insert(errors::DatabaseFault(error.diagnostic_class().into()));
-                }
-                Error::Registry(_) => {
-                    server_log!(Error, "error: HTTP module registry failure: {error:?}")
-                }
-                Error::MigrationDefinition(_) | Error::MigrationOwner { .. } => {
-                    server_log!(Error, "error: HTTP migration definition failure: {error:?}")
-                }
-                Error::SeedDefinition(_) => {
-                    server_log!(Error, "error: HTTP seed definition failure: {error:?}")
-                }
-                Error::UnrecoveredTransaction(_) => {
-                    server_log!(Error, "error: HTTP transaction recovery failed: {error:?}")
-                }
-                _ => server_log!(Error, "error: HTTP request failed: {error:?}"),
-            }
-        }
+        report_fault(&self.0, &mut response);
         if let Some(failure) = self.1 {
             response.extensions_mut().insert(failure);
         }
