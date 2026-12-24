@@ -16,6 +16,7 @@ mod live;
 mod live_frame;
 mod mcp;
 mod media;
+mod page_compression;
 mod page_outcome;
 mod page_search;
 mod pdf;
@@ -23,6 +24,7 @@ mod perf;
 mod portal;
 mod portal_auth;
 mod portal_outcome;
+mod protected_deflate;
 mod provision;
 mod proxies;
 mod public;
@@ -540,9 +542,12 @@ fn finish_router(router: Router<App>, app: App, perf: Arc<bilibi_base::perf::Rec
             app.clone(),
             response_headers,
         ))
+        .layer(middleware::from_fn(page_compression::protect))
         .layer(
             tower_http::compression::CompressionLayer::new()
-                .quality(tower_http::CompressionLevel::Precise(4))
+                .quality(tower_http::CompressionLevel::Precise(i32::from(
+                    protected_deflate::LEVEL,
+                )))
                 .compress_when(tower_http::compression::predicate::Predicate::and(
                     tower_http::compression::DefaultPredicate::new(),
                     is_textual,
@@ -603,7 +608,8 @@ fn is_textual(
     headers: &HeaderMap,
     _extensions: &axum::http::Extensions,
 ) -> bool {
-    if headers.contains_key(header::CONTENT_DISPOSITION) {
+    if headers.contains_key(header::CONTENT_DISPOSITION) || page_compression::no_transform(headers)
+    {
         return false;
     }
     let Some(value) = headers.get(header::CONTENT_TYPE) else {
@@ -696,7 +702,8 @@ async fn response_headers(
     // names only this origin. Not `no-referrer`, which would make the
     // browser post the page's own form with `Origin: null`, which the
     // origin check refuses.
-    let referrer = if credential_path(&app.credential_paths, path) {
+    let credential = credential_path(&app.credential_paths, path);
+    let referrer = if credential {
         "strict-origin"
     } else {
         "same-origin"
@@ -716,6 +723,9 @@ async fn response_headers(
             .headers_mut()
             .entry(axum::http::HeaderName::from_static(key))
             .or_insert(HeaderValue::from_static(value));
+    }
+    if credential {
+        page_compression::prevent_transform(response.headers_mut());
     }
     if !response
         .headers()
@@ -1001,6 +1011,9 @@ pub async fn render_fields<T>(
     scope: Option<&bilibi_tenancy::Scope>,
     render: impl AsyncFnOnce(&mut Db) -> bilibi_database::Result<T>,
 ) -> bilibi_database::Result<T> {
+    if let Some(scope) = scope {
+        page_compression::form_token(&scope.csrf);
+    }
     if bilibi_ui::FieldLabels::is_active() {
         return render(db).await;
     }

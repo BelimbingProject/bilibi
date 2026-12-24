@@ -6,7 +6,7 @@
 {%- import "forms.html" as forms -%}
 {%- import "feedback.html" as feedback -%}
 {%- import "datetime.html" as time -%}
-<div data-shared-ui>
+<div data-shared-ui{% if !code.is_empty() && completed.is_none() %} data-secret-shown{% endif %}>
 {% call feedback::flash_group() %}{% endcall %}
 {% if let Some(device) = device %}
 {% let summary = "{} wants to connect to this workspace."|format(device.agent_id) %}

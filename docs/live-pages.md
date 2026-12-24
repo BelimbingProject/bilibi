@@ -100,11 +100,11 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
 
 **A live reply of 1 KB or more goes out compressed, about a tenth of its size.** `live.js` asks for it (`deflate=1` on the socket address) when the browser has `DecompressionStream`; any other client, such as a walkthrough or an old browser, keeps getting plain JSON text. A compressed reply is the same JSON as raw deflate in one binary frame. The page unpacks replies in the order they were sent, and handles the close of the socket after the last of them.
 
-The size of compressed text shows how much of it repeats, so someone who can put words on a person's page and watch the size of the encrypted replies could try to guess a secret on the same page. `apps/web/src/live_frame.rs` keeps the two apart:
+Web applies credential protections in `apps/web/src/live_frame.rs`:
 
 | On the page | How it is sent |
 | --- | --- |
-| The session's form token (`csrf`) | Stored uncompressed inside the reply. The compressor's memory is emptied before it, so nothing is ever compared with it |
+| Session form tokens and signed media credentials | Stored separately from the compressed parts of the reply |
 | A key, a password or an access link | The whole reply goes out uncompressed. The element carries `data-secret-shown` (`bilibi_ui::SECRET_SHOWN`) |
 | Everything else | Compressed, each reply alone: nothing is carried over from an earlier reply |
 

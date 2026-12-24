@@ -159,7 +159,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 {#- A read-only text the person copies whole, in the field look at body size
     (the floating-field label is 11 px, the text 12 px), with the copy icon
     after the label. Same contract as copy_button. secret=true for a key or a
-    link that grants access: the reply showing it goes out uncompressed
+    link that grants access: the page or live reply showing it goes out uncompressed
     (bilibi_ui::SECRET_SHOWN). -#}
 {% macro copy_box(id, label, text, copy_label="Copy", secret=false) %}
 {%- let copy_id = "{}-copy"|format(id) -%}

@@ -284,7 +284,7 @@ pub async fn pages(
             None => next.run(request).await,
         }
     };
-    let response = match tokio::spawn(handled).await {
+    let response = match tokio::spawn(crate::page_compression::render_task(handled)).await {
         Ok(response) => response,
         Err(join) => {
             if !accepts_html(&seen.headers) {

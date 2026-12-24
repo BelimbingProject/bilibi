@@ -124,7 +124,10 @@ pub async fn render(
         LiveMode::Live { body_digest } => (true, body_digest.unwrap_or("")),
     };
     let presentation = match scope {
-        Some(scope) => Some(app.user.presentation(db, scope).await?),
+        Some(scope) => {
+            crate::page_compression::form_token(&scope.csrf);
+            Some(app.user.presentation(db, scope).await?)
+        }
         None => None,
     };
     let preferences = presentation
