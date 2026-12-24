@@ -351,7 +351,7 @@ owner for one. No account is shown a guessed company. The Companies widget requi
 `admin.company.update`; the Your Company section needs no capability to read; the links
 show only to a reader holding `admin.company.list` / `admin.company.view`.
 
-Workplace liveness (`reachable`) checks the live company before the desk assignment on the handed connection. Writable transactions lock both `FOR KEY SHARE` in company-before-desk order; read-only transactions check their snapshot without locks.
+Workplace liveness (`reachable`) checks the live company before the desk assignment on the handed connection. A writable transaction locks both `FOR KEY SHARE` in company-before-desk order; outside a transaction and in a read-only one they are only read (`bilibi_tenancy::held_row`).
 
 ## Runtime inspection
 

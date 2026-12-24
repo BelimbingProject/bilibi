@@ -566,9 +566,13 @@ async fn permits(db: &Db, scope: &Scope, access: Access) -> Result<bool> {
         Access::Operator => tenancy::prove_operator(client, scope).await.map(|_| ()),
         Access::AnyOf(keys) => crate::routes::admit_capability(client, scope, keys).await,
         Access::Owner => tenancy::prove_owner(client, scope).await.map(|_| ()),
-        Access::OperatorCapability(key) => authz::authorize_operator(client, scope, key)
-            .await
-            .map(|_| ()),
+        // Unlogged, as this runs on every page of every person: the panel's
+        // owner authorizes and logs its own read.
+        Access::OperatorCapability(key) => match authz::holds(client, scope, key).await {
+            Ok(true) => tenancy::prove_operator(client, scope).await.map(|_| ()),
+            Ok(false) => Err(Error::Forbidden),
+            Err(error) => Err(error),
+        },
         // Boot pairs portal access with the portal context only.
         Access::Portal(_) => Err(Error::Forbidden),
     };

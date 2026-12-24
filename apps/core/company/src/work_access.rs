@@ -169,23 +169,16 @@ async fn enforce_sign_in(client: &dyn ProofClient, scope: &Scope, company: i64) 
     Ok(())
 }
 
-/// Holds the company row so an archive waits for this proof. The directory
-/// already decided the company; this is the fence, and a read-only snapshot
-/// cannot take it.
+/// Holds the company row so an archive waits for the transaction this proof
+/// runs in. The directory already decided the company; this is the fence.
 async fn fence(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<()> {
-    let mode = client
-        .query_opt("SHOW transaction_read_only", &[])
-        .await?
-        .ok_or(Error::Internal)?;
-    if mode.get::<_, &str>(0) == "on" {
-        return Ok(());
-    }
-    client
-        .query_opt(
-            "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR KEY SHARE",
-            &[&scope.tenant(), &company],
-        )
-        .await?
-        .ok_or(Error::NotFound)?;
+    bilibi_tenancy::held_row(
+        client,
+        "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+        "FOR KEY SHARE",
+        &[&scope.tenant(), &company],
+    )
+    .await?
+    .ok_or(Error::NotFound)?;
     Ok(())
 }

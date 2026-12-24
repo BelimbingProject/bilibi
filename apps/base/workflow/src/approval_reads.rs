@@ -38,11 +38,10 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
         Box::pin(async move {
             {
                 let client = db.get().await?;
-                match bilibi_authz::authorize_key(&**client, scope, crate::approval_web::VIEW).await
-                {
-                    Ok(()) => {}
-                    Err(Error::Forbidden | Error::Unauthorized) => return Ok(Default::default()),
-                    Err(error) => return Err(error),
+                // Unlogged: the bell asks on every page, and opening or
+                // deciding an approval authorizes for real.
+                if !bilibi_authz::holds(&**client, scope, crate::approval_web::VIEW).await? {
+                    return Ok(Default::default());
                 }
             }
             // One bounded read: the bell shows a handful, and a reader who
