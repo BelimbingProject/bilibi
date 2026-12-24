@@ -5,9 +5,10 @@
 //! `error` (a door) or `error.code` (a plan step) names the class. Beside it,
 //! `next` is one sentence saying what to do and `next_operation` the operation
 //! to call, always one this caller may use. An owner steers both by naming an
-//! operation key in its own refusal sentence.
+//! operation key in its own refusal sentence. Only an agent is guided: a page
+//! words its own refusals.
 use crate::{reach, search, Channels, Error, Handler, RegisteredOperation, Registry};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{Channel, Scope};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_postgres::GenericClient;
@@ -151,13 +152,17 @@ impl Registry {
         }
     }
 
-    /// `None` when reach cannot be read: the refusal then stands without
-    /// guidance, never replaced by a storage failure.
+    /// `None` for a caller that is no agent, or when reach cannot be read: the
+    /// refusal then stands without guidance, never replaced by a storage
+    /// failure.
     async fn visible<'a>(
         &'a self,
         client: &(impl GenericClient + Sync),
         scope: &'a Scope,
     ) -> Option<Visible<'a>> {
+        if !matches!(scope.channel(), Channel::Api | Channel::Mcp) {
+            return None;
+        }
         Some(Visible {
             registry: self,
             reach: reach::capabilities(client, scope).await.ok()?,
@@ -253,7 +258,9 @@ impl Visible<'_> {
             "rejected" => match self.reader(key, &["get", "read", "list"]) {
                 Some(read)
                     if !crate::create_operation(key)
-                        && !record_fields(registered, attempt.input).is_empty() =>
+                        && attempt
+                            .input
+                            .is_some_and(|input| names_record(&registered.input, input)) =>
                     Next {
                     say: format!(
                         "Read the record with `{read}`, correct what the reason names, then send `{key}` again."
@@ -347,15 +354,17 @@ impl Visible<'_> {
             .flat_map(|fields| fields.keys().cloned())
             .collect();
         let to_check = if refused.is_empty() {
-            let mut records = record_fields(registered, input);
-            // The company usually only says where; the record itself comes first.
-            records.sort_by_key(|field| field == "company_id");
-            let sent = if code == "not_found" && !records.is_empty() {
-                records
-            } else {
-                sent_fields(input)
-            };
-            match sent.as_slice() {
+            let sent = sent_fields(input);
+            let mut suspects = sent.clone();
+            // The version and the company only say which state and where, so
+            // they are not what a missing record was looked up by.
+            if code == "not_found" {
+                suspects.retain(|field| field != "version");
+                if suspects.len() > 1 {
+                    suspects.retain(|field| field != "company_id");
+                }
+            }
+            match suspects.as_slice() {
                 [only] => {
                     let why = if code == "not_found" {
                         NO_MATCH
@@ -364,10 +373,10 @@ impl Visible<'_> {
                     };
                     refusal["fields"] = json!(BTreeMap::from([(only, [why])]));
                 }
-                [] => {}
-                several => refusal["check_fields"] = json!(several),
+                _ if sent.is_empty() => {}
+                _ => refusal["check_fields"] = json!(sent),
             }
-            sent
+            suspects
         } else {
             refused
         };
@@ -553,44 +562,27 @@ fn sent_fields(input: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-/// The fields of `input` that name an existing record by its ID. A link to an
-/// earlier step's new record is not one of them.
-fn record_fields(registered: &RegisteredOperation, input: Option<&Value>) -> Vec<String> {
-    fn walk(schema: &Value, value: &Value, path: &str, found: &mut Vec<String>) {
-        let at = |name: &str| {
-            if path.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{path}.{name}")
-            }
-        };
-        match value {
-            Value::Object(fields) if !fields.contains_key("$ref") => {
-                for (name, value) in fields {
-                    let schema = &schema["properties"][name];
-                    let names_record = name == "id"
-                        || name.ends_with("_id")
-                        || name.ends_with("_ids")
-                        || schema["x-bilibi-reference"].is_string();
-                    if value.is_object() || (value.is_array() && !names_record) {
-                        walk(schema, value, &at(name), found);
-                    } else if names_record && !value.is_null() {
-                        found.push(at(name));
-                    }
+/// Whether `input` names an existing record by its ID. A link to an earlier
+/// step's new record does not.
+fn names_record(schema: &Value, value: &Value) -> bool {
+    match value {
+        Value::Object(fields) if !fields.contains_key("$ref") => {
+            fields.iter().any(|(name, value)| {
+                let schema = &schema["properties"][name];
+                let named = name == "id"
+                    || name.ends_with("_id")
+                    || name.ends_with("_ids")
+                    || schema["x-bilibi-reference"].is_string();
+                if value.is_object() || (value.is_array() && !named) {
+                    names_record(schema, value)
+                } else {
+                    named && !value.is_null()
                 }
-            }
-            Value::Array(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    walk(&schema["items"], item, &at(&index.to_string()), found);
-                }
-            }
-            _ => {}
+            })
         }
+        Value::Array(items) => items
+            .iter()
+            .any(|item| names_record(&schema["items"], item)),
+        _ => false,
     }
-    let mut found = Vec::new();
-    if let Some(input) = input {
-        walk(&registered.input, input, "", &mut found);
-    }
-    found.truncate(NAMED_FIELDS);
-    found
 }

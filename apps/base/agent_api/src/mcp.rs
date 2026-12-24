@@ -345,7 +345,15 @@ async fn invoke(
     // A call with no session proved nothing; the edge counts those.
     let caller = session.as_ref().map(|session| session.scope);
     let named = named(name, &arguments);
-    let read_input = (name == "read").then(|| arguments["input"].clone());
+    // What the call's one operation was sent.
+    let input = match name {
+        "read" => Some(arguments["input"].clone()),
+        "plan" | "commit" => match arguments["operations"].as_array().map(Vec::as_slice) {
+            Some([only]) => Some(only["input"].clone()),
+            _ => None,
+        },
+        _ => None,
+    };
     let mut result = run_tool(db, registry, plans, session, name, arguments, trusted_card).await;
     if let Some(scope) = caller {
         let keys: Vec<&str> = named.iter().map(String::as_str).collect();
@@ -370,7 +378,7 @@ async fn invoke(
         if let Some(key) = key {
             let attempt = Attempt {
                 key,
-                input: read_input.as_ref(),
+                input: input.as_ref(),
             };
             result = guided(db, registry, scope, attempt, result).await;
         }

@@ -321,16 +321,16 @@ Use `title` for the field label and `description` for a short hint. Static choic
 
 ## Refused calls
 
-**Every refusal says why, which field, and what to call next.** [src/guidance.rs](src/guidance.rs) writes them all, so `/mcp`, `/api/v1` and each refused plan step answer the same way.
+**Every refusal says why, which field, and what to call next.** [src/guidance.rs](src/guidance.rs) writes them all, so `/mcp`, `/api/v1` and each refused plan step answer the same way. A page words its own refusals, so `next`, `next_operation`, `check_fields` and a `fields` entry the owner did not name are added for agent channels only.
 
 | Part | Where | Holds |
 |---|---|---|
 | Class | `error` at a door, `error.code` in a plan step | `invalid_input`, `not_found`, `rejected`, `missing_capability`, … |
 | Why | `message`, `reason` or the messages in `fields` | One sentence |
-| Which field | `fields`, or `check_fields` | `fields` when the owner named it or only one value can be at fault, `check_fields` when it could be any of several |
+| Which field | `fields`, or `check_fields` | `fields` when the owner named it or only one value can be at fault, `check_fields` when it could be any of several. For `not_found`, a `version`, and a `company_id` sent beside other values, are never blamed |
 | What next | `next`, `next_operation` | One sentence, and the operation to call. In a plan step they sit beside `error`. A `missing_capability` refusal says it in `hint` |
 
-- `next_operation` is always an operation the caller may use. It is the one the owner names in its refusal sentence. Otherwise it is the read that finds the record (`customer_id` leads to the `….customer.list` read, or `base.records.search` for a field marked `x-bilibi-reference`), then the `get`, `read` or `list` beside the refused operation, then the refused operation itself.
+- `next_operation` is always an operation the caller may use. It is the one the owner names in its refusal sentence. Otherwise it is the read that finds the record (`customer_id` leads to the `….customer.list` read, or `base.records.search` for a field marked `x-bilibi-reference`). A rejected or changed record leads to the `get`, `read` or `list` beside the refused operation. Otherwise it is the refused operation itself.
 - **As an owner,** refuse with `invalid(field, message)` on the field the caller sent. Return a bare `Error::Invalid` only when no field is at fault: the platform can then only list what was sent. When another operation has to run first, write its key in the sentence.
 
 A refused or failed call leaves one `agent_api.refused` action in Base Audit, with the keys and the error class (`refusal::record`, [the audit contract](../audit/README.md#refused-actions)). The door calls it, because it holds the caller's scope and answer: `/mcp`'s tool dispatcher for every tool, `/api/v1` for every signed-in call it answers. A dry run that answers `valid: false` is a refusal too. A new door that answers agents calls it.

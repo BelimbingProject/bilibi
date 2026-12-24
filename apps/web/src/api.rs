@@ -1348,6 +1348,24 @@ async fn guided(
     refused
 }
 
+/// [`guided`] for a refused plan or commit of exactly one operation.
+async fn guided_single(
+    db: &mut Db,
+    app: &App,
+    scope: &Scope,
+    operations: &[PlannedOperation],
+    refused: Refusal,
+) -> Refusal {
+    let [only] = operations else {
+        return refused;
+    };
+    let attempt = Attempt {
+        key: &only.key,
+        input: Some(&only.input),
+    };
+    guided(db, app, scope, attempt, refused).await
+}
+
 fn invalid_request() -> Refusal {
     error(StatusCode::BAD_REQUEST, "invalid_request")
 }
@@ -1678,7 +1696,7 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             }
             None => app.api.plans.preview(db, &authority, &operations).await,
         };
-        planned.map_err(|error| match error {
+        let planned = planned.map_err(|error| match error {
             bilibi_base::agent_api::Error::Forbidden
             | bilibi_base::agent_api::Error::Backend(Error::Forbidden)
                 if tenant.is_some() =>
@@ -1689,7 +1707,11 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
                 )
             }
             other => api_error(other),
-        })
+        });
+        match planned {
+            Ok(answer) => Ok(answer),
+            Err(refused) => Err(guided_single(db, &app, &agent.scope, &operations, refused).await),
+        }
     }
     .await;
     let result = with_record_urls(&app, named_setup_tenant(result, setup));
@@ -1795,7 +1817,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                         object.insert("write_outcome".into(), json!("rolled_back"));
                     }
                 }
-                Err(refused)
+                Err(guided_single(db, &app, &scope, &operations, refused).await)
             }
         }
     }
