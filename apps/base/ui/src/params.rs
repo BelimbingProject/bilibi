@@ -75,10 +75,10 @@ pub fn form_values_checked(
 
 /// The scalar fields of a live event payload as the column hosts take them
 /// (`ListColumns::handle`, `PageColumns::handle`): strings as they are, numbers
-/// and booleans as their text; other values are ignored. Use this for a flex table's `grid` event rather than walking the
-/// object in each page. `limit` is in characters (pass [`FIELD_LIMIT`] when the
-/// owner has no larger one); a string over it is refused with [`TooLong`],
-/// never dropped.
+/// and booleans as their text; other values are ignored. Use this for a flex
+/// table's `grid` event rather than walking the object in each page. `limit` is
+/// in characters (pass [`FIELD_LIMIT`] when the owner has no larger one); a
+/// string over it is refused with [`TooLong`], never dropped.
 pub fn string_values_checked(
     payload: &serde_json::Value,
     limit: usize,
