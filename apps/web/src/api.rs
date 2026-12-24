@@ -1348,17 +1348,31 @@ async fn guided(
     refused
 }
 
-/// [`guided`] for a refused plan or commit of exactly one operation.
+/// [`guided`] for a refused plan or commit of exactly one operation, by what
+/// the caller may do in the `tenant` it named. A refused `tenant` gets none:
+/// the operation's input is not at fault.
 async fn guided_single(
     db: &mut Db,
     app: &App,
     scope: &Scope,
+    tenant: Option<i64>,
     operations: &[PlannedOperation],
     refused: Refusal,
 ) -> Refusal {
     let [only] = operations else {
         return refused;
     };
+    let sealed = match tenant {
+        Some(tenant) => {
+            let plans = &app.api.plans;
+            match plans.seal_tenant_setup_for_door(db, scope, tenant).await {
+                Ok(sealed) => Some(sealed),
+                Err(_) => return refused,
+            }
+        }
+        None => None,
+    };
+    let scope = sealed.as_ref().unwrap_or(scope);
     let attempt = Attempt {
         key: &only.key,
         input: Some(&only.input),
@@ -1595,7 +1609,7 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
                     key: &key,
                     input: Some(&input),
                 };
-                Err(guided(db, &app, &agent.scope, attempt, door_error(error)).await)
+                Err(guided(db, &app, &scope, attempt, door_error(error)).await)
             }
         }
     }
@@ -1702,10 +1716,9 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
         });
         match planned {
             Ok(answer) => Ok(answer),
-            Err(refused) if tenant.is_none() => {
-                Err(guided_single(db, &app, &agent.scope, &operations, refused).await)
+            Err(refused) => {
+                Err(guided_single(db, &app, &agent.scope, tenant, &operations, refused).await)
             }
-            Err(refused) => Err(refused),
         }
     }
     .await;
@@ -1757,7 +1770,6 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             claims: &agent.claims,
             trace: &agent.trace,
         };
-        let mut unsealed = false;
         let committed = match tenant {
             Some(tenant) => match app
                 .api
@@ -1772,10 +1784,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                         .commit_with_review_for_door(db, &scope, &authority, &operations, review)
                         .await
                 }
-                Err(error) => {
-                    unsealed = true;
-                    Err(error)
-                }
+                Err(error) => Err(error),
             },
             None => {
                 app.api
@@ -1816,10 +1825,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                         object.insert("write_outcome".into(), json!("rolled_back"));
                     }
                 }
-                if unsealed {
-                    return Err(refused);
-                }
-                Err(guided_single(db, &app, &scope, &operations, refused).await)
+                Err(guided_single(db, &app, &scope, tenant, &operations, refused).await)
             }
         }
     }
