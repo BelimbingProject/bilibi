@@ -288,38 +288,30 @@ pub(crate) async fn user_judgement(
     Ok(match vocabulary()?.capabilities.get(key) {
         None => denied("denied_unknown_capability"),
         Some(cap) => {
-            let live = client
-                .query_opt(LIVE_TENANT_SQL, &[&scope.tenant()])
+            // A company-bound role grants a tenant key only when the caller
+            // names that company (`authorize_company_proof`). A desk, `decide`
+            // and `decide_in_company` still see it for a company-scoped key.
+            let company = if include_bound_roles {
+                company
+            } else {
+                company.filter(|_| cap.definition.company_scoped)
+            };
+            let row = client
+                .query_opt(
+                    GRANTS_SQL,
+                    &[&scope.tenant(), &scope.user(), &key, &company],
+                )
                 .await?
-                .is_some();
-            let operator = !cap.definition.is_platform()
-                || client
-                    .query_opt(OPERATOR_SQL, &[&scope.tenant()])
-                    .await?
-                    .is_some();
+                .ok_or(Error::Internal)?;
+            let (live, operator): (bool, bool) = (row.get(6), row.get(7));
             if !live {
                 denied("denied_invalid_actor_context")
             } else if !cap.definition.admits(scope.actor().kind()) {
                 denied("denied_audience")
-            } else if !operator {
+            } else if cap.definition.is_platform() && !operator {
                 denied("denied_platform_scope")
             } else {
-                // A company-bound role grants a tenant key only when the caller
-                // names that company (`authorize_company_proof`). A desk, `decide`
-                // and `decide_in_company` still see it for a company-scoped key.
-                let company = if include_bound_roles {
-                    company
-                } else {
-                    company.filter(|_| cap.definition.company_scoped)
-                };
                 let portal = cap.definition.audience == Audience::Portal;
-                let row = client
-                    .query_opt(
-                        GRANTS_SQL,
-                        &[&scope.tenant(), &scope.user(), &key, &company],
-                    )
-                    .await?
-                    .ok_or(Error::Internal)?;
                 let viewed = judge(&row, portal, cap.definition.reach);
                 match scope.impersonator() {
                     None if cap.definition.audience == Audience::Owner
@@ -422,7 +414,29 @@ pub async fn authorize_proof(client: &dyn ProofClient, scope: &Scope, key: &str)
 const LIVE_TENANT_SQL: &str =
     "SELECT id FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL";
 const OPERATOR_SQL: &str = "SELECT o.tenant_id FROM platform_operator o JOIN tenants t ON t.id=o.tenant_id WHERE o.singleton AND o.tenant_id=$1 AND t.status='active' AND t.deleted_at IS NULL";
-const GRANTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND NOT is_allowed), (SELECT CASE reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND is_allowed), EXISTS(SELECT 1 FROM authz_roles_for($1,$2,$4) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.grant_all AND p.company_id IS NULL), EXISTS(SELECT 1 FROM authz_roles_for($1,$2,$4) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.capability=$3 AND p.via IS NULL), (SELECT min(p.via) FROM authz_roles_for($1,$2,$4) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.capability=$3 AND p.via IS NOT NULL), (SELECT max(CASE r.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END) FROM authz_roles_for($1,$2,$4) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.capability=$3)";
+/// Everything one user decision reads, in one statement: the direct deny, the
+/// direct allow's reach, grant-all, a role grant, the group that gives one,
+/// the widest role reach (`judge` reads these six), then whether the tenant is
+/// live and whether it is the platform operator's.
+const GRANTS_SQL: &str = "\
+WITH held AS MATERIALIZED ( \
+    SELECT role_id, company_id, via FROM authz_roles_for($1,$2,$4) \
+), \
+given AS MATERIALIZED ( \
+    SELECT h.via, CASE r.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END AS rank \
+    FROM held h \
+    JOIN role_capabilities r ON r.tenant_id=$1 AND r.role_id=h.role_id \
+    WHERE r.capability=$3 \
+) \
+SELECT \
+    EXISTS(SELECT 1 FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND NOT is_allowed), \
+    (SELECT CASE reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND is_allowed), \
+    EXISTS(SELECT 1 FROM held h JOIN roles r ON r.tenant_id=$1 AND r.id=h.role_id WHERE r.grant_all AND h.company_id IS NULL), \
+    EXISTS(SELECT 1 FROM given WHERE via IS NULL), \
+    (SELECT min(via) FROM given), \
+    (SELECT max(rank) FROM given), \
+    EXISTS(SELECT 1 FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL), \
+    EXISTS(SELECT 1 FROM platform_operator o JOIN tenants t ON t.id=o.tenant_id WHERE o.singleton AND o.tenant_id=$1 AND t.status='active' AND t.deleted_at IS NULL)";
 const SYSTEM_GRANT_SQL: &str = "SELECT is_allowed FROM authz_system_grants WHERE tenant_id=$1 AND principal=$2 AND capability=$3";
 async fn system_grant_admissible(
     client: &dyn ProofClient,

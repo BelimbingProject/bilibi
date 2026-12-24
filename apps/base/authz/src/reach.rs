@@ -87,9 +87,6 @@ impl std::fmt::Display for Reach {
     }
 }
 
-/// The stored reach of a role grant as a number, so SQL can take the widest.
-pub(crate) const RANK_SQL: &str = "CASE r.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END";
-
 /// How far the reader holds `key` now, unlogged: `None` when the key is not
 /// held (as [`crate::holds_proof`] answers it), the widest reach of the
 /// grants that give it otherwise. A direct allow's reach caps the roles;
