@@ -2,7 +2,7 @@
 // `templates/worksheet.html`). Gives document-line tables spreadsheet
 // speed: in-cell editing (including auto-growing multi-line textareas),
 // Tab/Enter/Arrow navigation, Shift+Enter/Alt+Enter newlines, Undo/Redo
-// snapshot stack (Ctrl+Z / Ctrl+Shift+Z), Add/Duplicate/Delete toolbar
+// snapshot stack (Ctrl+Z / Ctrl+Shift+Z), Duplicate/Delete toolbar
 // actions, Ctrl+D row duplication, multi-row TSV paste from Excel/Google
 // Sheets, inline arithmetic (`=12*45`), 0ms live computed columns &
 // summary totals, and serialized background auto-save.
@@ -507,7 +507,6 @@
       };
       setDisabled('undo', this.historyIdx <= 0);
       setDisabled('redo', this.historyIdx >= this.history.length - 1);
-      setDisabled('add-row', real.length >= this.maxRows);
       setDisabled('duplicate-row', !hasRowTarget || real.length >= this.maxRows);
       const deleteCount = selectedRows.length > 0 ? selectedRows.length : 1;
       setDisabled('delete-row', !hasRowTarget || real.length - deleteCount < this.minRows);
@@ -619,11 +618,6 @@
       real.forEach((tr, idx) => {
         const num = tr.querySelector('[data-grid-index]');
         this.setText(num, String(idx + 1));
-        const del = tr.querySelector('[data-grid-delete]');
-        if (del) {
-          if (del.classList.contains('hidden')) del.classList.remove('hidden');
-          del.disabled = real.length <= this.minRows;
-        }
         const vars = this.rowVars(tr);
         for (const col of this.columns) {
           if (col.kind !== 'computed') continue;
@@ -899,8 +893,6 @@
         span.classList.remove('text-ink-faint/70');
         span.classList.add('text-ink-muted');
       }
-      const del = tr.querySelector('[data-grid-delete]');
-      if (del) del.classList.remove('hidden');
       this.appendGhostRow();
       this.updateToolbar();
     },
@@ -916,31 +908,6 @@
     },
 
     // ---- Row actions (toolbar & keyboard) ----------------------------------
-    addRow() {
-      if (this.realRows().length >= this.maxRows) return;
-      if (this.activeRow && this.activeRow.isConnected && !this.activeRow.hasAttribute('data-grid-ghost')) {
-        const defaults = {};
-        for (const col of this.editableCols) {
-          defaults[col.key] = col.default_value || '';
-        }
-        const tr = this.buildRowElement(defaults, 0, false);
-        this.withLocalMutation(() => {
-          this.activeRow.after(tr);
-        });
-        this.activeRow = tr;
-        this.autoGrowAll();
-        this.recalcAll();
-        this.pushHistory();
-        const first = tr.querySelector(CELL_SELECTOR);
-        first?.focus();
-        this.saveNow();
-        return;
-      }
-      const ghost = this.ghostRow() || this.appendGhostRow();
-      const first = ghost?.querySelector(CELL_SELECTOR);
-      first?.focus();
-    },
-
     duplicateRow(tr, colKey) {
       if (!tr || !tr.isConnected || tr.hasAttribute('data-grid-ghost')) return;
       if (this.realRows().length >= this.maxRows) return;
@@ -1342,7 +1309,6 @@
         const action = actionBtn.dataset.gridAction;
         if (action === 'undo') this.undo();
         else if (action === 'redo') this.redo();
-        else if (action === 'add-row') this.addRow();
         else if (action === 'duplicate-row') this.duplicateRow(this.activeRow, this.activeColKey);
         else if (action === 'delete-row') this.deleteSelectedRows();
         else if (action === 'toggle-grouping' || action === 'dec-decimals' || action === 'inc-decimals') {
@@ -1350,11 +1316,6 @@
         }
         return;
       }
-
-      const del = event.target.closest?.('[data-grid-delete]');
-      if (!del || del.disabled) return;
-      const tr = del.closest('tr[data-grid-row]');
-      this.deleteRow(tr);
     },
 
     // ---- Serialization & auto-save -----------------------------------------

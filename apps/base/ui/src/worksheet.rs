@@ -15,7 +15,7 @@
 //! as `data-row-meta` JSON and round-trips in the saved `rows` payload under the
 //! reserved `"_meta"` object key (omitted when empty). Metadata stays with the
 //! row through cell edits, row duplication, and undo/redo; newly created rows
-//! (from the ghost row, add-row, or paste overflow) have none. Servers must
+//! (from the ghost row or paste overflow) have none. Servers must
 //! validate every metadata value like any other untrusted browser input.
 use askama::Template;
 use serde::Serialize;

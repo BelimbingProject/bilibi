@@ -1344,12 +1344,5 @@
     "vendor/product-icons/iconoir-flip.svg": "ff94c83091dc59a8380a48b06596198b1e6319f789808d75928b4e6f049172f9",
     "vendor/product-icons/remix-user-settings-line.svg": "4a32a7eb48dd62f90842f2663f8e2119db6f50ad1f96729ede1e8623eb22a0f4"
   },
-  "domain_sources": {
-    "supply_chain": "4b4f95c8effbd719077b35b9f792f3de413d8dba",
-    "finance": "4abfaf829321f8540581d833752a086b21b45ba9",
-    "factory": "f39ed3dcf2ce2694d30c2b88e82212780f4f3b98",
-    "people": "771cd360c94cd1893b1e066bb087b2aaa0a49d4d",
-    "people_connector": "dc6e1cbeca39be8eb9211a333088fa726c09b603"
-  },
   "iconoir_sha": "285be69c1972e7df06e5342a616ac72241a56e71"
 }
