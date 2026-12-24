@@ -160,6 +160,11 @@ fn status(run: &Run) -> Result<Html> {
     status_parts(run.state, run.stopped, run.held)
 }
 
+/// Whether the run's current or latest pass writes records rather than checking them.
+fn is_run(run: &Run) -> bool {
+    run.pass == Some(crate::Pass::Run) || run.state == RunState::Running
+}
+
 fn status_parts(state: RunState, stopped: bool, held: bool) -> Result<Html> {
     render(match (state, stopped, held) {
         (_, _, true) => Badge::status(BadgeKind::Warning, "Held"),

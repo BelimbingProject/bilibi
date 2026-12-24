@@ -4,7 +4,7 @@
 //! Cancel; and it lists each row's result for the dry run or the real run,
 //! with the file of failed rows. The mapping is kept here as the person edits
 //! it, and sent with the contract that starts a pass.
-use super::{dismiss, render, status, view, when, Confirmation, Pages, INDEX};
+use super::{dismiss, is_run, render, status, view, when, Confirmation, Pages, INDEX};
 use crate::load::auto_mapping;
 use crate::{
     mapping::FieldErrors, FieldMap, Format, Kind, Mapping, Outcome, Pass, Policy, RowQuery, Run,
@@ -542,6 +542,7 @@ impl Detail {
             "pause" => {
                 self.confirm = None;
                 let Some(run) = &self.run else { return Ok(()) };
+                let running = is_run(run);
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
@@ -554,12 +555,20 @@ impl Detail {
                     )
                     .await?
                 {
-                    self.say(StatusKind::Info, "Import paused.");
+                    self.say(
+                        StatusKind::Info,
+                        if running {
+                            "Import paused."
+                        } else {
+                            "Check paused."
+                        },
+                    );
                 }
             }
             "resume" => {
                 self.confirm = None;
                 let Some(run) = &self.run else { return Ok(()) };
+                let running = is_run(run);
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
@@ -572,12 +581,20 @@ impl Detail {
                     )
                     .await?
                 {
-                    self.say(StatusKind::Success, "Import resumed.");
+                    self.say(
+                        StatusKind::Success,
+                        if running {
+                            "Import resumed."
+                        } else {
+                            "Check resumed."
+                        },
+                    );
                 }
             }
             "cancel" => {
                 self.confirm = None;
                 let Some(run) = &self.run else { return Ok(()) };
+                let running = is_run(run);
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
@@ -590,7 +607,14 @@ impl Detail {
                     )
                     .await?
                 {
-                    self.say(StatusKind::Success, "Import stopped.");
+                    self.say(
+                        StatusKind::Success,
+                        if running {
+                            "Import stopped."
+                        } else {
+                            "Check stopped."
+                        },
+                    );
                 }
             }
             "undo" => {
@@ -964,7 +988,7 @@ impl Detail {
             );
         }
         if self.confirm.is_some() {
-            if let Some(dialog) = self.dialog()? {
+            if let Some(dialog) = self.dialog(&run)? {
                 parts.push(dialog);
             }
         }
@@ -1593,7 +1617,7 @@ impl Detail {
     }
 
     fn working(&self, run: &Run, may_create: bool) -> Result<Html> {
-        let is_run = run.pass == Some(Pass::Run) || run.state == RunState::Running;
+        let is_run = is_run(run);
         let counts = if is_run { run.run } else { run.preview };
         let progress_label = if run.held {
             format!("Held at {} of {} rows", run.progress(), run.row_count)
@@ -1606,10 +1630,25 @@ impl Detail {
         } else {
             format!("Checking {} of {} rows", run.progress(), run.row_count)
         };
-        let caption = format!(
-            "{} created · {} updated · {} skipped · {} errors",
-            counts.create, counts.update, counts.skip, counts.error
-        );
+        let actions = self.pages.bulk.reports_actions(&run.record_type) || counts.action > 0;
+        let caption = match (is_run, actions) {
+            (true, true) => format!(
+                "{} created · {} updated · {} actions completed · {} skipped · {} errors",
+                counts.create, counts.update, counts.action, counts.skip, counts.error
+            ),
+            (true, false) => format!(
+                "{} created · {} updated · {} skipped · {} errors",
+                counts.create, counts.update, counts.skip, counts.error
+            ),
+            (false, true) => format!(
+                "{} to create · {} to update · {} actions to complete · {} to skip · {} errors",
+                counts.create, counts.update, counts.action, counts.skip, counts.error
+            ),
+            (false, false) => format!(
+                "{} to create · {} to update · {} to skip · {} errors",
+                counts.create, counts.update, counts.skip, counts.error
+            ),
+        };
         let bar_kind = if run.held || run.stopped || run.state == RunState::Paused {
             StatusKind::Warning
         } else {
@@ -1626,8 +1665,13 @@ impl Detail {
         let text = if run.source.is_none()
             && (run.state == RunState::Paused || run.stopped || run.held)
         {
-            "The uploaded file is unavailable. Upload it again to import the remaining rows."
-                .to_owned()
+            if is_run {
+                "The uploaded file is unavailable. Upload it again to import the remaining rows."
+                    .to_owned()
+            } else {
+                "The uploaded file is unavailable. Upload it again to check the remaining rows."
+                    .to_owned()
+            }
         } else if run.held {
             "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
                 .to_owned()
@@ -1638,10 +1682,17 @@ impl Detail {
                 run.progress() + 1
             )
         } else if run.state == RunState::Paused {
-            format!(
-                "Paused at row {}. Already written rows stay in place.",
-                run.progress()
-            )
+            if is_run {
+                format!(
+                    "Paused at row {}. Already written rows stay in place.",
+                    run.progress()
+                )
+            } else {
+                format!(
+                    "Paused at row {}. No records have been written.",
+                    run.progress()
+                )
+            }
         } else {
             "Rows appear below as they are processed, newest first.".to_owned()
         };
@@ -2128,15 +2179,24 @@ impl Detail {
         Ok(html)
     }
 
-    fn dialog(&self) -> Result<Option<Html>> {
+    fn dialog(&self, run: &Run) -> Result<Option<Html>> {
         let Some(confirm) = &self.confirm else {
             return Ok(None);
         };
         Ok(Some(match confirm {
-            Confirm::Cancel => render(Confirmation {
+            Confirm::Cancel if is_run(run) => render(Confirmation {
                 id: "import-cancel-confirm",
                 consequence: "Stop this import?",
                 detail: "Rows already written stay in place. Remaining rows will not be imported.",
+                confirm: "Stop",
+                working: "Stopping…",
+                confirm_event: "cancel",
+                cancel_event: "dismiss_confirm",
+            })?,
+            Confirm::Cancel => render(Confirmation {
+                id: "import-cancel-confirm",
+                consequence: "Stop this check?",
+                detail: "No records have been written, and remaining rows will not be checked.",
                 confirm: "Stop",
                 working: "Stopping…",
                 confirm_event: "cancel",
