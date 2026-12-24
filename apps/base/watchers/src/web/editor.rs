@@ -670,7 +670,9 @@ impl Editor {
                             current.reviewed = Some(Reviewed::Facts(
                                 facts.get("result").unwrap_or(facts).clone(),
                             ));
-                        } else if first["error"]["code"] == "invalid_input" {
+                        } else if first["error"]["code"] == "invalid_input"
+                            && first["error"]["fields"].is_object()
+                        {
                             let mut problems = Vec::new();
                             if let Some(fields) = first["error"]["fields"].as_object() {
                                 for (path, why) in fields {

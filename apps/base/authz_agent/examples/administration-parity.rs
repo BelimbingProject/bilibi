@@ -716,14 +716,14 @@ async fn main() -> Outcome {
     check(
         "review refuses removal of a restriction that is already gone",
         plans.preview(&mut db, &authority, &gone_removal).await?["results"][0]["error"]["code"]
-            == "rejected",
+            == "not_found",
     )?;
     check(
         "commit refuses removal of a restriction that is already gone",
         matches!(
             plans.commit(&mut db, &scope, &authority, &gone_removal).await,
             Err(bilibi_agent_api::Error::PlanRejected(ref results))
-                if results[0]["error"]["code"] == "rejected"
+                if results[0]["error"]["code"] == "not_found"
         ),
     )?;
     let mut policy_page = browser

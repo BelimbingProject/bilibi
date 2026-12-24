@@ -435,7 +435,10 @@ async fn main() -> Outcome {
     let preview = plans.preview(&mut db, &authority, &[partition]).await?;
     check(
         "standalone partition removal needs no desk (ADR 19): its owner answers, refusing without a retention period",
-        preview["valid"] == false && preview["results"][0]["error"] == json!({"code":"rejected"}),
+        preview["valid"] == false
+            && preview["results"][0]["error"]["code"] == "invalid_input"
+            && preview["results"][0]["error"]["message"].is_string()
+            && preview["results"][0]["next"].is_string(),
     )?;
 
     check(

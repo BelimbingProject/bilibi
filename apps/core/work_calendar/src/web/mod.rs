@@ -167,7 +167,7 @@ fn outcome(result: bilibi_agent_api::Result<Value>) -> Result<Outcome> {
 /// A plan's refused preview, by the error it carries.
 fn rejected(error: &Value) -> Result<Refusal> {
     Ok(match error["code"].as_str() {
-        Some("invalid_input") => Refusal::Invalid(
+        Some("invalid_input") if error["fields"].is_object() => Refusal::Invalid(
             serde_json::from_value(error["fields"].clone()).map_err(|_| Error::Internal)?,
         ),
         Some("missing_capability") => Refusal::Denied,

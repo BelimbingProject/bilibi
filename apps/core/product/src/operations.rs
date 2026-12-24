@@ -333,7 +333,7 @@ fn lookup_schema() -> Value {
     json!({"type":"object","required":["product","currency","on"],"properties":{"product":{"type":"integer","minimum":1},"company_id":{"type":"integer","minimum":1,"description":"Omit to use the current working company."},"currency":{"type":"string","maxLength":3},"on":{"type":"string","format":"date"}}})
 }
 fn import_undo_schema() -> Value {
-    json!({"type":"object","required":["run_id","product_id","version"],"properties":{"run_id":{"type":"integer","minimum":1},"product_id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required":["run_id","product_id","version"],"properties":{"run_id":bilibi_bulk_data::import_run_id_schema(),"product_id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1}}})
 }
 fn result_schema() -> Value {
     json!({"type":"object","description":"The product, dated selling price, or bounded list. A missing price is null with missing true; amounts are decimal strings."})

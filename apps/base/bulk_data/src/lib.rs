@@ -50,7 +50,7 @@ pub use store::{
     Counts, Outcome, Pass, RowResult, Run, RunState, SavedMapping, UndoCounts, UndoOutcome,
 };
 pub use structured::Format;
-pub use undo::{ImportUndo, IMPORT_UNDO};
+pub use undo::{import_run_id_schema, ImportUndo, IMPORT_UNDO};
 pub use update::{Offers, UpdateRow, UpdateRun, UpdateState};
 
 use bilibi_agent_api::job::JobContracts;

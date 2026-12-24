@@ -1657,7 +1657,7 @@ impl WriteHandler for ImportUndo {
 }
 fn import_undo_schema() -> Value {
     json!({"type":"object","required":["run_id","company_id","version"],"properties":{
-        "run_id":{"type":"integer","minimum":1},
+        "run_id":bilibi_bulk_data::import_run_id_schema(),
         "company_id":{"type":"integer","minimum":1},
         "version":{"type":"integer","minimum":1}
     }})
