@@ -427,16 +427,24 @@ impl Visible<'_> {
             name.strip_suffix("_ids")
                 .or_else(|| name.strip_suffix("_id"))
         });
-        // A read that takes the sought ID as input cannot find it.
         let mut sought = vec![name.to_owned()];
         if let Some(noun) = noun {
             sought.extend([format!("{noun}_id"), format!("{noun}_ids")]);
         }
+        // A read guessed by noun that takes the sought ID cannot find it.
         let finds = |read: &&str| {
             let takes = &self.registry.operations[read].input["properties"];
             sought.iter().all(|field| takes[field.as_str()].is_null())
         };
-        // The read the field's own description names beats a guess by noun.
+        // The read the field's own description names beats a guess by noun. It
+        // may take the ID as a filter, but must not need it.
+        let needs = |read: &str| {
+            self.registry.operations[read].input["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|required| sought.iter().any(|field| required == field.as_str()))
+        };
         let descriptions = [node, &node["items"]]
             .into_iter()
             .filter_map(|node| node["description"].as_str());
@@ -444,7 +452,8 @@ impl Visible<'_> {
             matches!(
                 self.registry.operations[read].definition.handler,
                 Handler::Read(_)
-            ) && finds(read)
+            ) && *read != key
+                && !needs(read)
         });
         if described.is_some() {
             return described;
