@@ -335,6 +335,7 @@ def lint():
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(prog="./bilibi check", description="Check your change the way CI does.")
     parser.add_argument("steps", nargs="*", metavar="step", help=f"only these steps: {', '.join(STEPS)}")
     parser.add_argument("--all", action="store_true", help="also list the old problems, to fix them")
