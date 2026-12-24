@@ -511,7 +511,10 @@ impl Visible<'_> {
         if !suggestions.is_empty() {
             refusal["did_you_mean"] = json!(suggestions);
         }
-        let say = match meant.as_ref().map_or(suggestions.as_slice(), std::slice::from_ref) {
+        let say = match meant
+            .as_ref()
+            .map_or(suggestions.as_slice(), std::slice::from_ref)
+        {
             [] => "Call `search` with a few words from the task to find the right key.".into(),
             [one] => format!("Did you mean `{one}`? Call `describe` on it to check."),
             many => format!(
