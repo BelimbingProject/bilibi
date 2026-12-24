@@ -31,10 +31,15 @@ const SHOWN_HEADERS: [&str; 5] = [
 pub(crate) struct Busy;
 
 /// The request layer logs this with the matched operation and response trace.
-#[derive(Clone, Copy)]
-pub(crate) struct DatabaseFault(pub(crate) &'static str);
+#[derive(Clone)]
+pub(crate) struct DatabaseFault(pub(crate) String);
 
-fn log_database_fault(seen: &Seen, response: &mut Response, code: &'static str) {
+/// Logs and consumes the database fault a response carries, if any. Every
+/// layer that can answer with one outside [`pages`] calls this itself.
+pub(crate) fn log_database_fault(method: &Method, matched: Option<&str>, response: &mut Response) {
+    let Some(DatabaseFault(code)) = response.extensions_mut().remove::<DatabaseFault>() else {
+        return;
+    };
     let trace = response
         .headers()
         .get(crate::api::TRACE_HEADER)
@@ -46,8 +51,8 @@ fn log_database_fault(seen: &Seen, response: &mut Response, code: &'static str) 
             .headers_mut()
             .insert(crate::api::TRACE_HEADER, value);
     }
-    let method = bilibi_module_registry::log_identifier(seen.method.as_str());
-    let route = seen.matched.as_deref().unwrap_or("(unmatched)");
+    let method = bilibi_module_registry::log_identifier(method.as_str());
+    let route = matched.unwrap_or("(unmatched)");
     bilibi_module_registry::server_log!(
         Error,
         "HTTP database operation failed" =>
@@ -358,9 +363,7 @@ pub async fn pages(
             response
         }
     };
-    if let Some(DatabaseFault(code)) = response.extensions_mut().remove::<DatabaseFault>() {
-        log_database_fault(&seen, &mut response, code);
-    }
+    log_database_fault(&seen.method, seen.matched.as_deref(), &mut response);
     let status = response.status();
     if !(status.is_client_error() || status.is_server_error())
         || !accepts_html(&seen.headers)

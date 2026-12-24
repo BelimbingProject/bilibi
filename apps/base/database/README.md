@@ -63,7 +63,7 @@ than opening or committing an inner transaction.
 
 `bilibi_database::Db` is the unit: at most one pooled connection, taken on first use and kept until the unit ends or releases it. It is not `Clone`, and nothing in it yields a second connection.
 
-Use [`Error::diagnostic_class()`](src/lib.rs) for database and pool failures in server logs. Record the operation and its request or job ID alongside the classification. Pass only the classification to structured diagnostics because driver messages and parameters can contain row values.
+Use [`Error::diagnostic_class()`](src/lib.rs) for database and pool failures in server logs: a fixed label, with PostgreSQL's five-character SQLSTATE when it reported one. To branch on a database failure use `Error::sqlstate()`, never the source chain, which release builds do not expose. Record the operation and its request or job ID alongside the classification. Pass only the classification to structured diagnostics because driver messages and parameters can contain row values.
 
 | You need | Use |
 | --- | --- |

@@ -916,6 +916,10 @@ impl Executor {
                     Err(Error::Invalid | Error::NotFound) => Outcome::Cancel("worker_args_refused"),
                     Err(error) => {
                         let code = error.diagnostic_class();
+                        let cause = match &error {
+                            Error::Refused(_) | Error::Stale { .. } => code.to_owned(),
+                            _ => format!("{error:?}"),
+                        };
                         let trace: &str = claim.row.get("trace_id");
                         let trace = if uuid::Uuid::try_parse(trace).is_ok() {
                             trace
@@ -926,12 +930,13 @@ impl Executor {
                         bilibi_module_registry::server_log!(
                             Error,
                             "queue job preparation failed" =>
-                            "error: queue job preparation failed: code={code} worker={worker} job={id} trace={trace}",
-                            detail: code,
+                            "error: queue job preparation failed: code={code} worker={worker} job={id} trace={trace}: {cause}",
+                            detail: cause,
                             code = code,
                             worker = worker,
                             id = id,
-                            trace = trace
+                            trace = trace,
+                            cause = cause
                         );
                         Outcome::Retry("prepare_unavailable")
                     }

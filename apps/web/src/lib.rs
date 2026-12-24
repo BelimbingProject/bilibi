@@ -831,7 +831,7 @@ impl IntoResponse for HttpError {
                 Error::Pool(_) | Error::Database(_) => {
                     response
                         .extensions_mut()
-                        .insert(errors::DatabaseFault(error.diagnostic_class()));
+                        .insert(errors::DatabaseFault(error.diagnostic_class().into()));
                 }
                 Error::Registry(_) => {
                     server_log!(Error, "error: HTTP module registry failure: {error:?}")

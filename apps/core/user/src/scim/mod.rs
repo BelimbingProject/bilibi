@@ -92,13 +92,7 @@ impl From<Error> for ScimError {
                 kind: "uniqueness",
                 detail: "A resource with that identifier already exists.",
             },
-            Error::Database(ref e)
-                if std::error::Error::source(e)
-                    .and_then(|s| s.downcast_ref::<tokio_postgres::error::DbError>())
-                    .is_some_and(|e| {
-                        e.code() == &tokio_postgres::error::SqlState::UNIQUE_VIOLATION
-                    }) =>
-            {
+            ref e if e.sqlstate() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) => {
                 Self {
                     status: 409,
                     kind: "uniqueness",

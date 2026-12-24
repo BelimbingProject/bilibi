@@ -155,7 +155,7 @@ enum Loop {
 struct ClaimOutage {
     started_at: Instant,
     last_emitted_at: Instant,
-    last_class: &'static str,
+    last_class: String,
     total_suppressed: u64,
     since_last_emit: u64,
 }
@@ -166,7 +166,7 @@ struct ClaimFailures {
 }
 
 impl ClaimFailures {
-    fn record_failure(&self, class: &'static str) {
+    fn record_failure(&self, class: &str) {
         let now = Instant::now();
         let mut state = self
             .state
@@ -177,7 +177,7 @@ impl ClaimFailures {
                 *state = Some(ClaimOutage {
                     started_at: now,
                     last_emitted_at: now,
-                    last_class: class,
+                    last_class: class.to_owned(),
                     total_suppressed: 0,
                     since_last_emit: 0,
                 });
@@ -193,7 +193,7 @@ impl ClaimFailures {
             Some(outage) => {
                 outage.total_suppressed = outage.total_suppressed.saturating_add(1);
                 outage.since_last_emit = outage.since_last_emit.saturating_add(1);
-                outage.last_class = class;
+                outage.last_class = class.to_owned();
                 if now.duration_since(outage.last_emitted_at) < CLAIM_FAILURE_REMINDER {
                     return;
                 }
