@@ -648,6 +648,7 @@ pub(crate) async fn layout(
         crate::shell::LiveMode::Live { body_digest } => (true, body_digest.unwrap_or("")),
     };
     let scope = portal.scope();
+    crate::page_compression::form_token(&scope.csrf);
     let capabilities = {
         let client = db.get().await.map_err(Error::from)?;
         bilibi_authz::effective_capabilities(&**client, scope).await?

@@ -8,10 +8,9 @@
 pub const LIVE_EVENT_LIMIT: usize = 1024 * 1024;
 
 /// Marks an element showing a key, a password or a link that grants access.
-/// The host sends a live reply holding one uncompressed, because the size of
-/// a compressed reply can give away what repeats in it. `SecretInput` and any
-/// password field with a value carry it, and so does `copy_box(secret=true)`;
-/// put it on the element yourself when a page shows such a value another way.
+/// The host serves the page or live reply uncompressed. A populated password
+/// field and `copy_box(secret=true)` carry this marker. Use it when another
+/// element displays a credential.
 pub const SECRET_SHOWN: &str = "data-secret-shown";
 
 /// The same refusal is served to the browser and returned by the host. A

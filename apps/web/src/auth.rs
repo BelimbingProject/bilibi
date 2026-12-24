@@ -1009,6 +1009,7 @@ async fn challenge_card(
         Err(Error::Unauthorized) => return Ok(pending_ended(app)),
         Err(error) => return Err(error.into()),
     };
+    crate::page_compression::form_token(&pending.csrf);
     let methods = pending
         .methods
         .into_iter()
