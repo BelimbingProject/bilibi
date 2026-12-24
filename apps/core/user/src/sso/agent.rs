@@ -148,6 +148,9 @@ impl WriteHandler for Link {
                 )
                 .await?;
             bilibi_company::preview_writable_company(client, company, "provider")?;
+            users()?
+                .require_link_standing(client.sql_client().await?, scope, user, self.unlink)
+                .await?;
             Ok(json!({"provider":public,"user_id":user,"unlink":self.unlink,"signs_out":self.unlink}).into())
         })
     }

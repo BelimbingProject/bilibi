@@ -880,6 +880,10 @@ impl LiveState<Scope, Error> for State {
                         self.error = false
                     }
                     Err(e @ Error::StepUpRequired { .. }) => return Err(e),
+                    Err(Error::Refused(why)) => {
+                        self.notice = why;
+                        self.error = true;
+                    }
                     Err(e) if e.is_conflict() || matches!(e, Error::Invalid | Error::NotFound) => {
                         self.notice = self.refused.take().unwrap_or_else(|| "Could not save company sign-in, so check fields, permissions and emergency administrator.".into());
                         self.error = true;

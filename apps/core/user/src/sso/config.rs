@@ -196,6 +196,32 @@ impl UserService {
         }
         Ok(company)
     }
+    /// Who may link or unlink `user`'s provider subject for them: a link is a
+    /// way to sign in as that account, so the actor must hold everything it
+    /// holds, as for viewing as it. A person links their own at `/settings/sso`.
+    pub(crate) async fn require_link_standing(
+        &self,
+        sql: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        user: i64,
+        unlink: bool,
+    ) -> Result<()> {
+        let scope = self.fresh(sql, scope).await?;
+        crate::accounts::reject_impersonation(&scope)
+            .map_err(|error| Error::Refused(error.to_string()))?;
+        if user == scope.user() || bilibi_authz::holds_everything_of(sql, &scope, user).await? {
+            return Ok(());
+        }
+        let next = if unlink {
+            "Ask someone who has them to unlink it."
+        } else {
+            "Its owner can link it at /settings/sso."
+        };
+        Err(Error::Refused(format!(
+            "{}. {next}",
+            crate::AccountError::Outranked
+        )))
+    }
     pub async fn save_identity_configuration(
         &self,
         db: &mut Db,
