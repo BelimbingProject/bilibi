@@ -50,8 +50,6 @@ const KEEP_DAYS: i32 = 7;
 pub(crate) const PRUNE_BATCH: i64 = 100;
 /// The longest subject a page may name.
 pub const SUBJECT_MAX: usize = 100;
-/// Posted fields one action reads at most; more are refused.
-const FIELDS_MAX: usize = 100;
 /// The audit kind of a receipt.
 const RECEIPT_KIND: &str = "public.receipt";
 /// Who audit names for a receipt or a count: this module, for a visitor.
@@ -507,9 +505,6 @@ impl Public {
         let tenant = scope.tenant;
         let mut fields: HashMap<String, String> = HashMap::new();
         for (name, value) in posted {
-            if fields.len() >= FIELDS_MAX && !fields.contains_key(&name) {
-                return Err(Error::Invalid);
-            }
             fields.entry(name).or_insert(value);
         }
         let ticket = fields

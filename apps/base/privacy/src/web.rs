@@ -846,8 +846,7 @@ struct StoreRow {
     result: String,
     attempts: i32,
 }
-/// The most identifier-only candidates the verify dialog offers to confirm
-/// (its form must stay within the 64 fields a form event keeps).
+/// The most identifier-only candidates the verify dialog lists to tick by hand.
 const MAX_CONFIRM: usize = 60;
 enum Dialog {
     Verify {

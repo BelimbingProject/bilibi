@@ -59,6 +59,8 @@
   // ---- Transport, queue and acknowledgement --------------------------------
   let socket = null;
   let sequence = 0;
+  let answered = 0;
+  let highestAnswered = 0;
   const queued = []; // intents not yet sent: {intent, source, form, loading}
   const inflight = new Map(); // request_id -> entry awaiting the server's echo
   // Change forms normally follow server values outside the focused field.
@@ -210,7 +212,7 @@
     // right behind the remount, which the server answers first.
     if (resumed) window.dispatchEvent(new CustomEvent('bilibi:remounted'));
     for (const entry of held) { queued.push(entry); }
-    if (resumed) {
+    if (resumed || unconfirmed) {
       const lost = unconfirmed ? UNCONFIRMED_CLICK : '';
       // Through the shared flash where the page has one: as plain text in
       // #feedback, after the shell, the line pushed the whole page up.
@@ -221,16 +223,7 @@
     flush();
   }
 
-  function closed(event) {
-    socket = null;
-    if (stopped || !document.getElementById('app')) return;
-    // The server announced a planned stop before closing (code 1012): this is
-    // an update or restart, not a fault.
-    const planned = event?.code === 1012;
-    if (planned && !reconnecting) {
-      plannedStop = true;
-      returnFromUpdate = versionShown();
-    }
+  function releaseInflight() {
     // Drafts survive the drop: a form's values stay on screen and are kept
     // until a retry or a later full snapshot releases them.
     const pending = new Set([...inflight.values(), ...queued].map((entry) => entry.ownerForm));
@@ -249,7 +242,22 @@
     }
     unconfirmed ||= [...inflight.values()].some((entry) => entry.intent.type === 'event');
     inflight.clear();
+    advanceAnswered();
     loading();
+    return hasDraft;
+  }
+
+  function closed(event) {
+    socket = null;
+    if (stopped || !document.getElementById('app')) return;
+    // The server announced a planned stop before closing (code 1012): this is
+    // an update or restart, not a fault.
+    const planned = event?.code === 1012;
+    if (planned && !reconnecting) {
+      plannedStop = true;
+      returnFromUpdate = versionShown();
+    }
+    const hasDraft = releaseInflight();
     // Hooks that carry work across the drop (upload.js) hear of it at once,
     // and once: a failed reconnect closes again without being a new drop.
     if (!reconnecting) window.dispatchEvent(new CustomEvent('bilibi:dropped'));
@@ -346,6 +354,7 @@
       socket.close();
       socket = null;
     }
+    releaseInflight();
   }
   function reconnectTenant() {
     clearTimeout(tenantReconnectTimer);
@@ -399,12 +408,20 @@
       queued.shift();
       if (entry.prepareOriginal) {
         entry.intent.payload.original = entry.prepareOriginal();
-        if (!encode(entry)) continue;
+        if (!encode(entry)) {
+          advanceAnswered();
+          continue;
+        }
       }
       inflight.set(entry.id, entry);
       socket.send(entry.wire);
     }
     loading();
+  }
+
+  function advanceAnswered() {
+    const waiting = [...inflight.keys(), ...queued.map((entry) => entry.id)];
+    answered = Math.max(answered, Math.min(highestAnswered, ...waiting.map((id) => id - 1)));
   }
 
   // ---- Busy state ----------------------------------------------------------
@@ -556,6 +573,8 @@
     let draftReleased = false;
     if (entry) {
       inflight.delete(message.request_id);
+      highestAnswered = Math.max(highestAnswered, entry.id);
+      advanceAnswered();
       settle(entry);
       if (entry.ownerForm) {
         if (message.type === 'error') preserve(entry.ownerForm, entry.id);
@@ -812,6 +831,7 @@
       }
     }
     if (window.BilibiUI) window.BilibiUI.patched(context.touched);
+    record();
     if (!revealedDuplicate && options.submitted) {
       revealSubmitError(root, options.submitted, options.submittedDialog, submitFormId, submitDialogId);
     }
@@ -876,10 +896,32 @@
   // A control of a data-change form shows what the
   // server rendered unless the person is in it, so Clear,
   // Back and a corrected value reach every filter the person is not typing in.
+  // A value changed after the request being answered was sent waits for its own
+  // answer: on a long form the person is already two fields further.
+  const edits = new WeakMap();
+  const unanswered = (el) => (edits.get(el) || 0) > answered;
+  const seen = new WeakMap();
+  const state = (el) => el.type === 'checkbox' || el.type === 'radio' ? el.checked
+    : el.tagName === 'SELECT' ? JSON.stringify([...el.selectedOptions].map((option) => option.value))
+      : el.value;
+  function sweep(form) {
+    const at = ++sequence;
+    for (const el of form.elements) {
+      const now = state(el);
+      if (seen.get(el) === now) continue;
+      seen.set(el, now);
+      edits.set(el, at);
+    }
+  }
+  function record() {
+    for (const form of document.querySelectorAll('form[data-change]')) {
+      for (const el of form.elements) seen.set(el, state(el));
+    }
+  }
   function following(el) {
     return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && !!el.form
       && el.form.hasAttribute('data-change') && !preservedForms.has(el.form)
-      && el !== document.activeElement;
+      && !unanswered(el) && el !== document.activeElement;
   }
 
   function follow(el) {
@@ -900,6 +942,7 @@
     // such as a record version) so a concurrent change still conflicts on save.
     // A date box's posted value is not context: it follows the server whenever
     // the box before it does, so a form never posts other than it shows.
+    if (name === 'value' && el.type === 'hidden' && unanswered(el)) return true;
     if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) {
       if (el.hasAttribute('data-filled-value')) return false;
       return !el.hasAttribute('data-date-value') || dirty(el.previousElementSibling);
@@ -1218,6 +1261,7 @@
   // button adds its value, as a native submission does.
   const editedMarkers = new WeakMap();
   function formValues(form, submitter) {
+    sweep(form);
     const values = {};
     for (const [key, value] of new FormData(form, submitter)) {
       if (value instanceof File) continue;
@@ -1357,10 +1401,13 @@
     const key = JSON.stringify(values);
     const last = changeSent.get(form);
     if (last && last.key === key && performance.now() - last.at < 500
-      && !protectDraft(form)) return;
-    changeSent.set(form, {key, at: performance.now()});
+      && !protectDraft(form)) {
+      for (const el of form.elements) if (edits.get(el) > last.id) edits.set(el, last.id);
+      return;
+    }
     if (type === 'params') enqueue({type: 'params', params: values}, {source: form, loading: true});
     else enqueue({type: 'event', target: ownerTarget(form), payload: {type, ...values}}, {source: form, asked: true});
+    changeSent.set(form, {key, at: performance.now(), id: sequence});
   }
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing) return;
@@ -1431,6 +1478,10 @@
         changeTimers.set(form, setTimeout(() => sendChange(form), debounce));
       }
       else sendChange(form);
+    });
+    window.addEventListener(kind, (event) => {
+      const form = event.target.form;
+      if (form?.hasAttribute('data-change')) sweep(form);
     });
   }
 
@@ -1614,6 +1665,7 @@
     });
   }
 
+  record();
   restoreStepUpDraft();
   connect();
 })();

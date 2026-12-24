@@ -384,7 +384,7 @@ impl LiveState<Scope, Error> for Inbox {
                         "clear-flash" => self.flash = None,
                         "feedback_grid" => {
                             let values = params::string_values_checked(v, params::FIELD_LIMIT)
-                                .map_err(|_| Error::Invalid)?;
+                                .map_err(Error::refused)?;
                             self.columns.handle(&values);
                         }
                         "filters" => {

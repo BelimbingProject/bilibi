@@ -48,8 +48,10 @@ impl std::error::Error for TooLong {}
 /// from a live event payload, with the owner's own `limit`, in characters, for
 /// every field (pass [`FIELD_LIMIT`] when the owner has no larger one). A longer
 /// value is refused with [`TooLong`], never dropped: return it with
-/// `.map_err(Error::refused)?` and the browser keeps the draft. Other keys and
-/// non-string values are ignored, and at most 64 fields are read.
+/// `.map_err(Error::refused)?` and the browser keeps the draft. Every field is
+/// read, however many lines the document has: the event itself is held to
+/// [`crate::LIVE_EVENT_LIMIT`], so a count limit here could only lose input.
+/// Other keys and non-string values are ignored.
 pub fn form_values_checked(
     payload: &serde_json::Value,
     form: &str,
@@ -67,18 +69,16 @@ pub fn form_values_checked(
                 .strip_suffix(']')?;
             Some((key, value.as_str()?))
         })
-        .take(64)
         .map(|(key, value)| Ok((key.to_owned(), bounded(key, value, limit)?)))
         .collect()
 }
 
 /// The scalar fields of a live event payload as the column hosts take them
 /// (`ListColumns::handle`, `PageColumns::handle`): strings as they are, numbers
-/// and booleans as their text; other values and keys past the first 64 are
-/// ignored. Use this for a flex table's `grid` event rather than walking the
-/// object in each page. `limit` is in characters (pass [`FIELD_LIMIT`] when the
-/// owner has no larger one); a string over it is refused with [`TooLong`],
-/// never dropped.
+/// and booleans as their text; other values are ignored. Use this for a flex
+/// table's `grid` event rather than walking the object in each page. `limit` is
+/// in characters (pass [`FIELD_LIMIT`] when the owner has no larger one); a
+/// string over it is refused with [`TooLong`], never dropped.
 pub fn string_values_checked(
     payload: &serde_json::Value,
     limit: usize,
@@ -97,7 +97,6 @@ pub fn string_values_checked(
             };
             Some(text.map(|text| (key.clone(), text)))
         })
-        .take(64)
         .collect()
 }
 
