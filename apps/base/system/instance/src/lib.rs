@@ -1,12 +1,19 @@
 //! Instance identity: the stored server role that decides install-time
-//! behavior, and the shared/isolated installation mode.
+//! behavior, the shared/isolated installation mode, and the [`Instances`]
+//! policy facade.
 //!
 //! Kept in its own crate below `bilibi-system` (`apps/base/system/README.md`)
-//! so `bilibi-agent-api`, `bilibi-software` and `bilibi-agent` can read
-//! [`Instance`] without compiling the System pages, `base/perf` or
-//! `base/residents`. `bilibi-agent-api` and `bilibi-software` also avoid
-//! `base/mail`; `bilibi-agent` still reaches it through `core/user`.
-//! `bilibi-system` owns the settings definitions and install seed.
+//! so `bilibi-agent-api`, `bilibi-software`, `bilibi-settings-editor` and
+//! `bilibi-agent` can read [`Instance`] or write instance policy without
+//! compiling the System pages, `base/perf` or `base/residents`.
+//! `bilibi-agent-api`, `bilibi-software` and `bilibi-settings-editor` also
+//! avoid `base/mail`; `bilibi-agent` still reaches it through `core/user`.
+//! `bilibi-system` owns the settings definitions, step-up declarations and
+//! install seed.
+mod instances;
+
+pub use instances::{InstanceSettings, Instances, CHANGE_INSTALLATION, CHANGE_ROLE};
+
 use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
 use sha2::{Digest, Sha256};

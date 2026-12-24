@@ -3,7 +3,7 @@
 //! accept events reach their contracts through the page writes it declares (#1388).
 use bilibi_database::{Db, Error};
 use bilibi_security::Authentication;
-use bilibi_system::Instances;
+use bilibi_system_instance::Instances;
 use bilibi_tenancy::{prove_owner, Scope};
 use bilibi_user::OwnershipError;
 use futures_util::{SinkExt, StreamExt};
@@ -322,7 +322,9 @@ async fn main() -> Result<()> {
         "the previous owner no longer holds owner standing",
     )?;
     db.release();
-    let instances = app.services.get::<Instances>(bilibi_system::SERVICE)?;
+    let instances = app
+        .services
+        .get::<Instances>(bilibi_base::system::SERVICE)?;
     let mode = instances.installation_mode(db).await?;
     ensure(
         instances

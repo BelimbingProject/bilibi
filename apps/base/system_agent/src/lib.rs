@@ -1,7 +1,6 @@
 //! Operation contracts and `/system/*` page wiring for `base/system` and
 //! `base/perf` diagnostics. Both sit below `base/agent_api`, so this module
-//! sits above them and connects `/system/localization`, `/system/instance`,
-//! `/system/installation`, and `/system/diagnostics` to `PageContracts`.
+//! sits above them and connects `/system/diagnostics` to `PageContracts`.
 mod reads;
 mod schemas;
 mod writes;
@@ -11,7 +10,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, DEFINITIONS, SIGNED_IN,
 };
 use bilibi_database::{Db, Error};
-use bilibi_locale::Locales;
+use bilibi_locale::{Locales, LOCALIZATION_MANAGE};
 use bilibi_module_registry::{
     contributions::{
         Access, CompanyScope, Embed, EmbedContext, Method, PageWrites, Pending, Route, EMBEDS,
@@ -25,11 +24,13 @@ use bilibi_perf::{
     VIEW as PERF_VIEW,
 };
 use bilibi_system::{
-    Instances, SystemPages, SystemWrite, SystemWriter, DATABASE_TABLES_STEP_UP, INFO_VIEW,
-    INSTALLATION_CHANGE, INSTALLATION_MODE_SET, INSTALLATION_VIEW, INSTANCE_ROLE_CHANGE,
-    INSTANCE_SAVE, LOCALE_SET, LOCALIZATION_MANAGE, MENU_VIEW, SERVICE as INSTANCES_SERVICE,
+    SystemPages, DATABASE_TABLES_STEP_UP, INFO_VIEW, INSTALLATION_MODE_SET, INSTANCE_SAVE,
+    LOCALE_SET, MENU_VIEW, SERVICE as INSTANCES_SERVICE,
 };
-use bilibi_system_instance::INSTANCE_MANAGE;
+use bilibi_system_instance::{
+    Instances, CHANGE_INSTALLATION as INSTALLATION_CHANGE, CHANGE_ROLE as INSTANCE_ROLE_CHANGE,
+    INSTANCE_MANAGE,
+};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
 use serde_json::Value;
@@ -66,34 +67,6 @@ macro_rules! provenance {
             line: line!(),
         }
     };
-}
-
-struct PageWriter(Arc<PageContracts>);
-impl SystemWriter for PageWriter {
-    fn submit<'a>(
-        &'a self,
-        db: &'a mut Db,
-        scope: &'a Scope,
-        credential: &'a str,
-        event: &'a str,
-        contract: &'static str,
-        input: Value,
-    ) -> SystemWrite<'a> {
-        Box::pin(async move {
-            let call = Call {
-                scope,
-                credential,
-                service: PAGES,
-                event,
-                contract,
-            };
-            self.0
-                .submit(db, &call, input)
-                .await
-                .map(|_| ())
-                .map_err(reads::map_page_error)
-        })
-    }
 }
 
 struct DiagnosticsPageWriter(Arc<PageContracts>);
@@ -276,27 +249,8 @@ macro_rules! page {
         }) }
     };
 }
-inventory::submit! { Contribution::new(ROUTES, "base/system.instance", provenance!(), &Route {
-    company_scope: CompanyScope::Tenant,
-    method: Method::Get,
-    path: "/system/instance",
-    service: PAGES,
-    operation: "instance",
-    access: Access::OperatorCapability(INSTANCE_MANAGE),
-    framed: true,
-}) }
-inventory::submit! { Contribution::new(ROUTES, "base/system.installation", provenance!(), &Route {
-    company_scope: CompanyScope::Tenant,
-    method: Method::Get,
-    path: "/system/installation",
-    service: PAGES,
-    operation: "installation",
-    access: Access::StepUp { operation: INSTALLATION_VIEW, inner: &Access::Owner },
-    framed: true,
-}) }
 page!("info", "/system/info", INFO_VIEW);
 page!("feedback", "/system/feedback", INFO_VIEW);
-page!("localization", "/system/localization", LOCALIZATION_MANAGE);
 page!("inspector", "/system/menu-inspector", MENU_VIEW);
 
 macro_rules! owner_page {
@@ -334,11 +288,7 @@ inventory::submit! { Contribution::new(EMBEDS, "base/perf.diagnostics-status", p
 
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
     service: PAGES,
-    contracts: &[
-        ("save_locale", LOCALE_SET),
-        ("save_instance", INSTANCE_SAVE),
-        ("save_installation_mode", INSTALLATION_MODE_SET),
-    ],
+    contracts: &[],
     pending: Pending::HumanOnly {
         events: &["triage", "promote", "dismiss"],
         reason: "Triaging the feedback inbox is the operator's review of what people and AI connections submitted.",
@@ -380,14 +330,13 @@ inventory::submit! {
                     let catalog = Catalog::discover(&modules)?;
                     Ok(Arc::new(PageService::<Scope, Error>(Arc::new(
                         SystemPages::new(
-                            services.get(INSTANCES_SERVICE)?,
+                            services.get("base/database.mutations")?,
                             services.get(bilibi_mail::SERVICE)?,
                             services.get("base/locale.locales")?,
                             services.get("base/datetime.display")?,
                             services.get("base/perf.recorder")?,
                             &catalog,
                             &modules,
-                            Arc::new(PageWriter(services.get(bilibi_agent_api::page::SERVICE)?)),
                         )?,
                     ))))
                 },

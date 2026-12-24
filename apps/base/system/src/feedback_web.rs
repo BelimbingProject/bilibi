@@ -407,7 +407,7 @@ impl LiveState<Scope, Error> for Inbox {
                             };
                             feedback::set_status(
                                 request.db,
-                                &self.pages.instances.boundary,
+                                &self.pages.boundary,
                                 request.scope,
                                 id,
                                 next,

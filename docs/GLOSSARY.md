@@ -18,7 +18,7 @@ Use the term in the first column for that thing. A word in the last column is a 
 | vendor | The relationship role Vendor (code `vendor`). The other party sells to this company. | Platform. Company relationships. | supplier, seller |
 | principal | A named actor with no account. It runs unattended work such as a schedule or a watcher. | Platform. Automation access, System principals. | service account, system user |
 | AI bot | An AI a person connects to Bilibi. It acts as that person, with exactly their access. A principal is unattended and has no account. | Platform. AI Connect, AI Chat. | AI agent, AI app |
-| capability | One access key. A role or a direct grant gives it. | Platform. Access → Capabilities. | permission, right, privilege |
+| capability | One access key. A role or a direct grant gives it. | Platform. Access → Roles (permissions picker) and `base.authz_agent.capability.list`. | permission, right, privilege |
 | role | A named set of capabilities. Staff is the everyday role. | Platform. Access → Roles. | permission set, profile, relationship role |
 | relationship role | How two parties relate. The installed labels are Vendor, Customer, Prospect and Partner. | Platform. Company relationships. | role, supplier |
 | 2FA | The authenticator check at sign-in, or before a protected action. | Platform. My settings, sign-in, Software. | two-factor, MFA, OTP |

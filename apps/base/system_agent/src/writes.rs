@@ -6,9 +6,9 @@ use crate::{
 use bilibi_agent_api::{invalid, text_field, OperationClient, OperationFuture, WriteHandler};
 use bilibi_authz::authorize_operator;
 use bilibi_database::MutationTransaction;
+use bilibi_locale::LOCALIZATION_MANAGE;
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
-use bilibi_system::{InstanceSettings, Instances, LOCALIZATION_MANAGE};
-use bilibi_system_instance::{InstallationMode, Role};
+use bilibi_system_instance::{InstallationMode, InstanceSettings, Instances, Role};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
@@ -27,9 +27,7 @@ impl WriteHandler for Write {
     }
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::fixed(match self {
-            Self::Locale => "/system/localization",
-            Self::Instance => "/system/instance",
-            Self::InstallationMode => "/system/installation",
+            Self::Locale | Self::Instance | Self::InstallationMode => "/system/settings",
             Self::DiagnosticsClear => bilibi_perf::DIAGNOSTICS_PATH,
             Self::Feedback => "/system/feedback",
         }))

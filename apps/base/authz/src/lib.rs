@@ -1,7 +1,5 @@
 //! Live authorization, immutable contributed vocabulary, and field withholding.
 mod answers;
-pub mod capabilities;
-mod capabilities_web;
 mod capability_names;
 pub mod decision_logs;
 mod effective;
@@ -932,12 +930,6 @@ macro_rules! page_route {
         }
     };
 }
-page_route!(
-    "base/authz.capabilities",
-    "/authz/capabilities",
-    "capabilities",
-    capabilities::LIST
-);
 page_route!("base/authz.roles", "/authz/roles", "roles", roles::LIST);
 // A literal segment outranks the parameter, so "create" never reaches the
 // detail page as an id.
@@ -962,18 +954,6 @@ bilibi_menu::contribute!(
         .icon("key")
         .under("admin.security")
         .order(10)
-);
-bilibi_menu::contribute!(
-    "base/authz",
-    bilibi_menu::MenuItem::page(
-        "admin.authz.capability",
-        "Capabilities",
-        "/authz/capabilities"
-    )
-    .icon("puzzle-piece")
-    .under("admin.authz")
-    .requires(bilibi_menu::Requirement::Capability(capabilities::LIST))
-    .order(10)
 );
 bilibi_menu::contribute!(
     "base/authz",

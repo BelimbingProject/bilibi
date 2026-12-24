@@ -19,6 +19,8 @@ pub(crate) struct Bound {
     pub parties: Arc<PartyProofs>,
     pub step_up: Arc<StepUp>,
     pub media: Arc<bilibi_media::Media>,
+    pub locales: Arc<bilibi_locale::Locales>,
+    pub instances: Arc<bilibi_system_instance::Instances>,
     pub images: HashMap<&'static str, &'static ImageSetting>,
     pub panels: HashMap<&'static str, &'static ImagePanel>,
 }

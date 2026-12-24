@@ -88,12 +88,13 @@ struct View<'a> {
 /// A person's own customisations, in the shared My settings layout.
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}{% import "settings.html" as settings %}<div data-shared-ui>{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="customisations-page") %}{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::Customisations, heading="Customisations", subheading="Customisations are changes you made to the standard settings.") %}{{ restricted }}{{ body }}{% endcall %}{{ dialog }}{% endcall %}</div>"#,
+    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}{% import "settings.html" as settings %}<div data-shared-ui>{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="customisations-page") %}{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::Customisations, show_ownership=show_ownership, heading="Customisations", subheading="Customisations are changes you made to the standard settings.") %}{{ restricted }}{{ body }}{% endcall %}{{ dialog }}{% endcall %}</div>"#,
     ext = "html"
 )]
 struct PersonalView<'a> {
     flash: FlashMap<'a>,
     header: Html,
+    show_ownership: bool,
     restricted: Html,
     body: Html,
     dialog: Html,
@@ -605,17 +606,24 @@ impl Index {
                 }
                 .render()
             }
-            Mode::Personal => PersonalView {
-                flash,
-                restricted,
-                header: render(Header {
-                    title: Html::text("My settings"),
-                    ..Header::default()
-                })?,
-                body,
-                dialog,
+            Mode::Personal => {
+                let show_ownership = {
+                    let client = db.get().await?;
+                    bilibi_tenancy::ownership_visible(&**client, scope).await?
+                };
+                PersonalView {
+                    flash,
+                    restricted,
+                    header: render(Header {
+                        title: Html::text("My settings"),
+                        ..Header::default()
+                    })?,
+                    show_ownership,
+                    body,
+                    dialog,
+                }
+                .render()
             }
-            .render(),
         }
         .map_err(|_| Error::Internal)
     }

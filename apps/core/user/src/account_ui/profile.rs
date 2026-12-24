@@ -56,6 +56,7 @@ struct View {
     flash: Html,
     header: Html,
     current: bilibi_ui::SettingsTab,
+    show_ownership: bool,
     heading: &'static str,
     subheading: &'static str,
     desk_notice: Html,
@@ -174,6 +175,7 @@ impl Profile {
         let words = bilibi_grid::RecordWords::load(&**client, scope, "users").await?;
         let pages: Vec<LandingPage> = self.pages.users.landing_pages(&**client, scope).await?;
         let image_url = self.pages.users.profile_image_url(&**client, scope).await;
+        let show_ownership = bilibi_tenancy::ownership_visible(&**client, scope).await?;
         let desk_href = if scope.actor().kind() == bilibi_tenancy::AccountKind::Staff
             && scope.current_company().is_none()
             && bilibi_authz::holds_proof(&**client, scope, crate::contributions::DESK_MANAGE)
@@ -351,6 +353,7 @@ impl Profile {
                 ..Header::default()
             })?,
             current: bilibi_ui::SettingsTab::Profile,
+            show_ownership,
             heading: "Profile",
             subheading: "",
             desk_notice,

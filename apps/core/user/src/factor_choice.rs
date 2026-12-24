@@ -94,6 +94,7 @@ impl Choices {
 struct View {
     header: Html,
     confirm: bool,
+    show_ownership: bool,
     choices: Vec<Html>,
 }
 fn render(value: &impl Template) -> Result<Html, Error> {
@@ -124,6 +125,12 @@ impl LiveState<Scope, Error> for Choices {
                     ..Button::default()
                 })?);
             }
+            let show_ownership = if self.confirm || self.portal {
+                false
+            } else {
+                let client = request.db.get().await?;
+                bilibi_tenancy::ownership_visible(&**client, request.scope).await?
+            };
             let html = View {
                 header: render(&Header {
                     title: Html::text(if self.confirm {
@@ -134,6 +141,7 @@ impl LiveState<Scope, Error> for Choices {
                     ..Header::default()
                 })?,
                 confirm: self.confirm,
+                show_ownership,
                 choices,
             }
             .render()

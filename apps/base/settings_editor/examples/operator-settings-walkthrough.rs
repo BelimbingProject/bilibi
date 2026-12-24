@@ -533,7 +533,7 @@ async fn main() -> Result<()> {
         ))
     );
 
-    // MCP settings.restore with omitted keys returns restored=0 and lists both in preserved.
+    // MCP settings.restore with omitted keys returns restored=0 and lists all install-seeded rows in preserved.
     let mcp_fresh_restore = ai
         .write(db, bilibi_settings_editor::SETTINGS_RESTORE, json!({}))
         .await?;
@@ -542,7 +542,7 @@ async fn main() -> Result<()> {
     assert_eq!(mcp_fresh_result["keys"], json!([]));
     assert_eq!(
         mcp_fresh_result["preserved"],
-        json!(["artifacts.storage_root", "media.disks"])
+        json!(["artifacts.storage_root", "instance.role", "media.disks"])
     );
 
     // Add 1 manual global override, then verify browser confirm dialog & restore.

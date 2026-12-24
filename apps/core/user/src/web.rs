@@ -53,6 +53,7 @@ struct PasswordView {
     flash: Html,
     header: Html,
     current: bilibi_ui::SettingsTab,
+    show_ownership: bool,
     /// Drawn for a customer on the portal: no settings shell.
     portal: bool,
     heading: &'static str,
@@ -70,6 +71,7 @@ impl PasswordView {
         form: &PasswordForm,
         flash: FlashMap<'_>,
         portal: bool,
+        show_ownership: bool,
         csrf: &str,
     ) -> Result<String, Error> {
         let secret = |key: &str, label: &str, autocomplete: &str, errors: &[String]| {
@@ -122,6 +124,7 @@ impl PasswordView {
                 },
             }))?,
             current: bilibi_ui::SettingsTab::Password,
+            show_ownership,
             portal,
             heading: if portal {
                 "Choose a new password"
@@ -301,16 +304,23 @@ impl Page<Scope, Error> for Pages {
                 });
             }
             match request.operation {
-                "password" if request.query.is_empty() => Ok(PageBody {
-                    html: PasswordView::render_page(
-                        &PasswordForm::default(),
-                        FlashMap::default(),
-                        false,
-                        &scope.csrf,
-                    )?,
-                    live: true,
-                    title: None,
-                }),
+                "password" if request.query.is_empty() => {
+                    let show_ownership = {
+                        let client = request.db.get().await?;
+                        bilibi_tenancy::ownership_visible(&**client, scope).await?
+                    };
+                    Ok(PageBody {
+                        html: PasswordView::render_page(
+                            &PasswordForm::default(),
+                            FlashMap::default(),
+                            false,
+                            show_ownership,
+                            &scope.csrf,
+                        )?,
+                        live: true,
+                        title: None,
+                    })
+                }
                 "appearance" if request.query.is_empty() => {
                     let stored =
                         Stored::load(request.db, &self.users, scope, &self.appearance_panels)
@@ -500,8 +510,20 @@ impl LiveState<Scope, Error> for PasswordPage {
                 error: if self.failure { NOT_UPDATED } else { "" },
                 ..FlashMap::default()
             };
+            let show_ownership = if self.portal {
+                false
+            } else {
+                let client = request.db.get().await?;
+                bilibi_tenancy::ownership_visible(&**client, request.scope).await?
+            };
             Ok(LiveBody {
-                html: PasswordView::render_page(&self.form, flash, self.portal, &self.csrf)?,
+                html: PasswordView::render_page(
+                    &self.form,
+                    flash,
+                    self.portal,
+                    show_ownership,
+                    &self.csrf,
+                )?,
                 rows: 1,
                 ..LiveBody::default()
             })

@@ -94,11 +94,15 @@ const PAGES: [(SettingsTab, &str, &str, &str); 11] = [
 pub const SETTINGS_LOCATION: [&str; 2] = ["Account", "My settings"];
 
 impl SettingsTab {
-    pub fn tabs(&self) -> [Tab<'static>; 11] {
-        PAGES.map(|(section, id, label, href)| Tab {
-            id,
-            ..Tab::link(href, label, *self == section)
-        })
+    pub fn tabs(&self, show_ownership: bool) -> Vec<Tab<'static>> {
+        PAGES
+            .into_iter()
+            .filter(|(section, _, _, _)| *section != SettingsTab::Ownership || show_ownership)
+            .map(|(section, id, label, href)| Tab {
+                id,
+                ..Tab::link(href, label, *self == section)
+            })
+            .collect()
     }
     /// Every personal settings page as (label, address), in tab order.
     pub fn pages() -> [(&'static str, &'static str); 11] {

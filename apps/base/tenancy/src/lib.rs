@@ -141,6 +141,17 @@ pub trait ActorVerifier: Send + Sync {
     ) -> ProofFuture<'a, ()> {
         Box::pin(async { Err(Error::Forbidden) })
     }
+    /// Whether `user` in `tenant` should see the installation ownership tab:
+    /// true for the current installation owner or the recipient of a pending,
+    /// unexpired ownership offer. The default returns `Ok(false)`.
+    fn ownership_visible<'a>(
+        &'a self,
+        _client: &'a dyn ProofClient,
+        _tenant: i64,
+        _user: i64,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
     /// The account's remembered desk, else its first live desk, an unarchived
     /// desk before an archived one. Accounts belong to tenants; no affiliation
     /// grants a staff workplace.
@@ -1757,6 +1768,29 @@ pub async fn prove_owner(client: &dyn ProofClient, scope: &Scope) -> Result<Owne
         return Err(Error::Forbidden);
     }
     Ok(OwnerProof { scope: fresh })
+}
+
+/// Whether the signed-in account should see the Ownership tab in My settings:
+/// the current installation owner or the named recipient of an active offer.
+/// Impersonated sessions, system principals and customer accounts never see it.
+pub async fn ownership_visible(client: &dyn ProofClient, scope: &Scope) -> Result<bool> {
+    if scope.impersonator().is_some()
+        || scope.principal().is_some()
+        || scope.actor.kind != AccountKind::Staff
+    {
+        return Ok(false);
+    }
+    match require_operator_marker(client, scope).await {
+        Ok(()) => {}
+        Err(Error::Forbidden) => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let Some(verifier) = scope.authentication.verifier.get() else {
+        return Ok(false);
+    };
+    verifier
+        .ownership_visible(client, scope.tenant(), scope.user())
+        .await
 }
 
 inventory::submit! {

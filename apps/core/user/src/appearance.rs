@@ -115,6 +115,7 @@ struct AppearanceView<'a> {
     flash: Html,
     header: Html,
     current: bilibi_ui::SettingsTab,
+    show_ownership: bool,
     heading: &'static str,
     subheading: &'static str,
     parts: &'static [Html],
@@ -130,6 +131,7 @@ pub struct Stored {
     presentation: Presentation,
     installation_locale: &'static str,
     panels: Vec<PanelSpec>,
+    show_ownership: bool,
 }
 
 impl Stored {
@@ -143,10 +145,12 @@ impl Stored {
         let presentation = crate::presentation(users, &**client, scope).await?;
         let installation = users.locales.resolve_global(&**client, scope, None).await?;
         let panels = allowed_panels(&**client, scope, discovered).await?;
+        let show_ownership = bilibi_tenancy::ownership_visible(&**client, scope).await?;
         Ok(Self {
             presentation,
             installation_locale: installation.locale,
             panels,
+            show_ownership,
         })
     }
 }
@@ -183,6 +187,7 @@ pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
             actions: Html::EMPTY,
         }))?,
         current: bilibi_ui::SettingsTab::Appearance,
+        show_ownership: stored.show_ownership,
         heading: "Theme",
         subheading: "",
         parts: &[],

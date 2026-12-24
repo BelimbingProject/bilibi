@@ -194,18 +194,6 @@ macro_rules! page {
 page!("person.list", "/contacts", "list", LIST);
 page!("person.create", "/contacts/new", "create", CREATE);
 page!("person.detail", "/contacts/{id}", "detail", VIEW);
-// The directory's addresses before it was named Contacts.
-macro_rules! moved {
-    ($id:literal, $from:literal, $to:literal) => {
-        inventory::submit! { Contribution::new(
-        bilibi_module_registry::contributions::MOVED, $id,
-        Provenance { module: "core/person", source: file!(), line: line!() },
-        &bilibi_module_registry::contributions::Moved { from: $from, to: $to }) }
-    };
-}
-moved!("person.list.persons", "/persons", "/contacts");
-moved!("person.create.persons", "/persons/new", "/contacts/new");
-moved!("person.detail.persons", "/persons/{id}", "/contacts/{id}");
 bilibi_menu::contribute!(
     "core/person",
     bilibi_menu::MenuItem::page("admin.contacts", "Contacts", "/contacts")

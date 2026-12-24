@@ -11,6 +11,7 @@ mod image_panel;
 mod operator_agent;
 mod operator_schemas;
 mod reveal;
+mod system_settings;
 mod web;
 
 pub use access::{admit_page, has_delegated_company, may_open_company};
@@ -190,7 +191,7 @@ bilibi_menu::contribute!(
 
 inventory::submit! {
     Module { id: "base/settings_editor", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/audit", "base/agent_api", "base/settings", "base/step_up", "base/ui", "base/menu", "base/media", "base/labels"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/party_ids", "base/authz", "base/audit", "base/agent_api", "base/locale", "base/settings", "base/step_up", "base/ui", "base/menu", "base/media", "base/labels"],
         migrations: &[
             ("base-settings-editor-001-image-slots-backfill", include_str!("../migrations/001-image-slots-backfill.sql")),
             ("base-settings-editor-002-company-identity-image-slots-backfill", include_str!("../migrations/002-company-identity-image-slots-backfill.sql")),
@@ -205,12 +206,20 @@ inventory::submit! {
             choices::validate(&catalog)?;
             let images: std::collections::HashMap<_, _> = image_entries.iter().map(|entry| Ok((entry.id, entry.get::<ImageSetting>()?))).collect::<bilibi_module_registry::Result<_>>()?;
             let panels = catalog.entries::<ImagePanel>(IMAGE_PANELS)?.iter().map(|entry| Ok((entry.id, entry.get::<ImagePanel>()?))).collect::<bilibi_module_registry::Result<_>>()?;
+            let instances = Arc::new(bilibi_system_instance::Instances::new(
+                settings.clone(),
+                services.get("base/database.mutations")?,
+                step_up.clone(),
+                services.get("bootstrap.composition")?,
+            ));
             if !agent::bind(settings.clone(), parties.clone(), step_up.clone(), images.clone())
                 || !operator_agent::bind(
                     settings,
                     parties,
                     step_up,
                     services.get(bilibi_media::SERVICE)?,
+                    services.get("base/locale.locales")?,
+                    instances,
                     images,
                     panels,
                 )

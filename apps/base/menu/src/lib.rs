@@ -467,12 +467,6 @@ contribute!(
 );
 // "admin.system.diagnostics" is contributed directly by `apps/base/perf`
 // as a page (`/system/diagnostics`) that also parents `Menu Inspector` and `Performance`.
-contribute!(
-    "base/menu",
-    MenuItem::container("admin.system.integrations", "Integrations")
-        .under("admin.system")
-        .order(30)
-);
 // "admin.system.software" is an empty container; the Software
 // page (`apps/base/software`) contributes the item under that id itself.
 contribute!(

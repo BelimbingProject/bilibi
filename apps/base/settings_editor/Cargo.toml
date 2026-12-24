@@ -12,11 +12,13 @@ bilibi-agent-api.workspace = true
 bilibi-audit.workspace = true
 bilibi-authz = { path = "../authz" }
 bilibi-database.workspace = true
+bilibi-locale.workspace = true
 bilibi-menu.workspace = true
 bilibi-media.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-settings = { path = "../settings" }
 bilibi-step-up.workspace = true
+bilibi-system-instance.workspace = true
 bilibi-party-ids = { path = "../party_ids" }
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true

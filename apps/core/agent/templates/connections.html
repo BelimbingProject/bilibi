@@ -16,7 +16,7 @@
 {% endmacro %}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="ai-connections-page", variant=bilibi_ui::PageVariant::List) %}
-{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::AiConnections, heading="AI Connect") %}
+{% call settings::layout(header=header, current=bilibi_ui::SettingsTab::AiConnections, show_ownership=show_ownership, heading="AI Connect") %}
 {% if !tenant_ai_enabled %}
 {% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-tenant-off-notice") %}An administrator turned AI Connect off in this tenant.{% endcall %}
 {% endif %}

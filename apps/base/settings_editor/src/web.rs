@@ -1450,7 +1450,19 @@ impl Editor {
 impl Page<Scope, Error> for Pages {
     fn keywords(&self, operation: &str) -> &'static [&'static str] {
         match operation {
-            "global" => &["company settings", "smtp", "email settings", "mail"],
+            "global" => &[
+                "company settings",
+                "smtp",
+                "email settings",
+                "mail",
+                "localization",
+                "locale",
+                "language",
+                "installation policy",
+                "installation mode",
+                "server role",
+                "server instance",
+            ],
             _ => &[],
         }
     }

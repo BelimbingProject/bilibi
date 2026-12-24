@@ -101,22 +101,16 @@ inventory::submit! { Contribution::new(ROUTES, "core/consent.suppressions", prov
 }) }
 bilibi_menu::contribute!(
     "core/consent",
-    bilibi_menu::MenuItem::container("admin.consent", "Consent")
-        .icon("shield-check")
-        .under("admin")
-        .order(60)
-);
-bilibi_menu::contribute!(
-    "core/consent",
     bilibi_menu::MenuItem::page(
         "admin.consent.suppressions",
         "Do not contact",
         "/consent/suppressions"
     )
-    .under("admin.consent")
+    .icon("shield-check")
+    .under("admin")
     .company_scoped()
     .requires(bilibi_menu::Requirement::Capability(SUPPRESSIONS_VIEW))
-    .order(10)
+    .order(60)
 );
 
 // Every write on the panel and the page calls the contract agents use

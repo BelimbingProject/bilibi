@@ -383,13 +383,13 @@ async fn main() {
         &show(
             &base,
             &token,
-            json!({"path": "/system/installation", "place": "tile"}),
+            json!({"path": "/system/database-tables", "place": "tile"}),
         )
         .await,
         "forbidden",
     );
     drop(desk);
     println!(
-        "OK 7: another site, the workspace, an unknown path and the installation page are refused"
+        "OK 7: another site, the workspace, an unknown path and the database tables page are refused"
     );
 }

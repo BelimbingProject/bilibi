@@ -654,6 +654,7 @@ struct OwnView {
     flash: Html,
     header: Html,
     current: SettingsTab,
+    show_ownership: bool,
     toolbar: Html,
     card: Html,
     dialog: Html,
@@ -854,6 +855,7 @@ impl Own {
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let client = db.get().await?;
+        let show_ownership = bilibi_tenancy::ownership_visible(&**client, scope).await?;
         let current = self.core.sessions.identify(&**client, scope).await?;
         let display = self.display(&**client, scope).await?;
         self.rows = self.core.sessions.own_sessions(&**client, scope).await?;
@@ -1052,6 +1054,7 @@ impl Own {
             })?,
             header,
             current: SettingsTab::Sessions,
+            show_ownership,
             toolbar,
             card,
             dialog,

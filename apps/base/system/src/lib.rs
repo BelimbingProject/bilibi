@@ -5,54 +5,31 @@ pub mod feedback;
 mod feedback_web;
 mod info;
 mod inspector;
-mod installation_editor;
 mod instance;
-mod instance_editor;
-pub use installation_editor::{CHANGE as INSTALLATION_CHANGE, VIEW as INSTALLATION_VIEW};
-pub use instance_editor::{
-    InstanceSettings, Instances, CHANGE_ROLE as INSTANCE_ROLE_CHANGE, SERVICE,
-};
-mod localization;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, Error, Result};
-use bilibi_locale::Locales;
+use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_locale::{Locales, LOCALIZATION_MANAGE};
 use bilibi_module_registry::{
     contributions::{Route, ROUTES},
     Catalog, Contribution, Module, Provenance, Service,
 };
 use bilibi_perf::Recorder;
-use bilibi_system_instance::INSTANCE_MANAGE;
+use bilibi_system_instance::{Instances, INSTANCE_MANAGE};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     Html,
 };
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::sync::Arc;
 
+pub const SERVICE: &str = "base/system.instances";
 pub const INFO_VIEW: &str = "admin.system.info.view";
 pub const MENU_VIEW: &str = "admin.system.menu-inspector.view";
-pub const LOCALIZATION_MANAGE: &str = "admin.system.localization.manage";
 
 pub const LOCALE_SET: &str = "base.system_agent.locale.set";
 pub const INSTANCE_SAVE: &str = "base.system_agent.instance.save";
 pub const INSTALLATION_MODE_SET: &str = "base.system_agent.installation_mode.set";
-
-pub type SystemWrite<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
-
-/// Page write seam implemented by `base/system_agent` so `base/system` pages
-/// execute through `PageContracts` while staying below `base/agent_api`.
-pub trait SystemWriter: Send + Sync {
-    fn submit<'a>(
-        &'a self,
-        db: &'a mut Db,
-        scope: &'a Scope,
-        credential: &'a str,
-        event: &'a str,
-        contract: &'static str,
-        input: serde_json::Value,
-    ) -> SystemWrite<'a>;
-}
 
 #[derive(Clone)]
 pub struct SystemPages {
@@ -63,25 +40,23 @@ pub struct SystemPages {
     routes: Arc<Vec<&'static Route>>,
     modules: Arc<Vec<&'static str>>,
     tables: database_tables::DatabaseTables,
-    instances: Arc<Instances>,
+    boundary: Arc<MutationBoundary>,
     mailer: Arc<bilibi_mail::Mailer>,
-    writer: Arc<dyn SystemWriter>,
 }
 impl SystemPages {
     pub fn new(
-        instances: Arc<Instances>,
+        boundary: Arc<MutationBoundary>,
         mailer: Arc<bilibi_mail::Mailer>,
         locales: Arc<Locales>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         perf: Arc<Recorder>,
         catalog: &Catalog,
         modules: &[&'static Module],
-        writer: Arc<dyn SystemWriter>,
     ) -> bilibi_module_registry::Result<Self> {
         let mut names: Vec<_> = modules.iter().map(|m| m.id).collect();
         names.sort();
         Ok(Self {
-            instances,
+            boundary,
             mailer,
             locales,
             display,
@@ -96,7 +71,6 @@ impl SystemPages {
             ),
             modules: Arc::new(names),
             tables: database_tables::DatabaseTables::new(modules),
-            writer,
         })
     }
     async fn authorize(&self, db: &Db, scope: &Scope, capability: &str) -> Result<()> {
@@ -108,59 +82,19 @@ impl SystemPages {
 fn render(template: impl askama::Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
-/// The six-box field for `keys`, or empty while every key's window holds.
-async fn inline_html(
-    step_up: &bilibi_step_up::StepUp,
-    scope: &Scope,
-    id: &str,
-    keys: &[&str],
-    back: &str,
-    error: &str,
-) -> Result<Html> {
-    use bilibi_step_up::InlinePrompt;
-    use bilibi_ui::{ProofMethod, StepUpSlot};
-
-    let prompt = step_up.inline_prompt(scope, keys, back).await?;
-    let slot = match prompt {
-        InlinePrompt::Hidden => StepUpSlot::Hidden,
-        InlinePrompt::Unavailable => StepUpSlot::Unavailable,
-        InlinePrompt::Setup { href } => StepUpSlot::Setup { href },
-        InlinePrompt::Code { methods } => StepUpSlot::Code {
-            methods: methods
-                .iter()
-                .map(|method| {
-                    ProofMethod::new(method.id, method.label, method.code_length, method.numeric)
-                })
-                .collect(),
-        },
-    };
-    slot.render(id, error).map_err(|_| Error::Internal)
-}
 
 impl Page<Scope, Error> for SystemPages {
     fn description(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "instance" => instance_editor::DESCRIPTION,
-            "installation" => installation_editor::DESCRIPTION,
-            "localization" => localization::DESCRIPTION,
             "inspector" => inspector::DESCRIPTION,
             "feedback" => feedback_web::DESCRIPTION,
             _ => return None,
         })
     }
-    fn keywords(&self, operation: &str) -> &'static [&'static str] {
-        match operation {
-            "localization" => &["localization", "locale"],
-            _ => &[],
-        }
-    }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "instance" => "Server instance",
-            "installation" => "Installation policy",
             "info" => "System info",
             "feedback" => "Feedback",
-            "localization" => "Language and region",
             "inspector" => "Menu inspector",
             "tables" | "table" => "Database tables",
             _ => return None,
@@ -189,18 +123,6 @@ impl Page<Scope, Error> for SystemPages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let html = match request.operation {
-                "instance" => {
-                    instance_editor::Editor::new(request.db, self.clone())
-                        .await?
-                        .body(request.db, scope)
-                        .await?
-                }
-                "installation" => {
-                    installation_editor::Editor::new(request.db, self.clone())
-                        .await?
-                        .body(request.db, scope)
-                        .await?
-                }
                 "info" => {
                     self.authorize(request.db, scope, INFO_VIEW).await?;
                     info::page(request.db, self, scope).await?
@@ -208,13 +130,6 @@ impl Page<Scope, Error> for SystemPages {
                 "feedback" => {
                     self.authorize(request.db, scope, INFO_VIEW).await?;
                     feedback_web::Inbox::new(self.clone(), request.query)?
-                        .body(request.db, scope)
-                        .await?
-                }
-                "localization" => {
-                    self.authorize(request.db, scope, LOCALIZATION_MANAGE)
-                        .await?;
-                    localization::Editor::new(self.clone())
                         .body(request.db, scope)
                         .await?
                 }
@@ -240,17 +155,6 @@ impl Page<Scope, Error> for SystemPages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
-                "instance" => {
-                    Box::new(instance_editor::Editor::new(request.db, self.clone()).await?)
-                }
-                "installation" => {
-                    Box::new(installation_editor::Editor::new(request.db, self.clone()).await?)
-                }
-                "localization" => {
-                    self.authorize(request.db, scope, LOCALIZATION_MANAGE)
-                        .await?;
-                    Box::new(localization::Editor::new(self.clone()))
-                }
                 "inspector" => {
                     self.authorize(request.db, scope, MENU_VIEW).await?;
                     Box::new(inspector::Inspector::new(self.clone(), request.query)?)
@@ -307,18 +211,6 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "base/system",
-    bilibi_menu::MenuItem::page(
-        "admin.system.installation",
-        "Installation policy",
-        "/system/installation"
-    )
-    .under("admin.system")
-    .icon("shield-check")
-    .requires(bilibi_menu::Requirement::Owner)
-    .order(4)
-);
-bilibi_menu::contribute!(
-    "base/system",
     bilibi_menu::MenuItem::page("admin.system.info", "System info", "/system/info")
         .under("admin.system")
         .icon("information-circle")
@@ -332,18 +224,6 @@ bilibi_menu::contribute!(
         .icon("chat-bubble-left-right")
         .requires(bilibi_menu::Requirement::Capability(INFO_VIEW))
         .order(6)
-);
-bilibi_menu::contribute!(
-    "base/system",
-    bilibi_menu::MenuItem::page(
-        "admin.system.localization",
-        "Language and region",
-        "/system/localization"
-    )
-    .under("admin.system")
-    .icon("globe-alt")
-    .requires(bilibi_menu::Requirement::Capability(LOCALIZATION_MANAGE))
-    .order(10)
 );
 bilibi_menu::contribute!(
     "base/system",
@@ -363,14 +243,15 @@ inventory::submit! {
         migrations: &[("base-system-001-feedback", include_str!("../migrations/001-feedback.sql")), ("base-system-002-feedback-connection", include_str!("../migrations/002-feedback-connection.sql"))], services: &[
         Service { id: "base/system.install-role", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(instance::InstallRole)))) },
         Service { id: SERVICE, factory: |services| {
-            let instances = Arc::new(Instances {
-                settings: services.get("base/settings.store")?,
-                boundary: services.get("base/database.mutations")?,
-                step_up: services.get(bilibi_step_up::SERVICE)?,
-                composition: services.get("bootstrap.composition")?,
-            });
-            instances.step_up.bind_enforcement(Arc::new(instance_editor::EnforcementPolicy { settings: instances.settings.clone() }))?;
-            Ok(instances)
+            let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;
+            let step_up: Arc<bilibi_step_up::StepUp> = services.get(bilibi_step_up::SERVICE)?;
+            step_up.bind_enforcement(Arc::new(instance::EnforcementPolicy { settings: settings.clone() }))?;
+            Ok(Arc::new(Instances::new(
+                settings,
+                services.get("base/database.mutations")?,
+                step_up,
+                services.get("bootstrap.composition")?,
+            )))
         } }],
     }
 }

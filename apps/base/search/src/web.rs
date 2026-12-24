@@ -653,6 +653,7 @@ struct PreferencesView {
     flash: Html,
     header: Html,
     current: SettingsTab,
+    show_ownership: bool,
     heading: &'static str,
     subheading: &'static str,
     body: Html,
@@ -708,6 +709,10 @@ async fn preferences(db: &mut Db, pages: &Pages, scope: &Scope, saved: bool) -> 
             })?
         }
     };
+    let show_ownership = {
+        let client = db.get().await?;
+        bilibi_tenancy::ownership_visible(&**client, scope).await?
+    };
     render(PreferencesView {
         flash: render(FlashGroup {
             id: "flash-group",
@@ -721,6 +726,7 @@ async fn preferences(db: &mut Db, pages: &Pages, scope: &Scope, saved: bool) -> 
             ..Header::default()
         })?,
         current: SettingsTab::Search,
+        show_ownership,
         heading: "Search",
         subheading: "",
         body,

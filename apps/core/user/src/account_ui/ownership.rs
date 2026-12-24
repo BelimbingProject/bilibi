@@ -21,6 +21,7 @@ struct View {
     flash: Html,
     header: Html,
     current: bilibi_ui::SettingsTab,
+    show_ownership: bool,
     heading: &'static str,
     subheading: &'static str,
     card: Html,
@@ -236,6 +237,7 @@ impl Ownership {
                     ..Default::default()
                 })?,
                 current: bilibi_ui::SettingsTab::Ownership,
+                show_ownership: state.is_owner || state.offer.is_some(),
                 heading: "Installation ownership",
                 subheading: "The installation owner has the highest authority on this server.",
                 card,

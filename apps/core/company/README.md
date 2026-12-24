@@ -467,7 +467,7 @@ people.
 UI (`core/company.relationship_pages`):
 
 - `/companies/relationship-types` (`admin.company.list`; menu "Relationship
-  Roles", `admin.company.relationship-type` under Companies; the earlier `/companies/relationship-roles` redirects here): the
+  Roles", `admin.company.relationship-type` under Companies): the
   tenant's roles in a `FlexTable` with code, name, inverse name and status, retired roles on
   request. "+ Relationship Role" (`admin.company.create`) and the row's edit
   (`admin.company.update`) share one modal; a rename keeps the code, which

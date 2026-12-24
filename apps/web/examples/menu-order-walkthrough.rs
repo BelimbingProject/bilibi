@@ -260,10 +260,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(children(&after["result"], "admin")[0]["id"], first);
 
     let parent = "admin.system";
-    let hidden = "admin.system.installation";
+    let hidden = "admin.system.software";
     let visible = "admin.system.info";
-    let replacement = "admin.system.localization";
-    let localization = "admin.system.localization.manage";
+    let replacement = "admin.system.settings";
+    let settings_manage = "base.settings.global.manage";
     let sql = db.get().await?;
     sql.execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach)
@@ -319,7 +319,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     db.get().await?.execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES(1,2,$1,true,'all')",
-        &[&localization],
+        &[&settings_manage],
     ).await?;
     for write in &reviewed_writes {
         let review = plans.preview(db, &reader_browser, write).await?;

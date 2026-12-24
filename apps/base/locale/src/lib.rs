@@ -20,7 +20,7 @@ pub use numbers::{grouped, Numbers};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Module, Service};
 use bilibi_settings::{
-    Definition, ScopeKind, Setting, Settings, Target, Validator, ValueType, DEFINITIONS,
+    Definition, Editor, ScopeKind, Setting, Settings, Target, Validator, ValueType, DEFINITIONS,
 };
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -30,6 +30,8 @@ use tokio_postgres::GenericClient;
 pub const LOCALE_KEY: &str = "ui.locale";
 pub const SOURCE_KEY: &str = "ui.locale_source";
 pub const INFERRED_COUNTRY_KEY: &str = "ui.locale_inferred_country";
+/// Platform capability for changing the installation-wide locale.
+pub const LOCALIZATION_MANAGE: &str = "admin.system.localization.manage";
 /// The declared default; also the installation fallback.
 pub const FALLBACK: &str = "en-MY";
 
@@ -470,10 +472,6 @@ fn locale_is_supported(value: &Value) -> bool {
 }
 const GLOBAL_OR_USER: &[ScopeKind] = &[ScopeKind::Global, ScopeKind::User];
 
-// The foundation definition leaves `editor` unset on purpose: the System
-// localization page (O5) and the settings editor (P3) contribute editor
-// metadata together with their capability, rather than naming one that does
-// not exist yet.
 inventory::submit! {
     bilibi_module_registry::Contribution::new(DEFINITIONS, LOCALE_KEY,
         bilibi_module_registry::Provenance { module: "base/locale", source: file!(), line: line!() },
@@ -486,7 +484,13 @@ inventory::submit! {
             minimum: None,
             maximum: None,
             validator: Some(Validator { accepts: locale_is_supported, message: "must be a supported regional locale" }),
-            editor: None,
+            editor: Some(Editor {
+                group: "System",
+                label: "Language and region",
+                help: "Default language and date and number formats.",
+                capability: Some(LOCALIZATION_MANAGE),
+                reveal_duration_ms: 5_000,
+            }),
         }))
 }
 inventory::submit! {

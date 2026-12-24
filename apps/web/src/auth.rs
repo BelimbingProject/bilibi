@@ -155,8 +155,22 @@ pub fn navigating(headers: &HeaderMap) -> bool {
 }
 
 /// The redirect for a missing record of `route`, when it has a list to return to.
-pub fn missing_record_redirect(app: &App, route: &str) -> Option<Response> {
+/// A non-numeric `{id}` on a numeric record route (for example a removed static
+/// sub-path that fell through to `/companies/{id}`) is not a missing record and
+/// answers with 404 directly.
+pub fn missing_record_redirect(
+    app: &App,
+    route: &str,
+    path: &std::collections::HashMap<String, String>,
+) -> Option<Response> {
     let (key, _, list, _) = MISSING_RECORDS.iter().find(|row| row.1 == route)?;
+    if route != "/system/api-exchanges/{id}"
+        && path
+            .get("id")
+            .is_some_and(|id| !id.parse::<i64>().is_ok_and(|n| n > 0))
+    {
+        return None;
+    }
     let mut response = Redirect::to(list).into_response();
     set_flash(app, &mut response, key);
     Some(response)
