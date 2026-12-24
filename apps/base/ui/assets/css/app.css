@@ -1,16 +1,12 @@
 /* Keep `source(none)` and every `@source` below. `source(none)` turns off
  * Tailwind v4's automatic detection, so these lines are the whole list of
  * places a class name is read from. A class used only in an unlisted path is
- * never generated and the markup renders unstyled, without an error.
- * Module colocated hooks are scanned through their `.ex` sources under the
- * package trees below, so do not add an env-pinned `_build` glob for them. */
+ * never generated and the markup renders unstyled, without an error. */
 @import "tailwindcss" source(none);
 /* Scan every module's Rust, Askama, CSS and browser adapter sources.
- * `ui-candidates.txt` keeps the classes the shared components use.
- * `domain-candidates.txt` pins the Supply Chain, Finance and Factory classes so
- * mounting a Domain container adds no CSS. */
+ * `domain-candidates.txt` lists the classes only official Domains use, so
+ * mounting one adds no CSS. */
 @source "../css";
-@source "../ui-candidates.txt";
 @source "../domain-candidates.txt";
 @source "../../../..";
 /* The calendar places items on a grid of five-minute rows by class, since the
@@ -194,7 +190,7 @@
   .ui-colour-option { min-height: 2.5rem; }
 }
 
-/* Instrument Sans is vendored under SIL OFL 1.1 in priv/static/fonts/OFL.txt
+/* Instrument Sans is vendored under SIL OFL 1.1 in static/fonts/OFL.txt
  * from Instrument/instrument-sans at 7fa22308a3d0c94ee2b3cd537a1196b65db34a3e.
  * Keep these font files local so production shells do not make third-party
  * stylesheet requests. */
@@ -643,11 +639,6 @@
   flex: none;
   border-radius: 9999px;
   background: linear-gradient(135deg, var(--accent-600) 50%, var(--accent-400) 50%);
-}
-
-[data-phx-session],
-[data-phx-teleported-src] {
-  display: contents;
 }
 
 ::selection {
