@@ -538,16 +538,28 @@ configure_selinux() { # <instance>
     semanage fcontext -a -t httpd_sys_content_t "$dir/site(/.*)?" 2>/dev/null || semanage fcontext -m -t httpd_sys_content_t "$dir/site(/.*)?"
     restorecon -R "$dir/data" "$dir/incoming" "$dir/site"
 }
+# Whether this Caddy carries a live socket on the connection the page came over
+# (WebSocket over HTTP/2). An older one may advertise it and then fail the socket.
+caddy_shares_connection() {
+    local have
+    have=$(caddy version 2>/dev/null | sed -n '1s/^v\([0-9.]*\).*/\1/p')
+    [[ -n $have && $(printf '%s\n' 2.11.7 "$have" | sort -V | head -n 1) == 2.11.7 ]]
+}
 configure_caddy_environment() {
     install -d -m 0755 /etc/systemd/system/caddy.service.d
-    local dropin=/etc/systemd/system/caddy.service.d/bilibi.conf new
+    local dropin=/etc/systemd/system/caddy.service.d/bilibi.conf new live=()
     new=$(mktemp)
+    if caddy_shares_connection; then
+        live=('# Open pages reuse their first connection for live updates (docs/server-install.md).'
+            'Environment=GODEBUG=http2xconnect=1')
+    fi
     printf '%s\n' \
         '[Service]' \
         'EnvironmentFile=-/opt/bilibi/*/caddy-env' \
         '# The packaged unit uses --environ, which would write DNS tokens to the journal.' \
         'ExecStart=' \
         'ExecStart=/usr/bin/caddy run --config /etc/caddy/Caddyfile' \
+        "${live[@]}" \
         >"$new"
     cmp -s "$new" "$dropin" || { install -m 0644 "$new" "$dropin"; caddy_restart=1; }
     rm -f "$new"
