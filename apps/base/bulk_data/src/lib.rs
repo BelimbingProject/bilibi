@@ -1097,13 +1097,21 @@ impl BulkData {
                 bilibi_authz::authorize_key(client, scope, VIEW).await?;
                 let run = store::load(client, scope, *run, false).await?;
                 Self::pausable(&run, *version)?;
-                Ok(json!({
-                    "summary": format!(
-                        "Pause {} of {}; rows already written stay and you can continue from row {}",
-                        if run.state == RunState::Running { "the import" } else { "the check" },
+                let summary = if run.state == RunState::Running {
+                    format!(
+                        "Pause the import of {} before row {} and keep rows already written",
                         run.file_name,
                         run.next_row + 1
-                    ),
+                    )
+                } else {
+                    format!(
+                        "Pause the check of {} before row {} with no records written",
+                        run.file_name,
+                        run.next_row + 1
+                    )
+                };
+                Ok(json!({
+                    "summary": summary,
                     "run_id": run.id,
                     "version": run.version,
                     "done": run.next_row,
@@ -1131,8 +1139,19 @@ impl BulkData {
                 bilibi_authz::authorize_key(client, scope, VIEW).await?;
                 let run = store::load(client, scope, *run, false).await?;
                 Self::cancellable(&run, *version)?;
+                let summary = if run.pass == Some(Pass::Run) {
+                    format!(
+                        "Stop the import of {} and keep rows already written",
+                        run.file_name
+                    )
+                } else {
+                    format!(
+                        "Stop the check of {} with no records written",
+                        run.file_name
+                    )
+                };
                 Ok(
-                    json!({"summary": format!("Stop {} of {}; rows already written stay", if run.pass == Some(Pass::Run) { "the import" } else { "the check" }, run.file_name), "run_id": run.id, "version": run.version, "done": run.next_row, "rows": run.row_count}),
+                    json!({"summary": summary, "run_id": run.id, "version": run.version, "done": run.next_row, "rows": run.row_count}),
                 )
             }
             Action::Undo { run, version } => {

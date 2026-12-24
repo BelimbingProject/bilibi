@@ -4,7 +4,7 @@
 //! Cancel; and it lists each row's result for the dry run or the real run,
 //! with the file of failed rows. The mapping is kept here as the person edits
 //! it, and sent with the contract that starts a pass.
-use super::{dismiss, render, status, view, when, Confirmation, Pages, INDEX};
+use super::{dismiss, is_run, render, status, view, when, Confirmation, Pages, INDEX};
 use crate::load::auto_mapping;
 use crate::{
     mapping::FieldErrors, FieldMap, Format, Kind, Mapping, Outcome, Pass, Policy, RowQuery, Run,
@@ -234,6 +234,11 @@ pub(super) struct Detail {
 
 fn dom(name: &str) -> String {
     name.replace(['_', '.'], "-")
+}
+
+fn show_working(run: &Run) -> bool {
+    (run.state.working() || run.state == RunState::Paused || run.stopped)
+        && run.state != RunState::Undoing
 }
 
 fn row_count_text(count: i32) -> String {
@@ -494,7 +499,7 @@ impl Detail {
                     return Ok(());
                 };
                 let input = json!({"run_id": run.id, "version": run.version, "mapping": mapping});
-                let (rows, file) = (row_count_text(run.row_count), run.file_name.clone());
+                let rows = row_count_text(run.row_count);
                 self.confirm = None;
                 let (event, contract) = if event == "preview" {
                     ("preview", "base.bulk_data.import.preview")
@@ -510,9 +515,9 @@ impl Detail {
                     self.say(
                         StatusKind::Success,
                         if event == "preview" {
-                            format!("Checking {rows} from {file}. The check writes no records. Each row's result appears below.")
+                            format!("Checking {rows}.")
                         } else {
-                            format!("Importing {rows} from {file}. You get a notice when it finishes.")
+                            format!("Importing {rows}.")
                         },
                     );
                 }
@@ -542,6 +547,7 @@ impl Detail {
             "pause" => {
                 self.confirm = None;
                 let Some(run) = &self.run else { return Ok(()) };
+                let running = is_run(run);
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
@@ -554,12 +560,20 @@ impl Detail {
                     )
                     .await?
                 {
-                    self.say(StatusKind::Info, "Import paused.");
+                    self.say(
+                        StatusKind::Info,
+                        if running {
+                            "Import paused."
+                        } else {
+                            "Check paused."
+                        },
+                    );
                 }
             }
             "resume" => {
                 self.confirm = None;
                 let Some(run) = &self.run else { return Ok(()) };
+                let running = is_run(run);
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
@@ -572,12 +586,20 @@ impl Detail {
                     )
                     .await?
                 {
-                    self.say(StatusKind::Success, "Import resumed.");
+                    self.say(
+                        StatusKind::Success,
+                        if running {
+                            "Import resumed."
+                        } else {
+                            "Check resumed."
+                        },
+                    );
                 }
             }
             "cancel" => {
                 self.confirm = None;
                 let Some(run) = &self.run else { return Ok(()) };
+                let running = is_run(run);
                 let input = json!({"run_id": run.id, "version": run.version});
                 if self
                     .submit(
@@ -590,7 +612,14 @@ impl Detail {
                     )
                     .await?
                 {
-                    self.say(StatusKind::Success, "Import stopped.");
+                    self.say(
+                        StatusKind::Success,
+                        if running {
+                            "Import stopped."
+                        } else {
+                            "Check stopped."
+                        },
+                    );
                 }
             }
             "undo" => {
@@ -936,9 +965,7 @@ impl Detail {
                 })?),
             }
         }
-        if (run.state.working() || run.state == RunState::Paused || run.stopped)
-            && run.state != RunState::Undoing
-        {
+        if show_working(&run) {
             parts.push(self.working(&run, may_create)?);
         }
         if undo.supported
@@ -964,7 +991,7 @@ impl Detail {
             );
         }
         if self.confirm.is_some() {
-            if let Some(dialog) = self.dialog()? {
+            if let Some(dialog) = self.dialog(&run)? {
                 parts.push(dialog);
             }
         }
@@ -1593,7 +1620,7 @@ impl Detail {
     }
 
     fn working(&self, run: &Run, may_create: bool) -> Result<Html> {
-        let is_run = run.pass == Some(Pass::Run) || run.state == RunState::Running;
+        let is_run = is_run(run);
         let counts = if is_run { run.run } else { run.preview };
         let progress_label = if run.held {
             format!("Held at {} of {} rows", run.progress(), run.row_count)
@@ -1606,10 +1633,25 @@ impl Detail {
         } else {
             format!("Checking {} of {} rows", run.progress(), run.row_count)
         };
-        let caption = format!(
-            "{} created · {} updated · {} skipped · {} errors",
-            counts.create, counts.update, counts.skip, counts.error
-        );
+        let actions = self.pages.bulk.reports_actions(&run.record_type) || counts.action > 0;
+        let caption = match (is_run, actions) {
+            (true, true) => format!(
+                "{} created · {} updated · {} actions completed · {} skipped · {} errors",
+                counts.create, counts.update, counts.action, counts.skip, counts.error
+            ),
+            (true, false) => format!(
+                "{} created · {} updated · {} skipped · {} errors",
+                counts.create, counts.update, counts.skip, counts.error
+            ),
+            (false, true) => format!(
+                "{} to create · {} to update · {} actions to complete · {} to skip · {} errors",
+                counts.create, counts.update, counts.action, counts.skip, counts.error
+            ),
+            (false, false) => format!(
+                "{} to create · {} to update · {} to skip · {} errors",
+                counts.create, counts.update, counts.skip, counts.error
+            ),
+        };
         let bar_kind = if run.held || run.stopped || run.state == RunState::Paused {
             StatusKind::Warning
         } else {
@@ -1626,31 +1668,47 @@ impl Detail {
         let text = if run.source.is_none()
             && (run.state == RunState::Paused || run.stopped || run.held)
         {
-            "The uploaded file is unavailable. Upload it again to import the remaining rows."
-                .to_owned()
+            Some(if is_run {
+                "The uploaded file is unavailable. Upload it again to import the remaining rows."
+                    .to_owned()
+            } else {
+                "The uploaded file is unavailable. Upload it again to check the remaining rows."
+                    .to_owned()
+            })
         } else if run.held {
-            "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
-                .to_owned()
+            Some(
+                "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
+                    .to_owned(),
+            )
         } else if run.stopped {
-            format!(
+            Some(format!(
                 "Stopped at row {}. Click Continue to resume from row {}, or cancel.",
                 run.progress(),
                 run.progress() + 1
-            )
+            ))
         } else if run.state == RunState::Paused {
-            format!(
-                "Paused at row {}. Already written rows stay in place.",
-                run.progress()
-            )
+            Some(if is_run {
+                format!(
+                    "Paused at row {}. Already written rows stay in place.",
+                    run.progress()
+                )
+            } else {
+                format!(
+                    "Paused at row {}. No records have been written.",
+                    run.progress()
+                )
+            })
         } else {
-            "Rows appear below as they are processed, newest first.".to_owned()
+            None
         };
-        body.push(&render(Alert {
-            kind: bar_kind,
-            id: "import-progress",
-            class: "",
-            body: Html::text(&text),
-        })?);
+        if let Some(text) = text {
+            body.push(&render(Alert {
+                kind: bar_kind,
+                id: "import-progress",
+                class: "",
+                body: Html::text(&text),
+            })?);
+        }
         if may_create {
             let mut buttons = Vec::new();
             if (run.state == RunState::Paused || run.stopped || run.held) && run.source.is_some() {
@@ -1693,6 +1751,7 @@ impl Detail {
         }
         render(Card {
             id: "import-working",
+            inner_class: "ui-surface",
             body,
             ..Card::default()
         })
@@ -1855,7 +1914,6 @@ impl Detail {
                 .load(results, |row: &crate::RowResult| row.row.to_string());
         }
         let preview = pass == Pass::Preview;
-        let live_stream = run.state.working() || run.state == RunState::Paused;
         let download = if counts.error > 0 && run.source.is_some() && info.is_some() {
             let href = format!(
                 "/imports/{}/failed-rows{}",
@@ -1880,73 +1938,74 @@ impl Detail {
                 "Import results"
             },
             id: "import-results-heading",
-            description: match (preview, live_stream) {
-                (true, true) => "Dry-run rows, newest first. Nothing is written.",
-                (true, false) => "Dry-run results. Nothing was written.",
-                (false, true) => "Newest rows first while running.",
-                (false, false) => "Processed rows in file order.",
-            },
             actions: download,
             ..SectionHeading::default()
         })?;
-        let would = |done: &str, will: &str| {
-            if preview {
-                will.to_owned()
-            } else {
-                done.to_owned()
-            }
-        };
-        let (created, updated, skipped, failed) = (
-            would("Created", "To create"),
-            would("Updated", "To update"),
-            would("Skipped", "To skip"),
-            would("Not imported", "With errors"),
-        );
-        let count = |n: i64| Html::text(&n.to_string());
         let actions = self.pages.bulk.reports_actions(&run.record_type) || counts.action > 0;
-        let mut items = vec![
-            Fact {
-                title: &created,
-                id: "import-count-create",
-                value: count(counts.create),
-            },
-            Fact {
-                title: &updated,
-                id: "import-count-update",
-                value: count(counts.update),
-            },
-        ];
-        if actions {
-            items.push(Fact {
-                title: if preview {
-                    "Actions to complete"
+        let active_pass = if is_run(run) {
+            Pass::Run
+        } else {
+            Pass::Preview
+        };
+        if !(show_working(run) && pass == active_pass) {
+            let would = |done: &str, will: &str| {
+                if preview {
+                    will.to_owned()
                 } else {
-                    "Actions completed"
+                    done.to_owned()
+                }
+            };
+            let (created, updated, skipped, failed) = (
+                would("Created", "To create"),
+                would("Updated", "To update"),
+                would("Skipped", "To skip"),
+                would("Not imported", "With errors"),
+            );
+            let count = |n: i64| Html::text(&n.to_string());
+            let mut items = vec![
+                Fact {
+                    title: &created,
+                    id: "import-count-create",
+                    value: count(counts.create),
                 },
-                id: "import-count-action",
-                value: count(counts.action),
-            });
+                Fact {
+                    title: &updated,
+                    id: "import-count-update",
+                    value: count(counts.update),
+                },
+            ];
+            if actions {
+                items.push(Fact {
+                    title: if preview {
+                        "Actions to complete"
+                    } else {
+                        "Actions completed"
+                    },
+                    id: "import-count-action",
+                    value: count(counts.action),
+                });
+            }
+            items.extend([
+                Fact {
+                    title: &skipped,
+                    id: "import-count-skip",
+                    value: count(counts.skip),
+                },
+                Fact {
+                    title: &failed,
+                    id: "import-count-error",
+                    value: count(counts.error),
+                },
+            ]);
+            html.push(&render(Card {
+                id: "import-counts",
+                body: render(Facts {
+                    id: "import-counts-list",
+                    items,
+                })?,
+                ..Card::default()
+            })?);
         }
-        items.extend([
-            Fact {
-                title: &skipped,
-                id: "import-count-skip",
-                value: count(counts.skip),
-            },
-            Fact {
-                title: &failed,
-                id: "import-count-error",
-                value: count(counts.error),
-            },
-        ]);
-        html.push(&render(Card {
-            id: "import-counts",
-            body: render(Facts {
-                id: "import-counts-list",
-                items,
-            })?,
-            ..Card::default()
-        })?);
         if preview && counts.skip > 0 {
             html.push(&render(Alert {
                 kind: StatusKind::Warning,
@@ -2128,15 +2187,24 @@ impl Detail {
         Ok(html)
     }
 
-    fn dialog(&self) -> Result<Option<Html>> {
+    fn dialog(&self, run: &Run) -> Result<Option<Html>> {
         let Some(confirm) = &self.confirm else {
             return Ok(None);
         };
         Ok(Some(match confirm {
-            Confirm::Cancel => render(Confirmation {
+            Confirm::Cancel if is_run(run) => render(Confirmation {
                 id: "import-cancel-confirm",
                 consequence: "Stop this import?",
                 detail: "Rows already written stay in place. Remaining rows will not be imported.",
+                confirm: "Stop",
+                working: "Stopping…",
+                confirm_event: "cancel",
+                cancel_event: "dismiss_confirm",
+            })?,
+            Confirm::Cancel => render(Confirmation {
+                id: "import-cancel-confirm",
+                consequence: "Stop this check?",
+                detail: "No records have been written, and remaining rows will not be checked.",
                 confirm: "Stop",
                 working: "Stopping…",
                 confirm_event: "cancel",

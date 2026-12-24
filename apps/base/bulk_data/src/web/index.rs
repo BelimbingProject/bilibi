@@ -1,6 +1,6 @@
 //! The tenant's import history, the person's export history and the company's
 //! bulk update history.
-use super::{dismiss, render, status, view, when, Confirmation, Pages, NEW};
+use super::{dismiss, is_run, render, status, view, when, Confirmation, Pages, NEW};
 use crate::{ExportRun, Run, RunState, UpdateRun, CREATE};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
@@ -266,6 +266,7 @@ impl Index {
             return Ok(Html::EMPTY);
         }
         let key = run.id.to_string();
+        let run_pass = is_run(run);
         let mut actions = Html::EMPTY;
         if run.state.pausable() && !run.stopped && !run.held {
             actions.push(&render(IconButton {
@@ -274,7 +275,14 @@ impl Index {
                 event: "pause",
                 name: "run",
                 value: &key,
-                ..IconButton::new("pause", "Pause import")
+                ..IconButton::new(
+                    "pause",
+                    if run_pass {
+                        "Pause import"
+                    } else {
+                        "Pause check"
+                    },
+                )
             })?);
             actions.push(&render(IconButton {
                 id: &format!("imports-cancel-{key}"),
@@ -282,7 +290,14 @@ impl Index {
                 event: "request_cancel",
                 name: "run",
                 value: &key,
-                ..IconButton::new("stop", "Cancel import")
+                ..IconButton::new(
+                    "stop",
+                    if run_pass {
+                        "Cancel import"
+                    } else {
+                        "Cancel check"
+                    },
+                )
             })?);
         } else if run.state == RunState::Paused || (run.state.pausable() && run.held) {
             if run.source.is_some() {
@@ -294,10 +309,11 @@ impl Index {
                     value: &key,
                     ..IconButton::new(
                         "play",
-                        if run.held {
-                            "Resume import"
-                        } else {
-                            "Continue import"
+                        match (run.held, run_pass) {
+                            (true, true) => "Resume import",
+                            (true, false) => "Resume check",
+                            (false, true) => "Continue import",
+                            (false, false) => "Continue check",
                         },
                     )
                 })?);
@@ -308,7 +324,14 @@ impl Index {
                 event: "request_cancel",
                 name: "run",
                 value: &key,
-                ..IconButton::new("stop", "Cancel import")
+                ..IconButton::new(
+                    "stop",
+                    if run_pass {
+                        "Cancel import"
+                    } else {
+                        "Cancel check"
+                    },
+                )
             })?);
         } else if can_undo {
             actions.push(&render(IconButton {
@@ -519,11 +542,19 @@ impl Index {
                 run.id == id && (!matches!(confirm, RowConfirm::Undo) || undoable.contains(&id))
             }) {
                 let (consequence, detail, confirm_label, working, event) = match confirm {
-                    RowConfirm::Cancel => (
+                    RowConfirm::Cancel if is_run(run) => (
                         format!("Stop importing {}?", run.file_name),
                         "Rows already written stay in place; any untouched created records can still be undone afterwards."
                             .to_owned(),
                         "Stop import",
+                        "Stopping…",
+                        "cancel",
+                    ),
+                    RowConfirm::Cancel => (
+                        format!("Stop checking {}?", run.file_name),
+                        "No records have been written, and remaining rows will not be checked."
+                            .to_owned(),
+                        "Stop check",
                         "Stopping…",
                         "cancel",
                     ),
