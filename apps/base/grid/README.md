@@ -159,7 +159,7 @@ number, `min`/`max` an ordered value, `latest` a table with a time field.
 reachable columns (paths up to three links, 50 results at most, 4096 candidates
 at most).
 
-The [FlexTable picker](../ui/README.md#column-picker) uses the same scoped candidate walk before search ranking and pagination. Each load excludes shown specs and paths the page already draws in a slot. At the walked column limit, only removed built-ins remain available. The picker sends names and specs to the browser. Selecting a column uses the normal view and projection checks.
+The [FlexTable picker](../ui/README.md) uses the same scoped candidate walk before search ranking and pagination. Each load excludes shown specs and paths the page already draws in a slot. At the walked column limit, only removed built-ins remain available. The picker sends names and specs to the browser. Selecting a column uses the normal view and projection checks.
 
 ### Owner scalar sorting
 

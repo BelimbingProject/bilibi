@@ -4,8 +4,7 @@
 //! contract through `PageContracts` (declared in `PageWrites`), except
 //! receiving a file, which stores it with `store_file`, and closing a dialog,
 //! which discards the file it stored with `discard_files` (listed page-write
-//! gaps, as Bulk data's receive). No Bilimbi counterpart; the shapes follow
-//! `cx/activities` and Core Person's list and record pages.
+//! gaps, as Bulk data's receive). The shapes follow Core Person's list and record pages.
 mod customers;
 mod dialog;
 mod export;

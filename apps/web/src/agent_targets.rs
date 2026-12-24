@@ -4,7 +4,7 @@
 //! operation's registry key, the record kind its key belongs to
 //! (`Records::kind_of_operation`), how many records, and the id when it was
 //! exactly one. A name is looked up when it is shown, with the reader's own
-//! access, and is never stored here. No Bilimbi counterpart.
+//! access, and is never stored here.
 use bilibi_base::integration::Target;
 use bilibi_base::records::Records;
 use serde_json::Value;

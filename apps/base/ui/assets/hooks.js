@@ -1,7 +1,6 @@
 // Browser behaviour for the shared form controls in templates/forms.html:
 // CodeInput, ColourInput, Combobox, SecretReveal, SecretClear, SecretStored and
 // DisclosureDismiss, MultiSelect, LocationAction, FilterSheet, DateInput (plus the dashboard's DashboardSort and the form Fold).
-// The LiveView JS commands are folded into the hooks.
 // Each registers with the shared `data-hook` runtime in ui.js
 // (BilibiUI.registerHook), which mounts a control when it enters the
 // document, calls updated when its subtree is patched and destroyed when it

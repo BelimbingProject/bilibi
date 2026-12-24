@@ -15,8 +15,7 @@
 //     the server's count, which is the truth.
 //   * Remove sends `upload_cancel`; the server drops the entry and re-renders.
 //   * A submit while a file is still arriving is held and re-raised once
-//     every file has arrived, as LiveView waits for its uploads before the
-//     submit event. The owner consumes only completed files, so nothing
+//     every file has arrived. The owner consumes only completed files, so nothing
 //     half-received can reach it either way.
 //   * A dropped socket ends every stream: the remounted state holds no bytes,
 //     and the rows it renders say so.

@@ -1,8 +1,8 @@
 {#- The flexible table. Classes, ids, ARIA and data attributes are set here; the
     typed model is src/flex_table.rs and the browser half assets/flex_table.js.
-    phx-click/phx-value-* become data-event/data-op/data-* (live.js copies a
-    button's data-* into the event), phx-change becomes data-change and
-    phx-debounce data-debounce. The zoom controls carry data-zoom-op and no
+    A click raises data-event with data-op and the other data-* (live.js copies
+    a button's data-* into the event); data-change raises a change, after
+    data-debounce. The zoom controls carry data-zoom-op and no
     data-event: the FlexTable hook raises each press. The notch is
     data-live-ignore so the bar stays as the person left it across replies.
     Only these shared fragments use the safe filter. -#}

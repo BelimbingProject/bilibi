@@ -265,7 +265,7 @@ Width is a shared decision. Every page uses `PageVariant`. `List` and `Detail` t
 - The arrangement is remembered per account and page (`PageColumns`). An address that carries it wins. "Reset to default columns" forgets it.
 - Every scalar detail field is available in the table tab under its detail label; shared `RecordField` definitions keep them together. Existing defaults stay unchanged. Long text, files and nested collections stay on the detail page. Restrictions apply to the tab and cells as they do to the record.
 - Catalog and field contract: `apps/base/grid/README.md`.
-- **Saved views are named by the system**, from the filters then the sort ("Bug · By Submitted ↓"), with 2, 3 … after a name that is taken. Nobody types a name. See [Grid's shared list views contract](apps/base/grid/README.md#shared-list-views-686).
+- **Saved views are named by the system**, from the filters then the sort ("Bug · By Submitted ↓"), with 2, 3 … after a name that is taken. Nobody types a name. See [Grid's shared list views contract](apps/base/grid/README.md#saved-and-shared-list-views-686-1651).
 
 ## Record pages
 

@@ -1,7 +1,7 @@
 //! The consent panel on the Core person page and the suppressions page.
 //! Reads use the `Consent` facade, which rechecks capabilities; every write
 //! calls an operation contract through `PageContracts` (declared in
-//! `PageWrites`). No Bilimbi counterpart; the shapes follow Core Person's
+//! `PageWrites`). The shapes follow Core Person's
 //! list and Core Company's record panels.
 mod panel;
 mod suppressions;

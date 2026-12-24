@@ -1,7 +1,7 @@
 //! The portal-access panel on a Person's record (embed `person.portal-access`,
 //! `core/person` record context): the customer accounts that sign in as this
 //! Person and the invitations sent to them, with Invite, Resend, Revoke and
-//! Restore. Bilimbi has no customer portal.
+//! Restore.
 //!
 //! One thing, one door: every write goes through the same operation
 //! contracts as the staff page and agents (`operations.rs`, `INVITE`,

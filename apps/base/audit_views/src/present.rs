@@ -383,7 +383,7 @@ pub struct Presentation {
     pub diagnostic: bool,
 }
 
-/// `Map.get(payload, key)` read the way Elixir's `to_string/1` reads it.
+/// A text, number or yes/no payload value as text.
 pub(crate) fn text(payload: &Value, key: &str) -> Option<String> {
     match payload.get(key)? {
         Value::String(text) => Some(text.clone()),

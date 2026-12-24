@@ -287,8 +287,8 @@ fn position(value: &Value, column: &Column, range: Option<&Range>) -> Option<(f6
     ))
 }
 
-/// The text a categorical colour is hashed from: Elixir's `to_string` of the
-/// value held, so the same word wears the same band.
+/// The text a categorical colour is hashed from, taken from the value held,
+/// so the same word wears the same band.
 fn category_text(value: &Value, column: &Column) -> String {
     match (value, column.ty) {
         (Value::String(raw), FieldType::DateTime) => match raw.parse::<Timestamp>() {

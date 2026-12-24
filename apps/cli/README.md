@@ -59,7 +59,7 @@ bilibi-axi hello
 | Code | Meaning |
 | --- | --- |
 | `NO_CONNECTION` | No answer came back: the network or the address |
-| `BLOCKED_BEFORE_BILIBI` | Something in front of Bilibi answered with a page that is not JSON: a firewall or CDN ([server installation](../../docs/server-install.md#a-firewall-or-cdn-in-front-of-bilibi)) |
+| `BLOCKED_BEFORE_BILIBI` | Something in front of Bilibi answered with a page that is not JSON: a firewall or CDN ([server installation](../../docs/server-install.md#a-firewall-identity-proxy-or-cdn-in-front-of-bilibi)) |
 | `NOT_SIGNED_IN`, `SIGN_IN_NEEDED`, `AUTHORIZATION_PENDING` | The sign-in: run `login` |
 | `AI_SWITCHED_OFF` | The connection's switch is off; the answer carries the settings address |
 | `FORBIDDEN`, `INVALID_INPUT`, `PLAN_REJECTED`, `UNKNOWN_OPERATION`, … | The server's own answer about this request, with its fields. `INVALID_INPUT` also lists the operation's input fields |

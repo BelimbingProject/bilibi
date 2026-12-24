@@ -1,6 +1,6 @@
 //! A library of documents with revisions, related to records in any area
-//! (`core/document`). See `README.md`. This Domain has no Bilimbi
-//! counterpart; files are private `base/artifacts` documents owned here
+//! (`core/document`). See `README.md`.
+//! Files are private `base/artifacts` documents owned here
 //! (the owner adapter pattern of Core Company's files), and related records
 //! are `base/records` references (the records reference holder).
 mod agent_operations;

@@ -117,8 +117,7 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   `data-live-ignore` subtree (except its `data-*` attributes) alone, keeps the
   `aria-expanded` a person gave the trigger of a `data-live-expanded`
   disclosure (a multi-select whose checkboxes raise a `data-change` event stays
-  open through the reply, as a LiveView JS command's attribute survives a
-  patch), and never
+  open through the reply), and never
   descends into an iframe; a frame whose id and order are unchanged keeps its
   document, including when keyed siblings before it leave (they are removed
   around it rather than it being moved, since a moved frame reloads). Focus and selection are restored by id when the focused element was
@@ -187,8 +186,7 @@ name; any other name carries its last value. A form
 also marked `data-change` raises the same intent as
 its values change: at once for a select, after a control's `data-debounce`
 milliseconds of typing, and at once on commit or Enter; identical values raised
-twice within 500ms are sent once, and the form is not reset afterwards. As
-with LiveView, a reply sets every control of a `data-change` form to the
+twice within 500ms are sent once, and the form is not reset afterwards. A reply sets every control of a `data-change` form to the
 rendered value except the focused one, so Clear and Back reach the filters
 while typing continues undisturbed. Such a form submits as one more change,
 unless `data-submit-event` names the event its submission raises instead: the Geonames postcode dialog
