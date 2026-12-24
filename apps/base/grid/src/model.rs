@@ -109,7 +109,8 @@ pub struct TableDecl {
     pub id: &'static str,
     pub label: &'static str,
     list_address: Option<&'static str>,
-    /// What an account needs to read any row; checked before a path may touch it.
+    /// The primary capability an account needs to read any row; see
+    /// [`TableDecl::requires`] for additional ones.
     pub capability: &'static str,
     additional_capabilities: &'static [&'static str],
     pub source: Source,
@@ -124,8 +125,8 @@ pub struct TableDecl {
     /// restriction reaches the audit views of those rows. One table claims a type.
     pub record_types: &'static [&'static str],
     /// The field holding the account that owns a row (a deal's owner, a
-    /// case's assignee), for record reach (#683). Required exactly when the
-    /// table's capability supports reach (`CapabilityDefinition::with_reach`).
+    /// case's assignee), for record reach (#683). Required exactly when a
+    /// required capability supports reach (`CapabilityDefinition::with_reach`).
     pub owner: Option<&'static str>,
     /// The field holding the Core team a row is filed under (a case's queue
     /// team), which "my team's" reach also admits. Needs `owner`.
@@ -213,8 +214,8 @@ impl TableDecl {
         }
     }
     /// Names the integer field holding the account that owns a row. Grid
-    /// then keeps a reader to the rows their reach on the table's capability
-    /// admits (#683).
+    /// then keeps a reader to the rows their reach on the table's required
+    /// capabilities admits (#683).
     pub const fn owner(self, field: &'static str) -> Self {
         Self {
             owner: Some(field),

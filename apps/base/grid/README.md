@@ -74,7 +74,7 @@ Nothing executes a source at boot.
 A table with a required capability that supports record reach (`CapabilityDefinition::with_reach`, `apps/base/authz/README.md`, "Record reach") names the integer field holding each row's owner, and optionally its Core team: `TableDecl::new(...).owner("owner_user_id").team("team_id")`.
 
 - The scoped catalog uses the narrowest reach across the required capabilities from `effective_grants`. When it is narrower than all, every read wraps the source in `Reach::predicate` on those fields: projections, row pages, summaries, stats, lenses, scalar joins, text search, Base Search and Base Records. `Table::reach` says which; `Table::scoped_source` is the statement. Put `scoped_source()`, never `source().sql`, into a statement that reads rows.
-- Boot refuses a table read under a key with reach that names no owner field, and an owner field on a table whose key has none.
+- Boot refuses a table with a reach-bearing required capability that names no owner field, and an owner field on a table where no required capability has reach.
 - A child table guarded by the same key (lines of a deal) selects its parent's owner, or every line would show.
 - A parent's oversight read skips a table it reaches only partly.
 
