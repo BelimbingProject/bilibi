@@ -1,5 +1,5 @@
-{#- The New/Edit Postcode form inside the dialog (`postcode-form`). Values change raises validate-postcode (phx-change);
-    Enter or Save raises save-postcode with the same values (phx-submit). -#}
+{#- The New/Edit Postcode form inside the dialog (`postcode-form`). A change raises validate-postcode;
+    Enter or Save raises save-postcode with the same values. -#}
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as form -%}
 <form id="postcode-form" data-preserve-newer-draft data-event="validate-postcode" data-change data-submit-event="save-postcode" class="ui-before ui-form">

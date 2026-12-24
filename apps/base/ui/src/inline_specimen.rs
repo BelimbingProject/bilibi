@@ -172,8 +172,8 @@ impl InlineSpecimen {
     }
 }
 
-/// The inline facts of the component specimen, mirroring the samples of
-/// The Design Library (`design_library_live.html.heex`). The specimen has
+/// The inline facts of the component specimen, mirroring the Design Library's
+/// samples. The specimen has
 /// no live socket, so these show the read and outcome states only; the
 /// lifecycle is demonstrated by the `u5-inline` running app.
 pub struct InlineSamples {

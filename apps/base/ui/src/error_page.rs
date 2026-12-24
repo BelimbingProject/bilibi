@@ -1,6 +1,6 @@
 //! The error documents: the production card for every failed page request
 //! (one sentence and a way back) and, for debug builds only, the developer
-//! page that explains an internal error (Phoenix's debug error page).
+//! page that explains an internal error.
 //! `error_card` is that card alone, for a signed-in staff page inside the
 //! shell. `error_document` wraps it in the credential layout as a whole
 //! document that links only the stylesheet, so a broken script or live

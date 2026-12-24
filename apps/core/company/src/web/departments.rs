@@ -706,8 +706,7 @@ impl Departments {
                 // A status the reader is restricted from offers no change.
                 let status =
                     (!department.is_restricted("status")).then_some(department.status.as_str());
-                // Each status change is its own event (one `update_status` with
-                // `phx-value-status`); the row id travels
+                // Each status change is its own event; the row id travels
                 // as the button's value.
                 let buttons: [(bool, &str, &str, String, &str); 4] = [
                     (

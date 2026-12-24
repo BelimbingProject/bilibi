@@ -456,7 +456,7 @@ impl FlexSample {
     }
 }
 
-/// Elixir term order for the set's values: numbers before text, a missing
+/// The sort order of the set's values: numbers before text, a missing
 /// value as the empty text; instants by their ISO reading.
 fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
     let key = |value: &Value| match value {

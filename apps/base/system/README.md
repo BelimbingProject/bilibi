@@ -28,12 +28,11 @@ services. No unit tests or test-only infrastructure are included.
 System Info reads facts once per HTTP navigation, as a static
 snapshot. A mounted page retains those facts while the live transport keeps
 shell panels and authorization active; background refresh does not re-probe.
-Rust replaces Elixir/OTP/ERTS with the actual compiler, Tokio worker
+The runtime facts are the compiler, the Tokio workers
 and live process facts from Perf. The Database card exercises a fresh bounded
 query, exposes no connection string or credentials, and distinguishes an
 unreachable database from a missing probe. Applications lists the installed
-registry modules with their workspace version, rather than pretending Rust
-has loaded OTP applications. The environment is explicitly the build profile,
+registry modules with their workspace version. The environment is explicitly the build profile,
 debug means debug assertions, and timezone describes UTC timestamp storage.
 `APP_ORIGIN` follows the Web command's configured origin and default.
 The Health card's Mail line is `Mailer::ready()` (`base/mail`): the

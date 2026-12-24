@@ -12,7 +12,7 @@ use bilibi_database::{Db, Error};
 use bilibi_tenancy::Scope;
 use tokio_postgres::{GenericClient, Row};
 
-/// Ecto's words for the `name_changeset` refusals.
+/// Why a name write was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum NameWriteError {
     #[error("Not found")]

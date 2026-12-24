@@ -1,7 +1,7 @@
 //! Pages and panels: the activity list, an activity's record page and the
 //! activities panels on record pages. Reads use the `Activities` facade;
 //! every write calls an operation contract through `PageContracts`
-//! (declared in `PageWrites`). No Bilimbi counterpart; the shapes follow
+//! (declared in `PageWrites`). The shapes follow
 //! Core Person's list and record pages and Core Company's record panels.
 mod feed;
 mod form;

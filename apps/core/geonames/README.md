@@ -63,7 +63,7 @@ working unchanged, and `page_postcodes` reports each row's `provenance`
 - `PostcodeDraft` is a partial form (`from_params` takes the present keys): a
   `None` field is left as it is, so an inline place-name correction sends only
   `place_name`; an empty string clears an optional field. Refusals come back
-  as `PostcodeWriteError::Invalid(Vec<FieldError>)` in Ecto's words (`can't be
+  as `PostcodeWriteError::Invalid(Vec<FieldError>)` in fixed words (`can't be
   blank`, `has invalid format`, `is not available`, `should be at most 20
   character(s)`, `must be less than or equal to 90`, …). The country and Admin1 must exist; `admin1_code` takes GeoNames'
   raw value (`14`) or the full identity (`MY.14`) and is stored raw, with

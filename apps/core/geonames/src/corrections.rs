@@ -560,7 +560,7 @@ async fn materialize(
     Ok(())
 }
 
-/// Ecto's words for the same refusals.
+/// The words for the same refusals.
 const BLANK: &str = "can't be blank";
 const INVALID: &str = "is invalid";
 const FORMAT: &str = "has invalid format";
@@ -593,7 +593,7 @@ fn number<T: Copy + PartialOrd + std::fmt::Display + std::str::FromStr>(
 
 /// The record a draft asks for over `base` (the row as it is; none when
 /// creating), or every refusal at once. Only present fields are validated and
-/// changed, as Ecto casts a form; the country and Admin1 are checked against
+/// changed; the country and Admin1 are checked against
 /// the imported reference data. An Admin1 is resolved only when the draft
 /// changes it or moves the record to another country, so a place-name
 /// correction of an upstream row whose admin code is not an Admin1 identity

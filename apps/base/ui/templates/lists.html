@@ -1,7 +1,7 @@
 {#- The operational-list surface: filter toolbar, pagination, table with its
     sort heading, and empty state. Classes, ids, ARIA and anatomy are set here; typed models live in src/lists.rs and URL state in
-    src/list_state.rs. phx-click/phx-value-* become data-event/data-*,
-    phx-change becomes data-change (live.js) and phx-debounce data-debounce.
+    src/list_state.rs. A click raises data-event with its data-*; data-change
+    raises a change (live.js), after data-debounce.
     Import with {% import "lists.html" as lists %} and pass a typed model.
     Only these shared fragments use the safe filter. -#}
 {%- import "components.html" as ui -%}

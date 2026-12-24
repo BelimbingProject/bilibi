@@ -146,9 +146,9 @@ fn field(c: &Value, state: &State) -> Field {
         ..Attrs::default()
     };
     if form == "sample" {
-        // Phoenix sends undeferred text changes immediately; the shared native
-        // form transport schedules input events when a debounce is named.
-        let debounce = match string(c, "phx-debounce") {
+        // The shared form transport sends input events only when a debounce is
+        // named, so a sample without one gets 1 ms.
+        let debounce = match string(c, "debounce") {
             "" => "1",
             copied => copied,
         };

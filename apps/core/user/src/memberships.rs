@@ -1,5 +1,4 @@
-//! Tenant membership invitations for issue 147. This mirrors Bilimbi's user
-//! invitation boundary while keeping the invited account tenant-owned and the
+//! Tenant membership invitations for issue 147, keeping the invited account tenant-owned and the
 //! accepted sign-in installation-wide.
 use crate::{
     accounts::{field_error, validate_email, validate_name, FieldError},

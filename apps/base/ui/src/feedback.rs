@@ -195,8 +195,7 @@ pub struct FlashGroup<'a> {
 /// pinned in the toast rail at the bottom right, above the status bar, so a
 /// message that came with a redirect stays in view and does not cover the header.
 /// Its messages belong to no page, so closing one only hides it: no
-/// `clear-flash` event reaches the page it landed on (Bilimbi: LiveView clears
-/// a landing flash itself, `lv:clear-flash`).
+/// `clear-flash` event reaches the page it landed on.
 #[derive(Template, Debug, Default)]
 #[template(
     source = r#"{% import "feedback.html" as ui %}{% call ui::flash_group(id=id, messages=flash, local=true) %}{% endcall %}"#,

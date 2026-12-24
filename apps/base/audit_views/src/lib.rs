@@ -3,7 +3,7 @@
 //! stay in `base/audit`.
 //!
 //! These screens live beside that crate rather than in it because of a cycle
-//! Rust refuses and Elixir did not notice: Authz records its grants through
+//! Cargo refuses: Authz records its grants through
 //! Audit (`base/authz` depends on `base/audit`), and a screen needs Authz to
 //! ask "may this person see this" and the Dashboard, which also asks Authz.
 //! The screens are a module of their own that depends downward on both. The audit capability vocabulary belongs

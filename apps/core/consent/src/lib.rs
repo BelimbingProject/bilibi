@@ -1,5 +1,5 @@
 //! One consent and opt-out state that every sender checks (`core/consent`).
-//! See `README.md`. This Core module has no Bilimbi counterpart; the person panel
+//! See `README.md`. The person panel
 //! follows the Platform's record-panel pattern (Core Address) and the
 //! suppressions page its list pattern (Core Person).
 mod agent_operations;

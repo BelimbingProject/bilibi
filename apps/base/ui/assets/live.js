@@ -2,7 +2,7 @@
 // sends intent and installs escaped server-rendered HTML; page data, sorting,
 // editing, permissions and notification counts remain on the server.
 //
-// This file replaces the four LiveView behaviours:
+// This file provides four behaviours:
 //
 //   * An intent queue with request IDs. Every intent is sent in order and
 //     acknowledged by the echoed `request_id`; the server processes a socket
@@ -14,7 +14,7 @@
 //     differ. Focus, selection, scroll positions, unfinished drafts, open
 //     disclosures and <iframe> documents therefore survive a patch that does not
 //     change them. `data-live-ignore` marks a subtree the browser owns (only its
-//     data-* attributes are patched, like phx-update="ignore").
+//     data-* attributes are patched).
 //   * Busy state. The control that raised an intent carries aria-busy until its
 //     reply arrives (the aria-busy mirror); a `data-working` label is
 //     restored by ui.js at the same moment. Page-level round trips after the
@@ -846,7 +846,7 @@
   }
 
   // A control of a data-change form shows what the
-  // server rendered unless the person is in it, as LiveView does, so Clear,
+  // server rendered unless the person is in it, so Clear,
   // Back and a corrected value reach every filter the person is not typing in.
   function following(el) {
     return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && !!el.form
@@ -866,8 +866,7 @@
     if (name === 'open' && (el.tagName === 'DETAILS' || el.tagName === 'DIALOG')) return true;
     // A disclosure marked data-live-expanded (a multi-select whose checkboxes
     // raise a data-change event) keeps the open state the person gave its
-    // trigger, as LiveView keeps a JS command's attribute across a patch;
-    // the server only ever renders it closed.
+    // trigger; the server only ever renders it closed.
     if (name === 'aria-expanded' && el.hasAttribute('aria-controls') && el.parentElement && el.parentElement.hasAttribute('data-live-expanded')) return true;
     // A draft keeps the context it was written in (its form's hidden values,
     // such as a record version) so a concurrent change still conflicts on save.

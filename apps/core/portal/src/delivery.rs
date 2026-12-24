@@ -3,7 +3,7 @@
 //! reports through `base/mail`'s delivery reports, marks the open invitation
 //! `undelivered` or `bounced` and tells the inviter once, in the same
 //! transaction. The invitation stays open: staff revoke it or invite again,
-//! to the same address or to another. Bilimbi has no customer portal.
+//! to the same address or to another.
 use bilibi_database::{Change, Context, Db, MutationBoundary, Result};
 use bilibi_mail::{DeliveryReport, ObserveFuture};
 use bilibi_notifications::{Notice, NotificationBoundary};

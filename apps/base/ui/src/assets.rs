@@ -1,4 +1,4 @@
-//! Embedded public assets, with Phoenix-style digest URLs. Hash the final served bytes, including local references
+//! Embedded public assets, with digest URLs. Hash the final served bytes, including local references
 //! and the live transport's limits; never hash request input.
 use askama::Template;
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError};

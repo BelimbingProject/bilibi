@@ -1,5 +1,5 @@
-//! Shared limits for Bilibi's native live adapter.
-//! Phoenix/LiveView owns that transport; Bilibi's Web host and UI share these
+//! Shared limits for Bilibi's live-page transport.
+//! The Web host and UI share these
 //! limits, keeping JSON form events independent of the binary upload chunk size.
 
 /// Maximum UTF-8 bytes in the complete encoded JSON intent, including its

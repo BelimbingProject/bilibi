@@ -1,7 +1,7 @@
 // Browser half of the shared feedback, dialog and tab-strip components
-// (templates/feedback.html, dialog.html, tabs.html). It is the hook set
-// -- Modal, TabStrip, FlashAutoDismiss and the connection banners -- ported to
-// plain DOM, with the Phoenix LiveView bridge replaced by two small contracts:
+// (templates/feedback.html, dialog.html, tabs.html): the Modal,
+// TabStrip, FlashAutoDismiss and connection-banner hooks in plain DOM, joined
+// to the page by two small contracts:
 //
 //   * A component names its controller with data-hook="Name". This file mounts
 //     it when the element enters the document (mounted), calls updated when its
@@ -438,7 +438,7 @@
   // still see the enabled control; settle() restores it when a reply patches
   // the control in place. A submit button whose form fails the browser's own
   // constraint validation raises no submit and gets no reply, so it stays
-  // enabled, as phx-disable-with only acts on a submit that happens.
+  // enabled.
   const workingTimers = new WeakMap();
   document.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-working]');

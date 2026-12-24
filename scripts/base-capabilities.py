@@ -12,6 +12,7 @@ Usage:
   base-capabilities.py --check  fail when it is out of date or a README lacks a line
 """
 import argparse
+import posixpath
 import pathlib
 import re
 import sys
@@ -26,6 +27,19 @@ NOT = re.compile(r"^\*\*Not for:\*\*\s*(\S.*)$", re.M)
 def crate_name(manifest):
     match = re.search(r'^name\s*=\s*"([^"]+)"', manifest.read_text(), re.M)
     return match.group(1).replace("-", "_") if match else None
+
+
+def rebase(line, folder):
+    """A README line's relative links, rewritten to work from apps/base/."""
+    def link(match):
+        target = match.group(1)
+        if re.match(r"[a-z]+:", target):
+            return match.group(0)
+        if target.startswith("#"):
+            return f"]({folder}/README.md{target})"
+        path, mark, anchor = target.partition("#")
+        return f"]({posixpath.normpath(f'{folder}/{path}')}{mark}{anchor})"
+    return re.sub(r"\]\(([^)\s]+)\)", link, line)
 
 
 def modules():
@@ -45,8 +59,9 @@ def modules():
             errors.append(f"{where}: needs one '**Use it for:** ...' line and one '**Not for:** ...' line")
         else:
             found.append({"id": f"base/{folder.name}", "crate": crate_name(folder / "Cargo.toml"),
-                          "title": heading[2:].strip(), "use": use.group(1).strip(),
-                          "not": avoid.group(1).strip(), "readme": f"{folder.name}/README.md"})
+                          "title": heading[2:].strip(),
+                          "use": rebase(use.group(1).strip(), folder.name),
+                          "not": rebase(avoid.group(1).strip(), folder.name), "readme": f"{folder.name}/README.md"})
     if errors:
         sys.exit("base-capabilities:\n  " + "\n  ".join(errors))
     return found

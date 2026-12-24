@@ -1,4 +1,4 @@
-//! This mirrors Bilimbi's user tenant-switching boundary. The tenant a staff
+//! Tenant switching. The tenant a staff
 //! browser session works in is separate from a desk:
 //! a tenant membership changes the authorization boundary, while desks remain
 //! workplaces inside one tenant (ADR 18).

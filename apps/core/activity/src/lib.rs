@@ -1,6 +1,6 @@
 //! Tasks, calls, meetings and notes on any record (`core/activity`), and
-//! their reminders. See `README.md` and ADR 24. Bilimbi has no counterpart;
-//! the pages follow the Platform's list, record and record-panel patterns
+//! their reminders. See `README.md` and ADR 24.
+//! The pages follow the Platform's list, record and record-panel patterns
 //! (Core Person), and the related record is a `base/records` reference.
 mod agent_feed;
 mod agent_operations;

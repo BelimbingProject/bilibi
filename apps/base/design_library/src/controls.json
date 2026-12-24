@@ -127,7 +127,7 @@
     "type": "search",
     "label": "Search",
     "placeholder": "Search…",
-    "phx-debounce": "150"
+    "debounce": "150"
   },
   "sample_email_field": {
     "kind": "input",
