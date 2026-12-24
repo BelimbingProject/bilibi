@@ -126,6 +126,14 @@ fn hops(grid: &Installed, root: &Table, path: &str) -> Vec<Link> {
     }
 }
 
+fn pin_additional_capabilities(binding: &mut Value, table: &bilibi_grid::Table) {
+    let additional: std::collections::BTreeSet<&str> =
+        table.required_capabilities().skip(1).collect();
+    if !additional.is_empty() {
+        binding["additional_capabilities"] = json!(additional);
+    }
+}
+
 fn digest(definition: &Value, examples: &Value) -> String {
     let bytes = serde_json::to_vec(&json!({"definition": definition, "examples": examples}))
         .unwrap_or_default();
@@ -188,11 +196,11 @@ impl Watchers {
                     json!({"edge": source.sql, "tenant_scoped": source.tenant_scoped})
                 }
             };
-            Some(
-                json!({"id": link.id(), "from": from.id(), "to": to.id(), "kind": format!("{:?}", link.kind()),
+            let mut binding = json!({"id": link.id(), "from": from.id(), "to": to.id(), "kind": format!("{:?}", link.kind()),
                 "join": join, "source": to.source().sql, "tenant_scoped": to.source().tenant_scoped,
-                "key": to.key(), "key_column": to.key_field().source_key(), "capability": to.capability()}),
-            )
+                "key": to.key(), "key_column": to.key_field().source_key(), "capability": to.capability()});
+            pin_additional_capabilities(&mut binding, to);
+            Some(binding)
         };
         let fields: Option<Vec<Value>> = paths.iter().map(|path| {
             let Ok(column) = bilibi_grid::column::resolve(path, root, &|id| grid.table(id)) else {
@@ -241,6 +249,7 @@ impl Watchers {
         let mut binding = json!({"event": event, "versions": trigger.on.versions, "table": trigger.table,
             "subject": trigger.subject, "logical_event": trigger.logical_event, "version": trigger.version, "source": root.source().sql, "key": root.key(), "key_column": root.key_field().source_key(), "tenant_scoped": root.source().tenant_scoped,
             "capability": root.capability(), "fields": fields?, "actions": actions?});
+        pin_additional_capabilities(&mut binding, root);
         let lookups = lookups?;
         if !lookups.is_empty() {
             binding["lookups"] = json!(lookups);
@@ -994,7 +1003,7 @@ impl Watchers {
         let grid = bilibi_grid::installed()?;
         let mut needed: std::collections::BTreeSet<&str> = grid
             .table(offered.definition.table)
-            .map(|table| std::collections::BTreeSet::from([table.capability()]))
+            .map(|table| table.required_capabilities().collect())
             .unwrap_or_default();
         if let Some(root) = grid.table(offered.definition.table) {
             for path in definition.fields() {
@@ -1002,7 +1011,7 @@ impl Watchers {
                 needed.extend(
                     hops.iter()
                         .filter_map(|hop| grid.table(hop.to()))
-                        .map(|table| table.capability()),
+                        .flat_map(bilibi_grid::Table::required_capabilities),
                 );
             }
         }

@@ -15,8 +15,8 @@
 //! Write authorization is enforced by [`PageViews::save_shared`] and
 //! [`PageViews::delete_shared`].
 //! Every write is audited through the mutation boundary.
-use crate::page_views::PageViews;
 use crate::view::View;
+use crate::{page_metadata::authorize_table_page, page_views::PageViews};
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -194,6 +194,7 @@ impl PageViews {
     /// everyone and those shared with a role they hold, by name.
     pub async fn shared(&self, db: &Db, scope: &Scope, page: &str) -> Result<Vec<SharedView>> {
         let client = db.get().await?;
+        authorize_table_page(&**client, scope, page).await?;
         self.shared_on(&**client, scope, page, None).await
     }
 
@@ -321,6 +322,7 @@ impl PageViews {
         let personal = *audience == Audience::OnlyMe;
         let everyone = *audience == Audience::Everyone;
         let (tenant, owner, page) = (scope.tenant(), scope.user(), view.table.clone());
+        authorize_table_page(tx.sql(), scope, &page).await?;
         if !personal {
             bilibi_authz::authorize_key(tx.sql(), scope, SHARE).await?;
         }
@@ -420,6 +422,7 @@ impl PageViews {
             }
             bilibi_authz::authorize_key(tx.sql(), scope, SHARE).await?;
         }
+        authorize_table_page(tx.sql(), scope, row.get(0)).await?;
         let roles: Vec<i64> = tx.sql().query_one(
             "SELECT ARRAY(SELECT role_id FROM base_grid_shared_view_roles WHERE tenant_id=$1 AND view_id=$2 ORDER BY role_id)",
             &[&tenant, &id],

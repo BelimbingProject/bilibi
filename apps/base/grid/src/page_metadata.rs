@@ -76,6 +76,25 @@ pub(crate) fn metadata(
     Ok(pages()?.iter().copied().find(|entry| entry.page == page))
 }
 
+/// Pages can also have their own access rules. An opted-in table still
+/// requires its full Grid declaration before page-owned data is offered.
+pub(crate) async fn authorize_table_page(
+    client: &dyn bilibi_tenancy::ProofClient,
+    scope: &Scope,
+    page: &str,
+) -> bilibi_database::Result<()> {
+    let installed = crate::installed().map_err(|_| bilibi_database::Error::Internal)?;
+    if let Some(table) = installed
+        .table(page)
+        .filter(|table| table.has_additional_capabilities())
+    {
+        for key in table.required_capabilities() {
+            bilibi_authz::authorize_proof(client, scope, key).await?;
+        }
+    }
+    Ok(())
+}
+
 #[macro_export]
 macro_rules! contribute_page_metadata {
     ($module:literal, $id:literal, $page:expr, $path:expr, $cap:expr, $spec:expr, $extra:expr, $details:expr, $columns:expr) => {

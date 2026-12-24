@@ -64,16 +64,17 @@ Depend on `base/grid`, submit one `GridContribution` to `TABLES`
 
 Contributions are validated at discovery (duplicate ids, unknown link ends, bad
 joins, a link id that shadows a field, wrong source shape, claimed record types)
-and the Ready check refuses a table naming a capability Authz does not declare
-or whose company-scoped capability flag differs from the source.
+and the Ready check validates every required capability against Authz. The primary capability must match the source's company scope. An additional company-scoped capability requires a company-scoped source.
+
+Use `TableDecl::new(...).requires(&[EXTRA_VIEW])` when readers must hold more than one capability to see the table. Grid requires the primary capability and every additional one in the current scope for page columns, linked reads, reports, exports and agent access. Page owners still enforce their route and record rules. Callers that inspect a declaration's full authority use `Table::required_capabilities()`.
 Nothing executes a source at boot.
 
 ## Record reach
 
-A table whose capability supports record reach (`CapabilityDefinition::with_reach`, `apps/base/authz/README.md`, "Record reach") names the integer field holding each row's owner, and optionally its Core team: `TableDecl::new(...).owner("owner_user_id").team("team_id")`.
+A table with a required capability that supports record reach (`CapabilityDefinition::with_reach`, `apps/base/authz/README.md`, "Record reach") names the integer field holding each row's owner, and optionally its Core team: `TableDecl::new(...).owner("owner_user_id").team("team_id")`.
 
-- The scoped catalog reads the reader's reach on the table's capability (`effective_grants`) with its grants. When it is narrower than all, every read wraps the source in `Reach::predicate` on those fields: projections, row pages, summaries, stats, lenses, scalar joins, text search, Base Search and Base Records. `Table::reach` says which; `Table::scoped_source` is the statement. Put `scoped_source()`, never `source().sql`, into a statement that reads rows.
-- Boot refuses a table read under a key with reach that names no owner field, and an owner field on a table whose key has none.
+- The scoped catalog uses the narrowest reach across the required capabilities from `effective_grants`. When it is narrower than all, every read wraps the source in `Reach::predicate` on those fields: projections, row pages, summaries, stats, lenses, scalar joins, text search, Base Search and Base Records. `Table::reach` says which; `Table::scoped_source` is the statement. Put `scoped_source()`, never `source().sql`, into a statement that reads rows.
+- Boot refuses a table with a reach-bearing required capability that names no owner field, and an owner field on a table where no required capability has reach.
 - A child table guarded by the same key (lines of a deal) selects its parent's owner, or every line would show.
 - A parent's oversight read skips a table it reaches only partly.
 

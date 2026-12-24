@@ -109,8 +109,10 @@ pub struct TableDecl {
     pub id: &'static str,
     pub label: &'static str,
     list_address: Option<&'static str>,
-    /// What an account needs to read any row; checked before a path may touch it.
+    /// The primary capability an account needs to read any row; see
+    /// [`TableDecl::requires`] for additional ones.
     pub capability: &'static str,
+    additional_capabilities: &'static [&'static str],
     pub source: Source,
     /// The field that identifies a row.
     pub key: &'static str,
@@ -123,8 +125,8 @@ pub struct TableDecl {
     /// restriction reaches the audit views of those rows. One table claims a type.
     pub record_types: &'static [&'static str],
     /// The field holding the account that owns a row (a deal's owner, a
-    /// case's assignee), for record reach (#683). Required exactly when the
-    /// table's capability supports reach (`CapabilityDefinition::with_reach`).
+    /// case's assignee), for record reach (#683). Required exactly when a
+    /// required capability supports reach (`CapabilityDefinition::with_reach`).
     pub owner: Option<&'static str>,
     /// The field holding the Core team a row is filed under (a case's queue
     /// team), which "my team's" reach also admits. Needs `owner`.
@@ -159,6 +161,7 @@ impl TableDecl {
             label,
             list_address: None,
             capability,
+            additional_capabilities: &[],
             source,
             key,
             label_field: None,
@@ -168,6 +171,14 @@ impl TableDecl {
             owner: None,
             team: None,
             subject: None,
+        }
+    }
+    /// Require every listed capability in addition to the primary capability.
+    /// Reach-bearing capabilities all use this table's owner and team fields.
+    pub const fn requires(self, capabilities: &'static [&'static str]) -> Self {
+        Self {
+            additional_capabilities: capabilities,
+            ..self
         }
     }
     /// Names the integer or text field holding the id of the record each
@@ -203,8 +214,8 @@ impl TableDecl {
         }
     }
     /// Names the integer field holding the account that owns a row. Grid
-    /// then keeps a reader to the rows their reach on the table's capability
-    /// admits (#683).
+    /// then keeps a reader to the rows their reach on the table's required
+    /// capabilities admits (#683).
     pub const fn owner(self, field: &'static str) -> Self {
         Self {
             owner: Some(field),
@@ -379,8 +390,16 @@ impl Table {
     pub fn time_field(&self) -> Option<&'static str> {
         self.decl.time_field.filter(|id| self.field(id).is_some())
     }
+    /// The primary capability. Use `required_capabilities` to check access.
     pub fn capability(&self) -> &'static str {
         self.decl.capability
+    }
+    /// All capabilities required to read this table, including the primary one.
+    pub fn required_capabilities(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.capability()).chain(self.decl.additional_capabilities.iter().copied())
+    }
+    pub(crate) fn has_additional_capabilities(&self) -> bool {
+        !self.decl.additional_capabilities.is_empty()
     }
     pub fn source(&self) -> Source {
         self.decl.source

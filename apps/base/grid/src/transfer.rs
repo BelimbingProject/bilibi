@@ -71,6 +71,7 @@ impl PageViews {
             return Ok(None);
         };
         bilibi_authz::authorize_key(tx, scope, page.capability).await?;
+        crate::page_metadata::authorize_table_page(tx, scope, page.page).await?;
         let client = tokio_postgres::GenericClient::client(tx);
         let mut columns = (page.columns)(client, scope, self.clone()).await?;
         columns.refresh_offers(client, scope).await?;
