@@ -18,6 +18,8 @@ A customer's notifications are the same rows, read on the portal: `PortalNotific
 
 The page, bell and AI Connect use `core.user.notification.mark_read` or `core.user.notification.mark_all_read` to mark the signed-in account's notifications as read. They record the same history. Use `core.user.notification.list` to find notification IDs, kinds, creation times and read states in pages of 50. Open a notification in the browser to read its title and message or follow its link.
 
+`core.user.todo.list` answers "what waits for me?" in one read: the bell's To do lists with their counts, first items and links. Each [to-do source](../../base/notifications/README.md#to-do-sources) checks the caller itself, so an AI connection sees its person's open work and never more than the connection may see. A list with nothing open is left out.
+
 A `user_identities` row owns one login address, password, verification state, reset token, sign-in attempts, pending admissions and second-factor enrollment. A `users` row is the tenant-owned account that acts there. Staff identities are installation-wide and may have one live account per tenant; customer identities stay bound to one tenant and never become memberships. [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) records the complete boundary. Invitation administration, acceptance and switching between tenants are built, including the second-factor and company-sign-in handoff.
 
 Role assignments on `/users/{id}` use `base.authz_agent.principal_role.set`, the same reviewed operation as the agent. The page retains its account checks; the operation checks role authority and step-up at commit.

@@ -16,7 +16,7 @@ Use `NotificationBoundary::installation_owner` inside the mutation transaction w
 
 ## To-do sources
 
-The bell keeps actionable work separate from unread notifications.
+The bell keeps actionable work separate from unread notifications. `core.user.todo.list` gives an AI connection the same lists, so a registered source reaches both.
 
 An owner installs a `TodoSource` through `NotificationBoundary::register_todos` in its service factory. Its `read` receives the signed-in person's sealed scope and returns a bounded `TodoList`: a label, live-authorized items, their count, whether that count is a lower bound, and an optional same-origin `see_all` link. The bell never reads an owner's tables or decides its permissions. A source counts up to 99 and sets `more` when the count is a lower bound; its link opens the same eligible work. Each source must recheck its own view permission and record eligibility; a denied source returns an empty list without a link.
 
