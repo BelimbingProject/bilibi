@@ -423,8 +423,14 @@ impl Visible<'_> {
             name.strip_suffix("_ids")
                 .or_else(|| name.strip_suffix("_id"))
         })?;
+        // A list that takes the sought ID as input cannot find it.
+        let sought = [name, &format!("{noun}_id"), &format!("{noun}_ids")];
         self.reads()
             .filter(|read| lists(read, noun))
+            .filter(|read| {
+                let takes = &self.registry.operations[read].input["properties"];
+                sought.iter().all(|field| takes[*field].is_null())
+            })
             .min_by_key(|read| (std::cmp::Reverse(shared(key, read)), read.len()))
             .or_else(|| {
                 annotated?;
