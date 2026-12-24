@@ -82,11 +82,13 @@ impl ReadHandler for Todos {
         _input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let mut lists = users()?.notification_boundary.todos(db, scope).await?;
-            lists.retain(|list| list.count > 0);
+            let read = users()?.notification_boundary.todos(db, scope).await?;
+            let mut lists = read.lists;
+            lists.retain(|list| list.count > 0 || list.more);
             Ok(json!({
                 "count":lists.iter().map(|list| list.count).sum::<usize>(),
                 "more":lists.iter().any(|list| list.more),
+                "incomplete":read.skipped,
                 "lists":lists.into_iter().map(|list| json!({
                     "label":list.label,"count":list.count,"more":list.more,"path":list.see_all,
                     "items":list.items.into_iter().map(|item| json!({
@@ -191,7 +193,9 @@ fn todo_output() -> Value {
         }}}
     }});
     json!({"type":"object","properties":{
-        "count":{"type":"integer"},"more":{"type":"boolean"},"lists":{"type":"array","items":list}
+        "count":{"type":"integer"},"more":{"type":"boolean"},
+        "incomplete":{"type":"array","description":"Lists that could not be read, so count and lists leave them out. While any is named, do not say nothing waits.","items":{"type":"string"}},
+        "lists":{"type":"array","items":list}
     }})
 }
 

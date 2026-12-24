@@ -148,7 +148,7 @@ impl Proof {
 
     async fn titles(&self, db: &mut Db, scope: &Scope) -> Result<Vec<(String, bool)>, Failure> {
         db.release();
-        let lists = self.bells.todos(db, scope).await?;
+        let lists = self.bells.todos(db, scope).await?.lists;
         Ok(lists
             .into_iter()
             .find(|list| list.label == "Activities")
