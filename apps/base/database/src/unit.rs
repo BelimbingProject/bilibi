@@ -55,10 +55,12 @@ static HELD: LazyLock<Mutex<Notes>> = LazyLock::new(Mutex::default);
 fn held() -> MutexGuard<'static, Notes> {
     HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+/// Marks the backstop's own refusals, the only hook text diagnostics repeat.
+pub(crate) const BACKSTOP: &str = "ADR 38 backstop: ";
 fn refused(message: String) -> PoolError {
     // Deadpool's message-bearing pool error keeps the public checkout error
     // type while carrying both call sites to the caller.
-    PoolError::PostCreateHook(HookError::message(message))
+    PoolError::PostCreateHook(HookError::message(format!("{BACKSTOP}{message}")))
 }
 /// The backstop: whether `holder` may take a connection of `kind` now.
 fn ask(checkouts: &[Checkout], kind: Kind, asked: Site) -> Result<(), PoolError> {

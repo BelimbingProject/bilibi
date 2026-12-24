@@ -12,7 +12,7 @@ pub use transaction::{
 };
 
 use bilibi_module_registry::Module;
-use deadpool_postgres::TimeoutType;
+use deadpool_postgres::{HookError, TimeoutType};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -59,6 +59,14 @@ pub enum Error {
     Database(#[source] Traced<tokio_postgres::Error>),
     #[error("Database unavailable")]
     Pool(#[source] Traced<deadpool_postgres::PoolError>),
+    /// A registered migration that PostgreSQL refused. The reason is printed
+    /// by `migrate` and recorded by the installer, so it never holds driver
+    /// text.
+    #[error("Migration {version} failed: {reason}")]
+    Migration {
+        version: &'static str,
+        reason: String,
+    },
     #[error(transparent)]
     Registry(#[from] bilibi_module_registry::RegistryError),
     #[error("Applied production seed definition changed: {0}; publish a new version")]
@@ -146,6 +154,11 @@ impl From<deadpool_postgres::PoolError> for Error {
             PoolError::Timeout(TimeoutType::Recycle) => "pool_recycle_timeout".into(),
             PoolError::Closed => "pool_closed".into(),
             PoolError::Backend(pg) => classify_pg_error(pg, true),
+            PoolError::PostCreateHook(HookError::Message(message))
+                if message.starts_with(unit::BACKSTOP) =>
+            {
+                format!("pool_hook: {message}").into()
+            }
             PoolError::PostCreateHook(_) => "pool_hook".into(),
             PoolError::NoRuntimeSpecified => "pool_error".into(),
         };
@@ -356,7 +369,9 @@ pub async fn migrate(db: &mut Db, modules: &[&'static Module]) -> Result<Migrate
                 .await?;
             match recorded {
                 None => {
-                    tx.batch_execute(sql).await?;
+                    tx.batch_execute(sql)
+                        .await
+                        .map_err(|error| migration_failure(version, &error))?;
                     tx.execute(
                         "INSERT INTO bilibi_migrations(version, module_id, sha256) VALUES ($1, $2, $3)",
                         &[version, &module.id, &digest],
@@ -426,6 +441,46 @@ pub async fn migrate(db: &mut Db, modules: &[&'static Module]) -> Result<Migrate
     }
     tx.commit().await?;
     Ok(migrated)
+}
+
+/// Names the refused migration and what the operator can act on: reviewed text
+/// for a Bilibi guard, otherwise the SQLSTATE and the schema identifiers.
+/// PostgreSQL's message and detail can hold row values, so neither is used.
+fn migration_failure(version: &'static str, error: &tokio_postgres::Error) -> Error {
+    let guidance = match version {
+        "base-software-004-github-and-upload" => Some(
+            "Finish or cancel active instance-source installs before upgrading, including an upgrade started from an instance source. Install this upgrade through a GitHub asset or an uploaded archive. History and Undo will be preserved.",
+        ),
+        "core-user-007-identity" => Some(
+            "A login email must be unique across tenants. Resolve the accounts that share an email address, then migrate again.",
+        ),
+        "core-user-028-sign-in-identities" | "core-user-033-portable-identity-authority" => Some(
+            "This release cannot convert existing user accounts. Keep this database on the current release.",
+        ),
+        _ => None,
+    };
+    let reason = match guidance {
+        Some(guidance)
+            if error.code() == Some(&tokio_postgres::error::SqlState::RAISE_EXCEPTION) =>
+        {
+            guidance.to_owned()
+        }
+        _ => {
+            let mut reason = classify_pg_error(error, false).into_string();
+            let db = error.as_db_error();
+            for (name, value) in [
+                ("table", db.and_then(|db| db.table())),
+                ("constraint", db.and_then(|db| db.constraint())),
+            ] {
+                if let Some(value) = value {
+                    let value = bilibi_module_registry::log_identifier(value);
+                    reason.push_str(&format!(" {name}={value}"));
+                }
+            }
+            reason
+        }
+    };
+    Error::Migration { version, reason }
 }
 
 fn sha256(sql: &str) -> String {

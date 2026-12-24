@@ -49,7 +49,7 @@ pub enum ImportFailure {
     NoValidRows,
     #[error("country {0} is not imported; import countries first")]
     CountryNotFound(String),
-    #[error("database: {0}")]
+    #[error("{0}")]
     Database(String),
 }
 impl From<tokio_postgres::Error> for ImportFailure {

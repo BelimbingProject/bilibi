@@ -690,7 +690,8 @@ pub async fn unsettle_unrecorded(client: &impl GenericClient) {
 pub fn table_missing(error: &tokio_postgres::Error) -> bool {
     error.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE)
 }
-/// An installer diagnostic with only a category and a well-formed SQLSTATE.
+/// An installer diagnostic with only a category, a well-formed SQLSTATE and
+/// bounded table and constraint identifiers.
 pub fn short(error: &tokio_postgres::Error) -> String {
     let code = error
         .code()
@@ -701,9 +702,25 @@ pub fn short(error: &tokio_postgres::Error) -> String {
                     .bytes()
                     .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
         });
-    match code {
+    let mut text = match code {
         Some(code) => format!("database:{code}"),
         None if error.is_closed() => "database_closed".into(),
         None => "database_error".into(),
+    };
+    let db = error.as_db_error();
+    for (name, value) in [
+        ("table", db.and_then(|db| db.table())),
+        ("constraint", db.and_then(|db| db.constraint())),
+    ] {
+        let value = value.filter(|value| {
+            value.len() <= 63
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        });
+        if let Some(value) = value {
+            text.push_str(&format!(" {name}={value}"));
+        }
     }
+    text
 }
