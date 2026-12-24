@@ -699,6 +699,41 @@ pub(crate) async fn reach_without_direct(
         .await?
         .reach_of(key))
 }
+/// What one account holds, in one statement: whether the tenant is live and
+/// the platform operator's, grant-all, the direct rules (except on `$4`), and
+/// the widest reach of each key its roles give, tenant-wide and with roles
+/// bound to company `$3`.
+const EFFECTIVE_SQL: &str = "\
+WITH held AS MATERIALIZED ( \
+    SELECT role_id, company_id FROM authz_roles_for($1,$2,$3) \
+), \
+given AS ( \
+    SELECT r.capability, \
+           max(CASE r.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END) FILTER (WHERE h.company_id IS NULL) AS wide, \
+           max(CASE r.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END) AS widest \
+    FROM held h \
+    JOIN role_capabilities r ON r.tenant_id=$1 AND r.role_id=h.role_id \
+    GROUP BY r.capability \
+) \
+SELECT \
+    EXISTS(SELECT 1 FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL), \
+    EXISTS(SELECT 1 FROM platform_operator o JOIN tenants t ON t.id=o.tenant_id WHERE o.singleton AND o.tenant_id=$1 AND t.status='active' AND t.deleted_at IS NULL), \
+    EXISTS(SELECT 1 FROM held h JOIN roles r ON r.tenant_id=$1 AND r.id=h.role_id WHERE r.grant_all AND h.company_id IS NULL), \
+    direct.keys, direct.permits, direct.reaches, roles.keys, roles.wide, roles.widest \
+FROM ( \
+    SELECT COALESCE(array_agg(capability), '{}') AS keys, \
+           COALESCE(array_agg(is_allowed), '{}') AS permits, \
+           COALESCE(array_agg(reach), '{}') AS reaches \
+    FROM principal_capabilities \
+    WHERE tenant_id=$1 AND user_id=$2 AND capability IS DISTINCT FROM $4 \
+) direct \
+CROSS JOIN ( \
+    SELECT COALESCE(array_agg(capability), '{}') AS keys, \
+           COALESCE(array_agg(wide), '{}') AS wide, \
+           COALESCE(array_agg(widest), '{}') AS widest \
+    FROM given \
+) roles";
+
 async fn effective_in_company(
     client: &impl GenericClient,
     scope: &Scope,
@@ -707,24 +742,15 @@ async fn effective_in_company(
     without: Option<&str>,
 ) -> Result<Effective> {
     let vocabulary = crate::vocabulary()?;
-    let live = client
-        .query_opt(
-            "SELECT id FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL",
-            &[&scope.tenant()],
-        )
-        .await?
-        .is_some();
-    if !live {
-        return Ok(Effective::default());
-    }
     // A tenant-setup scope (ADR 36) holds the tenant's setup capabilities
     // while the operator holds the setup capability, and nothing else:
     // `decide` rules it the same way.
     if let Some(operator) = scope.setup_operator().filter(|_| user == scope.user()) {
-        let held = Box::pin(effective_grants(client, operator))
-            .await?
-            .allowed
-            .contains(bilibi_tenancy::SETUP);
+        let held = live_tenant(client, scope.tenant()).await?
+            && Box::pin(effective_grants(client, operator))
+                .await?
+                .allowed
+                .contains(bilibi_tenancy::SETUP);
         return Ok(Effective {
             allowed: vocabulary
                 .capabilities
@@ -735,54 +761,47 @@ async fn effective_in_company(
             ..Effective::default()
         });
     }
-    let direct = client
-        .query(
-            "SELECT capability,is_allowed,reach FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability IS DISTINCT FROM $3",
-            &[&scope.tenant(), &user, &without],
-        )
+    let row = client
+        .query_one(EFFECTIVE_SQL, &[&scope.tenant(), &user, &company, &without])
         .await?;
-    let granted = client
-        .query(
-            &format!("SELECT r.capability,bool_or(p.company_id IS NULL),max({rank}) FILTER (WHERE p.company_id IS NULL),max({rank}) FROM authz_roles_for($1,$2,$3) p JOIN role_capabilities r ON r.tenant_id=p.tenant_id AND r.role_id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 GROUP BY r.capability", rank = crate::reach::RANK_SQL),
-            &[&scope.tenant(), &user, &company],
-        )
-        .await?;
-    let grant_all: bool = client
-        .query_one(
-            "SELECT EXISTS(SELECT 1 FROM authz_roles_for($1,$2,$3) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND r.grant_all AND p.company_id IS NULL)",
-            &[&scope.tenant(), &user, &company],
-        )
-        .await?
-        .get(0);
-    let operator = crate::is_operator(client, scope.tenant()).await?;
+    if !row.get::<_, bool>(0) {
+        return Ok(Effective::default());
+    }
+    let operator: bool = row.get(1);
+    let grant_all: bool = row.get(2);
     let kind = if user == scope.user() {
         scope.actor().kind()
     } else {
         AccountKind::Staff
     };
-    let denied: BTreeSet<String> = direct
-        .iter()
-        .filter(|row| !row.get::<_, bool>(1))
-        .map(|row| row.get(0))
-        .collect();
-    let direct_reach: BTreeMap<String, Reach> = direct
-        .iter()
-        .filter(|row| row.get::<_, bool>(1))
-        .map(|row| (row.get(0), Reach::parse(row.get(2)).unwrap_or(Reach::All)))
-        .collect();
+    let mut denied: BTreeSet<String> = BTreeSet::new();
+    let mut direct_reach: BTreeMap<String, Reach> = BTreeMap::new();
+    let (keys, permits, reaches): (Vec<String>, Vec<bool>, Vec<String>) =
+        (row.get(3), row.get(4), row.get(5));
+    for ((key, is_allowed), reach) in keys.into_iter().zip(permits).zip(reaches) {
+        if is_allowed {
+            direct_reach.insert(key, Reach::parse(&reach).unwrap_or(Reach::All));
+        } else {
+            denied.insert(key);
+        }
+    }
     let allowed: BTreeSet<String> = direct_reach.keys().cloned().collect();
     // A company-bounded role counts only for a key that supports company
-    // scope; its reach then counts as well.
-    let roles: BTreeMap<String, Reach> = granted
-        .iter()
-        .filter_map(|row| {
+    // scope; its reach then counts as well. A key no tenant-wide role gives
+    // has no tenant-wide rank.
+    let (keys, wide_ranks, ranks): (Vec<String>, Vec<Option<i32>>, Vec<i32>) =
+        (row.get(6), row.get(7), row.get(8));
+    let roles: BTreeMap<String, Reach> = keys
+        .into_iter()
+        .zip(wide_ranks)
+        .zip(ranks)
+        .filter_map(|((key, wide), any)| {
             let scoped = vocabulary
                 .capabilities
-                .get(row.get::<_, &str>(0))
+                .get(key.as_str())
                 .is_some_and(|c| c.definition.company_scoped);
-            let rank: Option<i32> = if scoped { row.get(3) } else { row.get(2) };
-            (row.get::<_, bool>(1) || scoped)
-                .then(|| (row.get(0), Reach::from_rank(rank.unwrap_or(2))))
+            let rank = if scoped { Some(any) } else { wide };
+            rank.map(|rank| (key, Reach::from_rank(rank)))
         })
         .collect();
     let owner = if operator && user == scope.user() {
