@@ -6,7 +6,8 @@
 //! cap among them applies; an account with no active roles fails closed to
 //! `Review`. Editing the cap requires `admin.agent.permission-cap.manage` and
 //! goes through the shared `core.agent.role_cap.set` contract for both browser
-//! and AI Connect callers.
+//! and AI Connect callers. An AI connection may lower a cap; only the person
+//! raises one, in the browser.
 use crate::{permission_from_code, AgentAccess};
 use bilibi_agent_api::{
     invalid,
@@ -19,6 +20,7 @@ use bilibi_authz::roles::{active_role_codes, coded_roles, ActiveRoleCodes, Coded
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_settings::{Settings, Target};
+use bilibi_system::Instance;
 use bilibi_tenancy::{AgentPermission, ProofClient, Scope};
 use serde_json::{json, Map, Value};
 use std::{
@@ -224,6 +226,28 @@ async fn find_role(
         .ok_or_else(|| invalid("role_code", "Role not found in this tenant."))
 }
 
+/// Raising what an AI connection may do is the person's decision, so an AI
+/// may keep or lower a role's cap and is sent to the page to raise it.
+async fn refuse_agent_raise(
+    access: &AgentAccess,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    previous: AgentPermission,
+    level: AgentPermission,
+) -> bilibi_agent_api::Result<()> {
+    if scope.agent().is_none() || level <= previous {
+        return Ok(());
+    }
+    let instance = Instance::resolve(&access.settings, client).await?;
+    Err(invalid(
+        "level",
+        format!(
+            "Only a person can raise this limit. Ask them to change it at {}/settings/ai-connections.",
+            instance.origin.trim_end_matches('/')
+        ),
+    ))
+}
+
 pub(crate) async fn set_role_cap_in(
     access: &AgentAccess,
     tx: &mut MutationTransaction<'_>,
@@ -255,6 +279,7 @@ pub(crate) async fn set_role_cap_in(
         .get(&role.code)
         .copied()
         .unwrap_or(AgentPermission::Full);
+    refuse_agent_raise(access, tx.sql(), scope, previous, level).await?;
     if level == AgentPermission::Full {
         caps.remove(&role.code);
     } else {
@@ -486,6 +511,7 @@ impl WriteHandler for SetRoleCap {
                 .get(&role.code)
                 .copied()
                 .unwrap_or(AgentPermission::Full);
+            refuse_agent_raise(access, sql, scope, previous, level).await?;
             Ok(Output::from(json!({
                 "summary": format!(
                     "Set highest AI Connect permission for {} ({}) to {}",
@@ -553,7 +579,7 @@ inventory::submit! {
                 Operation {
                     key: SET_ROLE_CAP,
                     title: "Set AI Connect role permission cap",
-                    summary: "Cap the highest AI Connect permission level a built-in or custom role may choose in this tenant (Ask before saving, Save without asking, or Full access). Lowering takes effect immediately.",
+                    summary: "Cap the highest AI Connect permission level a built-in or custom role may choose in this tenant (Ask before saving, Save without asking, or Full access). Lowering takes effect immediately. Only a person can raise a cap, at /settings/ai-connections.",
                     keywords: &["ai", "permissions", "role", "cap", "limit", "policy"],
                     capability: MANAGE_PERMISSION_CAPS,
                     input: set_input_schema,

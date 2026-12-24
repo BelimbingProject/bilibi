@@ -613,6 +613,30 @@ struct RoleCapCheck<'a> {
 
 type Checked<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Raises a role cap as a person does: on the AI Connect page.
+async fn raise_cap_in_browser(
+    db: &mut Db,
+    actor: &Scope,
+    page: &mut dyn bilibi_ui::page::LiveState<Scope, Error>,
+    role: &str,
+    level: &str,
+) -> Checked<()> {
+    use bilibi_ui::page::{LiveInput, LiveRequest};
+    for event in [
+        json!({"type": "role_cap", "role_code": role}),
+        json!({"type": "confirm_role_cap", "level": level}),
+    ] {
+        page.update(LiveRequest {
+            scope: actor,
+            credential: "walkthrough-1-1",
+            input: LiveInput::Event(&event),
+            db,
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 /// Lowering a role cap cancels only the unexpired pending raises that this
 /// edit makes ineligible, against each connection's resulting workplace, and
 /// audits each cancellation on its connection. Expired, unavailable and
@@ -762,7 +786,7 @@ async fn check_role_cap_cancellation_scope(
         .await?;
     set_cap(db, &scope, "ops_custom", "review").await?;
     let left = stored(db, &expired).await?;
-    set_cap(db, &scope, "ops_custom", "skip_review").await?;
+    raise_cap_in_browser(db, actor, page, "ops_custom", "skip_review").await?;
     let shown = reported(db, &scope, &expired).await?;
     if left != "pending" || shown != "expired" {
         return Err(format!("an expired raise was {left}, then reported {shown}").into());
@@ -780,7 +804,7 @@ async fn check_role_cap_cancellation_scope(
     let audited = raise(db, &scope).await?;
     set_cap(db, &scope, "ops_custom", "review").await?;
     let state = stored(db, &audited).await?;
-    set_cap(db, &scope, "ops_custom", "skip_review").await?;
+    raise_cap_in_browser(db, actor, page, "ops_custom", "skip_review").await?;
     let session = bilibi_base::session::session_id("walkthrough-1-1");
     let evidence = db
         .get()
@@ -875,7 +899,7 @@ async fn check_role_cap_cancellation_scope(
             &[&status],
         )
         .await?;
-    set_cap(db, &scope, "ops_custom", "skip_review").await?;
+    raise_cap_in_browser(db, actor, page, "ops_custom", "skip_review").await?;
     let after_return = stored(db, &unavailable).await?;
     db.get()
         .await?
@@ -1510,17 +1534,32 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }],
         )
         .await?;
-    plans
-        .commit(
-            db,
-            &review_scope,
-            &authority,
-            &[PlannedOperation {
-                key: bilibi_agent::SET_ROLE_CAP.into(),
-                input: json!({"role_code": "ops_custom", "level": "skip_review"}),
-            }],
-        )
+    // The capped connection cannot restore its own cap, at preview or commit:
+    // the answer sends the person to the page, and the cap stays.
+    let own_raise = [PlannedOperation {
+        key: bilibi_agent::SET_ROLE_CAP.into(),
+        input: json!({"role_code": "ops_custom", "level": "skip_review"}),
+    }];
+    let preview = plans.preview(db, &authority, &own_raise).await?;
+    let refused = plans
+        .commit(db, &review_scope, &authority, &own_raise)
+        .await
+        .err()
+        .map(|error| format!("{error:?}"))
+        .unwrap_or_default();
+    let still = grants
+        .seal(db, &full_claims, "cap-raise-refused", None)
         .await?;
+    if preview["valid"] != false
+        || !preview.to_string().contains("/settings/ai-connections")
+        || !refused.contains("/settings/ai-connections")
+        || still.agent().map(|agent| agent.permission_cap())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(format!("an AI raised its own role cap: {preview} {refused}").into());
+    }
+    println!("an AI connection cannot raise a role cap; the person is sent to the page");
+    raise_cap_in_browser(db, &actor, &mut *page, "ops_custom", "skip_review").await?;
     let restored_scope = grants.seal(db, &full_claims, "cap-restored", None).await?;
     if restored_scope.agent().map(|agent| agent.permission_cap())
         != Some(bilibi_tenancy::AgentPermission::SkipReview)
@@ -1578,17 +1617,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[&custom_role_id],
         )
         .await?;
-    plans
-        .commit(
-            db,
-            &review_scope,
-            &authority,
-            &[PlannedOperation {
-                key: bilibi_agent::SET_ROLE_CAP.into(),
-                input: json!({"role_code": "manager", "level": "full"}),
-            }],
-        )
-        .await?;
+    raise_cap_in_browser(db, &actor, &mut *page, "manager", "full").await?;
     db.get()
         .await?
         .execute(
