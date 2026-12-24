@@ -690,10 +690,37 @@ pub async fn unsettle_unrecorded(client: &impl GenericClient) {
 pub fn table_missing(error: &tokio_postgres::Error) -> bool {
     error.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE)
 }
-/// A database error as one plain line, without the statement.
+/// An installer diagnostic with only a category, a well-formed SQLSTATE and
+/// bounded table and constraint identifiers.
 pub fn short(error: &tokio_postgres::Error) -> String {
-    error
-        .as_db_error()
-        .map(|db| db.message().to_owned())
-        .unwrap_or_else(|| error.to_string())
+    let code = error
+        .code()
+        .map(tokio_postgres::error::SqlState::code)
+        .filter(|code| {
+            code.len() == 5
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        });
+    let mut text = match code {
+        Some(code) => format!("database:{code}"),
+        None if error.is_closed() => "database_closed".into(),
+        None => "database_error".into(),
+    };
+    let db = error.as_db_error();
+    for (name, value) in [
+        ("table", db.and_then(|db| db.table())),
+        ("constraint", db.and_then(|db| db.constraint())),
+    ] {
+        let value = value.filter(|value| {
+            value.len() <= 63
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        });
+        if let Some(value) = value {
+            text.push_str(&format!(" {name}={value}"));
+        }
+    }
+    text
 }

@@ -92,6 +92,7 @@ pub(crate) async fn recover(
             if busy {
                 crate::retry_shortly(response.headers_mut());
             }
+            crate::report_fault(&error, &mut response);
             Ok(response)
         }
         Err(_) => Err(error),

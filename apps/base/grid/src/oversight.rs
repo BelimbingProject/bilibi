@@ -895,14 +895,12 @@ async fn at_probe_savepoint<T>(
 }
 
 fn sql_cancelled(error: &QueryError) -> bool {
-    let traced = match error {
-        QueryError::Database(Error::Database(traced))
-        | QueryError::Catalog(crate::CatalogError::Database(Error::Database(traced))) => traced,
-        _ => return false,
-    };
-    std::error::Error::source(traced)
-        .and_then(|source| source.downcast_ref::<tokio_postgres::error::DbError>())
-        .is_some_and(|error| error.code() == &tokio_postgres::error::SqlState::QUERY_CANCELED)
+    matches!(
+        error,
+        QueryError::Database(error)
+        | QueryError::Catalog(crate::CatalogError::Database(error))
+            if error.sqlstate() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+    )
 }
 
 /// One audited write on the probe's independent unit. A closed or broken

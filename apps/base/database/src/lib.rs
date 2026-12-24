@@ -12,7 +12,7 @@ pub use transaction::{
 };
 
 use bilibi_module_registry::Module;
-use deadpool_postgres::TimeoutType;
+use deadpool_postgres::{HookError, TimeoutType};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -59,6 +59,14 @@ pub enum Error {
     Database(#[source] Traced<tokio_postgres::Error>),
     #[error("Database unavailable")]
     Pool(#[source] Traced<deadpool_postgres::PoolError>),
+    /// A registered migration that PostgreSQL refused. The reason is printed
+    /// by `migrate` and recorded by the installer, so it never holds driver
+    /// text.
+    #[error("Migration {version} failed: {reason}")]
+    Migration {
+        version: &'static str,
+        reason: String,
+    },
     #[error(transparent)]
     Registry(#[from] bilibi_module_registry::RegistryError),
     #[error("Applied production seed definition changed: {0}; publish a new version")]
@@ -93,46 +101,68 @@ pub enum Error {
 /// can then show the query's caller instead of the handler that propagated it.
 pub struct Traced<E> {
     error: E,
+    diagnostic: Box<str>,
     origin: Option<std::backtrace::Backtrace>,
 }
 
 impl<E> Traced<E> {
-    fn new(error: E) -> Self {
+    fn new(error: E, diagnostic: Box<str>) -> Self {
         Self {
             error,
+            diagnostic,
             origin: cfg!(debug_assertions).then(std::backtrace::Backtrace::force_capture),
         }
     }
 }
 
-/// Debug shows the failure alone; the stack is read through `Error::origin`.
-impl<E: std::fmt::Debug> std::fmt::Debug for Traced<E> {
+// Derived Debug on an enclosing error must be safe too. Driver errors can
+// include row values. The development error page reads the cause separately.
+impl<E> std::fmt::Debug for Traced<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.error.fmt(f)
+        f.write_str(&self.diagnostic)
     }
 }
 
-impl<E: std::fmt::Display> std::fmt::Display for Traced<E> {
+impl<E> std::fmt::Display for Traced<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.error.fmt(f)
+        f.write_str(&self.diagnostic)
     }
 }
 
 impl<E: std::error::Error + 'static> std::error::Error for Traced<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.error.source()
+        if cfg!(debug_assertions) {
+            self.error.source()
+        } else {
+            None
+        }
     }
 }
 
 impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
-        Self::Database(Traced::new(error))
+        let diagnostic = classify_pg_error(&error, false);
+        Self::Database(Traced::new(error, diagnostic))
     }
 }
 
 impl From<deadpool_postgres::PoolError> for Error {
     fn from(error: deadpool_postgres::PoolError) -> Self {
-        Self::Pool(Traced::new(error))
+        let diagnostic = match &error {
+            PoolError::Timeout(TimeoutType::Wait) => "pool_wait_timeout".into(),
+            PoolError::Timeout(TimeoutType::Create) => "pool_create_timeout".into(),
+            PoolError::Timeout(TimeoutType::Recycle) => "pool_recycle_timeout".into(),
+            PoolError::Closed => "pool_closed".into(),
+            PoolError::Backend(pg) => classify_pg_error(pg, true),
+            PoolError::PostCreateHook(HookError::Message(message))
+                if message.starts_with(unit::BACKSTOP) =>
+            {
+                format!("pool_hook: {message}").into()
+            }
+            PoolError::PostCreateHook(_) => "pool_hook".into(),
+            PoolError::NoRuntimeSpecified => "pool_error".into(),
+        };
+        Self::Pool(Traced::new(error, diagnostic))
     }
 }
 
@@ -178,6 +208,15 @@ impl Error {
             self,
             Self::Pool(traced) if matches!(traced.error, PoolError::Timeout(TimeoutType::Wait))
         )
+    }
+
+    /// The SQLSTATE PostgreSQL reported for a failed query. Behaviour reads
+    /// this, never the source chain, which release builds do not expose.
+    pub fn sqlstate(&self) -> Option<&tokio_postgres::error::SqlState> {
+        match self {
+            Self::Database(traced) => traced.error.code(),
+            _ => None,
+        }
     }
 
     pub fn is_serialization_failure(&self) -> bool {
@@ -228,20 +267,12 @@ impl Error {
     }
 
     /// Bounded, redacted classification for server diagnostics: never exposes
-    /// SQL, arguments, hostnames or raw error text, and appends an allowlisted
+    /// SQL, arguments, hostnames or raw error text, and appends the
     /// PostgreSQL SQLSTATE when available.
-    pub fn diagnostic_class(&self) -> &'static str {
+    pub fn diagnostic_class(&self) -> &str {
         match self {
-            Self::Pool(traced) => match &traced.error {
-                PoolError::Timeout(TimeoutType::Wait) => "pool_wait_timeout",
-                PoolError::Timeout(TimeoutType::Create) => "pool_create_timeout",
-                PoolError::Timeout(TimeoutType::Recycle) => "pool_recycle_timeout",
-                PoolError::Closed => "pool_closed",
-                PoolError::Backend(pg) => classify_pg_error(pg, true),
-                PoolError::PostCreateHook(_) => "pool_hook",
-                PoolError::NoRuntimeSpecified => "pool_error",
-            },
-            Self::Database(traced) => classify_pg_error(&traced.error, false),
+            Self::Pool(traced) => &traced.diagnostic,
+            Self::Database(traced) => &traced.diagnostic,
             Self::Busy => "busy",
             Self::Conflict | Self::Stale { .. } => "conflict",
             Self::Unauthorized | Self::Forbidden => "auth_error",
@@ -250,53 +281,23 @@ impl Error {
     }
 }
 
-/// Maps a `tokio_postgres::Error` to a fixed diagnostic label, including an
-/// allowlisted 5-character SQLSTATE when PostgreSQL reported one.
-fn classify_pg_error(error: &tokio_postgres::Error, pool: bool) -> &'static str {
-    use tokio_postgres::error::SqlState;
-    if let Some(code) = error.code() {
-        let pair: Option<(&'static str, &'static str)> = match *code {
-            SqlState::CONNECTION_EXCEPTION => Some(("database:08000", "pool_backend:08000")),
-            SqlState::SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION => {
-                Some(("database:08001", "pool_backend:08001"))
-            }
-            SqlState::CONNECTION_DOES_NOT_EXIST => Some(("database:08003", "pool_backend:08003")),
-            SqlState::SQLSERVER_REJECTED_ESTABLISHMENT_OF_SQLCONNECTION => {
-                Some(("database:08004", "pool_backend:08004"))
-            }
-            SqlState::CONNECTION_FAILURE => Some(("database:08006", "pool_backend:08006")),
-            SqlState::TRANSACTION_RESOLUTION_UNKNOWN => {
-                Some(("database:08007", "pool_backend:08007"))
-            }
-            SqlState::PROTOCOL_VIOLATION => Some(("database:08P01", "pool_backend:08P01")),
-            SqlState::READ_ONLY_SQL_TRANSACTION => Some(("database:25006", "pool_backend:25006")),
-            SqlState::T_R_SERIALIZATION_FAILURE => Some(("database:40001", "pool_backend:40001")),
-            SqlState::T_R_DEADLOCK_DETECTED => Some(("database:40P01", "pool_backend:40P01")),
-            SqlState::INSUFFICIENT_RESOURCES => Some(("database:53000", "pool_backend:53000")),
-            SqlState::DISK_FULL => Some(("database:53100", "pool_backend:53100")),
-            SqlState::OUT_OF_MEMORY => Some(("database:53200", "pool_backend:53200")),
-            SqlState::TOO_MANY_CONNECTIONS => Some(("database:53300", "pool_backend:53300")),
-            SqlState::CONFIGURATION_LIMIT_EXCEEDED => {
-                Some(("database:53400", "pool_backend:53400"))
-            }
-            SqlState::LOCK_NOT_AVAILABLE => Some(("database:55P03", "pool_backend:55P03")),
-            SqlState::OPERATOR_INTERVENTION => Some(("database:57000", "pool_backend:57000")),
-            SqlState::QUERY_CANCELED => Some(("database:57014", "pool_backend:57014")),
-            SqlState::ADMIN_SHUTDOWN => Some(("database:57P01", "pool_backend:57P01")),
-            SqlState::CRASH_SHUTDOWN => Some(("database:57P02", "pool_backend:57P02")),
-            SqlState::CANNOT_CONNECT_NOW => Some(("database:57P03", "pool_backend:57P03")),
-            SqlState::DATABASE_DROPPED => Some(("database:57P04", "pool_backend:57P04")),
-            SqlState::IDLE_SESSION_TIMEOUT => Some(("database:57P05", "pool_backend:57P05")),
-            SqlState::INTERNAL_ERROR => Some(("database:XX000", "pool_backend:XX000")),
-            SqlState::DATA_CORRUPTED => Some(("database:XX001", "pool_backend:XX001")),
-            SqlState::INDEX_CORRUPTED => Some(("database:XX002", "pool_backend:XX002")),
-            _ => None,
-        };
-        if let Some((db_class, pool_class)) = pair {
-            return if pool { pool_class } else { db_class };
-        }
+/// Labels a `tokio_postgres::Error`, keeping any well-formed five-character
+/// SQLSTATE: it names the failure and carries no row data.
+fn classify_pg_error(error: &tokio_postgres::Error, pool: bool) -> Box<str> {
+    let code = error
+        .code()
+        .map(tokio_postgres::error::SqlState::code)
+        .filter(|code| {
+            code.len() == 5
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        });
+    if let Some(code) = code {
+        let class = if pool { "pool_backend" } else { "database" };
+        return format!("{class}:{code}").into();
     }
-    if error.is_closed() {
+    let class = if error.is_closed() {
         if pool {
             "pool_connection_closed"
         } else {
@@ -306,7 +307,8 @@ fn classify_pg_error(error: &tokio_postgres::Error, pool: bool) -> &'static str 
         "pool_backend"
     } else {
         "database_error"
-    }
+    };
+    class.into()
 }
 
 /// What a migration run did: the versions it applied, and recorded versions no
@@ -367,7 +369,9 @@ pub async fn migrate(db: &mut Db, modules: &[&'static Module]) -> Result<Migrate
                 .await?;
             match recorded {
                 None => {
-                    tx.batch_execute(sql).await?;
+                    tx.batch_execute(sql)
+                        .await
+                        .map_err(|error| migration_failure(version, &error))?;
                     tx.execute(
                         "INSERT INTO bilibi_migrations(version, module_id, sha256) VALUES ($1, $2, $3)",
                         &[version, &module.id, &digest],
@@ -437,6 +441,46 @@ pub async fn migrate(db: &mut Db, modules: &[&'static Module]) -> Result<Migrate
     }
     tx.commit().await?;
     Ok(migrated)
+}
+
+/// Names the refused migration and what the operator can act on: reviewed text
+/// for a Bilibi guard, otherwise the SQLSTATE and the schema identifiers.
+/// PostgreSQL's message and detail can hold row values, so neither is used.
+fn migration_failure(version: &'static str, error: &tokio_postgres::Error) -> Error {
+    let guidance = match version {
+        "base-software-004-github-and-upload" => Some(
+            "Finish or cancel active instance-source installs before upgrading, including an upgrade started from an instance source. Install this upgrade through a GitHub asset or an uploaded archive. History and Undo will be preserved.",
+        ),
+        "core-user-007-identity" => Some(
+            "A login email must be unique across tenants. Resolve the accounts that share an email address, then migrate again.",
+        ),
+        "core-user-028-sign-in-identities" | "core-user-033-portable-identity-authority" => Some(
+            "This release requires a fresh database: it cannot convert existing user accounts. Keep an installed site on its current release.",
+        ),
+        _ => None,
+    };
+    let reason = match guidance {
+        Some(guidance)
+            if error.code() == Some(&tokio_postgres::error::SqlState::RAISE_EXCEPTION) =>
+        {
+            guidance.to_owned()
+        }
+        _ => {
+            let mut reason = classify_pg_error(error, false).into_string();
+            let db = error.as_db_error();
+            for (name, value) in [
+                ("table", db.and_then(|db| db.table())),
+                ("constraint", db.and_then(|db| db.constraint())),
+            ] {
+                if let Some(value) = value {
+                    let value = bilibi_module_registry::log_identifier(value);
+                    reason.push_str(&format!(" {name}={value}"));
+                }
+            }
+            reason
+        }
+    };
+    Error::Migration { version, reason }
 }
 
 fn sha256(sql: &str) -> String {

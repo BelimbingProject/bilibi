@@ -11,7 +11,7 @@ const REMINDER_INTERVAL: Duration = Duration::from_secs(60);
 struct Outage {
     started_at: Instant,
     last_emitted_at: Instant,
-    last_class: &'static str,
+    last_class: String,
     total_suppressed: u64,
     since_last_emit: u64,
 }
@@ -22,7 +22,7 @@ pub(crate) struct ClaimFailures {
 }
 
 impl ClaimFailures {
-    pub(crate) fn record_failure(&self, class: &'static str) {
+    pub(crate) fn record_failure(&self, class: &str) {
         let now = Instant::now();
         let mut state = self
             .state
@@ -33,7 +33,7 @@ impl ClaimFailures {
                 *state = Some(Outage {
                     started_at: now,
                     last_emitted_at: now,
-                    last_class: class,
+                    last_class: class.to_owned(),
                     total_suppressed: 0,
                     since_last_emit: 0,
                 });
@@ -49,7 +49,7 @@ impl ClaimFailures {
             Some(outage) => {
                 outage.total_suppressed = outage.total_suppressed.saturating_add(1);
                 outage.since_last_emit = outage.since_last_emit.saturating_add(1);
-                outage.last_class = class;
+                outage.last_class = class.to_owned();
                 if now.duration_since(outage.last_emitted_at) < REMINDER_INTERVAL {
                     return;
                 }

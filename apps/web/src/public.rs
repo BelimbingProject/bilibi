@@ -5,13 +5,13 @@
 //! sees the sender, a cookie or a header. A link's reply carries the headers
 //! `Reply::headers` decides; every refusal of a link is one fixed answer.
 use crate::{
-    api,
+    api, errors,
     routes::{method_filter, validate_host_free, validate_pair, Downloads, Pages},
     App, HttpError,
 };
 use axum::{
     body::{Body, Bytes},
-    extract::{ConnectInfo, Path, Query, Request, State},
+    extract::{ConnectInfo, MatchedPath, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -280,7 +280,15 @@ pub(crate) async fn door(
         Ok(Reached::Site(site)) => PUBLIC_SITE.scope(site, next.run(request)).await,
         Ok(Reached::Nothing) => StatusCode::NOT_FOUND.into_response(),
         Ok(Reached::Busy) => too_many(),
-        Err(error) => HttpError::from(error).into_response(),
+        Err(error) => {
+            let mut response = HttpError::from(error).into_response();
+            let matched = request
+                .extensions()
+                .get::<MatchedPath>()
+                .map(MatchedPath::as_str);
+            errors::log_database_fault(request.method(), matched, &mut response);
+            response
+        }
     }
 }
 

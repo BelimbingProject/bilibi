@@ -241,8 +241,9 @@ impl<'a> Agent<'a> {
             ensure(
                 matches!(
                     refused,
-                    Err(OAuthError::Other(ref error @ Error::Database(_)))
-                        if format!("{error:?}").contains("fixture refuses confirmation audit")
+                    Err(OAuthError::Other(ref error))
+                        if error.sqlstate()
+                            == Some(&tokio_postgres::error::SqlState::RAISE_EXCEPTION)
                 ),
                 "a valid-code confirmation reaches and rolls back on the injected audit refusal",
             )?;

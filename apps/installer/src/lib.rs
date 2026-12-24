@@ -168,7 +168,10 @@ impl Installer {
         let (client, connection) = tokio_postgres::connect(&self.database_url, NoTls).await?;
         tokio::spawn(async move {
             if let Err(error) = connection.await {
-                eprintln!("bilibi-installer: connection closed: {error}");
+                eprintln!(
+                    "bilibi-installer: connection closed: {}",
+                    jobs::short(&error)
+                );
             }
         });
         Ok((client, listener, receive))
