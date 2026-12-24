@@ -186,14 +186,14 @@ fn todo_output() -> Value {
     let list = json!({"type":"object","properties":{
         "label":{"type":"string"},
         "count":{"type":"integer","description":"All open items of this list, up to 99."},
-        "more":{"type":"boolean","description":"There are more than count says."},
+        "more":{"type":"boolean","description":"The read stopped early, so count is a lower bound and there may be more; with count 0, it is not known whether anything waits."},
         "path":{"type":"string","nullable":true,"description":"The page that lists them all."},
         "items":{"type":"array","description":"The first few, in the order the bell shows them.","items":{"type":"object","properties":{
             "title":{"type":"string"},"path":{"type":"string"},"overdue":{"type":"boolean"}
         }}}
     }});
     json!({"type":"object","properties":{
-        "count":{"type":"integer"},"more":{"type":"boolean"},
+        "count":{"type":"integer"},"more":{"type":"boolean","description":"The read stopped early, so count is a lower bound and there may be more; with count 0, it is not known whether anything waits."},
         "incomplete":{"type":"array","description":"Lists that could not be read, so count and lists leave them out. While any is named, do not say nothing waits.","items":{"type":"string"}},
         "lists":{"type":"array","items":list}
     }})
