@@ -828,12 +828,10 @@ impl IntoResponse for HttpError {
             use bilibi_module_registry::server_log;
             let error = &self.0;
             match error {
-                Error::Pool(_) => server_log!(
-                    Error,
-                    "error: HTTP database connection unavailable: {error:?}"
-                ),
-                Error::Database(_) => {
-                    server_log!(Error, "error: HTTP database query failed: {error:?}")
+                Error::Pool(_) | Error::Database(_) => {
+                    response
+                        .extensions_mut()
+                        .insert(errors::DatabaseFault(error.diagnostic_class()));
                 }
                 Error::Registry(_) => {
                     server_log!(Error, "error: HTTP module registry failure: {error:?}")

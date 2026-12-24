@@ -30,6 +30,36 @@ const SHOWN_HEADERS: [&str; 5] = [
 #[derive(Clone, Copy)]
 pub(crate) struct Busy;
 
+/// The request layer logs this with the matched operation and response trace.
+#[derive(Clone, Copy)]
+pub(crate) struct DatabaseFault(pub(crate) &'static str);
+
+fn log_database_fault(seen: &Seen, response: &mut Response, code: &'static str) {
+    let trace = response
+        .headers()
+        .get(crate::api::TRACE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), str::to_owned);
+    if let Ok(value) = HeaderValue::from_str(&trace) {
+        response
+            .headers_mut()
+            .insert(crate::api::TRACE_HEADER, value);
+    }
+    let method = bilibi_module_registry::log_identifier(seen.method.as_str());
+    let route = seen.matched.as_deref().unwrap_or("(unmatched)");
+    bilibi_module_registry::server_log!(
+        Error,
+        "HTTP database operation failed" =>
+        "error: HTTP database operation failed: code={code} operation={method} {route} trace={trace}",
+        detail: code,
+        code = code,
+        method = method,
+        route = route,
+        trace = trace
+    );
+}
+
 pub(crate) fn busy_copy(copy: ErrorCopy) -> ErrorCopy {
     ErrorCopy {
         slug: "busy",
@@ -284,7 +314,7 @@ pub async fn pages(
             None => next.run(request).await,
         }
     };
-    let response = match tokio::spawn(crate::page_compression::render_task(handled)).await {
+    let mut response = match tokio::spawn(crate::page_compression::render_task(handled)).await {
         Ok(response) => response,
         Err(join) => {
             if !accepts_html(&seen.headers) {
@@ -328,6 +358,9 @@ pub async fn pages(
             response
         }
     };
+    if let Some(DatabaseFault(code)) = response.extensions_mut().remove::<DatabaseFault>() {
+        log_database_fault(&seen, &mut response, code);
+    }
     let status = response.status();
     if !(status.is_client_error() || status.is_server_error())
         || !accepts_html(&seen.headers)

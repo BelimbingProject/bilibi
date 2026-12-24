@@ -93,46 +93,63 @@ pub enum Error {
 /// can then show the query's caller instead of the handler that propagated it.
 pub struct Traced<E> {
     error: E,
+    diagnostic: &'static str,
     origin: Option<std::backtrace::Backtrace>,
 }
 
 impl<E> Traced<E> {
-    fn new(error: E) -> Self {
+    fn new(error: E, diagnostic: &'static str) -> Self {
         Self {
             error,
+            diagnostic,
             origin: cfg!(debug_assertions).then(std::backtrace::Backtrace::force_capture),
         }
     }
 }
 
-/// Debug shows the failure alone; the stack is read through `Error::origin`.
-impl<E: std::fmt::Debug> std::fmt::Debug for Traced<E> {
+// Derived Debug on an enclosing error must be safe too. Driver errors can
+// include row values. The development error page reads the cause separately.
+impl<E> std::fmt::Debug for Traced<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.error.fmt(f)
+        f.write_str(self.diagnostic)
     }
 }
 
-impl<E: std::fmt::Display> std::fmt::Display for Traced<E> {
+impl<E> std::fmt::Display for Traced<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.error.fmt(f)
+        f.write_str(self.diagnostic)
     }
 }
 
 impl<E: std::error::Error + 'static> std::error::Error for Traced<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.error.source()
+        if cfg!(debug_assertions) {
+            self.error.source()
+        } else {
+            None
+        }
     }
 }
 
 impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
-        Self::Database(Traced::new(error))
+        let diagnostic = classify_pg_error(&error, false);
+        Self::Database(Traced::new(error, diagnostic))
     }
 }
 
 impl From<deadpool_postgres::PoolError> for Error {
     fn from(error: deadpool_postgres::PoolError) -> Self {
-        Self::Pool(Traced::new(error))
+        let diagnostic = match &error {
+            PoolError::Timeout(TimeoutType::Wait) => "pool_wait_timeout",
+            PoolError::Timeout(TimeoutType::Create) => "pool_create_timeout",
+            PoolError::Timeout(TimeoutType::Recycle) => "pool_recycle_timeout",
+            PoolError::Closed => "pool_closed",
+            PoolError::Backend(pg) => classify_pg_error(pg, true),
+            PoolError::PostCreateHook(_) => "pool_hook",
+            PoolError::NoRuntimeSpecified => "pool_error",
+        };
+        Self::Pool(Traced::new(error, diagnostic))
     }
 }
 
@@ -232,16 +249,8 @@ impl Error {
     /// PostgreSQL SQLSTATE when available.
     pub fn diagnostic_class(&self) -> &'static str {
         match self {
-            Self::Pool(traced) => match &traced.error {
-                PoolError::Timeout(TimeoutType::Wait) => "pool_wait_timeout",
-                PoolError::Timeout(TimeoutType::Create) => "pool_create_timeout",
-                PoolError::Timeout(TimeoutType::Recycle) => "pool_recycle_timeout",
-                PoolError::Closed => "pool_closed",
-                PoolError::Backend(pg) => classify_pg_error(pg, true),
-                PoolError::PostCreateHook(_) => "pool_hook",
-                PoolError::NoRuntimeSpecified => "pool_error",
-            },
-            Self::Database(traced) => classify_pg_error(&traced.error, false),
+            Self::Pool(traced) => traced.diagnostic,
+            Self::Database(traced) => traced.diagnostic,
             Self::Busy => "busy",
             Self::Conflict | Self::Stale { .. } => "conflict",
             Self::Unauthorized | Self::Forbidden => "auth_error",

@@ -55,9 +55,18 @@ pub enum ImportFailure {
 impl From<tokio_postgres::Error> for ImportFailure {
     fn from(error: tokio_postgres::Error) -> Self {
         Self::Database(
-            error
-                .as_db_error()
-                .map_or_else(|| error.to_string(), |db| db.message().to_string()),
+            bilibi_database::Error::from(error)
+                .diagnostic_class()
+                .into(),
+        )
+    }
+}
+impl From<bilibi_database::PoolError> for ImportFailure {
+    fn from(error: bilibi_database::PoolError) -> Self {
+        Self::Database(
+            bilibi_database::Error::from(error)
+                .diagnostic_class()
+                .into(),
         )
     }
 }
@@ -136,10 +145,7 @@ pub(crate) async fn postcodes(
         return Err(ImportFailure::NoValidRows.into());
     }
     let remaining = (!prefetched.eof).then_some(lines);
-    let client = db
-        .get_mut()
-        .await
-        .map_err(|error| ImportFailure::Database(error.to_string()))?;
+    let client = db.get_mut().await.map_err(ImportFailure::from)?;
     let tx = authorized_transaction(client, scope).await?;
     if tx
         .query_opt(
@@ -180,10 +186,7 @@ async fn atomic_import<R: Rows>(
         return Err(ImportFailure::NoValidRows.into());
     }
     let remaining = (!prefetched.eof).then_some(lines);
-    let client = db
-        .get_mut()
-        .await
-        .map_err(|error| ImportFailure::Database(error.to_string()))?;
+    let client = db.get_mut().await.map_err(ImportFailure::from)?;
     let tx = authorized_transaction(client, scope).await?;
     let counts = write_all(&tx, prefetched, remaining, context).await?;
     // Dropping the transaction rolls it back: nothing is half-imported.

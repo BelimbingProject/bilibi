@@ -748,8 +748,8 @@ impl Software {
 /// A database failure as the sentence a job fails with.
 fn db_error<E: Into<Error>>(error: E) -> String {
     format!(
-        "The database could not be reached ({:?}). Ask again.",
-        error.into()
+        "The database could not be reached ({}). Ask again.",
+        error.into().diagnostic_class()
     )
 }
 /// The checks every way in shares, on an unpacked folder: the checksum and

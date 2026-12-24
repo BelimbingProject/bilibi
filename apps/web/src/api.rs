@@ -46,7 +46,7 @@ use tokio_postgres::Transaction;
 
 pub const AGENT_ID_HEADER: &str = "x-bilibi-agent-id";
 const RUN_ID_HEADER: &str = "x-bilibi-run-id";
-const TRACE_HEADER: &str = "x-bilibi-trace-id";
+pub(crate) const TRACE_HEADER: &str = "x-bilibi-trace-id";
 /// A plan may encode up to 1 MiB canonically, plus inline file content; leave
 /// room for whitespace.
 pub(crate) const API_BODY_LIMIT: usize = (2 << 20) + bilibi_base::agent_api::INLINE_FILE_BASE64;
