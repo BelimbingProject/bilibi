@@ -356,7 +356,7 @@ function approveState() {
   if(refused.length) {
     const {row,index}=refused[0],first=Object.entries(row.fields||{})[0];
     const what=first?label(first[0].split('.').at(-1))+': '+[].concat(first[1]).join(' '):errorText(row.error);
-    return {ready:false,problem:true,reason:entryWord()+' '+(index+1)+' needs a change: '+what+(/[.!?]$/.test(what)?'':'.')+(refused.length>1?' ('+refused.length+' '+(state.data.linked?'steps':'entries')+' need changes.)':'')+' Fix the marked field.'};
+    return {ready:false,problem:true,reason:entryWord()+' '+(index+1)+' needs a change: '+what+(/[.!?]$/.test(what)?'':'.')+(refused.length>1?' ('+refused.length+' '+(state.data.linked?'steps':'entries')+' need changes.)':'')+(first?' Fix the marked field.':'')};
   }
   const duplicate=state.rows.findIndex(needsDuplicateReason);
   if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. '+duplicateReasonHelp()};
@@ -762,7 +762,7 @@ function referencePicker(box,input,row,schema,path,change) {
 function unplacedErrors(row) {
   if(!row.error)return null;
   const rest=Object.entries(row.fields||{}).filter(([field])=>!row.placed?.has(field));
-  if(row.error.code==='invalid_input'&&!rest.length)return el('p',{class:'error',text:'Fix the marked field'+(Object.keys(row.fields||{}).length>1?'s':'')+' below.'});
+  if(row.error.code==='invalid_input'&&Object.keys(row.fields||{}).length&&!rest.length)return el('p',{class:'error',text:'Fix the marked field'+(Object.keys(row.fields||{}).length>1?'s':'')+' below.'});
   return el('p',{class:'error',text:errorText({...row.error,fields:rest.length?Object.fromEntries(rest):undefined})});
 }
 function renderEditor() {
@@ -1194,7 +1194,7 @@ async function check() {
       const refusal=JSON.stringify(contextRows(state.rows));
       if(refusal!==state.lastRefusal){state.lastRefusal=refusal;context('Review entries were refused on '+'Bilibi'+(state.data.linked?'. Correct the linked steps before planning again.':'. Correct or exclude them before planning again.'),{rows:contextRows(state.rows)});}
     }
-    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. Fix the marked fields'+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+'Bilibi'+(importing()?'. Review, edit, and import.':'. Review every change below, then approve.'),refused?'warning':importing()&&!needsReason?'ready':'info');
+    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. '+(state.rows.some(row=>row.error&&Object.keys(row.fields||{}).length)?'Fix the marked fields':'Correct the values')+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+'Bilibi'+(importing()?'. Review, edit, and import.':'. Review every change below, then approve.'),refused?'warning':importing()&&!needsReason?'ready':'info');
   }catch(error){
     if(revision!==state.revision){stale=true;return;}
     discardPlans();state.checkFailed=error.message;status('The check could not finish: '+error.message+' Your edits are kept. Press Check again.','danger');

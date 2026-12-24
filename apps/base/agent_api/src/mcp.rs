@@ -13,7 +13,7 @@
 use crate::{
     chat::{ChatError, ChatNextInput, ChatReplyInput, ChatTransport, CHAT_MESSAGE_ID_ARGUMENT},
     plans::{PlanAuthority, PlannedOperation, Plans},
-    App, AppSource, DoorError, Error, MissingCapability, Registry, Reviews, SearchOptions,
+    App, AppSource, Attempt, DoorError, Error, MissingCapability, Registry, Reviews, SearchOptions,
     APP_MIME_TYPE,
 };
 use bilibi_database::Db;
@@ -345,14 +345,8 @@ async fn invoke(
     // A call with no session proved nothing; the edge counts those.
     let caller = session.as_ref().map(|session| session.scope);
     let named = named(name, &arguments);
+    let read_input = (name == "read").then(|| arguments["input"].clone());
     let mut result = run_tool(db, registry, plans, session, name, arguments, trusted_card).await;
-    // An unknown key is the caller's typo or a guess: answer with the nearest
-    // operations this caller may see instead of the bare code.
-    if matches!(result, Err(Invoke::Failed(Error::UnknownOperation))) {
-        if let Some(scope) = caller {
-            result = Err(unknown_operation(db, registry, scope, &named).await);
-        }
-    }
     if let Some(scope) = caller {
         let keys: Vec<&str> = named.iter().map(String::as_str).collect();
         match &result {
@@ -366,99 +360,51 @@ async fn invoke(
             }
             Err(Invoke::Refusal(body)) => crate::refusal::record_body(db, scope, &keys, body).await,
         }
+        let key = match (&result, keys.as_slice()) {
+            (Err(Invoke::Failed(Error::UnknownOperation)), many) => many
+                .iter()
+                .find(|key| !registry.operations.contains_key(*key)),
+            (_, [key]) => Some(key),
+            _ => None,
+        };
+        if let Some(key) = key {
+            let attempt = Attempt {
+                key,
+                input: read_input.as_ref(),
+            };
+            result = guided(db, registry, scope, attempt, result).await;
+        }
     }
     result
 }
 
-/// The refusal for a key no operation has: the nearest reachable names.
-async fn unknown_operation(
+/// `result` with its refusal saying what to call next. A failure the dispatcher
+/// must still tell apart (storage, a lost session) passes through unchanged.
+async fn guided(
     db: &mut Db,
     registry: &Registry,
     scope: &Scope,
-    keys: &[String],
-) -> Invoke {
-    let key = keys
-        .iter()
-        .find(|key| !registry.operations.contains_key(key.as_str()))
-        .map(String::as_str)
-        .unwrap_or("the requested key");
-    let suggestions = nearest_operations(db, registry, scope, key).await;
-    let message = match suggestions.as_slice() {
-        [] => format!(
-            "No operation is named `{key}`. Call `search` with a few words from the task to find the right key."
-        ),
-        [one] => format!(
-            "No operation is named `{key}`. Did you mean `{one}`? Call `describe` on it to check."
-        ),
-        many => format!(
-            "No operation is named `{key}`. Did you mean {}? Call `describe` on one to check.",
-            many.iter()
-                .map(|key| format!("`{key}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+    attempt: Attempt<'_>,
+    result: Result<Value, Invoke>,
+) -> Result<Value, Invoke> {
+    use bilibi_database::Error as E;
+    let mut body = match result {
+        Err(Invoke::Refusal(body)) => body,
+        Err(Invoke::Failed(Error::Backend(
+            error @ (E::Unauthorized | E::UnrecoveredTransaction(_)),
+        ))) => return Err(Invoke::Failed(Error::Backend(error))),
+        Err(Invoke::Failed(Error::Backend(error))) if storage(&error) => {
+            return Err(Invoke::Failed(Error::Backend(error)))
+        }
+        Err(Invoke::Failed(error)) => failure(error),
+        other => return other,
     };
-    let mut body = json!({"error": "unknown_operation", "key": key, "message": message});
-    if !suggestions.is_empty() {
-        body["did_you_mean"] = json!(suggestions);
+    if let Ok(client) = db.get().await {
+        registry
+            .guide_refusal(&**client, scope, attempt, &mut body)
+            .await;
     }
-    Invoke::Refusal(body)
-}
-
-/// Operation names this caller may see, nearest to `key` first.
-async fn nearest_operations(
-    db: &mut Db,
-    registry: &Registry,
-    scope: &Scope,
-    key: &str,
-) -> Vec<&'static str> {
-    let Ok(client) = db.get().await else {
-        return Vec::new();
-    };
-    let reach = crate::reach::capabilities(&**client, scope).await;
-    let Ok(reach) = reach else {
-        return Vec::new();
-    };
-    let visible: Vec<&'static str> = registry
-        .operations
-        .iter()
-        .filter(|(_, operation)| {
-            operation.definition.channels.allows(scope.channel())
-                && crate::reach::allows(operation.definition.capability, scope, &reach)
-        })
-        .map(|(key, _)| *key)
-        .collect();
-    let mut ranked: Vec<(usize, &'static str)> = visible
-        .into_iter()
-        .filter_map(|candidate| {
-            let score = similarity(key, candidate);
-            (score > 0).then_some((score, candidate))
-        })
-        .collect();
-    ranked.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then(a.1.matches('.').count().cmp(&b.1.matches('.').count()))
-            .then(a.1.cmp(b.1))
-    });
-    ranked.into_iter().take(3).map(|(_, key)| key).collect()
-}
-
-/// How close two dotted operation keys are: shared leading segments count
-/// most, then shared words, then a word that contains the wanted last one.
-fn similarity(key: &str, candidate: &str) -> usize {
-    let wanted: Vec<&str> = key.split('.').collect();
-    let offered: Vec<&str> = candidate.split('.').collect();
-    let leading = wanted
-        .iter()
-        .zip(&offered)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let shared = wanted.iter().filter(|word| offered.contains(word)).count();
-    let last = wanted.last().copied().unwrap_or_default();
-    let near = offered
-        .iter()
-        .any(|word| word.contains(last) || last.contains(word)) as usize;
-    leading * 10 + shared * 3 + near * 5
+    Err(Invoke::Refusal(body))
 }
 
 /// The input schema this installation lists for a tool, if it has one.
@@ -936,85 +882,15 @@ fn attach_commit_outcome(name: &str, body: &mut Value, unknown_outcome: bool) {
 
 /// Tool failure bodies; the tool result carries them as `isError`.
 fn failure(error: Error) -> Value {
-    use bilibi_database::Error as Backend;
-    match error {
-        Error::InvalidInput(fields) => json!({"error": "invalid_input", "fields": fields}),
-        Error::Forbidden | Error::Backend(Backend::Forbidden) => {
-            json!({"error": "forbidden", "reason": "missing_capability"})
-        }
-        Error::PlanRejected(results) => json!({"error": "plan_rejected", "results": results}),
-        Error::ReviewRequired { settings_url } => json!({
-            "error": "review_required",
-            "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking."),
-            "settings_url": settings_url,
-        }),
-        Error::TenantOff => json!({
-            "error": "ai_tenant_off",
-            "error_description": crate::TENANT_OFF_MESSAGE,
-        }),
-        Error::Backend(Backend::Refused(why)) if why == "ai_tenant_off" => json!({
-            "error": "ai_tenant_off",
-            "error_description": crate::TENANT_OFF_MESSAGE,
-        }),
-        Error::Backend(Backend::StepUpRequired { operation, reason }) => {
-            bilibi_step_up::refusal(operation, reason)
-        }
-        Error::Backend(error) if error.is_conflict() => {
-            let mut body = json!({"error": "rejected", "reason": "record_changed"});
-            if let Some(current_revision) = error.current_revision() {
-                body["current_revision"] = current_revision.clone();
-            }
-            body
-        }
-        Error::Backend(Backend::Refused(why)) => {
-            let reason = if why.trim().is_empty() {
-                "Operation was refused."
-            } else {
-                why.as_str()
-            };
-            json!({"error": "rejected", "reason": reason, "message": reason})
-        }
-        Error::Backend(Backend::Invalid) => json!({
-            "error": "invalid_input",
-            "reason": "One or more input fields are invalid or missing.",
-            "message": "One or more input fields are invalid or missing."
-        }),
-        Error::Backend(Backend::UnrecoveredTransaction(message)) => {
-            let text = if message.trim().is_empty() {
-                "Transaction outcome could not be confirmed."
-            } else {
-                message.as_str()
-            };
-            json!({"error": "transaction_unrecovered", "message": text})
-        }
-        Error::Backend(Backend::NotFound) => json!({
-            "error": "not_found",
-            "message": "The requested record was not found."
-        }),
-        Error::Backend(Backend::Busy) => json!({
-            "error": "busy",
-            "message": "The server is temporarily busy. Please try again shortly."
-        }),
-        Error::Backend(backend) => {
+    if let Error::Backend(backend) = &error {
+        if storage(backend) && !matches!(backend, bilibi_database::Error::Busy) {
             bilibi_module_registry::server_log!(
                 Warning,
                 "warning: agent MCP backend error: {backend}"
             );
-            json!({
-                "error": "temporarily_unavailable",
-                "message": "The server could not complete the request due to a temporary storage or internal error."
-            })
-        }
-        other => {
-            let code = other.to_string();
-            let code = if code.trim().is_empty() {
-                "internal_error".to_owned()
-            } else {
-                code
-            };
-            json!({"error": code, "message": code})
         }
     }
+    crate::refusal_body(&error)
 }
 
 /// The tools as this installation lists them: the generic ones, then one

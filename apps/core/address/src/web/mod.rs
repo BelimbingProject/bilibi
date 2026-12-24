@@ -89,7 +89,7 @@ impl Pages {
             let error = &value["results"][0]["error"];
             use bilibi_agent_api::Error as E;
             return outcome::<()>(Err(match error["code"].as_str() {
-                Some("invalid_input") => E::InvalidInput(
+                Some("invalid_input") if error["fields"].is_object() => E::InvalidInput(
                     serde_json::from_value(error["fields"].clone()).map_err(|_| Error::Internal)?,
                 ),
                 Some("missing_capability") => E::Forbidden,

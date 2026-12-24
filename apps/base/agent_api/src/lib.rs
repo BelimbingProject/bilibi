@@ -19,6 +19,8 @@ pub use file::{
     inline_files_len, inline_files_schema, refuse_review_files, ContractFile, ContractFileRef,
     InlineFile, INLINE_READ_BYTES, MAX_CONTRACT_FILES,
 };
+mod guidance;
+pub use guidance::{refusal_body, Attempt};
 mod hello;
 pub use hello::{hello, HELLO_MESSAGE_LIMIT};
 mod input;

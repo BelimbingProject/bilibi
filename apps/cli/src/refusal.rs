@@ -72,8 +72,16 @@ pub(crate) fn refusal(status: u16, body: &Value) -> Problem {
         (_, "invalid_input") => Problem::new(&code, "Bilibi refused the input"),
         (_, "plan_rejected") => Problem::new(&code, "Bilibi refused the plan; nothing was written"),
         (_, "unknown_operation" | "unknown_guide" | "not_found") => {
-            Problem::new(&code, "Bilibi has nothing under that key")
-                .help("Run `bilibi-axi search <words>` to find the key")
+            let problem = Problem::new(
+                &code,
+                described.unwrap_or("Bilibi has nothing under that key"),
+            );
+            // The server's own `next` is printed below and says it better.
+            if body.get("next").is_some() {
+                problem
+            } else {
+                problem.help("Run `bilibi-axi search <words>` to find the key")
+            }
         }
         (_, "channel_not_allowed") => {
             Problem::new(&code, "This operation is not offered through the API")

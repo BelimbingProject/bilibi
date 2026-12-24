@@ -257,7 +257,7 @@ An MCP App (specification 2026-01-26, which ChatGPT and Claude implement) is an 
 | `initialize` | `src/mcp.rs` | declares the `resources` capability beside `tools` |
 | `tools/list` | `src/mcp.rs` | one tool per app after the generic tools, with `_meta.ui.resourceUri` and the older `openai/outputTemplate` alias, `readOnlyHint`, and a description that names no server role |
 | `tools/call` of an app tool | `src/mcp.rs` | `Registry::read` for a module card; the shared review opener describes the target write with fresh channel and capability checks |
-| A refused `tools/call` | `src/mcp.rs` | arguments are checked against the tool's input schema first, and the refusal names each field and its reason; an unknown operation key answers the nearest operation names the caller may see (`did_you_mean`) |
+| A refused `tools/call` | `src/mcp.rs` | arguments are checked against the tool's input schema first, and the refusal names each field and its reason; an unknown operation key answers the nearest operation names the caller may see (`did_you_mean`). Every refusal of a named operation also says what to call next ([Refused calls](#refused-calls)) |
 | `resources/list`, `resources/read` | `src/mcp.rs`, public like `tools/list` | the card as `text/html;profile=mcp-app` with `_meta.ui.csp` (and the `openai/widgetCSP` alias) from the declared domains; an unknown URI is JSON-RPC `-32002` |
 
 The card calls `read`, `plan` and `commit` through the host's `tools/call` bridge, so it adds no permission path: a person who cannot reach an operation is refused inside the card exactly as an agent is. Every tool carries `openai/widgetAccessible: true` for that reason. The card tells the model what happened with `ui/update-model-context` and can post into the chat with `ui/message`; the host decides whether to pass either on. A card never frames a Bilibi page (sign-in cookies do not travel into the host's frame) and never loads a script or style from elsewhere.
@@ -320,6 +320,18 @@ Use `title` for the field label and `description` for a short hint. Static choic
 `App.operation: "module.read"` is now `App.source: AppSource::Operation("module.read")`. Update every contribution in the same change. The bundled Software card already uses this shape. Transport adapters constructing `mcp::Session` also supply their existing `StepUp` facade in `step_up`, for read-only enrolled-method labels. No operation inputs, plan semantics, capabilities or database rows change.
 
 ## Refused calls
+
+**Every refusal says why, which field, and what to call next.** [src/guidance.rs](src/guidance.rs) writes them all, so `/mcp`, `/api/v1` and each refused plan step answer the same way.
+
+| Part | Where | Holds |
+|---|---|---|
+| Class | `error` at a door, `error.code` in a plan step | `invalid_input`, `not_found`, `rejected`, `missing_capability`, … |
+| Why | `message`, `reason` or the messages in `fields` | One sentence |
+| Which field | `fields`, or `check_fields` | `fields` when the owner named it or only one value can be at fault, `check_fields` when it could be any of several |
+| What next | `next`, `next_operation` | One sentence, and the operation to call. In a plan step they sit beside `error`. A `missing_capability` refusal says it in `hint` |
+
+- `next_operation` is always an operation the caller may use. It is the one the owner names in its refusal sentence. Otherwise it is the read that finds the record (`customer_id` leads to the `….customer.list` read, or `base.records.search` for a field marked `x-bilibi-reference`), then the `get`, `read` or `list` beside the refused operation, then the refused operation itself.
+- **As an owner,** refuse with `invalid(field, message)` on the field the caller sent. Return a bare `Error::Invalid` only when no field is at fault: the platform can then only list what was sent. When another operation has to run first, write its key in the sentence.
 
 A refused or failed call leaves one `agent_api.refused` action in Base Audit, with the keys and the error class (`refusal::record`, [the audit contract](../audit/README.md#refused-actions)). The door calls it, because it holds the caller's scope and answer: `/mcp`'s tool dispatcher for every tool, `/api/v1` for every signed-in call it answers. A dry run that answers `valid: false` is a refusal too. A new door that answers agents calls it.
 

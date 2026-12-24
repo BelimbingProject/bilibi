@@ -91,24 +91,22 @@ fn preview_error_reason(error: DoorError) -> Result<Value> {
         {
             Err(Error::TenantOff)
         }
-        DoorError::Other(Error::InvalidInput(fields)) => {
-            Ok(json!({"code":"invalid_input","fields":fields}))
+        DoorError::Other(Error::Backend(bilibi_database::Error::Forbidden) | Error::Forbidden) => {
+            Ok(json!({"code":"missing_capability","message":"You may not do this."}))
         }
-        DoorError::Other(Error::Backend(error)) if error.is_conflict() => {
-            let mut body = json!({"code":"rejected","reason":"record_changed"});
-            if let Some(current_revision) = error.current_revision() {
-                body["current_revision"] = current_revision.clone();
+        // The door's own words for the same refusal, its class under `code`.
+        DoorError::Other(error) => {
+            let mut body = crate::refusal_body(&error);
+            if let Some(object) = body.as_object_mut() {
+                if let Some(code) = object.remove("error") {
+                    object.insert("code".into(), code);
+                }
+                if object.get("message") == object.get("reason") {
+                    object.remove("message");
+                }
             }
             Ok(body)
         }
-        DoorError::Other(Error::Backend(bilibi_database::Error::Forbidden) | Error::Forbidden) => {
-            Ok(json!({"code":"missing_capability"}))
-        }
-        DoorError::Other(Error::Backend(bilibi_database::Error::Refused(why))) => {
-            Ok(json!({"code":"rejected","reason":why}))
-        }
-        DoorError::Other(Error::Backend(_)) => Ok(json!({"code":"rejected"})),
-        DoorError::Other(other) => Ok(json!({"code":other.to_string()})),
     }
 }
 
@@ -322,6 +320,9 @@ impl Plans {
             }
         }
         if !valid {
+            self.registry
+                .guide_steps(tx, scope, operations, &mut results)
+                .await;
             return Err(Error::PlanRejected(json!(results)));
         }
         Ok(())
@@ -409,12 +410,18 @@ impl Plans {
         }
         let can_retry_simulated =
             operations.len() > 1 && !valid && all_admitted && has_carryable_earlier_step;
+        // A commit answers the simulated pass's results instead of these.
+        if !(for_commit && can_retry_simulated) {
+            self.registry
+                .guide_steps(tx.sql(), scope, operations, &mut results)
+                .await;
+        }
         Ok((json!(results), valid, reservations, can_retry_simulated))
     }
 
     pub(crate) async fn previews(
         &self,
-        tx: PreviewTransaction<'_, '_>,
+        mut tx: PreviewTransaction<'_, '_>,
         scope: &Scope,
         operations: &[PlannedOperation],
         prepared: &[PreviewFacts],
@@ -461,7 +468,7 @@ impl Plans {
             prepared,
             for_commit,
         };
-        let (results, sim_valid) = match tx {
+        let (mut results, sim_valid) = match &mut tx {
             PreviewTransaction::Plain(plain_tx) => {
                 self.boundary
                     .simulate(plain_tx, sim_context, async |sim_tx| {
@@ -475,6 +482,9 @@ impl Plans {
                     .await?
             }
         }?;
+        self.registry
+            .guide_steps(tx.sql(), scope, operations, &mut results)
+            .await;
         Ok((json!(results), valid && sim_valid, reservations))
     }
 

@@ -27,7 +27,7 @@ use bilibi_agent::{
 use bilibi_base::{
     agent_api::{
         plans::{CredentialHold, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-        refusal, Kind, Registry, SearchOptions,
+        refusal, Attempt, Kind, Registry, SearchOptions,
     },
     integration::{Incoming, Integration, Target},
     settings::Settings,
@@ -1302,73 +1302,50 @@ fn door_error(error: bilibi_base::agent_api::DoorError) -> Refusal {
     }
 }
 
-/// `/api/v1` wire errors.
+/// `/api/v1` wire errors: the shared refusal body with its HTTP status.
 fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
     use bilibi_base::agent_api::Error as E;
-    match error {
-        E::InvalidInput(fields) => refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({"error":"invalid_input","fields":fields}),
-        ),
-        E::Forbidden | E::Backend(Error::Forbidden) => refusal(
-            StatusCode::FORBIDDEN,
-            json!({"error":"forbidden","reason":"missing_capability"}),
-        ),
-        E::UnknownOperation | E::UnknownGuide | E::NotFound | E::Backend(Error::NotFound) => {
-            let code = match error {
-                E::UnknownOperation => "unknown_operation",
-                E::UnknownGuide => "unknown_guide",
-                _ => "not_found",
-            };
-            self::error(StatusCode::NOT_FOUND, code)
-        }
-        E::WritesNotEnabled => self::error(StatusCode::CONFLICT, &error.to_string()),
-        E::ChannelNotAllowed => self::error(StatusCode::FORBIDDEN, "channel_not_allowed"),
-        E::PlanRejected(results) => refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({"error":"plan_rejected","results":results}),
-        ),
-        E::ReviewRequired { settings_url } => refusal(
-            StatusCode::FORBIDDEN,
-            json!({
-                "error": "review_required",
-                "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking."),
-                "settings_url": settings_url,
-            }),
-        ),
-        E::TenantOff => tenant_off_refusal(),
-        E::Backend(Error::Refused(why)) if why == "ai_tenant_off" => tenant_off_refusal(),
-        E::Backend(Error::StepUpRequired { operation, reason }) => refusal(
-            StatusCode::FORBIDDEN,
-            bilibi_base::step_up::refusal(operation, reason),
-        ),
+    let status = match &error {
         // The grant stopped proving live between the edge and the commit.
-        E::Backend(Error::Unauthorized) => refused(),
-        E::Backend(error) if error.is_conflict() => {
-            let mut body = json!({"error":"rejected","reason":"record_changed"});
-            if let Some(current_revision) = error.current_revision() {
-                body["current_revision"] = current_revision.clone();
-            }
-            refusal(StatusCode::UNPROCESSABLE_ENTITY, body)
+        E::Backend(Error::Unauthorized) => return refused(),
+        E::TenantOff => return tenant_off_refusal(),
+        E::Backend(Error::Refused(why)) if why == "ai_tenant_off" => return tenant_off_refusal(),
+        E::Forbidden
+        | E::ChannelNotAllowed
+        | E::ReviewRequired { .. }
+        | E::Backend(Error::Forbidden | Error::StepUpRequired { .. }) => StatusCode::FORBIDDEN,
+        E::UnknownOperation | E::UnknownGuide | E::NotFound | E::Backend(Error::NotFound) => {
+            StatusCode::NOT_FOUND
         }
-        E::Backend(Error::Refused(why)) => refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({"error":"rejected","reason":why}),
-        ),
-        E::Backend(Error::Invalid) => refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({
-                "error": "invalid_input",
-                "reason": "One or more input fields are invalid or missing.",
-                "message": "One or more input fields are invalid or missing."
-            }),
-        ),
-        E::Backend(Error::UnrecoveredTransaction(message)) => refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error":"transaction_unrecovered","message":message}),
-        ),
-        E::Backend(other) => unavailable(&other),
+        E::WritesNotEnabled => StatusCode::CONFLICT,
+        E::InvalidInput(_)
+        | E::PlanRejected(_)
+        | E::Backend(Error::Conflict | Error::Stale { .. } | Error::Refused(_) | Error::Invalid) => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        E::Backend(Error::UnrecoveredTransaction(_)) => StatusCode::SERVICE_UNAVAILABLE,
+        E::Backend(other) => return unavailable(other),
+    };
+    refusal(status, bilibi_base::agent_api::refusal_body(&error))
+}
+
+/// A refused call on one operation or guide, saying what to call next.
+async fn guided(
+    db: &mut Db,
+    app: &App,
+    scope: &Scope,
+    attempt: Attempt<'_>,
+    mut refused: Refusal,
+) -> Refusal {
+    if refused.status != StatusCode::UNAUTHORIZED {
+        if let Ok(client) = db.get().await {
+            app.api
+                .registry
+                .guide_refusal(&**client, scope, attempt, &mut refused.body)
+                .await;
+        }
     }
+    refused
 }
 
 fn invalid_request() -> Refusal {
@@ -1507,6 +1484,16 @@ async fn describe(State(app): State<App>, Path(key): Path<String>, request: Requ
             .map_err(door_error),
         Err(error) => Err(unavailable(&error.into())),
     };
+    let result = match result {
+        Err(refused) => {
+            let attempt = Attempt {
+                key: &key,
+                input: None,
+            };
+            Err(guided(db, &app, &agent.scope, attempt, refused).await)
+        }
+        answer => answer,
+    };
     agent.answer(db, &[&key], None, Vec::new(), result).await
 }
 
@@ -1527,6 +1514,16 @@ async fn guide(State(app): State<App>, Path(key): Path<String>, request: Request
             .await
             .map_err(door_error),
         Err(error) => Err(unavailable(&error.into())),
+    };
+    let result = match result {
+        Err(refused) => {
+            let attempt = Attempt {
+                key: &key,
+                input: None,
+            };
+            Err(guided(db, &app, &agent.scope, attempt, refused).await)
+        }
+        answer => answer,
     };
     agent.answer(db, &[&key], None, Vec::new(), result).await
 }
@@ -1581,7 +1578,16 @@ async fn call(State(app): State<App>, Path(key): Path<String>, request: Request)
                 Some(answer),
             ));
         }
-        answer.map_err(door_error)
+        match answer {
+            Ok(answer) => Ok(answer),
+            Err(error) => {
+                let attempt = Attempt {
+                    key: &key,
+                    input: Some(&input),
+                };
+                Err(guided(db, &app, &agent.scope, attempt, door_error(error)).await)
+            }
+        }
     }
     .await;
     let result = with_record_urls(&app, named_setup_tenant(result, setup));
