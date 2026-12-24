@@ -26,7 +26,6 @@ bilibi-ui.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 rust_decimal.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
@@ -36,8 +35,6 @@ tokio-postgres.workspace = true
 bilibi-database-pool.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-web = { path = "../../web" }
-bilibi-base = { path = "../../base" }
-bilibi-core = { path = ".." }
 
 [lints]
 workspace = true

@@ -36,9 +36,9 @@ serde_json.workspace = true
 inventory.workspace = true
 sha2 = "0.11.1"
 uuid.workspace = true
-tokio.workspace = true
 
 [dev-dependencies]
+tokio.workspace = true
 bilibi-database-pool.workspace = true
 bilibi-web.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }

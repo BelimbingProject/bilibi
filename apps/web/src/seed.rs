@@ -9,11 +9,8 @@
 //! The administrator bootstrap happens once: its `user_bootstrap` receipt
 //! stops every repeat, which leaves the account,
 //! its password, its roles and the samples as the operator left them. A
-//! database seeded before the receipt existed gets it once for the operator's
-//! existing `ai@agent.my`; one that holds other accounts, or a platform
-//! operator without that administrator, is refused rather than promoted.
-//! Every run first retires what the old demo seed installed
-//! (`retire-demo.sql`) and prints each removal.
+//! database that holds other accounts, or a platform operator, without that
+//! receipt is refused: no existing account is promoted.
 //!
 //! The administrator works in the operator's company. Once
 //! per receipt, Core User gives the administrator an agent Person, a business
@@ -40,7 +37,6 @@ enum Bootstrap {
     Created {
         modules: usize,
     },
-    Adopted,
     /// The receipt's administrator: `ai@agent.my`, or the owner
     /// `create-owner` made on this database.
     AlreadyCompleted(String),
@@ -69,15 +65,9 @@ pub async fn seed(pool: &bilibi_database_pool::Pool, at_startup: bool) -> Result
     if !at_startup {
         reconcile_roles(db, &app).await?;
     }
-    for line in retire_demo(db).await? {
-        println!("demo retirement: {line}");
-    }
     match bootstrap(db, &app).await? {
         Bootstrap::Created { modules } => println!(
             "Development seed ready: administrator created, user {ADMIN_EMAIL} (created). Password: {DEVELOPMENT_PASSWORD}. {modules} module sample seed(s)."
-        ),
-        Bootstrap::Adopted => println!(
-            "Development seed ready: administrator bootstrap recorded for the existing user {ADMIN_EMAIL} (password preserved)."
         ),
         Bootstrap::AlreadyCompleted(email) if !at_startup => println!(
             "Development seed ready: administrator already completed, user {email} (existing; password preserved)."
@@ -85,7 +75,7 @@ pub async fn seed(pool: &bilibi_database_pool::Pool, at_startup: bool) -> Result
         Bootstrap::AlreadyCompleted(_) => {}
         Bootstrap::Refused(subject) => {
             let message = format!(
-                "this database already has {subject} without the development administrator, so no account was promoted (reference data is seeded). Sign in with an existing administrator, or use a fresh development database for {ADMIN_EMAIL}."
+                "Sign in as an existing administrator, or use a fresh development database, because this one has {subject} but no record of creating {ADMIN_EMAIL}."
             );
             if !at_startup {
                 eprintln!("development seed refused: {message}");
@@ -120,21 +110,6 @@ async fn production_runs(
     bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await
 }
 
-/// What the old demo seed left in this database, removed; one line each.
-async fn retire_demo(db: &mut Db) -> Result<Vec<String>> {
-    let client = db.get_mut().await?;
-    let tx = client.transaction().await?;
-    tx.batch_execute(include_str!("retire-demo.sql")).await?;
-    let lines = tx
-        .query("SELECT line FROM pg_temp.retired_demo ORDER BY n", &[])
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    tx.commit().await?;
-    Ok(lines)
-}
-
 async fn bootstrap(db: &mut Db, app: &crate::App) -> Result<Bootstrap> {
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     let client = db.get_mut().await?;
@@ -150,58 +125,44 @@ async fn bootstrap(db: &mut Db, app: &crate::App) -> Result<Bootstrap> {
     {
         return Ok(Bootstrap::AlreadyCompleted(receipt.get(0)));
     }
-    let operator: Option<i64> = tx
+    if tx
         .query_opt(
-            "SELECT tenant_id FROM platform_operator WHERE tenant_id IS NOT NULL",
+            "SELECT 1 FROM platform_operator WHERE tenant_id IS NOT NULL",
             &[],
         )
         .await?
-        .map(|row| row.get(0));
-    let (tenant, user, created) = match operator {
-        // Seeded before the receipt existed: the operator's ai@agent.my is
-        // the administrator, and gets its receipt and grant this once.
-        Some(tenant) => match tx
-            .query_opt(
-                "SELECT u.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND i.email=$2 AND u.kind='staff'",
-                &[&tenant, &ADMIN_EMAIL],
-            )
-            .await?
-        {
-            Some(row) => (tenant, row.get::<_, i64>(0), false),
-            None => return Ok(Bootstrap::Refused("a platform operator")),
-        },
-        None => {
-            if tx
-                .query_opt("SELECT 1 FROM users LIMIT 1", &[])
-                .await?
-                .is_some()
-            {
-                return Ok(Bootstrap::Refused("user accounts"));
-            }
-            let tenant = provision(&tx).await?;
-            let hash = bilibi_user::hash_password(DEVELOPMENT_PASSWORD)?;
-            let user: i64 = tx
-                .query_one(
-                    "SELECT nextval(pg_get_serial_sequence('users','id'))::bigint",
-                    &[],
-                )
-                .await?
-                .get(0);
-            let identity: i64 = tx
-                .query_one(
-                    "INSERT INTO user_identities(kind,email,password_hash,last_tenant_id) VALUES('staff',$1,$2,$3) RETURNING id",
-                    &[&ADMIN_EMAIL, &hash, &tenant],
-                )
-                .await?
-                .get(0);
-            tx.execute(
-                "INSERT INTO users(id,tenant_id,identity_id,name) VALUES($1,$2,$3,$4)",
-                &[&user, &tenant, &identity, &ADMIN_NAME],
-            )
-            .await?;
-            (tenant, user, true)
-        }
-    };
+        .is_some()
+    {
+        return Ok(Bootstrap::Refused("a platform operator"));
+    }
+    if tx
+        .query_opt("SELECT 1 FROM users LIMIT 1", &[])
+        .await?
+        .is_some()
+    {
+        return Ok(Bootstrap::Refused("user accounts"));
+    }
+    let tenant = provision(&tx).await?;
+    let hash = bilibi_user::hash_password(DEVELOPMENT_PASSWORD)?;
+    let user: i64 = tx
+        .query_one(
+            "SELECT nextval(pg_get_serial_sequence('users','id'))::bigint",
+            &[],
+        )
+        .await?
+        .get(0);
+    let identity: i64 = tx
+        .query_one(
+            "INSERT INTO user_identities(kind,email,password_hash,last_tenant_id) VALUES('staff',$1,$2,$3) RETURNING id",
+            &[&ADMIN_EMAIL, &hash, &tenant],
+        )
+        .await?
+        .get(0);
+    tx.execute(
+        "INSERT INTO users(id,tenant_id,identity_id,name) VALUES($1,$2,$3,$4)",
+        &[&user, &tenant, &identity, &ADMIN_NAME],
+    )
+    .await?;
     grants.reconcile_tenant_in(&tx, tenant).await?;
     tx.execute(
         "INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT $1,$2,id FROM roles WHERE tenant_id=$1 AND code='core_admin' ON CONFLICT DO NOTHING",
@@ -228,27 +189,19 @@ async fn bootstrap(db: &mut Db, app: &crate::App) -> Result<Bootstrap> {
         &who,
         None,
         "user.bootstrap.completed",
-        json!({"user_id":user,"role":"core_admin","created":created}),
+        json!({"user_id":user,"role":"core_admin"}),
         true,
     )
     .await?;
-    let modules = if created {
-        bilibi_database::seeds::run_development(
-            &tx,
-            &crate::modules()?,
-            app.services.catalog()?,
-            &app.services,
-        )
-        .await?
-    } else {
-        0
-    };
+    let modules = bilibi_database::seeds::run_development(
+        &tx,
+        &crate::modules()?,
+        app.services.catalog()?,
+        &app.services,
+    )
+    .await?;
     tx.commit().await?;
-    Ok(if created {
-        Bootstrap::Created { modules }
-    } else {
-        Bootstrap::Adopted
-    })
+    Ok(Bootstrap::Created { modules })
 }
 
 /// The platform-operator tenant and its primary company, through Company's

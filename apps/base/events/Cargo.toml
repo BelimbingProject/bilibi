@@ -25,7 +25,6 @@ bilibi-ui.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 serde_json.workspace = true
-tokio.workspace = true
 tokio-postgres.workspace = true
 
 [lints]

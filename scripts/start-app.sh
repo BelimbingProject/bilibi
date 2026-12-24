@@ -240,7 +240,7 @@ fi
 # Assets under apps/base/ui/assets/ have their own watcher so JS/CSS edits
 # refresh BILIBI_DEV_ASSETS in ~2s without interrupting an in-progress Rust build.
 cargo watch --no-vcs-ignores --postpone --delay 0.2 --watch apps/base/ui/assets \
-    --ignore 'apps/base/ui/assets/app.css' --ignore 'apps/base/ui/assets/css/.mounted-*.css' \
+    --ignore 'apps/base/ui/assets/app.css' \
     --ignore '**/node_modules/**' --shell './scripts/dev-assets.sh' &
 exec cargo watch --no-vcs-ignores --watch apps --watch Cargo.toml --watch Cargo.lock --watch .gitignore --watch scripts \
     --ignore 'apps/base/ui/assets/**' \

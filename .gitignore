@@ -6,10 +6,6 @@
 /.local/
 # Local runtime data is not source.
 /data/
-/.test-pg/
-/.media-gate/
-/apps/base/media/examples/media-gate-probe.rs
-/.oversight-review.*/
 # Python bytecode caches are generated locally.
 __pycache__/
 # Local Amp portals are not source.
@@ -31,5 +27,3 @@ __pycache__/
 !/apps/extensions/Cargo.toml
 !/apps/extensions/src/
 !/apps/extensions/AGENTS.md
-# CSS for mounted components is local build output.
-/apps/base/ui/assets/css/.mounted-*.css

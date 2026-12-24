@@ -23,7 +23,6 @@ bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 inventory.workspace = true
 jiff.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tokio-postgres.workspace = true
 
