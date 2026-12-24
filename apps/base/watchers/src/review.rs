@@ -994,7 +994,7 @@ impl Watchers {
         let grid = bilibi_grid::installed()?;
         let mut needed: std::collections::BTreeSet<&str> = grid
             .table(offered.definition.table)
-            .map(|table| std::collections::BTreeSet::from([table.capability()]))
+            .map(|table| table.required_capabilities().collect())
             .unwrap_or_default();
         if let Some(root) = grid.table(offered.definition.table) {
             for path in definition.fields() {
@@ -1002,7 +1002,7 @@ impl Watchers {
                 needed.extend(
                     hops.iter()
                         .filter_map(|hop| grid.table(hop.to()))
-                        .map(|table| table.capability()),
+                        .flat_map(bilibi_grid::Table::required_capabilities),
                 );
             }
         }

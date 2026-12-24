@@ -114,52 +114,63 @@ pub fn validate_capabilities(
     vocabulary: &bilibi_authz::Vocabulary,
 ) -> Result<()> {
     for table in installed.tables() {
-        let Some(capability) = vocabulary.capabilities.get(table.capability()) else {
-            return Err(RegistryError::Contribution(format!(
-                "grid table {} from {} ({}:{}) names undeclared capability {}",
+        let origin = || {
+            format!(
+                "grid table {} from {} ({}:{})",
                 table.id(),
                 table.owner,
                 table.provenance.source,
                 table.provenance.line,
-                table.capability()
-            )));
+            )
         };
-        if capability.definition.company_scoped != table.source().company_scoped {
-            return Err(RegistryError::Contribution(format!(
-                "grid table {} from {} ({}:{}): {} is {} but its source is {}",
-                table.id(),
-                table.owner,
-                table.provenance.source,
-                table.provenance.line,
-                table.capability(),
-                if capability.definition.company_scoped {
-                    "company-scoped"
-                } else {
-                    "tenant-wide"
-                },
-                if table.source().company_scoped {
-                    "company-scoped"
-                } else {
-                    "not company-scoped"
-                },
-            )));
+        let mut supports_reach = false;
+        let mut seen = std::collections::BTreeSet::new();
+        for key in table.required_capabilities() {
+            if !seen.insert(key) {
+                return Err(RegistryError::Contribution(format!(
+                    "{} repeats capability {key}",
+                    origin(),
+                )));
+            }
+            let Some(capability) = vocabulary.capabilities.get(key) else {
+                return Err(RegistryError::Contribution(format!(
+                    "{} names undeclared capability {key}",
+                    origin(),
+                )));
+            };
+            let company_scoped = capability.definition.company_scoped;
+            let company_source = table.source().company_scoped;
+            if (company_scoped && !company_source)
+                || (key == table.capability() && company_source && !company_scoped)
+            {
+                return Err(RegistryError::Contribution(format!(
+                    "{}: {key} is {} but its source is {}",
+                    origin(),
+                    if company_scoped {
+                        "company-scoped"
+                    } else {
+                        "tenant-wide"
+                    },
+                    if company_source {
+                        "company-scoped"
+                    } else {
+                        "not company-scoped"
+                    },
+                )));
+            }
+            supports_reach |= capability.definition.reach;
         }
-        // Reach is applied through the owner field: a table read under a key
-        // that supports reach without one would show every row (#683).
-        if capability.definition.reach != table.decl.owner.is_some() {
+        // Every reach-bearing grant narrows rows through the same owner/team fields.
+        if supports_reach != table.decl.owner.is_some() {
             return Err(RegistryError::Contribution(format!(
-                "grid table {} from {} ({}:{}): {} {}, so the table {} an owner field",
-                table.id(),
-                table.owner,
-                table.provenance.source,
-                table.provenance.line,
-                table.capability(),
-                if capability.definition.reach {
-                    "supports record reach"
+                "{}: its required capabilities {}, so the table {} an owner field",
+                origin(),
+                if supports_reach {
+                    "support record reach"
                 } else {
-                    "does not support record reach"
+                    "do not support record reach"
                 },
-                if capability.definition.reach {
+                if supports_reach {
                     "must declare"
                 } else {
                     "cannot declare"

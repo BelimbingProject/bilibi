@@ -1,6 +1,6 @@
 //! The tables one account may read, and the paths between them.
 //!
-//! `Catalog::for_scope` keeps the installed tables whose capability the actor
+//! `Catalog::for_scope` keeps the installed tables whose required capabilities the actor
 //! holds and, within them, only the fields no operator restricted for a role the
 //! actor holds. Every later call takes the catalog, not the scope: a path is
 //! resolved against it, so a table or field it left out cannot be reached by any
@@ -292,7 +292,12 @@ impl Catalog {
             if table.source().company_scoped && scope.current_company().is_none() {
                 continue;
             }
-            let Some(reach) = grants.reach_of(table.capability()) else {
+            let Some(reach) = table
+                .required_capabilities()
+                .try_fold(bilibi_authz::Reach::All, |reach, capability| {
+                    grants.reach_of(capability).map(|held| reach.min(held))
+                })
+            else {
                 continue;
             };
             let mut own = effective_masks.remove(*id).unwrap_or_default();

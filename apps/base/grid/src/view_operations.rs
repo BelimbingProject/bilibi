@@ -1,5 +1,5 @@
 use crate::{
-    page_metadata::{metadata, pages, PageMetadata},
+    page_metadata::{authorize_table_page, metadata, pages, PageMetadata},
     shared_views::{canonical_arrangement, ROLE_AUDIENCE_LABEL},
     Audience, Catalog, PageViews, View, SHARE_VIEWS,
 };
@@ -95,6 +95,7 @@ async fn authorized_page(
     page: &str,
 ) -> bilibi_agent_api::Result<Option<&'static PageMetadata>> {
     let metadata = metadata(page).map_err(|_| Error::Internal)?;
+    authorize_table_page(client, scope, page).await?;
     if let Some(metadata) = metadata {
         bilibi_authz::authorize_proof(client, scope, metadata.capability).await?;
         page_columns(client.sql_client().await?, scope, metadata).await?;
@@ -159,9 +160,15 @@ async fn readable_pages(
 ) -> bilibi_agent_api::Result<Value> {
     let sql = client.sql_client().await?;
     let held = bilibi_authz::effective_capabilities(sql, scope).await?;
+    let installed = crate::installed().map_err(|_| Error::Internal)?;
     let mut readable = Vec::new();
     for page in pages().map_err(|_| Error::Internal)? {
-        if !held.contains(page.capability) {
+        if !held.contains(page.capability)
+            || installed.table(page.page).is_some_and(|table| {
+                table.has_additional_capabilities()
+                    && table.required_capabilities().any(|key| !held.contains(key))
+            })
+        {
             continue;
         }
         match page_columns(sql, scope, page).await {
@@ -179,7 +186,6 @@ async fn readable_pages(
     } else {
         Default::default()
     };
-    let installed = crate::installed().map_err(|_| Error::Internal)?;
     let rows: Vec<Value> = readable
         .iter()
         .map(|page| {
@@ -399,7 +405,7 @@ impl WriteHandler for Write {
                     .into());
                 }
                 Self::Delete => {
-                    let row = client.query_opt("SELECT name, owner_id, personal FROM base_grid_shared_views WHERE tenant_id=$1 AND id=$2", &[&scope.tenant(), &input["id"].as_i64().ok_or(Error::Invalid)?]).await?.ok_or(Error::NotFound)?;
+                    let row = client.query_opt("SELECT name, owner_id, personal, page FROM base_grid_shared_views WHERE tenant_id=$1 AND id=$2", &[&scope.tenant(), &input["id"].as_i64().ok_or(Error::Invalid)?]).await?.ok_or(Error::NotFound)?;
                     let personal: bool = row.get(2);
                     if row.get::<_, i64>(1) != scope.user() {
                         if personal {
@@ -407,6 +413,7 @@ impl WriteHandler for Write {
                         }
                         bilibi_authz::authorize_proof(client, scope, SHARE_VIEWS).await?;
                     }
+                    authorize_table_page(client, scope, row.get(3)).await?;
                     if personal {
                         format!("Delete personal view “{}”", row.get::<_, String>(0))
                     } else {

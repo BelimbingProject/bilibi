@@ -111,6 +111,7 @@ pub struct TableDecl {
     list_address: Option<&'static str>,
     /// What an account needs to read any row; checked before a path may touch it.
     pub capability: &'static str,
+    additional_capabilities: &'static [&'static str],
     pub source: Source,
     /// The field that identifies a row.
     pub key: &'static str,
@@ -159,6 +160,7 @@ impl TableDecl {
             label,
             list_address: None,
             capability,
+            additional_capabilities: &[],
             source,
             key,
             label_field: None,
@@ -168,6 +170,14 @@ impl TableDecl {
             owner: None,
             team: None,
             subject: None,
+        }
+    }
+    /// Require every listed capability in addition to the primary capability.
+    /// Reach-bearing capabilities all use this table's owner and team fields.
+    pub const fn requires(self, capabilities: &'static [&'static str]) -> Self {
+        Self {
+            additional_capabilities: capabilities,
+            ..self
         }
     }
     /// Names the integer or text field holding the id of the record each
@@ -379,8 +389,16 @@ impl Table {
     pub fn time_field(&self) -> Option<&'static str> {
         self.decl.time_field.filter(|id| self.field(id).is_some())
     }
+    /// The primary capability. Use `required_capabilities` to check access.
     pub fn capability(&self) -> &'static str {
         self.decl.capability
+    }
+    /// All capabilities required to read this table, including the primary one.
+    pub fn required_capabilities(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.capability()).chain(self.decl.additional_capabilities.iter().copied())
+    }
+    pub(crate) fn has_additional_capabilities(&self) -> bool {
+        !self.decl.additional_capabilities.is_empty()
     }
     pub fn source(&self) -> Source {
         self.decl.source

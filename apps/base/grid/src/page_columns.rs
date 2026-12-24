@@ -202,6 +202,7 @@ impl PageColumns {
         client: &tokio_postgres::Client,
         scope: &Scope,
     ) -> Result<()> {
+        crate::page_metadata::authorize_table_page(client, scope, &self.table).await?;
         self.offers_from(client, scope, None).await
     }
 
@@ -417,6 +418,14 @@ impl PageColumns {
     ) -> Result<()> {
         if !catalog.is_for(scope) {
             return Err(Error::Internal);
+        }
+        let installed = crate::installed().map_err(|_| Error::Internal)?;
+        if catalog.table(&self.table).is_none()
+            && installed
+                .table(&self.table)
+                .is_some_and(crate::Table::has_additional_capabilities)
+        {
+            return Err(Error::Forbidden);
         }
         let catalog = catalog.without_custom_references();
         self.offers_from(db.get().await?, scope, Some(&catalog))
@@ -728,6 +737,12 @@ impl PageColumns {
         params: &HashMap<String, String>,
         caller: ViewCaller<'_>,
     ) -> Result<Outcome> {
+        crate::page_metadata::authorize_table_page(
+            &bilibi_tenancy::UnitRead(db),
+            scope,
+            &self.table,
+        )
+        .await?;
         let get = |key: &str| params.get(key).map(String::as_str).unwrap_or("");
         let spec = get("spec");
         if get("op") == "sort" {

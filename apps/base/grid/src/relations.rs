@@ -150,7 +150,7 @@ impl Relations for GridRelations<'_> {
 }
 
 /// Whether this reader may view the records a list's stored table holds: under
-/// the permissions its declaration names, or else the one the catalog reads
+/// the permissions its declaration names, or else the ones the catalog reads
 /// that table under. A table outside the catalog has only its page's own gate.
 async fn viewable(
     client: &impl GenericClient,
@@ -172,7 +172,10 @@ async fn viewable(
             .origin(key.source_key())
             .is_some_and(|(from, _)| from == table)
         {
-            if catalog.holds_any(&[grid.capability()]) {
+            if grid
+                .required_capabilities()
+                .all(|key| catalog.holds_any(&[key]))
+            {
                 return Ok(true);
             }
             listed = true;

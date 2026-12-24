@@ -17,7 +17,8 @@ static EXTRA: GridContribution = GridContribution {
             &[Field::new("id","ID",Integer), Field::new("name","Name",String)]),
         TableDecl::new("g2_global", "Global text keys", "grid.reference.view",
             Source::global("SELECT 'hello'::text AS id, 'Global value'::text AS name"), "id",
-            &[Field::new("id","ID",String), Field::new("name","Name",String)]),
+            &[Field::new("id","ID",String), Field::new("name","Name",String)])
+            .requires(&["admin.company.list"]),
         TableDecl::new("g2_slow", "Slow owner source", "grid.reference.view",
             Source::global("SELECT 1::bigint AS id, pg_sleep(3)::text AS name"), "id",
             &[Field::new("id","ID",Integer), Field::new("name","Name",String)]),
@@ -199,6 +200,26 @@ INSERT INTO base_grid_ref_movements(id,tenant_id,item_id,delta,moved_on) VALUES 
     grants
         .set_direct(db, &admin, viewer.user(), "grid.reference.view", None)
         .await?;
+    for capability in ["grid.reference.view", "admin.company.list"] {
+        grants
+            .set_direct(
+                db,
+                &admin,
+                viewer.user(),
+                capability,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await?;
+        assert!(matches!(
+            grid::project(db, &viewer, "g2_global", &[json!("hello")], &["name"]).await,
+            Err(grid::QueryError::ForbiddenRoot)
+        ));
+        grants
+            .set_direct(db, &admin, viewer.user(), capability, None)
+            .await?;
+        let seen = grid::project(db, &viewer, "g2_global", &[json!("hello")], &["name"]).await?;
+        assert_eq!(seen.rows.len(), 1);
+    }
     println!("== Global string keys, hostile values stay data");
     println!(
         "{:#?}",

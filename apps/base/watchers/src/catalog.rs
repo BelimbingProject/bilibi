@@ -184,13 +184,15 @@ impl Offers {
             {
                 return Err(refuse(entry, "needs an integer record version field"));
             }
-            if !bounds.contains(&table.capability()) {
+            if let Some(missing) = table
+                .required_capabilities()
+                .find(|key| !bounds.contains(key))
+            {
                 return Err(refuse(
                     entry,
                     format!(
                         "the watchers principal cannot read {}: offer it {} (OFFERED_CAPABILITIES)",
-                        trigger.table,
-                        table.capability()
+                        trigger.table, missing
                     ),
                 ));
             }

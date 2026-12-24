@@ -17,7 +17,7 @@
 //! so the setting holds only what differs from a default. Every write goes
 //! through the shared mutation boundary and is audited like any other, and an
 //! arrangement equal to the one stored writes nothing.
-use crate::view::View;
+use crate::{page_metadata::authorize_table_page, view::View};
 use bilibi_database::{Db, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{
@@ -58,6 +58,7 @@ impl PageViews {
         scope: &Scope,
         page: &str,
     ) -> Result<Option<View>> {
+        authorize_table_page(client, scope, page).await?;
         Ok(self
             .read(client, scope)
             .await?
@@ -72,6 +73,7 @@ impl PageViews {
     /// write to the signed-in account's own preference.
     pub async fn remember(&self, db: &mut Db, scope: &Scope, view: &View) -> Result<()> {
         let client = db.get_mut().await?;
+        authorize_table_page(&**client, scope, &view.table).await?;
         let entries = self.read(&**client, scope).await?;
         if next_entries(&entries, view) == entries {
             return Ok(());
@@ -94,6 +96,7 @@ impl PageViews {
         scope: &Scope,
         view: &View,
     ) -> Result<()> {
+        authorize_table_page(tx.sql(), scope, &view.table).await?;
         let entries = self.read(tx.sql(), scope).await?;
         let updated = next_entries(&entries, view);
         if updated == entries {
