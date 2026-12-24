@@ -74,7 +74,5 @@ pub(crate) fn actor_types(extra: &[(&'static str, &'static str)]) -> Vec<Choice>
 
 /// The actor ID box, `prefix` naming the list (`actions`, `mutations`).
 pub(crate) fn actor_id_control(prefix: &str, value: &str) -> ToolbarControl {
-    ToolbarControl::text(&format!("{prefix}-actor-id"), ACTOR_ID, "Actor ID", value)
-        .numeric()
-        .hint("With an actor type: the number after the actor's name, such as 2 for User 2.")
+    ToolbarControl::text(&format!("{prefix}-actor-id"), ACTOR_ID, "Actor ID", value).numeric()
 }
