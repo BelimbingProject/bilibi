@@ -2,7 +2,7 @@
 use crate::{
     cells,
     declaration::TableColumns,
-    relations::{self, Access, LinkedCells, LinkedRead, Reference},
+    relations::{self, Access, LinkedCells, LinkedRead, Reference, Relations},
     schema::{self, Schema, Stored, TENANT},
     sensitive::{Mask, SensitiveColumns},
 };
@@ -138,6 +138,19 @@ impl TableColumns {
         scope: &Scope,
         drawn: &[String],
     ) -> Result<Offers> {
+        self.offers_by(relations::provider(), client, scope, drawn)
+            .await
+    }
+
+    /// [`Self::offers`] for a caller that already holds what `relations`
+    /// would read again: Base Grid passes the catalog of the page it draws.
+    pub async fn offers_by(
+        &'static self,
+        relations: Option<&dyn Relations>,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        drawn: &[String],
+    ) -> Result<Offers> {
         let mut offers = Offers {
             table: self,
             schema: None,
@@ -161,7 +174,7 @@ impl TableColumns {
             );
             return Ok(offers);
         };
-        let Some(provider) = relations::provider() else {
+        let Some(provider) = relations else {
             server_log!(
                 Warning,
                 "table columns: nothing answers for field restrictions"

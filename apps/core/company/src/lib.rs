@@ -308,7 +308,7 @@ pub async fn list(
     scope: &Scope,
     params: &Params,
 ) -> Result<Page> {
-    list_fields::list(client, scope, params).await
+    Ok(list_fields::list(client, scope, params).await?.page)
 }
 
 pub async fn detail(

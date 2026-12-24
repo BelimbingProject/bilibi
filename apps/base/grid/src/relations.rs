@@ -20,11 +20,15 @@ use tokio_postgres::GenericClient;
 /// so a path is as long as one the catalog walks from a list of its own.
 const ONWARD: usize = 2;
 
-struct GridRelations;
+/// `catalog` is the one the page being drawn already built, without custom
+/// references; without it each call builds its own.
+pub(crate) struct GridRelations<'c> {
+    pub catalog: Option<&'c Catalog>,
+}
 
 type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
-impl Relations for GridRelations {
+impl Relations for GridRelations<'_> {
     fn describe<'a>(
         &'a self,
         client: &'a tokio_postgres::Client,
@@ -35,17 +39,24 @@ impl Relations for GridRelations {
     ) -> Answer<'a, Described> {
         Box::pin(async move {
             let installed = crate::installed().map_err(|_| Error::Internal)?;
-            let catalog = Catalog::for_scope(client, scope)
-                .await?
-                .without_custom_references();
+            let built;
+            let catalog = match self.catalog {
+                Some(catalog) => catalog,
+                None => {
+                    built = Catalog::for_scope(client, scope)
+                        .await?
+                        .without_custom_references();
+                    &built
+                }
+            };
             let mut described = Described::default();
-            if !viewable(client, installed, &catalog, table, viewed_by).await? {
+            if !viewable(client, installed, catalog, table, viewed_by).await? {
                 described.closed = true;
                 return Ok(described);
             }
-            restrict(client, installed, &catalog, table, &mut described).await?;
+            restrict(client, installed, catalog, table, &mut described).await?;
             for reference in references {
-                let Some(target) = keyed_by(client, &catalog, reference).await? else {
+                let Some(target) = keyed_by(client, catalog, reference).await? else {
                     continue;
                 };
                 let name = target
@@ -269,5 +280,5 @@ async fn restrict(
 inventory::submit! { bilibi_module_registry::Contribution::new(
     bilibi_table_columns::RELATIONS, "base/grid",
     bilibi_module_registry::Provenance { module: "base/grid", source: file!(), line: line!() },
-    &RelationsProvider(&GridRelations),
+    &RelationsProvider(&GridRelations { catalog: None }),
 ) }

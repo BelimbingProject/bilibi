@@ -77,13 +77,12 @@ pub(crate) struct Columns {
 impl CustomColumns for Columns {
     fn tables<'a>(&'a self, client: &'a dyn ReadClient, scope: &'a Scope) -> CustomFuture<'a> {
         Box::pin(async move {
+            let mut defined = self.fields.defined_of_sources(client, scope).await?;
             let mut tables = Vec::with_capacity(self.fields.sources.len());
             for source in &self.fields.sources {
-                let definitions = self
-                    .fields
-                    .defined(client, scope, source.record_type)
-                    .await?;
-                let columns = definitions
+                let columns = defined
+                    .remove(source.record_type)
+                    .unwrap_or_default()
                     .into_iter()
                     .filter(|definition| bilibi_grid::key_shaped(&definition.key))
                     .map(|definition| {
@@ -108,6 +107,16 @@ impl CustomColumns for Columns {
 }
 
 impl CustomFields {
+    /// The tenant's active fields of every source, by record type, in one read.
+    async fn defined_of_sources(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+    ) -> bilibi_database::Result<BTreeMap<String, Vec<crate::Definition>>> {
+        let types: Vec<&str> = self.sources.iter().map(|s| s.record_type).collect();
+        self.defined_of(client, scope, &types).await
+    }
+
     fn grid_column(
         &self,
         key: String,
@@ -189,16 +198,13 @@ impl bilibi_authz::field_catalog::TenantFields for Restrictable {
         Box::pin(async move {
             let installed =
                 bilibi_grid::installed().map_err(|_| bilibi_database::Error::Internal)?;
+            let mut defined = self.fields.defined_of_sources(client, scope).await?;
             let mut out = Vec::new();
             for source in &self.fields.sources {
                 let Some(table) = installed.table(source.table) else {
                     continue;
                 };
-                for definition in self
-                    .fields
-                    .defined(client, scope, source.record_type)
-                    .await?
-                {
+                for definition in defined.remove(source.record_type).unwrap_or_default() {
                     out.push(bilibi_authz::field_catalog::TenantField {
                         table: source.table,
                         table_label: table.label(),

@@ -393,12 +393,29 @@ impl CustomFields {
         scope: &Scope,
         record_type: &str,
     ) -> Result<Vec<Definition>> {
-        self.record_type(record_type)?;
+        Ok(self
+            .defined_of(client, scope, &[record_type])
+            .await?
+            .remove(record_type)
+            .unwrap_or_default())
+    }
+
+    /// [`Self::defined`] for several record types in one read. A type with no
+    /// active field is absent.
+    pub(crate) async fn defined_of(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        record_types: &[&str],
+    ) -> Result<BTreeMap<String, Vec<Definition>>> {
+        for record_type in record_types {
+            self.record_type(record_type)?;
+        }
         let tenant = scope.tenant();
         let rows = client
             .query(
-                &format!("SELECT {COLUMNS} FROM base_custom_fields WHERE tenant_id=$1 AND record_type=$2 AND archived_on IS NULL ORDER BY position,id"),
-                &[&tenant, &record_type],
+                &format!("SELECT {COLUMNS} FROM base_custom_fields WHERE tenant_id=$1 AND record_type=ANY($2) AND archived_on IS NULL ORDER BY position,id"),
+                &[&tenant, &record_types],
             )
             .await?;
         // A choice field whose pick-list is no longer offered, or a record
@@ -423,8 +440,15 @@ impl CustomFields {
                     .as_deref()
                     .is_none_or(|kind| self.records.kind(kind).is_some())
         });
-        retain_with_parents(&mut fields);
-        Ok(fields)
+        let mut by_type: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
+        for field in fields {
+            by_type
+                .entry(field.record_type.clone())
+                .or_default()
+                .push(field);
+        }
+        by_type.values_mut().for_each(retain_with_parents);
+        Ok(by_type)
     }
 
     async fn one(
