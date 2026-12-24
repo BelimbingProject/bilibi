@@ -18,6 +18,8 @@ const NOT_FOUND: &str = "The record was not found, or you may not see it.";
 const NO_MATCH: &str = "matches no record you may see";
 /// Fields named when the owner did not say which one it refused.
 const NAMED_FIELDS: usize = 10;
+/// The most edits that still read as a mistyped key.
+const TYPO_EDITS: usize = 2;
 
 /// One operation a caller tried: its key and, when the door still holds it,
 /// the input it sent.
@@ -465,11 +467,11 @@ impl Visible<'_> {
                 operation: None,
             };
         }
-        let suggestions = self.nearest(key);
+        let (suggestions, meant) = self.nearest(key);
         if !suggestions.is_empty() {
             refusal["did_you_mean"] = json!(suggestions);
         }
-        let say = match suggestions.as_slice() {
+        let say = match meant.as_ref().map_or(suggestions.as_slice(), std::slice::from_ref) {
             [] => "Call `search` with a few words from the task to find the right key.".into(),
             [one] => format!("Did you mean `{one}`? Call `describe` on it to check."),
             many => format!(
@@ -482,26 +484,56 @@ impl Visible<'_> {
         };
         Next {
             say,
-            operation: suggestions.first().copied(),
+            operation: meant,
         }
     }
 
-    /// Operation names this caller may use, nearest to `key` first.
-    fn nearest(&self, key: &str) -> Vec<&'static str> {
-        let mut ranked: Vec<(usize, &'static str)> = self
+    /// Operation names this caller may use, nearest to `key` first, and the
+    /// one `key` mistypes when a single name is clearly closest.
+    fn nearest(&self, key: &str) -> (Vec<&'static str>, Option<&'static str>) {
+        let mut ranked: Vec<(usize, usize, &'static str)> = self
             .operations()
             .filter_map(|candidate| {
+                let edits = edits(key, candidate);
+                let typo = if edits <= TYPO_EDITS {
+                    edits
+                } else {
+                    usize::MAX
+                };
                 let score = similarity(key, candidate);
-                (score > 0).then_some((score, candidate))
+                (typo != usize::MAX || score > 0).then_some((typo, score, candidate))
             })
             .collect();
         ranked.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then(a.1.matches('.').count().cmp(&b.1.matches('.').count()))
-                .then(a.1.cmp(b.1))
+            a.0.cmp(&b.0)
+                .then(b.1.cmp(&a.1))
+                .then(a.2.matches('.').count().cmp(&b.2.matches('.').count()))
+                .then(a.2.cmp(b.2))
         });
-        ranked.into_iter().take(3).map(|(_, key)| key).collect()
+        let meant = ranked
+            .first()
+            .filter(|first| {
+                first.0 != usize::MAX && ranked.get(1).is_none_or(|next| next.0 > first.0)
+            })
+            .map(|first| first.2);
+        let suggestions = ranked.into_iter().take(3).map(|(_, _, key)| key).collect();
+        (suggestions, meant)
     }
+}
+
+/// How many characters must be added, removed or changed to turn `a` into `b`.
+fn edits(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.bytes().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.bytes().enumerate() {
+            let changed = diagonal + usize::from(x != y);
+            diagonal = row[j + 1];
+            row[j + 1] = changed.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()]
 }
 
 /// How close two dotted operation keys are: shared leading segments count
