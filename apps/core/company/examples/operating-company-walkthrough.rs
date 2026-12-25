@@ -1273,6 +1273,29 @@ async fn main() -> Result<()> {
                 == 0,
         "the refused writes wrote no row",
     )?;
+    // The withheld company is still the connection's own: it stays open.
+    let own = "SELECT version FROM companies WHERE tenant_id=1 AND id=2 AND status='active'";
+    let version = count(db, own).await?;
+    let suspend = [PlannedOperation {
+        key: "core.company.company.change_status".into(),
+        input: json!({"id": 2, "version": version, "operation": "suspend"}),
+    }];
+    let refused = plans.preview(db, &desks_authority, &suspend).await?;
+    require(
+        refused["valid"] == false
+            && refused
+                .to_string()
+                .contains("You cannot archive or suspend your current company"),
+        format!("the connection may not suspend its own company: {refused}"),
+    )?;
+    require(
+        plans
+            .commit(db, &desks_ai, &desks_authority, &suspend)
+            .await
+            .is_err()
+            && count(db, own).await? == version,
+        "the withheld company stays active",
+    )?;
     // Writes that are tenant-wide, or name the company another way, pass.
     let storage = std::env::current_dir()?.join("data/artifacts");
     std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)

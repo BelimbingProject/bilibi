@@ -146,10 +146,12 @@ async fn check_transition(
         if crate::primary::is_primary(client, scope, id).await? {
             return Err(LifecycleError::PrimaryCompany);
         }
-        if scope
+        let own = scope
             .current_company()
-            .is_some_and(|company| company.get() == id)
-        {
+            .into_iter()
+            .chain(scope.withheld_company().map(|withheld| withheld.id))
+            .any(|company| company.get() == id);
+        if own {
             return Err(LifecycleError::OwnCompany);
         }
     }
