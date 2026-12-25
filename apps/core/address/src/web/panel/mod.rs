@@ -45,7 +45,7 @@ struct Profile {
 fn profile(owner: PartyId) -> Profile {
     match owner {
         PartyId::Organisation(_) => Profile {
-            capability: "admin.company.update",
+            capability: bilibi_company::UPDATE,
             prefix: "company",
             noun: "company",
             caption: "Company addresses",
@@ -57,7 +57,7 @@ fn profile(owner: PartyId) -> Profile {
                 "This company is archived and read-only, so no address can be attached.",
         },
         PartyId::Person(_) => Profile {
-            capability: "admin.person.update",
+            capability: bilibi_person::UPDATE,
             prefix: "person",
             noun: "person",
             caption: "Person addresses",
@@ -177,11 +177,18 @@ impl Panel {
     }
     async fn reload(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.read_only = self.owner_read_only(db, scope).await?;
-        self.can_manage = !self.read_only
-            && self
-                .pages
-                .allowed(db, scope, self.profile.capability)
-                .await?;
+        self.can_manage = !self.read_only && {
+            let client = db.get().await?;
+            let keys = effective_capabilities(&**client, scope).await?;
+            keys.contains(self.profile.capability)
+                && match self.owner {
+                    PartyId::Organisation(id) => {
+                        scope.current_company() == Some(id)
+                            || keys.contains(bilibi_company::TENANT_WIDE)
+                    }
+                    PartyId::Person(_) => true,
+                }
+        };
         self.attached = self.pages.addresses.attached(db, scope, self.owner).await?;
         sort(&mut self.attached, &self.sort_by, self.sort_dir);
         self.columns

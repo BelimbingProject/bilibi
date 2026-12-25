@@ -1,6 +1,5 @@
-//! Owner reads and transaction writes shared by the facade and operation contracts. Lock order (with Company/Person/Affiliation): Company
-//! (ascending IDs) → Person → Address → Attachment. A write never locks a
-//! company after its address.
+//! Shared reads and writes. Lock companies in ascending ID order before
+//! people, addresses and attachments, as Company, Person and Affiliation do.
 use crate::{contributions::*, model::*, publish};
 use bilibi_authz::{authorize_key, restrictions_for};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -420,10 +419,7 @@ pub(super) fn company_error(error: bilibi_company::WriteError) -> WriteError {
         _ => WriteError::Access(Error::Forbidden),
     }
 }
-/// Attaching, detaching or re-describing an owner's address is a write to
-/// that owner (the panel gates it on the owner's update capability).
-/// Its owner's public lock refuses archived companies and retired or
-/// protected system Persons, and holds the row until commit.
+/// Link changes are owner edits. Lock the writable owner until commit.
 async fn lock_owner(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -431,7 +427,9 @@ async fn lock_owner(
 ) -> WriteResult<()> {
     match owner {
         PartyId::Organisation(id) => {
-            authorize_key(tx.sql(), scope, bilibi_company::UPDATE).await?;
+            bilibi_company::authorize_target(tx.sql(), scope, id.get(), bilibi_company::UPDATE)
+                .await
+                .map_err(not_found)?;
             bilibi_company::lock_account_company(tx.sql(), scope, id)
                 .await
                 .map_err(company_error)?;
@@ -830,7 +828,9 @@ pub(crate) async fn preview_owner(
 ) -> WriteResult<Value> {
     match owner {
         PartyId::Organisation(id) => {
-            authorize_key(client, scope, bilibi_company::UPDATE).await?;
+            bilibi_company::authorize_target(client, scope, id.get(), bilibi_company::UPDATE)
+                .await
+                .map_err(not_found)?;
             bilibi_company::require_writable(client, scope, id.get(), false)
                 .await
                 .map_err(company_error)?;
