@@ -128,12 +128,22 @@ impl Cli {
             format!("/hello?message={}", wire::query(&args.join(" ")))
         };
         let hello = self.api(&path, None).await?;
-        let doc = Doc::default()
+        let mut doc = Doc::default()
             .put_some("message", hello.get("message").cloned())
             .put_some("server", hello.get("server_name").cloned())
-            .put_some("instance", hello.pointer("/instance/notice").cloned())
-            .put_some("permission", hello.get("permission").cloned())
-            .put_some("permission_label", hello.get("permission_label").cloned());
+            .put_some("instance", hello.pointer("/instance/notice").cloned());
+        for name in [
+            "permission",
+            "permission_label",
+            "today",
+            "weekday",
+            "user_name",
+            "work_company_name",
+            "currency",
+            "modules",
+        ] {
+            doc = doc.put_some(name, hello.get(name).cloned());
+        }
         Ok(Reply {
             doc: doc.help(&[
                 "The connection and the sign-in work; a refusal from another command is about permission or input".to_owned(),

@@ -14,7 +14,9 @@ pub const HELLO_MESSAGE_LIMIT: usize = 200;
 /// connection), and for an agent connection the live AI Connect permission
 /// and role cap, and the installation's operation limit per plan
 /// (`plan_max_operations`), so a caller can chunk a batch before sending it.
-/// It reads no business data and needs no capability, so a working call
+/// [`crate::plans::Plans::hello`] adds the day, the person's name, the installed
+/// modules and the company's name and currency.
+/// It needs no capability, so a working call
 /// proves the transport and the session; a later refusal of a business
 /// operation is then a permission answer. `None` when the message is longer
 /// than [`HELLO_MESSAGE_LIMIT`] characters.

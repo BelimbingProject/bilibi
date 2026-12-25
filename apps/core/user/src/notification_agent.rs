@@ -347,5 +347,5 @@ Provenance{module:"core/user", source:file!(), line:line!()}, &bilibi_agent_api:
 inventory::submit! { Contribution::new(bilibi_agent_api::READY_JOBS, "core/user.friday",
 Provenance{module:"core/user", source:file!(), line:line!()}, &bilibi_agent_api::ReadyJob {
     title: "Friday follow-up", weekday: 5, hour: 9,
-    task: "draft replies to my unread notifications",
+    task: "draft follow-ups for my overdue to-dos",
 }) }

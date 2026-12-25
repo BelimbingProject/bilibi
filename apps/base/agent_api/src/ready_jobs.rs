@@ -24,7 +24,7 @@ impl ReadyJob {
             "Sunday",
         ];
         format!(
-            "Every {} at {:02}:00, {} for my review without sending anything.",
+            "Every {} at {:02}:00, {}, only preparing the result for my review and never sending or paying anything.",
             days[(self.weekday - 1) as usize],
             self.hour,
             self.task

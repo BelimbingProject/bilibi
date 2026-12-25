@@ -560,7 +560,7 @@ async fn run_tool(
         ),
     };
     match name {
-        // Reaching here proved the transport and the session; nothing is read.
+        // Reaching here proved the transport and the session; no capability is needed.
         "hello" if args.len() <= 1 => {
             let message = match args.remove("message") {
                 None => None,

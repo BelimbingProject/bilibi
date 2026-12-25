@@ -188,7 +188,7 @@ The plugin is thin. MCP, `/api/v1`, OAuth and the agent registry remain in Base 
 - The `<name>` workflow skill uses the generic tools and every registered app tool, identifies the instance, and carries the agent self-report rule from ADR 01.
 - The `<name>-setup` skill states the connection facts as the prompt does: the server and its name, how sign-in works, where the AI switch is, and the `hello` check.
 - The builder generates one skill per MCP App and per guide in the Agent API registry. Guide bodies remain live behind the guide tool and never enter the package.
-- The workflow opens with `bilibi_agent_api::BUSINESS_CONTEXT`. `REVIEW_INSTRUCTIONS` supplies the shared editable-review and explicit-approval contract to MCP initialization, plan and commit descriptions, and the plugin workflow.
+- The workflow opens with `bilibi_agent_api::BUSINESS_CONTEXT`. `REVIEW_INSTRUCTIONS` supplies the shared editable-review and explicit-approval contract to MCP initialization and the plugin workflow.
 
 ### Harness adapters
 
