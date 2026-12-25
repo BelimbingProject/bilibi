@@ -28,7 +28,7 @@ The page, bell and AI Connect use `core.user.notification.mark_read` or `core.us
 | --- | --- |
 | Choice | `user_notification_channels`, one row for each channel a person turned on in a tenant. Only that person changes it, on the page or through `core.user.notification.channel.set`; an impersonated session cannot. `core.user.notification.channel.list` reads it. |
 | Queued | `record_rows` queues one `core/user-notification-delivery` job for each recipient and channel, in the notification's transaction. |
-| Runs as | The system principal `notification-delivery`, which holds `core.user.notification.deliver` and `core.user.notice-email.deliver` as installed. A tenant can deny either. |
+| Runs as | The system principal `notification-delivery`, which holds `core.user.notification.deliver` and `core.user.notice-email.deliver` as installed. A tenant can deny either, and nothing is then queued for it. |
 | Denied | Denying `core.user.notification.deliver` stops only what people got by turning a channel on. Approval, reminder and security emails still go. |
 | Sent | The title and a full link, never the body. A notification without a link opens `/notifications`. |
 | Not sent | The notification was read, the channel is off or not installed, or the account can no longer sign in. |

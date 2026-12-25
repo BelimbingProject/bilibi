@@ -662,24 +662,10 @@ async fn main() -> AnyResult<()> {
     let before = mails()?.len();
     let id = walk.notify(db, &own(1), true).await?;
     walk.own_job(db, 1, &["completed"]).await?;
-    let until = Instant::now() + Duration::from_secs(20);
-    while walk
-        .jobs(db, id)
-        .await?
-        .iter()
-        .any(|(_, state, _)| matches!(state.as_str(), "available" | "executing"))
-        && Instant::now() < until
-    {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let jobs = walk.jobs(db, id).await?;
-    println!("   {jobs:?}");
     check(
-        "the channel chosen gets nothing and the owner's email still arrives",
-        walk.calls().is_empty()
-            && jobs.len() == 1
-            && jobs[0].2 > 0
-            && jobs[0].1 != "completed"
+        "the channel chosen gets no job and the owner's email still arrives",
+        walk.jobs(db, id).await?.is_empty()
+            && walk.calls().is_empty()
             && mails()?.len() == before + 1,
     )?;
 

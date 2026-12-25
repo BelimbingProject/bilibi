@@ -148,7 +148,16 @@ impl Notifications {
         let Some(system) = principal(tx, tenant).await? else {
             return Ok(());
         };
+        let channels = bilibi_authz::decide_system(tx.sql(), &system, DELIVER)
+            .await?
+            .allowed;
+        let emails = bilibi_authz::decide_system(tx.sql(), &system, EMAIL_DELIVER)
+            .await?
+            .allowed;
         for (worker, job) in jobs {
+            if !(if worker == WORKER { channels } else { emails }) {
+                continue;
+            }
             self.queue
                 .enqueue_system_within(tx, &system, worker, job)
                 .await?;
