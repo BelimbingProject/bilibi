@@ -435,6 +435,7 @@ pub(super) async fn build_row(
             render(Button {
                 button_type: "button",
                 event: "remove_image_setting",
+                working: "Removing…",
                 name: "key",
                 value: field.key,
                 body: Html::text("Remove"),

@@ -508,6 +508,7 @@ fn render(
                         variant: ButtonVariant::Secondary,
                         id: "reset-layout",
                         event: "reset_layout",
+                        working: "Resetting…",
                         body: Html::text("Reset layout"),
                         ..Button::default()
                     })

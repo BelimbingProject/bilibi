@@ -488,7 +488,7 @@ async fn main() -> Result<()> {
     run.check(
         "direct deny on admin.agent.tenant-switch.manage refuses switch-off",
         r.status == 200 && r.json()["valid"] == false && r.body.contains("missing_capability"),
-        format!("status={} body={}", r.status, r.body),
+        format!("status={} results={}", r.status, r.json()["results"]),
     );
     {
         let client = db.get().await?;
@@ -526,7 +526,7 @@ async fn main() -> Result<()> {
     run.check(
         "staff user lacking admin.agent.tenant-switch.manage gets missing_capability on switch-off plan",
         r.status == 200 && r.json()["valid"] == false && r.body.contains("missing_capability"),
-        format!("status={} body={}", r.status, r.body),
+        format!("status={} results={}", r.status, r.json()["results"]),
     );
 
     db.get()
@@ -590,38 +590,6 @@ async fn main() -> Result<()> {
             && r.body.contains("invalid_input"),
         format!("status={} body={}", r.status, r.body),
     );
-    let mcp_commit_without_review = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 3,
-        "method": "tools/call",
-        "params": {
-            "name": "commit",
-            "arguments": {
-                "operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}],
-                "without_review": true
-            }
-        }
-    }))
-    .map_err(internal)?;
-    let r = send_http(
-        &addr,
-        "POST",
-        "/mcp",
-        &[
-            ("Authorization", &mcp_auth),
-            ("Content-Type", "application/json"),
-            ("Accept", "application/json, text/event-stream"),
-        ],
-        &mcp_commit_without_review,
-    )
-    .await?;
-    run.check(
-        "Ask-before-saving connection cannot commit switch_off with without_review=true",
-        r.status == 200
-            && r.json()["result"]["isError"] == true
-            && r.body.contains("review_required"),
-        format!("status={} body={}", r.status, r.body),
-    );
     let mcp_plan_switch_off = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
         "id": 4,
@@ -649,13 +617,46 @@ async fn main() -> Result<()> {
         r.status == 200 && r.json()["result"]["isError"] != true,
         format!("status={}", r.status),
     );
+    let request_key = r.json()["result"]["structuredContent"]["request_key"].clone();
+    let mcp_commit_without_review = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "commit",
+            "arguments": {"request_key":request_key,
+                "operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}],
+                "without_review": true
+            }
+        }
+    }))
+    .map_err(internal)?;
+    let r = send_http(
+        &addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &mcp_auth),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        &mcp_commit_without_review,
+    )
+    .await?;
+    run.check(
+        "Ask-before-saving connection cannot commit switch_off with without_review=true",
+        r.status == 200
+            && r.json()["result"]["isError"] == true
+            && r.body.contains("review_required"),
+        format!("status={} body={}", r.status, r.body),
+    );
     let mcp_commit_switch_off = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
         "id": 5,
         "method": "tools/call",
         "params": {
             "name": "commit",
-            "arguments": {"operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}]}
+            "arguments": {"request_key":request_key,"operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}]}
         }
     }))
     .map_err(internal)?;
@@ -740,7 +741,7 @@ async fn main() -> Result<()> {
         r.status == 200 && r.json()["valid"] == true,
         format!("status={} valid={}", r.status, r.json()["valid"]),
     );
-    let switch_off_commit = serde_json::to_vec(&json!({
+    let switch_off_commit = serde_json::to_vec(&json!({"request_key":r.json()["request_key"],
         "operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}],
         "without_review": true
     }))

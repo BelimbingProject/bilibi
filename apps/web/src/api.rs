@@ -1849,18 +1849,37 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             claims: &agent.claims,
             trace: &agent.trace,
         };
-        let planned = match tenant {
-            Some(tenant) => {
+        let tenant_setup = tenant.map(|tenant| app.api.plans.tenant_setup(&authority, tenant));
+        let authority: &dyn PlanAuthority = match &tenant_setup {
+            Some(tenant_setup) => tenant_setup,
+            None => &authority,
+        };
+        let planned = match fields.get("request_key") {
+            Some(key) => {
+                let key = key.as_str().ok_or_else(invalid_request)?;
+                async {
+                    let scope = match tenant {
+                        Some(tenant) => {
+                            app.api
+                                .plans
+                                .seal_tenant_setup(db, &agent.scope, tenant)
+                                .await?
+                        }
+                        None => agent.scope.clone(),
+                    };
+                    app.api
+                        .plans
+                        .recheck(db, &scope, authority, &operations, key)
+                        .await
+                }
+                .await
+            }
+            None => {
                 app.api
                     .plans
-                    .preview(
-                        db,
-                        &app.api.plans.tenant_setup(&authority, tenant),
-                        &operations,
-                    )
+                    .preview_for_door(db, authority, &operations)
                     .await
             }
-            None => app.api.plans.preview(db, &authority, &operations).await,
         };
         let planned = planned.map_err(|error| match error {
             bilibi_base::agent_api::Error::Forbidden
@@ -1915,6 +1934,11 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
         };
         let tenant = setup_tenant(&mut fields)?;
         setup = tenant;
+        let request_key = fields.remove("request_key");
+        let key = request_key
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let review = match fields.remove("without_review") {
             None | Some(Value::Bool(false)) => {
                 bilibi_base::agent_api::plans::CommitReview::Standard
@@ -1941,7 +1965,14 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
                     let authority = app.api.plans.tenant_setup(&authority, tenant);
                     app.api
                         .plans
-                        .commit_with_review_for_door(db, &scope, &authority, &operations, review)
+                        .commit_with_review_for_door(
+                            db,
+                            &scope,
+                            &authority,
+                            &operations,
+                            review,
+                            key,
+                        )
                         .await
                 }
                 Err(error) => Err(error),
@@ -1949,7 +1980,7 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
             None => {
                 app.api
                     .plans
-                    .commit_with_review_for_door(db, &scope, &authority, &operations, review)
+                    .commit_with_review_for_door(db, &scope, &authority, &operations, review, key)
                     .await
             }
         };

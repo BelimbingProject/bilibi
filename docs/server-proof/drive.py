@@ -63,7 +63,7 @@ def click(selector):
 
 def redact(value):
     if isinstance(value, dict):
-        return {k: ('[redacted]' if k in ('access_token', 'refresh_token', 'device_code', 'user_code') else redact(v)) for k,v in value.items()}
+        return {k: ('[redacted]' if k in ('request_key', 'access_token', 'refresh_token', 'device_code', 'user_code') else redact(v)) for k,v in value.items()}
     if isinstance(value, list):
         return [redact(v) for v in value]
     return value
@@ -134,7 +134,7 @@ def plan_commit(op, without_step_up=False, refuse_first=False, refuse_only=False
     print('Plan:', status, 'valid=', plan.get('valid'))
     print(json.dumps(redact(plan.get('results')), indent=1))
     assert status == 200 and plan.get('valid'), 'Invalid dry run'
-    body = {'operations': [op]}
+    body = {'operations': [op], 'request_key': plan['request_key']}
     if refuse_first:
         status, refused = request('POST', '/api/v1/plans/commit', body)
         answer('without-step-up-' + op['key'], {'status': status, 'body': refused})

@@ -397,6 +397,7 @@ impl Index {
                     ),
                     kind: IconKind::Neutral,
                     event: "restore",
+                    data_role: "write",
                     name: "key",
                     value: &format!("{key}@{}:{}", own.id, own.version),
                     ..IconButton::new("unarchive", "Restore the system label")

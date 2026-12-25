@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted. The first Platform slice is built (contracts for every caller, page callers, the page-write check, step-up on the contract); the rest is in "Status of each door today".
-**Agents:** claude-cloud/sonnet-5.5-default (author), amp/gpt-6-luna-default (review), oracle amp/gpt-6-astra, grok-build/grok-4.7-medium
+**Agents:** claude-cloud/sonnet-5.5-default (author), amp/gpt-6-luna-default (review), oracle amp/gpt-6-astra, grok-build/grok-4.7-medium, codex/gpt-6 (request keys)
 **Scope:** How a business action is defined once and reached from the GUI, a CLI, an HTTP API and MCP, with the same rules for a human and for an agent acting for a human
-**Last Updated:** 2026-12-17
+**Last Updated:** 2026-12-25
 
 > The `Agents` value is self-reporting: what the agent reports about itself.
 >
@@ -54,7 +54,7 @@ A contract declares:
 | Inputs and outputs | Typed. Unknown fields are refused |
 | Capability | The one capability that opens the action |
 | Step-up policy key | Names a step-up policy (section 4). Optional |
-| Idempotency | How a repeated call is recognised, normally an owner version fence |
+| Idempotency | How a repeated call is recognised: the plan's request key on the agent doors. Owner version fences refuse stale edits |
 | Preview and commit | For writes: a preview with no business write, then a commit |
 | Audit | The change records, taken in the same transaction as the write |
 | Channels | Optional: which doors may call it, for technical reasons only (for example an action that needs a browser session). Never a channel restriction on who may do a sensitive action: that is authorization and step-up |
@@ -125,7 +125,7 @@ The registry is `base/agent_api` (`apps/base/agent_api/README.md`):
 - **Step-up.** A contract lists the step-up operations its commit may ask for (`step_up`), checked at boot and shown by `describe`. The owner's write calls `StepUp::require`. The database tables pages and secret reveal use Base Step-up; their password prompts are gone.
 - **Agent reach** is the person's live capabilities and operator/owner standing, administration included. Tenancy re-reads the account, operator marker and grant on every proof; owner proof also re-reads the bootstrap receipt. Impersonated scopes never hold owner standing. Impersonation stays refused (`apps/base/agent_api/src/reach.rs`).
 - Use discovery to see the registered operations and guides available to the current account. See the [Agent API contract](../../../apps/base/agent_api/README.md).
-- Writes use the plan service for a stateless dry run and a direct commit. Owner version fences provide idempotency and stale-record refusal. There is no caller-supplied idempotency key.
+- The [plan service](../../../apps/base/agent_api/README.md#reviewed-safe-writes) gives each proposed write its own request key. A retry and a second intentional entry can have identical fields, so the key identifies the request and owner version checks still protect edits. The commit saves its receipt in the same transaction as the records.
 
 ## Consequences
 

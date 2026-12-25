@@ -1,5 +1,6 @@
 //! Dry-run reviews and writes, with same-request record references.
 //! Owners validate/lock reference facts and write through the outer audit transaction.
+use crate::receipt::Receipt;
 use crate::{
     input::step_scope, plan_prepare::PreviewFacts, DoorError, Error, Handler, MissingCapability,
     Registry, Result, CONTENT_NOTICE,
@@ -144,6 +145,7 @@ pub(crate) struct ReviewSettings {
 }
 
 struct CommitRequest<'a> {
+    key: Option<&'a str>,
     scope: &'a Scope,
     authority: &'a dyn PlanAuthority,
     operations: &'a [PlannedOperation],
@@ -151,7 +153,13 @@ struct CommitRequest<'a> {
     review_commit: Option<&'a crate::review_batches::ReviewCommit<'a>>,
 }
 
+enum Open<'a> {
+    Write(Box<CommitSession<'a>>),
+    Replay(Value),
+}
+
 struct CommitSession<'a> {
+    receipt: Option<Receipt>,
     tx: bilibi_database::MutationTransaction<'a>,
     identity: PlanIdentity,
     binding: String,
@@ -206,15 +214,7 @@ impl Plans {
                 }
             })
             .await?;
-        if scope_binding(scope) != scope_binding(&identity.scope) {
-            return Err(bilibi_database::Error::Unauthorized.into());
-        }
-        if scope.agent().map(|agent| agent.permission())
-            != identity.scope.agent().map(|agent| agent.permission())
-        {
-            return Err(bilibi_database::Error::Conflict.into());
-        }
-        let binding = binding(&identity)?;
+        let binding = matching_binding(scope, &identity)?;
         Ok((identity, binding))
     }
     pub(crate) async fn lock_plan_credentials(
@@ -602,20 +602,41 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
+        self.preview_inner(db, authority, operations, false).await
+    }
+
+    /// Agent transports give the caller a key to echo with this exact write.
+    pub async fn preview_for_door(
+        &self,
+        db: &mut Db,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+    ) -> Result<Value> {
+        self.preview_inner(db, authority, operations, true).await
+    }
+
+    async fn preview_inner(
+        &self,
+        db: &mut Db,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        issue: bool,
+    ) -> Result<Value> {
         let mut operations = operations.to_vec();
         self.bind_defaults(&mut operations);
         let operations = operations.as_slice();
         let prepared = self
             .prepare_previews(db, None, authority, operations, None)
             .await?;
-        // A simulated step opens a mutation transaction, which counts as a
-        // write of the page event by itself; any other preview only reads.
-        let client = db
-            .get_mut_to_read()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+        // A door issues a receipt. An ordinary page preview only reads.
+        let client = if issue {
+            db.get_mut().await
+        } else {
+            db.get_mut_to_read().await
+        }
+        .map_err(bilibi_database::Error::from)?;
         let result = self
-            .preview_on(client, authority, operations, &prepared)
+            .preview_on(client, authority, operations, &prepared, issue)
             .await;
         discard_unrecovered(db, &result);
         result
@@ -665,6 +686,7 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         prepared: &[PreviewFacts],
+        issue: bool,
     ) -> Result<Value> {
         let mut tx = client
             .transaction()
@@ -675,7 +697,7 @@ impl Plans {
                 authority.verify(&tx).await.map_err(Error::from)
             })
             .await?;
-        self.shape(&tx, operations).await?;
+        let encoded = self.shape(&tx, operations).await?;
         let plan_scope = self
             .workplace_proof(
                 &tx,
@@ -720,6 +742,9 @@ impl Plans {
         )
         .await?;
         let mut response = json!({"valid":valid,"work_company_id":work_company_id,"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
+        if issue {
+            response["request_key"] = json!(Receipt::issue(&tx, &identity, &encoded).await?);
+        }
         if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
             response["permission_label"] = json!(agent.permission().label());
@@ -756,9 +781,19 @@ impl Plans {
         operations: &[PlannedOperation],
         review: CommitReview,
     ) -> Result<Value> {
-        self.commit_with_review_for_door(db, scope, authority, operations, review)
-            .await
-            .map_err(DoorError::into_error)
+        self.commit_inner(
+            db,
+            CommitRequest {
+                scope,
+                authority,
+                operations,
+                review,
+                key: None,
+                review_commit: None,
+            },
+        )
+        .await
+        .map_err(DoorError::into_error)
     }
     /// Like [`Plans::commit_with_review`], carrying structured
     /// [`MissingCapability`] context for agent doors (`/mcp` and `/api/v1`).
@@ -769,9 +804,20 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         review: CommitReview,
+        request_key: &str,
     ) -> std::result::Result<Value, DoorError> {
-        self.commit_inner(db, scope, authority, operations, review, None)
-            .await
+        self.commit_inner(
+            db,
+            CommitRequest {
+                scope,
+                authority,
+                operations,
+                review,
+                key: Some(request_key),
+                review_commit: None,
+            },
+        )
+        .await
     }
     pub(crate) async fn commit_reviewed_for_door(
         &self,
@@ -783,23 +829,82 @@ impl Plans {
     ) -> std::result::Result<Value, DoorError> {
         self.commit_inner(
             db,
-            scope,
-            authority,
-            operations,
-            CommitReview::Standard,
-            Some(review_commit),
+            CommitRequest {
+                scope,
+                authority,
+                operations,
+                review: CommitReview::Standard,
+                key: None,
+                review_commit: Some(&review_commit),
+            },
         )
         .await
     }
-    async fn commit_inner(
+
+    /// A client rechecking a saved plan may have missed the first reply.
+    /// Recheck the same write without minting another request key.
+    pub async fn recheck(
         &self,
         db: &mut Db,
         scope: &Scope,
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
-        review: CommitReview,
-        review_commit: Option<crate::review_batches::ReviewCommit<'_>>,
+        key: &str,
+    ) -> Result<Value> {
+        if let Some(answer) = self
+            .previous(db, scope, authority, operations, Some(key), None)
+            .await?
+        {
+            return Ok(json!({"committed":answer}));
+        }
+        let mut plan = self.preview(db, authority, operations).await?;
+        plan["request_key"] = json!(key);
+        Ok(plan)
+    }
+
+    async fn previous(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        key: Option<&str>,
+        review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
+    ) -> Result<Option<Value>> {
+        let client = db
+            .get_mut_to_read()
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        let identity = self
+            .workplace_proof(&tx, async {
+                authority.verify(&tx).await.map_err(Error::from)
+            })
+            .await?;
+        let encoded = self.shape(&tx, operations).await?;
+        let (_, answer) = self
+            .receipt(&tx, &identity, scope, &encoded, key, review_commit, false)
+            .await?;
+        tx.rollback().await.map_err(bilibi_database::Error::from)?;
+        Ok(answer)
+    }
+
+    async fn commit_inner(
+        &self,
+        db: &mut Db,
+        request: CommitRequest<'_>,
     ) -> std::result::Result<Value, DoorError> {
+        let CommitRequest {
+            scope,
+            authority,
+            operations,
+            review,
+            review_commit,
+            ..
+        } = request;
         if review == CommitReview::WithoutReview && scope.agent().is_none() {
             let instance = self.instance(db).await?;
             return Err(Error::ReviewRequired {
@@ -807,31 +912,62 @@ impl Plans {
             }
             .into());
         }
-        let preview_prepared = self
-            .prepare_previews(db, Some(scope), authority, operations, Some(review))
-            .await?;
-        let prepared = self
-            .prepared(
-                db,
-                scope,
-                authority,
-                operations,
-                review,
-                review_commit.as_ref(),
-                &preview_prepared,
-            )
-            .await?;
+        // Most writes can go straight to the lock. Owners that prepare
+        // outside it must first check for a completed write or a wrong key.
+        let external = (request.key.is_some() || review_commit.is_some())
+            && operations.iter().any(|op| {
+                self.registry
+                    .operations
+                    .get(op.key.as_str())
+                    .is_some_and(|registered| {
+                        matches!(registered.definition.handler, Handler::SafeWrite(owner)
+                    if owner.prepares_input(&op.input) || owner.prepares_preview_input(&op.input))
+                    })
+            });
+        if external {
+            if let Some(answer) = self
+                .previous(db, scope, authority, operations, request.key, review_commit)
+                .await?
+            {
+                return Ok(answer);
+            }
+        }
+        let staged = async {
+            let preview_prepared = self
+                .prepare_previews(db, Some(scope), authority, operations, Some(review))
+                .await?;
+            let prepared = self
+                .prepared(
+                    db,
+                    scope,
+                    authority,
+                    operations,
+                    review,
+                    review_commit,
+                    &preview_prepared,
+                )
+                .await?;
+            Ok::<_, Error>((preview_prepared, prepared))
+        }
+        .await;
+        let (preview_prepared, prepared) = match staged {
+            Ok(staged) => staged,
+            Err(error) => {
+                // Another copy may have finished during preparation.
+                if external {
+                    if let Some(answer) = self
+                        .previous(db, scope, authority, operations, request.key, review_commit)
+                        .await?
+                    {
+                        return Ok(answer);
+                    }
+                }
+                return Err(error.into());
+            }
+        };
         self.on_connection_door(db, async |client| {
-            self.commit_on(
-                client,
-                scope,
-                authority,
-                operations,
-                (&preview_prepared, &prepared),
-                review,
-                review_commit.as_ref(),
-            )
-            .await
+            self.commit_on(client, &request, (&preview_prepared, &prepared))
+                .await
         })
         .await
     }
@@ -840,15 +976,41 @@ impl Plans {
         client: &'a mut tokio_postgres::Client,
         request: &CommitRequest<'_>,
         lock_review: bool,
-    ) -> std::result::Result<CommitSession<'a>, DoorError> {
+    ) -> std::result::Result<Open<'a>, DoorError> {
         let tx = client
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
-        let (identity, binding) = self
-            .verify_plan_identity(&tx, request.scope, request.authority, false)
+        let identity = self
+            .workplace_proof(&tx, async {
+                request
+                    .authority
+                    .verify_unheld(&tx)
+                    .await
+                    .map_err(Error::from)
+            })
             .await?;
-        self.shape(&tx, request.operations).await?;
+        let encoded = self.shape(&tx, request.operations).await?;
+        let (receipt, answer) = self
+            .receipt(
+                &tx,
+                &identity,
+                request.scope,
+                &encoded,
+                request.key,
+                request.review_commit,
+                true,
+            )
+            .await?;
+        if let Some(answer) = answer {
+            self.workplace_proof(&tx, async {
+                request.authority.verify(&tx).await.map_err(Error::from)
+            })
+            .await?;
+            tx.rollback().await.map_err(bilibi_database::Error::from)?;
+            return Ok(Open::Replay(answer));
+        }
+        let binding = matching_binding(request.scope, &identity)?;
         let work_scope = self
             .workplace_proof(
                 &tx,
@@ -897,35 +1059,29 @@ impl Plans {
         let context =
             self.transaction_context(&work_scope, request.operations, "base.agent_api.write")?;
         let tx = self.boundary.adopt(tx, context)?;
-        Ok(CommitSession {
+        Ok(Open::Write(Box::new(CommitSession {
+            receipt,
             tx,
             identity,
             binding,
             work_scope,
             claimed,
             save_without_review,
-        })
+        })))
     }
     async fn commit_on(
         &self,
         client: &mut tokio_postgres::Client,
-        scope: &Scope,
-        authority: &dyn PlanAuthority,
-        operations: &[PlannedOperation],
+        request: &CommitRequest<'_>,
         prepared: (&[PreviewFacts], &[Option<Value>]),
-        review: CommitReview,
-        review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
     ) -> std::result::Result<Value, DoorError> {
         let (preview_prepared, _) = prepared;
-        let request = CommitRequest {
-            scope,
-            authority,
-            operations,
-            review,
-            review_commit,
-        };
+        let operations = request.operations;
         {
-            let mut session = self.open_commit_session(client, &request, true).await?;
+            let mut session = match self.open_commit_session(client, request, true).await? {
+                Open::Replay(answer) => return Ok(answer),
+                Open::Write(session) => *session,
+            };
             let preview_result = self
                 .previews_plain(
                     PreviewTransaction::Mutation(&mut session.tx),
@@ -943,7 +1099,7 @@ impl Plans {
             };
             if valid {
                 return self
-                    .finish_commit_session(session, &request, reservations, prepared, false)
+                    .finish_commit_session(session, request, reservations, prepared, false)
                     .await;
             }
             if !can_retry_simulated {
@@ -959,7 +1115,10 @@ impl Plans {
             tx.rollback().await?;
         }
         let sim_reservations = {
-            let mut sim_session = self.open_commit_session(client, &request, false).await?;
+            let mut sim_session = match self.open_commit_session(client, request, false).await? {
+                Open::Replay(answer) => return Ok(answer),
+                Open::Write(session) => *session,
+            };
             let sim_result = self
                 .previews(
                     PreviewTransaction::Mutation(&mut sim_session.tx),
@@ -976,7 +1135,10 @@ impl Plans {
             }
             sim_reservations
         };
-        let session = self.open_commit_session(client, &request, true).await?;
+        let session = match self.open_commit_session(client, request, true).await? {
+            Open::Replay(answer) => return Ok(answer),
+            Open::Write(session) => *session,
+        };
         if let Err(error) = self
             .admit_all(session.tx.sql(), &session.work_scope, operations)
             .await
@@ -984,7 +1146,7 @@ impl Plans {
             session.tx.rollback().await?;
             return Err(error.into());
         }
-        self.finish_commit_session(session, &request, sim_reservations, prepared, true)
+        self.finish_commit_session(session, request, sim_reservations, prepared, true)
             .await
     }
     async fn finish_commit_session(
@@ -1004,6 +1166,7 @@ impl Plans {
             ..
         } = *request;
         let CommitSession {
+            receipt,
             mut tx,
             identity,
             binding,
@@ -1260,6 +1423,33 @@ impl Plans {
                 return Err(error);
             }
         };
+        let mut answer = json!({
+            "results": committed,
+            "next": crate::result_page::next_instruction(&links),
+            "meta": {"content_notice": CONTENT_NOTICE},
+        });
+        if !links.is_empty() {
+            answer["links"] = json!(links);
+        }
+        if save_without_review {
+            if let Some(permission) = work_scope.agent().map(|agent| agent.permission()) {
+                answer["agent_permission"] = json!(permission.code());
+                answer["permission_label"] = json!(permission.label());
+            }
+        }
+        if let Some(receipt) = receipt {
+            if let Err(error) = receipt
+                .save(
+                    tx.sql(),
+                    &work_scope,
+                    &self.stored_answer(operations, &answer),
+                )
+                .await
+            {
+                tx.rollback().await?;
+                return Err(error.into());
+            }
+        }
         let commit_result = if audit_events.is_empty() {
             tx.commit().await
         } else {
@@ -1276,20 +1466,6 @@ impl Plans {
                 .into());
             }
             return Err(error.into());
-        }
-        let mut answer = json!({
-            "results": committed,
-            "next": crate::result_page::next_instruction(&links),
-            "meta": {"content_notice": CONTENT_NOTICE},
-        });
-        if !links.is_empty() {
-            answer["links"] = json!(links);
-        }
-        if save_without_review {
-            if let Some(permission) = work_scope.agent().map(|agent| agent.permission()) {
-                answer["agent_permission"] = json!(permission.code());
-                answer["permission_label"] = json!(permission.label());
-            }
         }
         Ok(answer)
     }
@@ -1313,6 +1489,18 @@ impl Plans {
         binding(&identity)?;
         Ok(identity)
     }
+}
+/// The proof on this transaction still matches the scope the door sealed.
+fn matching_binding(scope: &Scope, identity: &PlanIdentity) -> Result<String> {
+    if scope_binding(scope) != scope_binding(&identity.scope) {
+        return Err(bilibi_database::Error::Unauthorized.into());
+    }
+    if scope.agent().map(|agent| agent.permission())
+        != identity.scope.agent().map(|agent| agent.permission())
+    {
+        return Err(bilibi_database::Error::Conflict.into());
+    }
+    binding(identity)
 }
 /// The company a channel's proof binds: a page works in its session's desk,
 /// every other door names the company per request.

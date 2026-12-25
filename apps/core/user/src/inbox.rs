@@ -362,6 +362,7 @@ async fn render_inbox(
                 row.actions.push(&fragment(Html::render(&IconButton {
                     id: &format!("mark-read-{id}"),
                     event: "mark_read",
+                    data_role: "write",
                     name: "id",
                     value: &id,
                     ..IconButton::new("success", "Mark read")

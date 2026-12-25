@@ -5,6 +5,8 @@
 //! and a tenant's customer portal on `/portal/live`; a [`Side`] supplies what
 //! differs (the session, routes, access and chrome).
 mod metadata;
+mod receipts;
+use receipts::Receipts;
 
 use crate::{live_frame, routes, App};
 use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
@@ -88,6 +90,7 @@ struct Resumes {
     active: std::sync::Mutex<HashMap<(String, String), Active>>,
 }
 struct ResumeEntry {
+    receipts: Receipts,
     at: Instant,
     seq: u64,
     path: String,
@@ -125,24 +128,28 @@ impl Resumes {
     }
     /// The state kept for this page instance when it is still the same page,
     /// address, identity and framing; taken so only one socket resumes it.
-    fn take(&self, wanted: ResumeKey<'_>) -> Option<Box<dyn Any + Send>> {
+    fn take(&self, wanted: ResumeKey<'_>, receipts: &mut Receipts) -> Option<Box<dyn Any + Send>> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         Self::prune(&mut entries);
         let key = (wanted.session.to_owned(), wanted.id.to_owned());
         let entry = entries.get(&key)?;
         if entry.seq >= wanted.seq
             || entry.path != wanted.path
-            || entry.query != *wanted.query
             || entry.identity != *wanted.identity
             || entry.framed != wanted.framed
         {
             return None;
         }
-        entries.remove(&key).map(|entry| entry.state)
+        // A redirect can change the canonical query before its reply
+        // reaches the browser. The old URL mounts fresh, but the action
+        // still belongs to this page instance and identity.
+        let entry = entries.remove(&key)?;
+        *receipts = entry.receipts;
+        (entry.query == *wanted.query).then_some(entry.state)
     }
     /// Keeps a page's state, replacing an older one for the same instance and
     /// evicting the oldest when full.
-    fn put(&self, wanted: ResumeKey<'_>, state: Box<dyn Any + Send>) {
+    fn put(&self, wanted: ResumeKey<'_>, state: Box<dyn Any + Send>, receipts: Receipts) {
         // A newer socket has taken this page instance over: this late state
         // must not replace what it mounted.
         if self
@@ -174,6 +181,7 @@ impl Resumes {
         entries.insert(
             (wanted.session.to_owned(), wanted.id.to_owned()),
             ResumeEntry {
+                receipts,
                 at: Instant::now(),
                 seq: wanted.seq,
                 path: wanted.path.to_owned(),
@@ -634,6 +642,8 @@ enum Event {
     },
     #[serde(rename = "event")]
     Action {
+        #[serde(default)]
+        retry: bool,
         #[serde(default = "page_target")]
         target: String,
         payload: Value,
@@ -1097,6 +1107,7 @@ struct StepUpView {
     title: String,
 }
 struct Session<S: Side> {
+    receipts: Receipts,
     /// The stored session id (the cookie's digest), naming this session's
     /// kept page state without holding its token.
     session_key: String,
@@ -1210,6 +1221,7 @@ impl<S: Side> Session<S> {
                 framed,
             },
             Box::new(saved),
+            self.receipts,
         );
     }
     /// Replaces this fresh socket's page with the state a previous one kept.
@@ -1505,15 +1517,18 @@ impl<S: Side> Session<S> {
                     .resumes
                     .claim(&self.session_key, &resume.id, resume.seq, &self.sender)
                     .await;
-                if let Some(state) = app.live.resumes.take(ResumeKey {
-                    session: &self.session_key,
-                    id: &resume.id,
-                    seq: resume.seq,
-                    path: &path,
-                    query: &query,
-                    identity: &self.identity,
-                    framed: self.framed,
-                }) {
+                if let Some(state) = app.live.resumes.take(
+                    ResumeKey {
+                        session: &self.session_key,
+                        id: &resume.id,
+                        seq: resume.seq,
+                        path: &path,
+                        query: &query,
+                        identity: &self.identity,
+                        framed: self.framed,
+                    },
+                    &mut self.receipts,
+                ) {
                     if let Ok(saved) = state.downcast::<Saved<S::Context>>() {
                         let sender = self.sender.clone();
                         self.resume(*saved, &sender, &scope);
@@ -2686,6 +2701,7 @@ impl<S: Side> Session<S> {
         app: &App,
         token: &str,
         event: Event,
+        request_id: Option<u64>,
     ) -> Result<Vec<Value>> {
         let held = self.page.as_ref().map(|page| page.generation);
         let (mut messages, scope) = match event {
@@ -2862,8 +2878,37 @@ impl<S: Side> Session<S> {
                     }
                 }
             }
-            Event::Action { target, payload } => {
+            Event::Action {
+                target,
+                payload,
+                retry,
+            } => {
                 let scope = self.scope(db, app, token).await?;
+                // Recheck page access even on a retry. Re-render current data
+                // rather than retaining a copy of the page in the receipt.
+                let receipt = self.receipts.begin(request_id, &target, &payload, retry)?;
+                if let Some(saved) = receipt {
+                    if let Some(redirect) = saved.redirect {
+                        return Ok(vec![
+                            json!({"type":"page","target":"app","redirect":redirect}),
+                        ]);
+                    }
+                    let mut current = self
+                        .update_with_scope(
+                            db,
+                            app,
+                            token,
+                            &scope,
+                            &target,
+                            LiveInput::Refresh,
+                            PageReply::Full,
+                        )
+                        .await?;
+                    if let Some(first) = current.first_mut() {
+                        first["notice"] = saved.notice;
+                    }
+                    return Ok(current);
+                }
                 let messages = self
                     .update_with_scope(
                         db,
@@ -2875,6 +2920,7 @@ impl<S: Side> Session<S> {
                         PageReply::Full,
                     )
                     .await?;
+                self.receipts.finish(request_id, &messages);
                 (messages, scope)
             }
             Event::Upload {
@@ -3051,6 +3097,7 @@ pub async fn run<S: Side>(
     // it also names this session's kept page state.
     let stored = bilibi_base::session::session_id(&token);
     let mut session = Session::<S> {
+        receipts: Receipts::default(),
         session_key: stored.clone(),
         resume_id: None,
         resume_seq: 0,
@@ -3178,7 +3225,7 @@ pub async fn run<S: Side>(
                             }
                             if matches!(event, Event::Navigate {..} | Event::Params {path: None, ..} | Event::Action {..}) {history = "push";}
                             let identity = session.identity(&app, &event);
-                            let work = page_load::during(event.opens_page(), session.event(db, &app, &token, event));
+                            let work = page_load::during(event.opens_page(), session.event(db, &app, &token, event, id));
                             app.perf.observe(Kind::Event, identity.as_deref(), work, |result| {
                                 Finish::outcome(if result.is_ok() { Outcome::Ok } else { Outcome::Error })
                             }).await

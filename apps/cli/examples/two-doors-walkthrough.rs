@@ -163,7 +163,7 @@ async fn upload_link(addr: &str, token: &str) -> Outcome<String> {
         addr,
         token,
         "commit",
-        json!({"operations": plan["operations"]}),
+        json!({"operations": plan["operations"],"request_key":plan["request_key"]}),
     )
     .await?;
     if failed {
@@ -553,7 +553,9 @@ async fn main() -> Outcome {
     if let Some(plan) = cli_plan.as_object_mut() {
         plan.remove("ref");
     }
-    let (mcp_plan, _) = mcp(&addr, &token, "plan", json!({"operations": operations})).await?;
+    let (mut mcp_plan, _) = mcp(&addr, &token, "plan", json!({"operations": operations})).await?;
+    cli_plan.as_object_mut().unwrap().remove("request_key");
+    mcp_plan.as_object_mut().unwrap().remove("request_key");
     checks.same("plan: the review", &cli_plan, &mcp_plan);
 
     println!("== a write the account may not make: the same refusal");
@@ -662,6 +664,12 @@ async fn main() -> Outcome {
         "the reviewed write commits",
         exit == 0 && id.is_some(),
         &committed,
+    );
+    let (again, exit) = cli.json(&["commit", &reference]).await?;
+    checks.expect(
+        "the same ref returns the saved company",
+        exit == 0 && again == committed,
+        &again,
     );
     let (after, _) = mcp(
         &addr,
@@ -801,7 +809,13 @@ async fn main() -> Outcome {
         planned[0]["input"]["starts_at"].is_string() && planned[0]["input"]["ends_at"].is_string(),
         &call_plan,
     );
-    let (logged, failed) = mcp(&addr, &token, "commit", json!({"operations": planned})).await?;
+    let (logged, failed) = mcp(
+        &addr,
+        &token,
+        "commit",
+        json!({"operations": planned,"request_key":call_plan["request_key"]}),
+    )
+    .await?;
     checks.expect("the call logs", !failed, &logged);
     // Find it the way an AI would: one search, no company id, no kind guess.
     let (found, _) = mcp(
@@ -893,7 +907,13 @@ async fn main() -> Outcome {
         document_plan["valid"] == true,
         &document_plan,
     );
-    let (attached, failed) = mcp(&addr, &token, "commit", json!({"operations": document})).await?;
+    let (attached, failed) = mcp(
+        &addr,
+        &token,
+        "commit",
+        json!({"operations": document,"request_key":document_plan["request_key"]}),
+    )
+    .await?;
     checks.expect("the uploaded file becomes a document", !failed, &attached);
 
     // A hosted client that cannot send raw HTTP asks for a short-lived link.
@@ -908,7 +928,7 @@ async fn main() -> Outcome {
         &addr,
         &token,
         "commit",
-        json!({"operations": link_plan["operations"]}),
+        json!({"operations": link_plan["operations"],"request_key":link_plan["request_key"]}),
     )
     .await?;
     let made = &made["results"][0]["result"]["result"];
@@ -917,6 +937,20 @@ async fn main() -> Outcome {
         "the upload link is returned once, with its expiry",
         !failed && !url.is_empty() && made["expires_at"].is_string(),
         made,
+    );
+    let (replayed, failed) = mcp(
+        &addr,
+        &token,
+        "commit",
+        json!({"operations": link_plan["operations"], "request_key":link_plan["request_key"]}),
+    )
+    .await?;
+    checks.expect(
+        "a retry confirms the save without returning another upload link",
+        !failed
+            && replayed["results"][0]["result"]["result"] == json!({"already_saved":true})
+            && !replayed.to_string().contains(url),
+        failed,
     );
     let path = url.strip_prefix(&origin).unwrap_or(url);
     let (status, ticket_file) = post_bytes(&addr, None, path, b"Ticket upload.\n").await?;
@@ -1042,7 +1076,13 @@ async fn main() -> Outcome {
                 .all(|at| at.is_some_and(|at| at.as_second() % 60 == 0)),
         format!("reviewed {reviewed} / saved {saved}"),
     );
-    let (unreviewed, failed) = mcp(&addr, &token, "commit", json!({"operations": call})).await?;
+    let (unreviewed, failed) = mcp(
+        &addr,
+        &token,
+        "commit",
+        json!({"operations": call,"request_key":call_plan["request_key"]}),
+    )
+    .await?;
     checks.expect(
         "a commit never fills a call's times itself",
         failed,
@@ -1118,8 +1158,13 @@ async fn main() -> Outcome {
         inline_plan["valid"] == true && inline_plan["operations"][0]["input"]["content"].is_null(),
         &inline_plan["results"],
     );
-    let (inline_saved, failed) =
-        mcp(&addr, &token, "commit", json!({"operations": largest})).await?;
+    let (inline_saved, failed) = mcp(
+        &addr,
+        &token,
+        "commit",
+        json!({"operations": largest,"request_key":inline_plan["request_key"]}),
+    )
+    .await?;
     checks.expect("the inline file becomes a document", !failed, &inline_saved);
     let over = inline("YWFh".repeat(2_796_203));
     let (over_plan, _) = mcp(&addr, &token, "plan", json!({"operations": over})).await?;

@@ -339,6 +339,7 @@ impl State {
             if input["active"] == true {
                 body.push(&render(Button {
                     event: "confirm_grant",
+                    working: "Saving…",
                     body: Html::text("Confirm grant"),
                     ..Button::default()
                 })?);

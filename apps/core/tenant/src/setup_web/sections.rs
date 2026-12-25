@@ -558,6 +558,7 @@ impl SetupPage {
                         render(Button {
                             id: &format!("{dom}-restore"),
                             event: "restore_setting",
+                            working: "Resetting…",
                             name: "key",
                             value: key,
                             body: Html::text("Reset to default"),

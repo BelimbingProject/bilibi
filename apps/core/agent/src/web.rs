@@ -932,6 +932,7 @@ impl AuthorizePage {
                         id: "oauth-consent-deny",
                         button_type: "button",
                         event: "deny",
+                        working: "Refusing…",
                         body: Html::text("Refuse"),
                         ..Button::default()
                     })

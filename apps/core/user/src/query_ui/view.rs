@@ -157,6 +157,7 @@ pub(super) async fn index(
                 duplicate: fragment(&IconButton {
                     id: &format!("duplicate-query-{}", query.id),
                     event: "duplicate",
+                    data_role: "write",
                     name: "query",
                     value: &target,
                     ..IconButton::duplicate("Duplicate query")

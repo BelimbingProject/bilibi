@@ -99,17 +99,18 @@ impl Connector<'_> {
         self.call(db, "plan", json!({ "operations": operations }))
             .await
     }
-    async fn commit(&self, db: &mut Db, operations: &Value) -> Result<Value> {
-        self.call(db, "commit", json!({ "operations": operations }))
-            .await
-    }
     async fn write(&self, db: &mut Db, key: &str, input: Value) -> Result<Value> {
         let ops = json!([{ "key": key, "input": input }]);
         let preview = self.plan(db, &ops).await?;
         if preview["valid"] != true {
             return Err(format!("{key} preview refused: {}", preview["results"]).into());
         }
-        self.commit(db, &ops).await
+        self.call(
+            db,
+            "commit",
+            json!({"operations":ops,"request_key":preview["request_key"]}),
+        )
+        .await
     }
 }
 
@@ -461,16 +462,18 @@ async fn main() -> Result<()> {
     )
     .await?;
     bilibi_walkthrough_fixture::set_instance_role(db, "staging").await?;
+    let consent = json!({
+        "operations": [{
+            "key": "base.authz_agent.automation_consent.set",
+            "input": { "kind": "schedule", "granted": false }
+        }]
+    });
+    let plan = op.plan(db, &consent["operations"]).await?;
     let step_up_reply = op
         .raw_call(
             db,
             "commit",
-            json!({
-                "operations": [{
-                    "key": "base.authz_agent.automation_consent.set",
-                    "input": { "kind": "schedule", "granted": false }
-                }]
-            }),
+            json!({"operations":consent["operations"],"request_key":plan["request_key"]}),
         )
         .await?;
     assert_eq!(step_up_reply["result"]["isError"], true);

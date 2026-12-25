@@ -183,6 +183,7 @@ pub(crate) fn tab(
             id: &format!("report-schedule-pause-{id}"),
             kind: IconKind::Neutral,
             event: "pause_schedule",
+            data_role: "write",
             name: "schedule",
             value: &pause_value,
             ..IconButton::new(pause_icon, pause_label)

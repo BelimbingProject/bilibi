@@ -466,6 +466,7 @@ dependencies = [
  "bilibi-party-ids",
  "bilibi-personal-data",
  "bilibi-queue",
+ "bilibi-schedule",
  "bilibi-session",
  "bilibi-settings",
  "bilibi-step-up",

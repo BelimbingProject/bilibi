@@ -101,9 +101,10 @@ impl Connector<'_> {
         &self,
         db: &mut Db,
         operations: &Value,
+        plan: &Value,
         step_up_code: Option<&str>,
     ) -> Result<Value> {
-        let mut args = json!({ "operations": operations });
+        let mut args = json!({ "operations": operations, "request_key":plan["request_key"] });
         if let Some(code) = step_up_code {
             args["step_up_code"] = json!(code);
         }
@@ -115,7 +116,7 @@ impl Connector<'_> {
         if preview["valid"] != true {
             return Err(format!("{key} preview refused: {}", preview["results"]).into());
         }
-        self.commit(db, &ops, None).await
+        self.commit(db, &ops, &preview, None).await
     }
 }
 
@@ -344,7 +345,11 @@ async fn main() -> Result<()> {
     let role_plan = ai.plan(db, &role_ops).await?;
     assert_eq!(role_plan["valid"], true);
     let role_missing_2fa = ai
-        .raw_call(db, "commit", json!({ "operations": role_ops }))
+        .raw_call(
+            db,
+            "commit",
+            json!({ "operations": role_ops, "request_key":role_plan["request_key"] }),
+        )
         .await?;
     assert_eq!(role_missing_2fa["result"]["isError"], true);
     assert_eq!(
@@ -352,7 +357,7 @@ async fn main() -> Result<()> {
         "step_up_required"
     );
     let role_saved = ai
-        .commit(db, &role_ops, Some(&totp_code(&ai_totp, 0)))
+        .commit(db, &role_ops, &role_plan, Some(&totp_code(&ai_totp, 0)))
         .await?;
     assert_eq!(
         role_saved["results"][0]["result"]["result"]["role"],
@@ -365,7 +370,8 @@ async fn main() -> Result<()> {
             "role": "development"
         }
     }]);
-    ai.commit(db, &back_ops, Some(&totp_code(&ai_totp, 1)))
+    let back_plan = ai.plan(db, &back_ops).await?;
+    ai.commit(db, &back_ops, &back_plan, Some(&totp_code(&ai_totp, 1)))
         .await?;
 
     println!("== 4. Non-Core-Admin refused on instance, non-owner refused on installation_mode");
@@ -395,8 +401,13 @@ async fn main() -> Result<()> {
         "key": bilibi_base::system::INSTALLATION_MODE_SET,
         "input": { "expected_mode": "shared", "mode": "isolated" }
     }]);
+    let mode_plan = owner.plan(db, &mode_ops).await?;
     let mode_missing_2fa = owner
-        .raw_call(db, "commit", json!({ "operations": mode_ops }))
+        .raw_call(
+            db,
+            "commit",
+            json!({ "operations": mode_ops, "request_key":mode_plan["request_key"] }),
+        )
         .await?;
     assert_eq!(mode_missing_2fa["result"]["isError"], true);
     assert_eq!(
@@ -404,21 +415,19 @@ async fn main() -> Result<()> {
         "step_up_required"
     );
     let mode_isolated = owner
-        .commit(db, &mode_ops, Some(&totp_code(&owner_totp, 0)))
+        .commit(db, &mode_ops, &mode_plan, Some(&totp_code(&owner_totp, 0)))
         .await?;
     assert_eq!(
         mode_isolated["results"][0]["result"]["result"]["mode"],
         "isolated"
     );
+    let shared = json!([{
+        "key": bilibi_base::system::INSTALLATION_MODE_SET,
+        "input": { "expected_mode": "isolated", "mode": "shared" }
+    }]);
+    let shared_plan = owner.plan(db, &shared).await?;
     owner
-        .commit(
-            db,
-            &json!([{
-                "key": bilibi_base::system::INSTALLATION_MODE_SET,
-                "input": { "expected_mode": "isolated", "mode": "shared" }
-            }]),
-            Some(&totp_code(&owner_totp, 1)),
-        )
+        .commit(db, &shared, &shared_plan, Some(&totp_code(&owner_totp, 1)))
         .await?;
 
     println!("== 6. Browser PageContracts path (base/system_agent.pages)");
@@ -563,7 +572,7 @@ async fn main() -> Result<()> {
     assert!(!viewer_event_denied
         .html
         .contains("diagnostics-clear-confirm"));
-    let cleared = ai.commit(db, &clear_ops, None).await?;
+    let cleared = ai.commit(db, &clear_ops, &clear_preview, None).await?;
     assert_eq!(
         cleared["results"][0]["result"]["result"]["cleared_groups"],
         2

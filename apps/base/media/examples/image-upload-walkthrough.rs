@@ -130,15 +130,24 @@ impl Connector<'_> {
         }
         let operations = json!([{ "key": key, "input": input }]);
         let done = self
-            .call(db, "commit", json!({ "operations": operations }))
+            .call(
+                db,
+                "commit",
+                json!({ "operations": operations, "request_key":preview["request_key"] }),
+            )
             .await?;
         Ok(done["results"][0]["result"]["result"].clone())
     }
     /// Sends a commit expected to fail and returns its error body.
     async fn commit_refused(&self, db: &mut Db, key: &str, input: &Value) -> Result<String> {
         let operations = json!([{ "key": key, "input": input }]);
+        let preview = self.plan(db, key, input).await?;
         let (ok, body) = self
-            .call_raw(db, "commit", json!({ "operations": operations }))
+            .call_raw(
+                db,
+                "commit",
+                json!({ "operations": operations, "request_key":preview["request_key"] }),
+            )
             .await?;
         if ok {
             return Err(format!("expected {key} commit refusal, got {body}").into());

@@ -383,6 +383,7 @@ impl Index {
             if row.id.is_none() && self.may_copy {
                 table_row.actions = render(IconButton {
                     event: "copy",
+                    data_role: "write",
                     name: "key",
                     value: &row.key,
                     ..IconButton::duplicate(&format!("Copy default of {name} to a draft"))

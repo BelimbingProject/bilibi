@@ -137,15 +137,10 @@ Web applies credential protections in `apps/web/src/live_frame.rs`:
 
 ## Browser adapter
 
-`apps/base/ui/assets/live.js` is the browser half. It owns five behaviours:
+`apps/base/ui/assets/live.js` is the browser half. It owns the following behaviours:
 
-- **Queue and request IDs.** Every intent is appended to a queue and sent in
-  order with the next `request_id`; nothing waits for or is dropped by an
-  in-flight round trip (except while a [page is opening](#pages-opened-in-place)),
-  because the server processes one socket sequentially and echoes the ID on each
-  reply. Intents raised before the socket is open or
-  while it is down are sent after the next mount. A reply or error whose
-  `request_id` matches acknowledges the intent before anything is patched.
+- **Queue and request IDs.** The browser sends new intents in order with increasing `request_id` values. When someone retries an unanswered action on the same control with unchanged values, the browser reuses its ID and sets `retry: true`. The form keeps its submitted values, including generated defaults, across remount. Events raised offline wait for remount. The server echoes the ID and processes one action at a time. Each mounted instance keeps the last 32 action receipts when the socket resumes. A repeat returns the original notice or redirect with a fresh authorized view. An older ID or one reused with different input cannot run again. A retry without a receipt, including after a restart, asks the person to check the record. Any reply, a refusal included, ends the retry: the next press is a new action.
+- **Submit once.** A submit holds its form from enqueue to reply, including alternative submit buttons and Enter. A button that writes holds just itself: it declares `data-working`, is a `role="switch"` toggle, or, for an icon, carries `data-role="write"`. View controls (pager, sort, filters, open and close) and buttons meant to be pressed repeatedly are never held. The guard also covers navigation after a redirect. `ui.js` holds a plain POST form (no `data-event` or `target`) while the browser navigates, for at most 10 seconds. A refusal or disconnect releases the control. Typing and changes continue to queue independently.
 - **Keyed patch.** A `page` reply is reconciled into the existing `#app` (a
   [page opened in place](#pages-opened-in-place) replaces the old content
   instead), a `fragment` into its panel root. Elements with an `id` keep their identity (a

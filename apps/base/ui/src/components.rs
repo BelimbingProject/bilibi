@@ -703,6 +703,7 @@ pub struct IconButton<'a> {
     pub name: &'a str,
     pub value: &'a str,
     /// A drag source; `data_role` names it to a controller (`drag-handle`).
+    /// `write` marks a button that writes (`docs/live-pages.md`, Submit once).
     pub draggable: bool,
     pub data_role: &'a str,
     /// With `href`, the HTTP method of a submitting action link (`post`);

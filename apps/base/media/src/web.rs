@@ -540,6 +540,7 @@ impl Index {
                     id: &id,
                     kind: IconKind::Neutral,
                     event: "rescan",
+                    data_role: "write",
                     name: "key",
                     value: &key,
                     ..IconButton::new("refresh", "Scan again")

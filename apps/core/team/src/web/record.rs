@@ -301,6 +301,7 @@ fn roles(record: &Record) -> Result<Html> {
                 id: &id,
                 title: &label,
                 event: "remove_role",
+                data_role: "write",
                 name: "role",
                 value: &id_value,
                 ..IconButton::delete(&label)
@@ -374,6 +375,7 @@ fn members(state: &State, record: &Record) -> Result<Html> {
                 id: &id,
                 title: "Remove from team",
                 event: "remove_one",
+                data_role: "write",
                 name: "user",
                 value: &value,
                 ..IconButton::delete(&label)

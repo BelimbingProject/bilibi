@@ -372,7 +372,7 @@ impl McpClient {
             .tool(
                 &format!("commit:{label}"),
                 "commit",
-                json!({ "operations": plan["operations"] }),
+                json!({ "operations": plan["operations"],"request_key":plan["request_key"] }),
             )
             .await?;
         if commit_err {

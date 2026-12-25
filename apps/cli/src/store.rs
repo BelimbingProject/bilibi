@@ -246,7 +246,7 @@ impl Store {
         };
         Ok(serde_json::from_str(&text).ok())
     }
-    /// Drops a committed or refused plan. A file that cannot be deleted is
+    /// Drops a refused plan. A file that cannot be deleted is
     /// left to age out.
     pub fn forget_plan(&self, server: &str, reference: &str) {
         if let Ok(Some(path)) = self.plan(server, reference) {
