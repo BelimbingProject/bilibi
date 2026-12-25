@@ -1,7 +1,7 @@
 //! The Activities panel on a record page: the Core company and person
 //! pages, and any record page that renders the generic `record.activities`
-//! embed for its own kind. Tasks and Everything else tabs, Log call, New
-//! meeting, New task and New note with the record filled in, and Mark done
+//! embed for its own kind. Tasks and Calls, meetings and notes tabs, Log call,
+//! New meeting, New task and New note with the record filled in, and Mark done
 //! with a confirmation.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
@@ -188,7 +188,7 @@ impl Panel {
                 {
                     self.notice = Some((NoticeKind::Success, dialog.created_message()));
                     // Show the tab the new activity belongs on: tasks carry
-                    // the `task` tag, every other shape sits in Everything else.
+                    // the `task` tag, every other shape sits in Calls, meetings and notes.
                     self.tab = if dialog.shape() == Shape::Task {
                         PanelTab::Tasks
                     } else {
@@ -229,6 +229,7 @@ impl Panel {
                 );
             }
             "clear_notice" | "clear-flash" => self.notice = None,
+            "activity_change" | "tag_search" | "tag_pick" | "tag_remove" => {}
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -393,7 +394,7 @@ impl Panel {
                     ..Tab::button(
                         "tab",
                         "other",
-                        "Everything else",
+                        "Calls, meetings and notes",
                         self.tab == PanelTab::Other,
                     )
                 },
@@ -413,13 +414,13 @@ impl Panel {
         self.columns.apply_to(&mut table);
         table.caption = match self.tab {
             PanelTab::Tasks => "Tasks",
-            PanelTab::Other => "Other activities",
+            PanelTab::Other => "Calls, meetings and notes",
         };
         table.framed = false;
         table.actions = true;
         table.empty = Some(TableEmpty::Content(Html::text(match self.tab {
             PanelTab::Tasks => "No tasks yet.",
-            PanelTab::Other => "No other activities yet.",
+            PanelTab::Other => "No calls, meetings or notes yet.",
         })));
         content.push(&render(table)?);
         if page.total > ROWS {
