@@ -4,7 +4,7 @@
 **Status:** Accepted. Writes, imports, exports, bulk updates and operating-company page reach follow it (see [What is built](#what-is-built)).
 **Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision), antigravity/gemini-4-neon-high (bulk export and bulk update amendment)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-25
 
 The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05: let the user do things; company is just a data point about the user. On 2026-12-08 the owner decided the one-company default, shared data across a tenant's companies, and a separate tenant for true separation. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 Amended 2026-12-11: the owner asked that staff always get a desk, so no staff member is left without one.
@@ -16,7 +16,7 @@ Company is a field on a record. A missing desk or current company never blocks a
 - Authorization is the tenant plus the role. A desk is not a grant.
 - A role reaches only the tenant's operating companies: the companies in the primary company's hierarchy, and every other live company of the tenant that is not a current customer, vendor or prospect. A trading partner is refused. Another tenant's company and a soft-deleted company are not found. Company 0 is invalid and is not queried.
 - The check is `authorize_work_target`. Lists and routes use `work_companies`, `reaches_work` and `work_keys`, one batch over `companies_holding_any` plus company-bound roles, not one query per company.
-- A browser session still satisfies a company that enforces SSO. A job, a principal and an impersonator do not.
+- A browser session still satisfies a company that enforces SSO. So does an AI connection, with the company sign-in the person used when they approved it (amended 2026-12-25: an AI connection can do only what its person can do). A job, a principal and an impersonator do not.
 - A write whose record belongs to no single company (a company record, a contact, a link between them, an import run) needs no desk.
 - A write whose record belongs to one company takes the company from the record. When the record names none, it defaults to the session's desk, or to the sole operating company the role reaches. With neither, that owner refuses in its own preview, in words.
 - A list shows every operating company the actor can reach. Company is a column and a filter on that list. The filter's empty choice is all of those companies.

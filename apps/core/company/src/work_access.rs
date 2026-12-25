@@ -153,17 +153,8 @@ pub async fn work_keys(
 }
 
 async fn enforce_sign_in(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<()> {
-    if scope.principal().is_some()
-        || scope.channel() == bilibi_tenancy::Channel::Job
-        || scope.impersonator().is_some()
-    {
-        return Ok(());
-    }
-    let Some(session) = scope.browser_session_fingerprint() else {
-        return Ok(());
-    };
     let id = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
-    if !bilibi_tenancy::enforce_sso(client, scope, id, session).await? {
+    if !bilibi_tenancy::satisfies_sign_in(client, scope, id).await? {
         return Err(Error::Forbidden);
     }
     Ok(())

@@ -15,7 +15,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
 use bilibi_person::account_standing as person_standing;
 use bilibi_security::{AccountIdentity, ActorVerifier, ProofClient, ProofFuture, Scope};
-use bilibi_tenancy::AccountKind;
+use bilibi_tenancy::{AccountKind, SignInEvidence};
 use serde::Serialize;
 use serde_json::json;
 use tokio_postgres::{GenericClient, Row};
@@ -229,30 +229,24 @@ impl ActorVerifier for AccountVerifier {
     ) -> ProofFuture<'a, bool> {
         Box::pin(bilibi_company::reachable(client, scope, company))
     }
-    fn enforce_sso<'a>(
+    /// The policy covers people linked to an enabled connection that requires
+    /// company sign-in, except its emergency administrator. A browser session
+    /// passes with a live external session; an AI connection passes with the
+    /// link it was approved under while that link still exists.
+    fn satisfies_sign_in<'a>(
         &'a self,
         client: &'a dyn ProofClient,
         scope: &'a Scope,
         company: OrganisationId,
-        session_hash: &'a [u8],
+        evidence: SignInEvidence<'a>,
     ) -> ProofFuture<'a, bool> {
+        let (session, link) = match evidence {
+            SignInEvidence::Session(hash) => (Some(hash), None),
+            SignInEvidence::Connection(link) => (None, link),
+        };
         Box::pin(async move {
-            let row = client.query_opt("SELECT NOT EXISTS(SELECT 1 FROM user_identity_providers p WHERE p.tenant_id=$1 AND p.company_id=$3 AND p.enabled AND p.enforce_sso AND p.break_glass_user IS DISTINCT FROM $2 AND EXISTS(SELECT 1 FROM user_external_identities i WHERE i.tenant_id=p.tenant_id AND i.provider_id=p.id AND i.user_id=$2)) OR EXISTS(SELECT 1 FROM user_external_sessions e JOIN user_identity_providers p ON p.tenant_id=e.tenant_id AND p.id=e.provider_id AND p.company_id=$3 AND p.enabled JOIN user_external_identities i ON i.tenant_id=e.tenant_id AND i.provider_id=e.provider_id AND i.user_id=e.user_id AND i.subject=e.subject WHERE e.tenant_id=$1 AND e.user_id=$2 AND e.session_hash=$4)", &[&scope.tenant(), &scope.user(), &company.get(), &session_hash]).await?.ok_or(Error::Internal)?;
+            let row = client.query_opt("SELECT NOT EXISTS(SELECT 1 FROM user_identity_providers p WHERE p.tenant_id=$1 AND p.company_id=$3 AND p.enabled AND p.enforce_sso AND p.break_glass_user IS DISTINCT FROM $2 AND EXISTS(SELECT 1 FROM user_external_identities i WHERE i.tenant_id=p.tenant_id AND i.provider_id=p.id AND i.user_id=$2)) OR EXISTS(SELECT 1 FROM user_external_sessions e JOIN user_identity_providers p ON p.tenant_id=e.tenant_id AND p.id=e.provider_id AND p.company_id=$3 AND p.enabled JOIN user_external_identities i ON i.tenant_id=e.tenant_id AND i.provider_id=e.provider_id AND i.user_id=e.user_id AND i.subject=e.subject WHERE e.tenant_id=$1 AND e.user_id=$2 AND e.session_hash=$4) OR EXISTS(SELECT 1 FROM user_external_identities i JOIN user_identity_providers p ON p.tenant_id=i.tenant_id AND p.id=i.provider_id AND p.company_id=$3 AND p.enabled WHERE i.tenant_id=$1 AND i.user_id=$2 AND i.id=$5)", &[&scope.tenant(), &scope.user(), &company.get(), &session, &link]).await?.ok_or(Error::Internal)?;
             Ok(row.get(0))
-        })
-    }
-    fn reaches_session_company<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        company: OrganisationId,
-        session_hash: &'a [u8],
-    ) -> ProofFuture<'a, bool> {
-        Box::pin(async move {
-            if !bilibi_company::reachable(client, scope, company).await? {
-                return Ok(false);
-            }
-            self.enforce_sso(client, scope, company, session_hash).await
         })
     }
     fn default_company<'a>(

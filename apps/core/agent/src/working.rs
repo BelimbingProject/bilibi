@@ -88,9 +88,17 @@ impl AgentAccess {
         tenant: i64,
         user: i64,
     ) -> std::result::Result<Scope, OAuthError> {
+        let link: Option<i64> = GenericClient::query_opt(
+            client,
+            "SELECT COALESCE(provider_link,sign_in_link_id) FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+            &[&connection_id, &tenant, &user],
+        )
+        .await
+        .map_err(Error::from)?
+        .and_then(|row| row.get(0));
         let mut scope = self
             .authentication
-            .authenticate(client, tenant, user, String::new())
+            .authenticate_connection(client, tenant, user, None, link)
             .await
             .map_err(crate::refused)?;
         if let Some(company) = crate::prove_provider(&self.users, client, &scope, connection_id)
@@ -530,6 +538,12 @@ async fn work_company(
     scope: &Scope,
     company: OrganisationId,
 ) -> bilibi_agent_api::Result<String> {
+    if !bilibi_tenancy::satisfies_sign_in(sql, scope, company).await? {
+        return Err(field(
+            "company_id",
+            "requires its own sign-in. Ask the person to sign in to Bilibi through that company, then connect this app again.",
+        ));
+    }
     if !bilibi_tenancy::reaches_work_company(sql, scope, company).await? {
         return Err(field(
             "company_id",

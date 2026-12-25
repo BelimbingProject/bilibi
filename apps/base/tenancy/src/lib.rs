@@ -203,27 +203,35 @@ pub trait ActorVerifier: Send + Sync {
     ) -> ProofFuture<'a, bool> {
         Box::pin(async { Ok(false) })
     }
-    fn reaches_session_company<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        company: OrganisationId,
-        _session_hash: &'a [u8],
-    ) -> ProofFuture<'a, bool> {
-        self.reaches_company(client, scope, company)
-    }
-    /// Whether this browser session satisfies `company`'s sign-in policy
+    /// Whether `evidence` satisfies `company`'s sign-in policy
     /// (`enforce_sso`). A desk is not required. A verifier with no policy
     /// keeps this default, which admits.
-    fn enforce_sso<'a>(
+    fn satisfies_sign_in<'a>(
         &'a self,
         _client: &'a dyn ProofClient,
         _scope: &'a Scope,
         _company: OrganisationId,
-        _session_hash: &'a [u8],
+        _evidence: SignInEvidence<'a>,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async { Ok(true) })
     }
+}
+
+/// How the person behind a request signed in, for a company that requires its
+/// own sign-in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignInEvidence<'a> {
+    /// The hash of the browser session.
+    Session(&'a [u8]),
+    /// The external account link the person was signed in with when they
+    /// approved this AI connection; `None` when it was not a company sign-in.
+    Connection(Option<i64>),
+}
+/// [`SignInEvidence`] as a sealed scope keeps it.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum SignIn {
+    Session(Vec<u8>),
+    Connection(Option<i64>),
 }
 
 /// Which audience an account belongs to (ADR 16). A customer signs in only to
@@ -529,8 +537,9 @@ pub struct Scope {
     job: bool,
     /// A step-up code presented with this request, if any.
     step_up: Option<Box<PresentedCode>>,
-    /// One-way evidence of the durable browser session credential.
-    session_hash: Option<Vec<u8>>,
+    /// The durable browser session (one-way) or AI connection behind this
+    /// request, for company sign-in.
+    sign_in: Option<SignIn>,
     /// The staff workplace selected or resolved at authentication, kept only
     /// while the verifier confirms the account has a live desk there.
     company: Option<OrganisationId>,
@@ -760,7 +769,25 @@ impl Scope {
     /// One-way evidence of the browser session that authenticated this page.
     /// A module may compare it with a stored binding, but must never expose it.
     pub fn browser_session_fingerprint(&self) -> Option<&[u8]> {
-        self.session_hash.as_deref()
+        match &self.sign_in {
+            Some(SignIn::Session(hash)) => Some(hash),
+            _ => None,
+        }
+    }
+    /// What a company that requires its own sign-in checks, or `None` for a
+    /// request the policy does not cover: a job, a system principal and an
+    /// operator viewing as someone. An agent scope always has evidence, so one
+    /// sealed without a recorded sign-in is held to the policy.
+    fn sign_in_evidence(&self) -> Option<SignInEvidence<'_>> {
+        if self.job || self.impersonator.is_some() || self.principal().is_some() {
+            return None;
+        }
+        match &self.sign_in {
+            Some(SignIn::Connection(link)) => Some(SignInEvidence::Connection(*link)),
+            _ if self.agent.is_some() => Some(SignInEvidence::Connection(None)),
+            Some(SignIn::Session(hash)) => Some(SignInEvidence::Session(hash)),
+            None => None,
+        }
     }
     pub fn mutation_context(&self, action: impl Into<String>) -> Context {
         // The operator console acting on this tenant's setup: the operator is
@@ -1005,6 +1032,27 @@ impl Authentication {
         }
         Ok(scope.in_job())
     }
+    /// The AI connection edge. `link` is the external account link recorded
+    /// when the person approved the connection, so a company that requires its
+    /// own sign-in holds the connection to it as it holds a browser session.
+    pub async fn authenticate_connection(
+        &self,
+        client: &(impl GenericClient + Sync),
+        tenant: i64,
+        user: i64,
+        company: Option<i64>,
+        link: Option<i64>,
+    ) -> Result<Scope> {
+        self.authenticate_session_inner(
+            client,
+            tenant,
+            user,
+            None,
+            company,
+            (String::new(), Some(SignIn::Connection(link))),
+        )
+        .await
+    }
     /// Re-prove an explicit workplace on the owner's connection, independently
     /// of which desk is currently selected. System owners retain their own policy.
     pub async fn require_work_company(
@@ -1059,7 +1107,10 @@ impl Authentication {
             user,
             impersonator,
             company,
-            (evidence.csrf, Some(evidence.session_hash)),
+            (
+                evidence.csrf,
+                Some(SignIn::Session(evidence.session_hash.to_vec())),
+            ),
         )
         .await
     }
@@ -1070,9 +1121,9 @@ impl Authentication {
         user: i64,
         impersonator: Option<i64>,
         company: Option<i64>,
-        evidence: (String, Option<&[u8]>),
+        evidence: (String, Option<SignIn>),
     ) -> Result<Scope> {
-        let (csrf, session_hash) = evidence;
+        let (csrf, sign_in) = evidence;
         if tenant <= 0 || user <= 0 || impersonator.is_some_and(|id| id <= 0 || id == user) {
             return Err(Error::Unauthorized);
         }
@@ -1125,7 +1176,7 @@ impl Authentication {
             authentication: self.clone(),
             job: false,
             step_up: None,
-            session_hash: session_hash.map(<[u8]>::to_vec),
+            sign_in,
             company: None,
             tenant_name: row.get(0),
             user_name: identity.name,
@@ -1191,7 +1242,7 @@ impl Authentication {
             authentication: self.clone(),
             job: false,
             step_up: None,
-            session_hash: None,
+            sign_in: None,
             company: None,
             tenant_name: row.get(0),
             user_name: format!("System · {principal}"),
@@ -1279,10 +1330,15 @@ impl Authentication {
             }
             return self.for_principal(client, scope.tenant(), principal).await;
         }
-        let session_hash = if scope.job {
+        let sign_in = if scope.job {
             None
+        } else if scope.agent.is_some() {
+            Some(match &scope.sign_in {
+                Some(SignIn::Connection(link)) => SignIn::Connection(*link),
+                _ => SignIn::Connection(None),
+            })
         } else {
-            scope.session_hash.as_deref()
+            scope.sign_in.clone()
         };
         let mut fresh = self
             .authenticate_session_inner(
@@ -1291,7 +1347,7 @@ impl Authentication {
                 scope.user(),
                 scope.impersonator().map(Impersonator::user),
                 scope.chosen_company().map(OrganisationId::get),
-                (scope.csrf.clone(), session_hash),
+                (scope.csrf.clone(), sign_in),
             )
             .await?;
         if scope.job && scope.chosen_company().is_none() {
@@ -1328,14 +1384,19 @@ impl Authentication {
     }
 }
 
-/// Whether the browser session satisfies `company`'s sign-in policy.
-/// A company that does not enforce SSO admits. A desk is not required.
-pub async fn enforce_sso(
+/// Whether the way this request's person signed in satisfies `company`'s
+/// sign-in policy: the browser session, or the sign-in recorded on the AI
+/// connection. A job, a system principal and an operator viewing as someone
+/// are not held to it. A company that does not enforce company sign-in admits.
+/// A desk is not required.
+pub async fn satisfies_sign_in(
     client: &dyn ProofClient,
     scope: &Scope,
     company: OrganisationId,
-    session_hash: &[u8],
 ) -> Result<bool> {
+    let Some(evidence) = scope.sign_in_evidence() else {
+        return Ok(true);
+    };
     let verifier = scope
         .authentication
         .verifier
@@ -1345,13 +1406,14 @@ pub async fn enforce_sso(
         .remembered(
             SignInPolicy {
                 company: company.get(),
-                session: session_hash.to_vec(),
             },
-            verifier.enforce_sso(client, scope, company, session_hash),
+            verifier.satisfies_sign_in(client, scope, company, evidence),
         )
         .await
 }
 
+/// Whether the account works in `company` now, by desk, and signed in the way
+/// that company requires ([`satisfies_sign_in`]).
 pub async fn reaches_work_company(
     client: &dyn ProofClient,
     scope: &Scope,
@@ -1363,18 +1425,8 @@ pub async fn reaches_work_company(
         .get()
         .ok_or(Error::Unauthorized)?;
     let reaches = async {
-        match scope
-            .session_hash
-            .as_deref()
-            .filter(|_| !scope.job && scope.impersonator().is_none())
-        {
-            Some(session_hash) => {
-                verifier
-                    .reaches_session_company(client, scope, company, session_hash)
-                    .await
-            }
-            None => verifier.reaches_company(client, scope, company).await,
-        }
+        Ok(verifier.reaches_company(client, scope, company).await?
+            && satisfies_sign_in(client, scope, company).await?)
     };
     let question = Workplace {
         company: company.get(),

@@ -2,12 +2,16 @@
 //!
 //! A role reaches the tenant's operating companies. A trading partner, another
 //! tenant's company, a soft-deleted company and company 0 do not. A browser
-//! session still has to satisfy a company that enforces SSO.
+//! session, and an AI connection through the sign-in it was approved with,
+//! still has to satisfy a company that enforces SSO.
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
-use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
+use bilibi_core::agent::{
+    code_challenge, AgentAccess, AgentClaims, AuthorizeParams, ClientRegistration, CodeExchange,
+    Decision, OAuthError, CLIENT_ID,
+};
 use bilibi_database::Error;
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::json;
@@ -65,6 +69,66 @@ async fn connect_full_access(
         .await
         .map_err(|error| format!("seal failed: {error:?}"))?;
     Ok((claims, scope))
+}
+
+/// Connects an app the way most AI apps do: the person approves it in the
+/// browser and the app redeems the returned code.
+async fn connect_by_code(
+    db: &mut bilibi_database::Db,
+    grants: &AgentAccess,
+    browser_scope: &Scope,
+) -> Result<AgentClaims> {
+    let (callback, resource) = (
+        "https://app.example.test/callback",
+        "https://bilibi.localhost/mcp",
+    );
+    let verifier = "walkthrough-company-sign-in-verifier-with-enough-entropy";
+    let failed = |error: OAuthError| format!("connect by code failed: {error:?}");
+    let client = grants
+        .register_client(
+            db,
+            &serde_json::from_value::<ClientRegistration>(
+                json!({"client_name":"Company sign-in app","redirect_uris":[callback]}),
+            )?,
+        )
+        .await
+        .map_err(failed)?;
+    let client_id = client["client_id"]
+        .as_str()
+        .ok_or("no client_id")?
+        .to_owned();
+    let params = AuthorizeParams {
+        client_id: client_id.clone(),
+        redirect_uri: callback.into(),
+        response_type: "code".into(),
+        resource: resource.into(),
+        scope: None,
+        code_challenge: code_challenge(verifier),
+        code_challenge_method: "S256".into(),
+        state: None,
+    };
+    let code = grants
+        .authorize(db, browser_scope, &params, resource)
+        .await
+        .map_err(failed)?;
+    let tokens = grants
+        .exchange_code(
+            db,
+            &CodeExchange {
+                code,
+                client_id,
+                redirect_uri: callback.into(),
+                code_verifier: verifier.into(),
+                resource: resource.into(),
+            },
+            resource,
+        )
+        .await
+        .map_err(failed)?;
+    Ok(grants
+        .authenticate(db, &tokens.access_token, Some(resource))
+        .await
+        .map_err(failed)?)
 }
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -280,29 +344,107 @@ async fn main() -> Result<()> {
         )
         .await?;
     let company = bilibi_party_ids::OrganisationId::new(2)?;
-    let hash = b"walkthrough-session".to_vec();
-    let refused = bilibi_tenancy::enforce_sso(&**client, &wide_scope, company, &hash).await?;
     require(
-        !refused,
-        "enforce_sso refuses a session the provider does not know",
+        matches!(
+            bilibi_company::authorize_work_target(&**client, &wide_scope, 2, key).await,
+            Err(Error::Forbidden)
+        ),
+        "a password session is refused when the company requires its own sign-in",
     )?;
-    if wide_scope.browser_session_fingerprint().is_some() {
+    let grants = app.services.get::<AgentAccess>("core/agent.grants")?;
+    let (password_claims, password_ai) =
+        connect_full_access(db, &grants, &wide_scope, "Password approval").await?;
+    let sso_token = "walkthrough-company-sign-in";
+    let sso_session = bilibi_base::session::session_id(sso_token);
+    let client = db.get().await?;
+    client
+        .execute(
+            "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id) VALUES($1,1,92,'sso-csrf',now()+interval '1 hour','tenant_sso',1,$2,2)",
+            &[&sso_session, &provider],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO user_external_sessions(tenant_id,provider_id,user_id,subject,session_hash) VALUES(1,$1,92,'wide',decode($2,'hex'))",
+            &[&provider, &sso_session],
+        )
+        .await?;
+    let sso_scope = app.security.sessions.check(&**client, sso_token).await?;
+    let refused = bilibi_company::authorize_work_target(&**client, &password_ai, 2, key).await;
+    require(
+        matches!(refused, Err(Error::Forbidden))
+            && !bilibi_tenancy::satisfies_sign_in(&**client, &password_ai, company).await?
+            && bilibi_company::authorize_work_target(&**client, &password_ai, 1, key)
+                .await
+                .is_ok(),
+        "an AI connection approved with a password follows the same company rule",
+    )?;
+    let switch = app
+        .services
+        .get::<Plans>("base/agent_api.plans")?
+        .preview(
+            db,
+            &AgentPlan {
+                grants: &grants,
+                claims: &password_claims,
+            },
+            &[PlannedOperation {
+                key: "core.agent.company.switch".into(),
+                input: json!({"company_id": 2}),
+            }],
+        )
+        .await?;
+    require(
+        switch["valid"] == false && switch.to_string().contains("connect this app again"),
+        format!("switching to that company says how to get there: {switch}"),
+    )?;
+    let client = db.get().await?;
+    require(
+        bilibi_company::authorize_work_target(&**client, &sso_scope, 2, key)
+            .await
+            .is_ok(),
+        "a company sign-in session works in that company",
+    )?;
+    let (sso_claims, _) =
+        connect_full_access(db, &grants, &sso_scope, "Company sign-in approval").await?;
+    let code_claims = connect_by_code(db, &grants, &sso_scope).await?;
+    // The connection outlives the browser session that approved it (ADR 43).
+    let client = db.get().await?;
+    client
+        .batch_execute("DELETE FROM user_external_sessions WHERE user_id=92")
+        .await?;
+    client
+        .execute("DELETE FROM sessions WHERE id=$1", &[&sso_session])
+        .await?;
+    let sso_ai = grants
+        .seal(db, &sso_claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    let code_ai = grants
+        .seal(db, &code_claims, "operating-company-walkthrough", None)
+        .await
+        .map_err(|error| format!("seal failed: {error:?}"))?;
+    let client = db.get().await?;
+    for ai in [&sso_ai, &code_ai] {
         require(
-            matches!(
-                bilibi_company::authorize_work_target(&**client, &wide_scope, 2, key).await,
-                Err(Error::Forbidden)
-            ),
-            "a browser session is refused when the company enforces SSO",
+            bilibi_company::authorize_work_target(&**client, ai, 2, key)
+                .await
+                .is_ok(),
+            "an AI connection approved through the company sign-in keeps working there",
         )?;
     }
     client
-        .execute(
-            "INSERT INTO user_external_sessions(tenant_id,provider_id,user_id,subject,session_hash) VALUES(1,$1,92,'wide',$2)",
-            &[&provider, &hash],
-        )
+        .batch_execute("DELETE FROM user_external_identities WHERE user_id=92; INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) SELECT 1,id,2,92,'https://example.test','another' FROM user_identity_providers WHERE public_id='wt-sso'")
         .await?;
-    let allowed = bilibi_tenancy::enforce_sso(&**client, &wide_scope, company, &hash).await?;
-    require(allowed, "enforce_sso allows the provider's session")?;
+    for ai in [&sso_ai, &code_ai] {
+        require(
+            matches!(
+                bilibi_company::authorize_work_target(&**client, ai, 2, key).await,
+                Err(Error::Forbidden)
+            ),
+            "the connection stops there when the account link it was approved under is removed",
+        )?;
+    }
     // Tenant 2 has one primary operating company (100); add a customer trading
     // partner (9003) and a deskless tenant-wide admin (93) to prove that
     // trading partners do not break sole-operating-company resolution,
@@ -365,7 +507,6 @@ async fn main() -> Result<()> {
     db.release();
 
     // Full access AI connections without desks (ADR 19 + ADR 43):
-    let grants = app.services.get::<AgentAccess>("core/agent.grants")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
 

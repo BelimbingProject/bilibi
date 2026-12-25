@@ -1,7 +1,7 @@
 //! Access answers kept for one page load. The rule is in Base Authz's README,
 //! "One page load asks once"; Database says when an answer may be reused
 //! (`bilibi_database::page_load`).
-use crate::{AccountKind, AgentFacet, AgentPermission, Channel, Scope};
+use crate::{AccountKind, AgentFacet, AgentPermission, Channel, Scope, SignIn};
 use bilibi_database::{page_load::answers, Result};
 use std::{future::Future, hash::Hash};
 
@@ -21,11 +21,11 @@ pub(crate) struct Reproof {
 impl AccessQuestion for Reproof {
     type Answer = Scope;
 }
-/// Whether the browser session satisfies the company's sign-in policy.
+/// Whether the way the person signed in satisfies the company's sign-in
+/// policy; the evidence is part of the scope's [`Standing`].
 #[derive(Eq, Hash, PartialEq)]
 pub(crate) struct SignInPolicy {
     pub(crate) company: i64,
-    pub(crate) session: Vec<u8>,
 }
 impl AccessQuestion for SignInPolicy {
     type Answer = bool;
@@ -64,7 +64,7 @@ pub(crate) struct Standing {
     impersonator: Option<i64>,
     agent: Option<AgentStanding>,
     company: Option<i64>,
-    session: Option<Vec<u8>>,
+    sign_in: Option<SignIn>,
     job: bool,
     setup: Option<Box<Standing>>,
 }
@@ -89,7 +89,7 @@ impl Standing {
             authentication: _,
             job,
             step_up: _,
-            session_hash,
+            sign_in,
             company,
             tenant_name: _,
             user_name: _,
@@ -108,7 +108,7 @@ impl Standing {
             impersonator: impersonator.as_ref().map(|operator| operator.user),
             agent: agent.as_ref().map(AgentStanding::of),
             company: company.map(|id| id.get()),
-            session: session_hash.clone(),
+            sign_in: sign_in.clone(),
             job: *job,
             setup: setup
                 .as_deref()

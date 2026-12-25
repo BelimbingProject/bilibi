@@ -59,7 +59,7 @@ impl Authentication {
             authentication: self.clone(),
             job: fresh.job,
             step_up: fresh.step_up.clone(),
-            session_hash: None,
+            sign_in: None,
             company: None,
             tenant_name: row.get(0),
             user_name: fresh.user_name.clone(),

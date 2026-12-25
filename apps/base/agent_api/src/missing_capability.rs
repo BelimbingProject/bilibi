@@ -338,11 +338,11 @@ impl MissingCapability {
             )
         } else if let Some(company) = input_company {
             format!(
-                "Access to this target was refused for {operation_key} (requires {capability}, company_id {company}). Check that the target record and company are within your allowed scope, or ask an administrator to check your roles."
+                "Access to this target was refused for {operation_key} (requires {capability}, company_id {company}). Check that the target record and company are within your allowed scope, or ask an administrator to check your roles. If that company requires company sign-in, ask the person to sign in to Bilibi through it and connect this app again."
             )
         } else {
             format!(
-                "Access to this target was refused for {operation_key} (requires {capability}). Check that the target belongs to a tenant or company your account can access, or ask an administrator to check your roles and any additional permissions required."
+                "Access to this target was refused for {operation_key} (requires {capability}). Check that the target belongs to a tenant or company your account can access, or ask an administrator to check your roles and any additional permissions required. If the company requires company sign-in, ask the person to sign in to Bilibi through it and connect this app again."
             )
         };
 
