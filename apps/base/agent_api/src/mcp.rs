@@ -376,15 +376,16 @@ async fn invoke(
             (_, [key]) => Some(key),
             _ => None,
         };
-        // A refused `tenant_id` is no fault of the operation's input.
-        let unsealed = match tenant {
+        // Guided by what the caller may do in the tenant it named. A refused
+        // `tenant_id` is no fault of the operation's input, so it gets none.
+        let scope = match tenant {
             Some(tenant) if result.is_err() => plans
                 .seal_tenant_setup_for_door(db, scope, tenant)
                 .await
-                .is_err(),
-            _ => false,
+                .ok(),
+            _ => Some(scope.clone()),
         };
-        if let Some(key) = key.filter(|_| !unsealed) {
+        if let (Some(key), Some(scope)) = (key, &scope) {
             let attempt = Attempt {
                 key,
                 input: input.as_ref(),

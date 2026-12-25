@@ -134,8 +134,15 @@ pub struct TodoList {
     pub more: bool,
     pub see_all: Option<String>,
 }
+/// Every source's list, and the labels of those that could not be read.
+pub struct TodoRead {
+    pub lists: Vec<TodoList>,
+    pub skipped: Vec<&'static str>,
+}
 pub type TodoFuture<'a> = Pin<Box<dyn Future<Output = Result<TodoList>> + Send + 'a>>;
 pub trait TodoSource: Send + Sync {
+    /// The list's name as the bell shows it, known even when `read` fails.
+    fn label(&self) -> &'static str;
     /// The reader's open items, read on the bell's unit of work (ADR 38).
     fn read<'a>(&'a self, db: &'a mut bilibi_database::Db, scope: &'a Scope) -> TodoFuture<'a>;
 }
@@ -181,18 +188,20 @@ impl NotificationBoundary {
             .push(source);
         Ok(())
     }
-    pub async fn todos(&self, db: &mut Db, scope: &Scope) -> Result<Vec<TodoList>> {
+    pub async fn todos(&self, db: &mut Db, scope: &Scope) -> Result<TodoRead> {
         let sources = self
             .todo_sources
             .read()
             .map_err(|_| Error::Internal)?
             .clone();
         let mut lists = Vec::new();
+        let mut skipped = Vec::new();
         for source in sources {
             let list = match source.read(db, scope).await {
                 Ok(list) => list,
                 Err(error) => {
                     bilibi_module_registry::server_log!(Warning, "To-do source failed: {error}");
+                    skipped.push(source.label());
                     continue;
                 }
             };
@@ -203,11 +212,12 @@ impl NotificationBoundary {
                     Warning,
                     "To-do source returned a non-local link"
                 );
+                skipped.push(source.label());
                 continue;
             }
             lists.push(list);
         }
-        Ok(lists)
+        Ok(TodoRead { lists, skipped })
     }
     pub fn bind(&self, sink: Arc<dyn NotificationSink>) -> bilibi_module_registry::Result<()> {
         self.sink.set(sink).map_err(|_| {

@@ -111,7 +111,7 @@ async fn bell_html(
     };
     // Owner adapters acquire their own connections. Never hold one of ours
     // while invoking them: concurrent bells could otherwise exhaust the pool.
-    let todos = users.notification_boundary.todos(db, scope).await?;
+    let todos = users.notification_boundary.todos(db, scope).await?.lists;
     let todo_count: usize = todos.iter().map(|list| list.count).sum();
     let todo_more = todos.iter().any(|list| list.more);
     let todo_badge = if todo_count > 99 {

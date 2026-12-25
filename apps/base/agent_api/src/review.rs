@@ -477,6 +477,9 @@ impl Default for Reviews {
 }
 
 impl bilibi_notifications::TodoSource for Reviews {
+    fn label(&self) -> &'static str {
+        "AI reviews"
+    }
     fn read<'a>(
         &'a self,
         db: &'a mut Db,
@@ -502,7 +505,7 @@ impl bilibi_notifications::TodoSource for Reviews {
                 })
                 .collect();
             Ok(bilibi_notifications::TodoList {
-                label: "AI reviews".into(),
+                label: self.label().into(),
                 items,
                 count,
                 more,

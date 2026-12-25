@@ -517,6 +517,9 @@ pub(crate) struct Todos {
     pub records: Arc<Records>,
 }
 impl TodoSource for Todos {
+    fn label(&self) -> &'static str {
+        "Activities"
+    }
     fn read<'a>(&'a self, db: &'a mut Db, scope: &'a Scope) -> TodoFuture<'a> {
         Box::pin(async move {
             let rows = {
@@ -562,7 +565,7 @@ impl TodoSource for Todos {
                 });
             }
             Ok(TodoList {
-                label: "Activities".into(),
+                label: self.label().into(),
                 items,
                 count: count.min(TODO_COUNT) as usize,
                 more: count > TODO_COUNT,

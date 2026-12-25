@@ -30,6 +30,9 @@ pub(crate) fn decode_cursor(s: &str) -> Option<PendingCursor> {
 }
 pub(crate) struct ApprovalTodos(pub Arc<Engine>);
 impl bilibi_notifications::TodoSource for ApprovalTodos {
+    fn label(&self) -> &'static str {
+        "Approvals"
+    }
     fn read<'a>(
         &'a self,
         db: &'a mut Db,
@@ -66,7 +69,7 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
             let (entries, after) = (page.entries, page.next_cursor);
             let count = entries.len().min(BELL_APPROVALS);
             Ok(bilibi_notifications::TodoList {
-                label: "Approvals".into(),
+                label: self.label().into(),
                 count,
                 more: entries.len() > BELL_APPROVALS || after.is_some(),
                 items: entries

@@ -364,7 +364,7 @@ pub async fn bell(db: &mut Db, services: &Services, engine: &Engine, scope: &Sco
     )?;
     let notifications =
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?;
-    let lists = notifications.todos(db, scope).await?;
+    let lists = notifications.todos(db, scope).await?.lists;
     let list = lists
         .iter()
         .find(|list| list.see_all.as_deref() == Some("/workflow/approvals"))
