@@ -264,7 +264,12 @@ impl Plans {
             .await?;
         plan.reservations
             .forget_locks_on(&created_ids(&resolved.input, &step.references));
-        name_links(&mut preview, &resolved.input, &step.references);
+        name_links(
+            &mut preview,
+            &self.registry,
+            &step.references,
+            simulated_committed,
+        );
         Ok(linked_preview(&preview, &step.references))
     }
 
@@ -585,8 +590,10 @@ impl Plans {
             .zip(plan.operations)
             .enumerate()
             .filter_map(|(index, (admission, op))| match admission {
-                StepAdmission::Admitted(step) => Some((step.owner.owner(), index, step, op)),
-                StepAdmission::Failed(_) => None,
+                StepAdmission::Admitted(step) if !step.waits => {
+                    Some((step.owner.owner(), index, step, op))
+                }
+                _ => None,
             })
             .collect();
         ordered.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
@@ -698,7 +705,15 @@ impl Plans {
                     simulated_committed.push(carried);
                 }
                 Err(error) => {
-                    let reason = preview_error_reason(error)?;
+                    let mut reason = preview_error_reason(error)?;
+                    if admitted.waits {
+                        name_links(
+                            &mut reason,
+                            &self.registry,
+                            &admitted.references,
+                            &simulated_committed,
+                        );
+                    }
                     valid = false;
                     results.push(json!({"index":index,"key":op.key,"valid":false,"error":reason}));
                     simulated_committed.push(json!({"refused":reason}));

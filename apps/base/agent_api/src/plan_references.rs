@@ -25,6 +25,9 @@ struct Link {
     /// Whether the preview can run that step ahead of this one.
     #[serde(skip)]
     runs_ahead: bool,
+    /// Whether this step names the record the linked step made or changed.
+    #[serde(skip)]
+    same_record: bool,
 }
 /// What a link takes from its step.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -168,6 +171,14 @@ pub(crate) fn collect(
                         ))
                     }
                 };
+                let same_record = part == Part::Version
+                    && names_same_record(
+                        operation,
+                        source.and_then(|(_, owner)| owner.creates()),
+                        &operations[index],
+                        path,
+                        step,
+                    );
                 links.0.insert(
                     path.into(),
                     Link {
@@ -178,6 +189,7 @@ pub(crate) fn collect(
                         runs_ahead: source.is_some_and(|(registered, owner)| {
                             runs_ahead(registered, owner, &operation.input)
                         }),
+                        same_record,
                     },
                 );
             }
@@ -226,6 +238,57 @@ pub(crate) fn collect(
         &mut links,
     )?;
     Ok(links)
+}
+/// The field of `object` naming the record that operation `key` works on:
+/// `core.company.update` works on a company.
+fn record_of<'a>(key: &str, object: &'a Value) -> Option<&'a Value> {
+    let noun = noun(key);
+    let short = noun.rsplit('_').next().unwrap_or(noun);
+    [
+        format!("{noun}_id"),
+        format!("{short}_id"),
+        "id".into(),
+        "record_id".into(),
+    ]
+    .iter()
+    .find_map(|field| object.get(field))
+}
+fn noun(key: &str) -> &str {
+    let subject = key.rsplit_once('.').map_or(key, |(subject, _)| subject);
+    leaf(subject)
+}
+/// Whether the version of the record step `step` made or changed may be given
+/// to `later` at `field`: another record's version can have the same number and
+/// would pass the check that stops a lost update.
+fn names_same_record(
+    source: &PlannedOperation,
+    created: Option<CreatedRecord>,
+    later: &PlannedOperation,
+    field: &str,
+    step: usize,
+) -> bool {
+    let object = match field.rsplit_once('.') {
+        Some((parent, _)) => at(&later.input, parent),
+        None => Some(&later.input),
+    };
+    let Some(object) = object else {
+        return false;
+    };
+    let Some(named) = record_of(&later.key, object) else {
+        return false;
+    };
+    let noun = noun(&later.key);
+    let new_record = created_in(named) == Some(step)
+        && created.is_some_and(|created| {
+            let kind = leaf(created.kind);
+            kind == noun || kind.ends_with(&format!("_{noun}"))
+        });
+    new_record
+        || (!create_operation(&source.key)
+            && module(&source.key) == module(&later.key)
+            && self::noun(&source.key) == noun
+            && source.input.get("kind") == object.get("kind")
+            && record_of(&source.key, &source.input) == Some(named))
 }
 /// Whether an operation key names a creation by its last segment:
 /// `create`, `create_*` or `*_create`. The boot check and Bulk Data's import
@@ -356,6 +419,12 @@ pub(crate) fn supported(
     for (field, link) in &references.0 {
         let Link { step, kind, .. } = link;
         let version = *kind == VERSION;
+        if version && is_version(&registered.input, field) && !link.same_record {
+            return Err(crate::invalid(
+                &join(at, field),
+                format!("`{field}` can take the version from step {step} only when this step names the same record. Name it with {{\"$ref\":\"{step}.id\"}} or the ID step {step} uses, or save step {step} first, then read this record for its version."),
+            ));
+        }
         let fits = if version {
             is_version(&registered.input, field)
         } else {
@@ -390,6 +459,22 @@ pub(crate) fn supported(
         return Err(crate::invalid(&join(at, field), message));
     }
     Ok(Linked::RunAhead)
+}
+/// Whether a step's links need the earlier steps' real records
+/// ([`Linked::RunAhead`]). Its input then names records only by link until
+/// those steps are saved, so it takes no [`WriteHandler::lock_before_plan`];
+/// its commit takes its own locks.
+pub(crate) fn waits(
+    registry: &Registry,
+    registered: &RegisteredOperation,
+    owner: &dyn WriteHandler,
+    operations: &[PlannedOperation],
+    index: usize,
+) -> Result<bool> {
+    let links = collect(registry, operations, index)?;
+    let input = &operations[index].input;
+    Ok(!links.is_empty()
+        && supported(registry, registered, owner, input, &links, "")? == Linked::RunAhead)
 }
 /// The fields of a write that take a link, for `describe`: each names the kind
 /// of new record it takes (`N.id`), or `version` (`N.version`).
@@ -492,13 +577,16 @@ fn version<'a>(record: &'a Value, field: &str) -> Option<&'a Value> {
 fn usable(value: &Value) -> bool {
     value.as_i64().is_some_and(|n| n > 0) || value.as_str().is_some_and(|s| !s.is_empty())
 }
-/// The IDs `resolved` got from its links to new records.
-pub(crate) fn created_ids(resolved: &Value, references: &PlanReferences) -> Vec<i64> {
+/// The kind and ID of each new record `resolved` got from its links.
+pub(crate) fn created_ids<'a>(
+    resolved: &Value,
+    references: &'a PlanReferences,
+) -> Vec<(&'a str, i64)> {
     references
         .0
         .iter()
         .filter(|(_, link)| link.kind != VERSION)
-        .filter_map(|(path, _)| at(resolved, path)?.as_i64())
+        .filter_map(|(path, link)| Some((leaf(link.kind), at(resolved, path)?.as_i64()?)))
         .collect()
 }
 fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
@@ -508,41 +596,90 @@ fn at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
             Err(_) => value.get(segment),
         })
 }
-/// A new record a preview's step was given: its ID, what names it, its words.
+/// A record an earlier step made only inside this preview.
 struct Named<'a> {
-    id: &'a Value,
-    field: &'a str,
+    id: String,
     kind: &'a str,
-    label: &'a str,
+    label: String,
+    /// The fields of this step that link to it.
+    fields: Vec<&'a str>,
+    page: Option<String>,
 }
 impl Named<'_> {
+    fn has_id(&self, value: &Value) -> bool {
+        match value {
+            Value::Number(number) => number.to_string() == self.id,
+            Value::String(text) => *text == self.id,
+            _ => false,
+        }
+    }
     /// Whether `name` under `parent` holds this record's ID. Another table can
     /// hold a record of the same number, so the name must match as well.
     fn is(&self, parent: &str, name: &str, value: &Value) -> bool {
         let kind = leaf(self.kind);
-        self.id == value
-            && (name == self.field
-                || name.strip_suffix("_id") == Some(kind)
-                || (name == "id"
-                    && (matches!(parent, "" | "before" | "after" | "record")
-                        || parent == kind
-                        || Some(parent) == self.field.strip_suffix("_id"))))
+        self.has_id(value)
+            && if matches!(name, "id" | "record_id") {
+                matches!(parent, "" | "result" | "before" | "after" | "record")
+                    || parent == kind
+                    || self
+                        .fields
+                        .iter()
+                        .any(|field| field.strip_suffix("_id") == Some(parent))
+            } else {
+                name.strip_suffix("_id") == Some(kind) || self.fields.contains(&name)
+            }
+    }
+    fn is_page(&self, link: &str) -> bool {
+        self.page.as_deref().is_some_and(|page| {
+            link.match_indices(page).any(|(start, _)| {
+                matches!(
+                    link[start + page.len()..].chars().next(),
+                    None | Some('/' | '?' | '#')
+                )
+            })
+        })
     }
 }
-/// Replace the numbers of records that exist only inside a preview by their
-/// link's words, so nobody reads or stores an ID that is rolled back, and drop
-/// the links to their pages.
-pub(crate) fn name_links(preview: &mut Value, resolved: &Value, references: &PlanReferences) {
-    let made: Vec<Named<'_>> = references
-        .0
+/// Replace the numbers of records that exist only inside a preview by words
+/// naming their step, so nobody reads or stores an ID that is rolled back, and
+/// drop the links to their pages.
+pub(crate) fn name_links(
+    value: &mut Value,
+    registry: &Registry,
+    references: &PlanReferences,
+    committed: &[Value],
+) {
+    let made: Vec<Named<'_>> = committed
         .iter()
-        .filter(|(_, link)| link.kind != VERSION)
-        .filter_map(|(path, link)| {
+        .enumerate()
+        .filter_map(|(index, record)| {
+            let kind = record["created"]["kind"].as_str()?;
+            let pointer = record["created"]["id_pointer"].as_str()?;
+            let id = record["result"]["result"]
+                .pointer(pointer)
+                .filter(|id| usable(id))?;
+            let id = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
+            let step = index + 1;
+            let page = record["key"]
+                .as_str()
+                .and_then(|key| registry.operations.get(key))
+                .and_then(|registered| match registered.definition.handler {
+                    Handler::SafeWrite(owner) => owner.page(),
+                    _ => None,
+                })
+                .filter(|page| page.route.contains("{id}"))
+                .map(|page| page.route.replace("{id}", &id));
             Some(Named {
-                id: at(resolved, path)?,
-                field: leaf(path),
-                kind: link.kind,
-                label: &link.label,
+                kind,
+                label: format!("the new {kind} (step {step})"),
+                fields: references
+                    .0
+                    .iter()
+                    .filter(|(_, link)| link.step == step && link.kind != VERSION)
+                    .map(|(path, _)| leaf(path))
+                    .collect(),
+                page,
+                id,
             })
         })
         .collect();
@@ -551,15 +688,9 @@ pub(crate) fn name_links(preview: &mut Value, resolved: &Value, references: &Pla
             Value::Object(object) => {
                 object.retain(|name, value| {
                     !(matches!(name.as_str(), "path" | "url")
-                        && value.as_str().is_some_and(|link| {
-                            made.iter().any(|new| {
-                                let id = new
-                                    .id
-                                    .as_str()
-                                    .map_or_else(|| new.id.to_string(), str::to_owned);
-                                link.split(['/', '?', '=', '&', '#']).any(|part| part == id)
-                            })
-                        }))
+                        && value
+                            .as_str()
+                            .is_some_and(|link| made.iter().any(|new| new.is_page(link))))
                 });
                 for (name, value) in object {
                     match made.iter().find(|new| new.is(parent, name, value)) {
@@ -572,7 +703,7 @@ pub(crate) fn name_links(preview: &mut Value, resolved: &Value, references: &Pla
             _ => (),
         }
     }
-    walk("", preview, &made);
+    walk("", value, &made);
 }
 /// Resolve only the declared created ID or the record's version, never an
 /// arbitrary result path.

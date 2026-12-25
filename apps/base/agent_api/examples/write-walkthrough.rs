@@ -1126,6 +1126,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     assert_eq!(name, "Versioned Company Two");
+    // Another record's version can be the same number, so it is not taken.
+    let mut other = created_and_changed[..2].to_vec();
+    other[1].input["company_id"] = json!(versioned_company);
+    let refused = preview(db, &plans, &browser, &other).await?;
+    assert_eq!(refused["valid"], false, "{refused}");
+    assert!(refused["results"][1]["error"]["fields"]["version"].is_array());
+    // A row lock on a record the preview rolls back does not stop the run ahead.
+    let typed = |operation: &str, version: &str, name: &str| PlannedOperation {
+        key: format!("core.company.reference_type.{operation}"),
+        input: json!({"kind": "legal_entity_type", "id": {"$ref": "1.id"}, "version": {"$ref": version}, "name": name}),
+    };
+    let type_and_changes = [
+        PlannedOperation {
+            key: "core.company.reference_type.create".into(),
+            input: json!({"kind": "legal_entity_type", "code": "walkthrough_type", "name": "Walkthrough Type"}),
+        },
+        typed("update", "1.version", "Walkthrough Type One"),
+    ];
+    let typed_preview = preview(db, &plans, &browser, &type_and_changes).await?;
+    assert_eq!(typed_preview["valid"], true, "{typed_preview}");
+    assert_eq!(
+        typed_preview["results"][1]["preview"]["result"]["owner_preview"]["id"],
+        json!("the new company_reference_type (step 1)")
+    );
+    plans
+        .commit(db, &admin, &browser, &type_and_changes)
+        .await?;
     // An ID in a field for another kind would name a wrong record that exists.
     let mut wrong = created_and_changed[..2].to_vec();
     wrong[1].input = json!({"company_id": 1, "version": {"$ref": "1.id"}, "fields": {"name": "x"}});

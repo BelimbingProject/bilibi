@@ -992,15 +992,23 @@ impl Plans {
                 &'static dyn crate::WriteHandler,
                 &PlannedOperation,
             )> = Vec::new();
+            let mut waiting = vec![false; operations.len()];
             for (index, op) in operations.iter().enumerate() {
-                if let Some(Handler::SafeWrite(owner)) = self
-                    .registry
-                    .operations
-                    .get(op.key.as_str())
-                    .map(|registered| &registered.definition.handler)
-                {
+                let Some(registered) = self.registry.operations.get(op.key.as_str()) else {
+                    continue;
+                };
+                if let Handler::SafeWrite(owner) = registered.definition.handler {
                     owners.insert(owner.owner());
-                    ordered_locks.push((owner.owner(), index, *owner, op));
+                    waiting[index] = crate::plan_references::waits(
+                        &self.registry,
+                        registered,
+                        owner,
+                        operations,
+                        index,
+                    )?;
+                    if !waiting[index] {
+                        ordered_locks.push((owner.owner(), index, owner, op));
+                    }
                 }
             }
             ordered_locks.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
@@ -1043,11 +1051,7 @@ impl Plans {
                 let scope = step_scope(&work_scope, &op.input);
                 // The checks before the write saw only the link. Prove the
                 // capability on the record it stands for, as the preview did.
-                let links = crate::plan_references::collect(&self.registry, operations, index)?;
-                if !links.is_empty()
-                    && crate::plan_references::supported(&self.registry, registered, owner, &op.input, &links, "",
-                    )? == crate::plan_references::Linked::RunAhead
-                {
+                if waiting[index] {
                     crate::authorize_target_detailed(
                         tx.sql(),
                         &scope,
