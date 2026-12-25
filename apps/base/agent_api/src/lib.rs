@@ -660,7 +660,7 @@ pub trait WriteHandler: Send + Sync {
     /// the same unit for its own database work. The plan doors (`Plans::commit` and
     /// `Plans::submit`) call it only for a plan that passes every check its
     /// commit makes, on the scope that commit uses, and only for an operation
-    /// whose input names no earlier step's new record. Stage only private
+    /// whose input has no link to an earlier step. Stage only private
     /// work that expires on its own; reprove and authorize as a facade does.
     /// A prepare can run with no commit after it (the commit refuses, the
     /// caller retries, the connection drops), or twice for one write: make it

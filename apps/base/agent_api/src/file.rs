@@ -255,7 +255,7 @@ pub(crate) fn refuse_files_in_job(owner: &dyn WriteHandler, input: &Value) -> Re
     Ok(())
 }
 
-/// Refuses inline files on a step that links to an earlier step's new record:
+/// Refuses inline files on a step that links to an earlier step:
 /// such a step is never prepared, so its files could not be stored.
 pub(crate) fn refuse_files_on_linked_step(owner: &dyn WriteHandler, input: &Value) -> Result<()> {
     if carries_files(owner, input) {

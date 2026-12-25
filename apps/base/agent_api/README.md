@@ -168,7 +168,7 @@ When the connection requires review, the caller shows the dry-run result and wai
   | `prepares_input(input)`, `prepares_preview_input(input)` | Optional: `has_inline_files(input, "<field>")`, which skips the extra pre-check transaction when a call carries no files |
   | `check_review_draft(…)` | `refuse_review_files(input, "<field>")`: a review card does not keep file content |
 
-  - **A dropped file is an error.** A write that carried files and staged nothing is refused and saves nothing. A queued job stages nothing, so it refuses inline files. So does a step with a `$ref`, already in the dry run: save the new record first, then send the files with its ID.
+  - **A dropped file is an error.** A write that carried files and staged nothing is refused and saves nothing. A queued job stages nothing, so it refuses inline files. So does a step with a `$ref`, already in the dry run: save the earlier step first, then send the files with its result.
   - **Shared helpers** are in [src/file.rs](src/file.rs). `inline_files_schema` marks the content `writeOnly: true`, so dry runs omit it. Count, names and total size (`MAX_CONTRACT_FILES`, `INLINE_FILE_BASE64`, then `INLINE_FILE_BYTES`, 8 MiB) are checked, the encoded size before decoding.
   - Supplying both uploaded files and inline files in one submission is refused.
 - **A write that gives the caller their first workplace.** Commit proves the caller again at the end and refuses when the identity differs from the approved one. A handler that may give the caller their first Person or company answers `begins_caller_workplace() == true`: the closing proof then accepts only that change (none to some, on the same account, tenant and credential), and only when the plan has no other step.

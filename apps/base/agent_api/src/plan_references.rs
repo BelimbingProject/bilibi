@@ -56,7 +56,8 @@ impl PlanReferences {
     pub fn contains(&self, field: &str) -> bool {
         self.0.contains_key(field)
     }
-    /// The kind of new record `field` links to, when it holds a reference.
+    /// The kind of new record `field` links to, or `version`, when it holds a
+    /// reference.
     pub fn kind(&self, field: &str) -> Option<&'static str> {
         self.0.get(field).map(|link| link.kind)
     }
