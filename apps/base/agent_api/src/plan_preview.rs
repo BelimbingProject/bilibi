@@ -3,6 +3,7 @@
 use crate::{
     input::step_scope,
     plan_prepare::PreviewFacts,
+    plan_references::{created_ids, name_links, resolve, runs_ahead, supported, Linked},
     plans::{PlannedOperation, Plans},
     DoorError, Error, Handler, MissingCapability, PlanReferences, PreviewReservations,
     RegisteredOperation, Result, WriteHandler,
@@ -33,6 +34,9 @@ struct AdmittedStep<'a> {
     registered: &'a RegisteredOperation,
     owner: &'static dyn WriteHandler,
     references: PlanReferences,
+    /// Its links need the earlier steps to run ahead
+    /// ([`Linked::RunAhead`]).
+    waits: bool,
 }
 
 enum StepAdmission<'a> {
@@ -111,6 +115,22 @@ fn preview_error_reason(error: DoorError) -> Result<Value> {
     }
 }
 
+/// A linked step's preview, with what each link stands for.
+fn linked_preview(preview: &Value, references: &PlanReferences) -> Value {
+    json!({"result":{"owner_preview":preview["result"],"references":references},"meta":preview["meta"]})
+}
+/// What a later step's link finds of `earlier` steps in a pass that ran none of
+/// them: the refusal, if the step has one.
+fn not_run(earlier: &[Value]) -> Vec<Value> {
+    earlier
+        .iter()
+        .map(|result| match &result["error"] {
+            Value::Null => Value::Null,
+            refused => json!({"refused":refused}),
+        })
+        .collect()
+}
+
 fn step_context(
     scope: &Scope,
     owner: &dyn WriteHandler,
@@ -164,11 +184,19 @@ impl Plans {
         if !registered.definition.channels.allows(scope.channel()) {
             return Err(Error::ChannelNotAllowed.into());
         }
+        let mut waits = false;
         if references.is_empty() {
             crate::schema::validate(&registered.input, &op.input).map_err(Error::InvalidInput)?;
         } else {
             if let Handler::SafeWrite(owner) = registered.definition.handler {
-                crate::plan_references::supported(owner, &op.key, &references, "")?;
+                waits = supported(
+                    &self.registry,
+                    registered,
+                    owner,
+                    &op.input,
+                    &references,
+                    "",
+                )? == Linked::RunAhead;
             }
             crate::schema::validate_plan(
                 &registered.input,
@@ -189,7 +217,55 @@ impl Plans {
             registered,
             owner,
             references,
+            waits,
         })
+    }
+
+    /// Preview a step whose links need the earlier steps' real records: put
+    /// their IDs and versions in, prove the person may do this on them, and
+    /// run the owner's ordinary preview.
+    async fn preview_waiting(
+        &self,
+        sim_tx: &mut bilibi_database::MutationTransaction<'_>,
+        plan: &SimulatedPreview<'_>,
+        step: &AdmittedStep<'_>,
+        op: &PlannedOperation,
+        simulated_committed: &[Value],
+    ) -> std::result::Result<Value, DoorError> {
+        let schema = &step.registered.input;
+        let input = resolve(schema, &op.input, simulated_committed)?;
+        crate::schema::validate(schema, &input).map_err(Error::InvalidInput)?;
+        // As the step will commit: on the scope of the input as planned.
+        let scope = &step_scope(plan.scope, &op.input);
+        let capability = step.registered.definition.capability;
+        crate::authorize_target_detailed(sim_tx.sql(), scope, capability, &input).await?;
+        let resolved = PlannedOperation {
+            key: op.key.clone(),
+            input,
+        };
+        let mut preview = self
+            .dispatch_preview(
+                &mut PreviewTransaction::Mutation(sim_tx),
+                &PreviewCall {
+                    scope,
+                    step: &AdmittedStep {
+                        registered: step.registered,
+                        owner: step.owner,
+                        references: PlanReferences::default(),
+                        waits: false,
+                    },
+                    op: &resolved,
+                    reservations: plan.reservations,
+                    prepared: None,
+                    for_commit: plan.for_commit,
+                    carry_simulated: true,
+                },
+            )
+            .await?;
+        plan.reservations
+            .forget_locks_on(&created_ids(&resolved.input, &step.references));
+        name_links(&mut preview, &resolved.input, &step.references);
+        Ok(linked_preview(&preview, &step.references))
     }
 
     /// Single preview dispatch path shared by single-step plans, browser
@@ -273,10 +349,7 @@ impl Plans {
                     &step.references,
                 )
                 .await
-                .map(|output| {
-                    let preview = output.envelope(&op.key);
-                    json!({"result":{"owner_preview":preview["result"],"references":&step.references},"meta":preview["meta"]})
-                })
+                .map(|output| linked_preview(&output.envelope(&op.key), &step.references))
         };
         match preview {
             Ok(preview) => Ok(preview),
@@ -367,8 +440,19 @@ impl Plans {
             let _ = reservations.take_account_credentials_touched();
             let _ = reservations.take_plan_locks_touched();
             let prepared_step = prepared.get(index);
-            let result = self
-                .dispatch_preview(
+            let result = if step.waits {
+                // Only the simulated pass has the earlier steps' records; an
+                // empty list there is what this pass knows.
+                Err(
+                    resolve(&step.registered.input, &op.input, &not_run(&results))
+                        .err()
+                        .unwrap_or_else(|| {
+                            crate::invalid("$ref", "this step waits for an earlier one")
+                        })
+                        .into(),
+                )
+            } else {
+                self.dispatch_preview(
                     &mut tx,
                     &PreviewCall {
                         scope,
@@ -380,7 +464,8 @@ impl Plans {
                         carry_simulated: false,
                     },
                 )
-                .await;
+                .await
+            };
             let reserved_credentials = reservations.take_account_credentials_touched();
             let reserved_plan_locks = reservations.take_plan_locks_touched();
             match result {
@@ -555,15 +640,18 @@ impl Plans {
             let StepAdmission::Admitted(admitted) = admission else {
                 if let StepAdmission::Failed(reason) = admission {
                     results.push(json!({"index":index,"key":op.key,"valid":false,"error":reason}));
+                    simulated_committed.push(json!({"refused":reason}));
                 }
-                simulated_committed.push(Value::Null);
                 continue;
             };
             let prepared_step = plan.prepared.get(index);
             let _ = plan.reservations.take_account_credentials_touched();
             let _ = plan.reservations.take_plan_locks_touched();
-            let preview_result = self
-                .dispatch_preview(
+            let preview_result = if admitted.waits {
+                self.preview_waiting(sim_tx, plan, admitted, op, &simulated_committed)
+                    .await
+            } else {
+                self.dispatch_preview(
                     &mut PreviewTransaction::Mutation(sim_tx),
                     &PreviewCall {
                         scope: plan.scope,
@@ -575,7 +663,8 @@ impl Plans {
                         carry_simulated: true,
                     },
                 )
-                .await;
+                .await
+            };
 
             let reserved_credentials = plan.reservations.take_account_credentials_touched();
             let reserved_plan_locks = plan.reservations.take_plan_locks_touched();
@@ -612,7 +701,7 @@ impl Plans {
                     let reason = preview_error_reason(error)?;
                     valid = false;
                     results.push(json!({"index":index,"key":op.key,"valid":false,"error":reason}));
-                    simulated_committed.push(Value::Null);
+                    simulated_committed.push(json!({"refused":reason}));
                 }
             }
         }
@@ -622,18 +711,18 @@ impl Plans {
 
     fn should_carry_forward(&self, step: &CarryStep<'_>) -> bool {
         // Never run simulated writes on the last step (nothing follows it),
-        // for operations that already simulated writes, require 2FA step-up
-        // (StepUp::require uses an independent connection), stage out-of-tx
-        // work (`prepares()`), lock target account credentials or plan rows
-        // (whose canonical lock order is established by commit), or must run alone.
+        // for the operations `runs_ahead` rules out, or for steps that lock
+        // target account credentials or plan rows (whose canonical lock order
+        // is established by commit). A lock on a record this plan creates does
+        // not count (`forget_locks_on`).
         step.index + 1 < step.total
-            && !step.admitted.owner.simulates_preview()
-            && step.admitted.registered.definition.step_up.is_empty()
-            && !step.admitted.owner.prepares_input(&step.op.input)
+            && runs_ahead(
+                step.admitted.registered,
+                step.admitted.owner,
+                &step.op.input,
+            )
             && !step.reserved_credentials
             && !step.reserved_plan_locks
-            && !step.admitted.owner.reduces_agent_permission()
-            && !step.admitted.owner.requires_single_step_plan()
     }
 
     async fn carry_step_forward(
@@ -646,7 +735,7 @@ impl Plans {
         let resolved = if step.admitted.references.is_empty() {
             step.op.input.clone()
         } else {
-            let Ok(input) = crate::plan_references::resolve(
+            let Ok(input) = resolve(
                 &step.admitted.registered.input,
                 &step.op.input,
                 simulated_committed,
@@ -697,10 +786,7 @@ impl Plans {
                 Ok(Value::Null)
             }
             Err(Error::Backend(bilibi_database::Error::StepUpRequired { .. })) => Ok(Value::Null),
-            Err(error) => {
-                let _ = preview_error_reason(DoorError::Other(error))?;
-                Ok(Value::Null)
-            }
+            Err(error) => Ok(json!({"refused":preview_error_reason(DoorError::Other(error))?})),
         }
     }
 

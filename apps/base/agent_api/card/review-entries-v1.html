@@ -185,6 +185,8 @@ function shownFields(schema,value={},row,path=[]) {
     if(error?.length)return true;
     if(browserReview&&companyCreate(row)&&literalObject(child))return true;
     // A link to a record an earlier step creates is always shown, even in an internal field.
+    // A link to its version is bookkeeping, as the version itself is.
+    if(!literalObject(child)&&versionStep(value?.[key]))return false;
     if(!literalObject(child)&&value?.[key]?.$ref)return true;
     if(internalFields.has(key))return false;
     // A labelled choice (such as Private or Shared) is always shown, so its effect is explicit.
@@ -201,6 +203,11 @@ function linkedStep(value) {
   if(!state.data?.linked||typeof value?.$ref!=='string')return 0;
   const step=Number(/^([1-9][0-9]*)\.id$/.exec(value.$ref)?.[1]||0);
   return state.rows[step-1]?.operation?.creates?.kind?step:0;
+}
+// The step whose record's version this field takes once it is saved.
+function versionStep(value) {
+  if(!state.data?.linked||typeof value?.$ref!=='string')return 0;
+  return Number(/^([1-9][0-9]*)\.version$/.exec(value.$ref)?.[1]||0);
 }
 function referenceName(value) {
   const step=linkedStep(value);
@@ -597,6 +604,10 @@ function control(row,schema,path,required=false,position={}) {
   if(locked&&row.state!=='done'&&row.state!=='excluded') {box.append(el('span',{text:'Restricted'}));return box;}
   if(linkedKind) {
     box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+linkedKind+' (step '+step+')'}),errors);
+    return box;
+  }
+  if(!literalObject(schema)&&versionStep(value)) {
+    box.append(el('span',{text:'From step '+versionStep(value)}),errors);
     return box;
   }
   if(inlineCompanyRow(row)||verbatim) {

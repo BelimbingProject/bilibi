@@ -1041,6 +1041,21 @@ impl Plans {
                     crate::plan_references::resolve(&registered.input, &op.input, &committed)?;
                 crate::schema::validate(&registered.input, &input).map_err(Error::InvalidInput)?;
                 let scope = step_scope(&work_scope, &op.input);
+                // The checks before the write saw only the link. Prove the
+                // capability on the record it stands for, as the preview did.
+                let links = crate::plan_references::collect(&self.registry, operations, index)?;
+                if !links.is_empty()
+                    && crate::plan_references::supported(&self.registry, registered, owner, &op.input, &links, "",
+                    )? == crate::plan_references::Linked::RunAhead
+                {
+                    crate::authorize_target_detailed(
+                        tx.sql(),
+                        &scope,
+                        registered.definition.capability,
+                        &input,
+                    )
+                    .await?;
+                }
                 // After a rolled-back simulation preview, the fresh write
                 // transaction has none of the simulation's transaction-local state.
                 // Re-run each non-simulated step's preview_for_commit right before

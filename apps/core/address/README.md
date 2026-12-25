@@ -175,4 +175,4 @@ The directory shares its detail-field vocabulary through `web::fields` and `Page
 
 ## Linked agent steps
 
-Company and person `create_and_attach` accept the appropriate record created earlier in the same plan. Their preview still validates address facts, lookup names, restrictions, attachment kinds, dates and defaults; the ordinary commit proves the new owner and writes both records. See [same-plan record references](../../base/agent_api/README.md#new-records-in-later-steps) for the wire format and owner contract.
+Company and person `create_and_attach` accept the appropriate record created earlier in the same plan. Their preview still validates address facts, lookup names, restrictions, attachment kinds, dates and defaults; the ordinary commit proves the new owner and writes both records. See [same-plan record references](../../base/agent_api/README.md#new-records-and-versions-in-later-steps) for the wire format and owner contract.
