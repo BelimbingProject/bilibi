@@ -28,6 +28,8 @@ type State = Box<dyn LiveState<Scope, bilibi_database::Error>>;
 const READ: &str = "core.user.account.read";
 const UPDATE: &str = "core.user.account.update";
 const REMOVE: &str = "core.user.membership.remove";
+const LINK: &str = "core.user.sso.link";
+const UNLINK: &str = "core.user.sso.unlink";
 
 struct Agent<'a> {
     access: &'a AgentAccess,
@@ -1762,6 +1764,105 @@ async fn main() -> Result<(), Error> {
         mix_ok,
         (&mix_ai_res, mix_browser_res.is_ok()),
     );
+
+    println!("== company sign-in links follow the rank rule");
+    client
+        .batch_execute(&format!(
+            "INSERT INTO persons(id,tenant_id,code,name,kind) VALUES
+             (301,1,'link_plain','Link Plain','human'),
+             (302,1,'link_admin','Link Admin','human');
+             INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE
+             SELECT n,'staff','link'||n||'@example.test',i.password_hash,1 FROM user_identities i, generate_series(301,302) n WHERE i.id=1;
+             INSERT INTO users(id,tenant_id,identity_id,name,person_id) OVERRIDING SYSTEM VALUE VALUES
+             (301,1,301,'Link Plain',301),(302,1,302,'Link Admin',302);
+             INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,301,1),(1,302,1);
+             INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,302,{admin_role});
+             INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES
+             (1,{user},'admin.user.sso.manage',true),(1,{user},'admin.authz.role.update',true),(1,{user},'admin.authz.role.list',true)
+             ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true;"
+        ))
+        .await?;
+    // A development installation asks for no second factor.
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let issuer = "https://identity.example.test";
+    let (_, provider) = app
+        .user
+        .save_identity_configuration(
+            db,
+            &browser,
+            1,
+            None,
+            bilibi_user::IdentityConfiguration {
+                label: "Rank rule".into(),
+                protocol: json!({"issuer":issuer,"client_id":"bilibi"}),
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    app.user
+        .link_external_identity(db, &browser, &provider, 301, issuer, "plain")
+        .await?;
+    app.user
+        .unlink_external_identity(db, &browser, &provider, 301)
+        .await?;
+    checks.check(
+        "an administrator links and unlinks an account whose permissions they hold",
+        true,
+        (),
+    );
+    let link = app
+        .user
+        .link_external_identity(db, &browser, &provider, 302, issuer, "admin")
+        .await;
+    // The link the administrator account made for itself, as `/settings/sso` stores it.
+    client
+        .execute(
+            "INSERT INTO user_external_identities(tenant_id,provider_id,company_id,user_id,issuer,subject) SELECT 1,id,1,302,$2,'admin' FROM user_identity_providers WHERE public_id=$1",
+            &[&provider, &issuer],
+        )
+        .await?;
+    let unlink = app
+        .user
+        .unlink_external_identity(db, &browser, &provider, 302)
+        .await;
+    let kept: i64 = client
+        .query_one(
+            "SELECT count(*) FROM user_external_identities WHERE tenant_id=1 AND user_id=302",
+            &[],
+        )
+        .await?
+        .get(0);
+    let outranked = |result: &bilibi_database::Result<()>| {
+        matches!(result, Err(DbError::Refused(why))
+            if why.starts_with("This account has permissions you do not have."))
+    };
+    checks.check(
+        "linking and unlinking an account with more permissions is refused",
+        outranked(&link) && outranked(&unlink) && kept == 1,
+        (&link, &unlink, kept),
+    );
+    for (key, input) in [
+        (
+            LINK,
+            json!({"provider":provider,"user_id":302,"issuer":issuer,"subject":"other"}),
+        ),
+        (UNLINK, json!({"provider":provider,"user_id":302})),
+    ] {
+        let operations = [PlannedOperation {
+            key: key.into(),
+            input,
+        }];
+        let preview = plans.preview(db, &agent.request(), &operations).await?;
+        checks.check(
+            "AI Connect refuses the same link change at preview",
+            preview["valid"] == false
+                && preview["results"][0]["error"]
+                    .to_string()
+                    .contains("This account has permissions you do not have."),
+            &preview,
+        );
+    }
 
     if checks.0 != 0 {
         return Err(format!("{} account parity check(s) failed", checks.0).into());

@@ -841,7 +841,13 @@ impl State {
                 self.notice = "Account linked.".into();
             }
             "ask-unlink" => {
-                self.unlink = Some(get("user").parse().map_err(|_| Error::Invalid)?);
+                let user: i64 = get("user").parse().map_err(|_| Error::Invalid)?;
+                let client = r.db.get().await?;
+                self.users
+                    .require_link_standing(&**client, r.scope, user, true)
+                    .await?;
+                r.db.release();
+                self.unlink = Some(user);
             }
             "cancel-unlink" => {
                 self.unlink = None;
@@ -880,6 +886,10 @@ impl LiveState<Scope, Error> for State {
                         self.error = false
                     }
                     Err(e @ Error::StepUpRequired { .. }) => return Err(e),
+                    Err(Error::Refused(why)) => {
+                        self.notice = why;
+                        self.error = true;
+                    }
                     Err(e) if e.is_conflict() || matches!(e, Error::Invalid | Error::NotFound) => {
                         self.notice = self.refused.take().unwrap_or_else(|| "Could not save company sign-in, so check fields, permissions and emergency administrator.".into());
                         self.error = true;

@@ -721,6 +721,8 @@ impl UserService {
         if target.current_company().map(|id| id.get()) != Some(c.company) {
             return Err(Error::Forbidden);
         }
+        self.require_link_standing(tx.sql(), scope, user, false)
+            .await?;
         self.insert_external_link(
             tx,
             &c,
@@ -764,6 +766,8 @@ impl UserService {
         if user == scope.user() {
             return Err(Error::Invalid);
         }
+        self.require_link_standing(tx.sql(), scope, user, true)
+            .await?;
         let (tenant, provider) = (c.tenant, c.id);
         tx.sql().query_opt("SELECT id FROM user_external_identities WHERE tenant_id=$1 AND provider_id=$2 AND user_id=$3 FOR UPDATE",&[&tenant,&provider,&user]).await?.ok_or(Error::NotFound)?;
         self.sso_grants
