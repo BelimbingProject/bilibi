@@ -39,13 +39,11 @@ pub(crate) async fn special_access(
     operator: bool,
     capabilities: &std::collections::BTreeSet<&'static str>,
 ) -> Result<SpecialAccess> {
-    let manage_instance = operator
-        && capabilities.contains(bilibi_base::system::INSTANCE_MANAGE)
-        && app
-            .services
-            .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
-            .is_core_administrator(db, scope)
-            .await?;
+    let manage_instance =
+        operator && capabilities.contains(bilibi_system_instance::INSTANCE_MANAGE) && {
+            let client = db.get().await?;
+            bilibi_system_instance::core_administrator(&**client, scope).await?
+        };
     let manage_settings =
         if operator && capabilities.contains(bilibi_base::settings_editor::GLOBAL_MANAGE) {
             true
@@ -82,7 +80,9 @@ fn route_permitted(
         return false;
     }
     match route.access.base() {
-        Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE) => special.manage_instance,
+        Access::OperatorCapability(bilibi_system_instance::INSTANCE_MANAGE) => {
+            special.manage_instance
+        }
         Access::OperatorCapability(bilibi_base::settings_editor::GLOBAL_MANAGE) => {
             special.manage_settings
         }

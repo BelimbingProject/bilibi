@@ -16,6 +16,7 @@ bilibi-module-registry.workspace = true
 bilibi-perf.workspace = true
 bilibi-principal-directory.workspace = true
 bilibi-system.workspace = true
+bilibi-system-instance.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 inventory.workspace = true

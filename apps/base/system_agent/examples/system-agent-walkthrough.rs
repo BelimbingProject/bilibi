@@ -6,13 +6,10 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, Plans},
     Registry, Reviews,
 };
-use bilibi_base::{
-    authz::grants::Grants,
-    step_up::StepUp,
-    system::{InstallationMode, INSTANCE_ROLE_KEY},
-};
+use bilibi_base::{authz::grants::Grants, step_up::StepUp};
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error};
+use bilibi_system_instance::{InstallationMode, INSTANCE_ROLE_KEY};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};

@@ -108,12 +108,12 @@ pub struct App {
     proxies: Arc<proxies::Proxies>,
 }
 impl App {
-    /// Which instance this is (`bilibi_base::system::Instance::resolve`):
+    /// Which instance this is (`bilibi_system_instance::Instance::resolve`):
     /// the stored role and canonical address, read where behavior depends on
     /// them.
-    pub async fn instance(&self, db: &Db) -> Result<bilibi_base::system::Instance> {
+    pub async fn instance(&self, db: &Db) -> Result<bilibi_system_instance::Instance> {
         let client = db.get().await?;
-        bilibi_base::system::Instance::resolve(&self.settings, &**client).await
+        bilibi_system_instance::Instance::resolve(&self.settings, &**client).await
     }
     /// Tells every open live page this server is stopping on purpose, so the
     /// page says "Bilibi is updating" instead of a lost connection.
@@ -138,7 +138,7 @@ impl App {
             && uri.path_and_query().is_none_or(|path| path.as_str() == "/");
         Ok(bare
             && (uri.scheme_str() == Some("https")
-                || (instance.role == bilibi_base::system::Role::Dev
+                || (instance.role == bilibi_system_instance::Role::Dev
                     && uri.scheme_str() == Some("http")
                     && loopback)))
     }
@@ -316,7 +316,7 @@ pub async fn verify_composition(db: &mut bilibi_database::Db) -> Result<()> {
         &[&"base/system.installation-mode"],
     )
     .await?;
-    let mode = bilibi_base::system::InstallationMode::resolve(&settings, &*tx).await?;
+    let mode = bilibi_system_instance::InstallationMode::resolve(&settings, &*tx).await?;
     Ok(bilibi_module_registry::verify_composition(
         &modules,
         bilibi_domains::MODULES,

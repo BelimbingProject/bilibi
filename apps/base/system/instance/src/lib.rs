@@ -3,9 +3,10 @@
 //!
 //! Kept in its own crate below `bilibi-system` (`apps/base/system/README.md`)
 //! so `bilibi-agent-api`, `bilibi-software` and `bilibi-agent` can read
-//! [`Instance`] without compiling the System pages, `base/mail`, `base/perf`
-//! or `base/residents`. `bilibi_system` re-exports everything here and owns
-//! the settings definitions and install seed.
+//! [`Instance`] without compiling the System pages, `base/perf` or
+//! `base/residents`. `bilibi-agent-api` and `bilibi-software` also avoid
+//! `base/mail`; `bilibi-agent` still reaches it through `core/user`.
+//! `bilibi-system` owns the settings definitions and install seed.
 use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
 use sha2::{Digest, Sha256};

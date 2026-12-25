@@ -1264,18 +1264,14 @@ pub(crate) async fn may_open(
     }
     if !matches!(
         access.base(),
-        Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE)
+        Access::OperatorCapability(bilibi_system_instance::INSTANCE_MANAGE)
     ) {
         return true;
     }
-    let Ok(instances) = app
-        .services
-        .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)
-    else {
+    let Ok(client) = db.get().await else {
         return false;
     };
-    instances
-        .is_core_administrator(db, scope)
+    bilibi_system_instance::core_administrator(&**client, scope)
         .await
         .unwrap_or(false)
 }

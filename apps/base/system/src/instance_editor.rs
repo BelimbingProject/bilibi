@@ -1,10 +1,9 @@
 //! Core Administrator settings for the stored server role.
-use super::{
-    render, Instance, Role, SystemPages, INSTANCE_MANAGE, INSTANCE_ROLE_KEY, INSTANCE_SAVE,
-};
+use super::{render, SystemPages, INSTANCE_SAVE};
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_settings::{Settings, Target};
 use bilibi_step_up::StepUp;
+use bilibi_system_instance::{Instance, Role, INSTANCE_MANAGE, INSTANCE_ROLE_KEY};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -39,31 +38,17 @@ pub struct InstanceSettings {
     pub role: Role,
 }
 impl Instances {
-    pub async fn core_administrator(
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-    ) -> Result<bool> {
-        bilibi_system_instance::core_administrator(client, scope).await
-    }
     pub async fn authorize_in(
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
     ) -> Result<()> {
         bilibi_authz::authorize_operator(client, scope, INSTANCE_MANAGE).await?;
-        if Self::core_administrator(client, scope).await? {
+        if bilibi_system_instance::core_administrator(client, scope).await? {
             Ok(())
         } else {
             Err(Error::Forbidden)
         }
     }
-    /// Whether the signed-in account is the Core Administrator, as an unlogged
-    /// read for the shell to choose a link. The caller adds the capability
-    /// from its own effective set; the editor and `save` still run `authorize_in`.
-    pub async fn is_core_administrator(&self, db: &Db, scope: &Scope) -> Result<bool> {
-        let client = db.get().await?;
-        Self::core_administrator(&**client, scope).await
-    }
-
     pub async fn resolve(&self, db: &Db) -> Result<Instance> {
         let client = db.get().await?;
         Instance::resolve(&self.settings, &**client).await

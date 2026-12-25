@@ -3,7 +3,7 @@
 //! `instance.role` is initialized by the explicit production seed from
 //! `BILIBI_ENV`; later environment changes cannot override the stored role.
 //! The pure [`Instance`] and [`InstallationMode`] types live in
-//! `bilibi-system-instance` and are re-exported at the crate root.
+//! `bilibi-system-instance`.
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use bilibi_system_instance::{InstallationMode, Role, INSTALLATION_MODE_KEY, INSTANCE_ROLE_KEY};

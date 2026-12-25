@@ -4,7 +4,8 @@ use bilibi_agent_api::{Error as ApiError, OperationClient, OperationFuture, Read
 use bilibi_authz::authorize_operator;
 use bilibi_database::{Db, Error};
 use bilibi_locale::{Source, SUPPORTED};
-use bilibi_system::{Instances, Role, LOCALIZATION_MANAGE};
+use bilibi_system::{Instances, LOCALIZATION_MANAGE};
+use bilibi_system_instance::Role;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 

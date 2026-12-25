@@ -20,7 +20,7 @@ use bilibi_authz::roles::{active_role_codes, coded_roles, ActiveRoleCodes, Coded
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_settings::{Settings, Target};
-use bilibi_system::Instance;
+use bilibi_system_instance::Instance;
 use bilibi_tenancy::{AgentPermission, ProofClient, Scope};
 use serde_json::{json, Map, Value};
 use std::{

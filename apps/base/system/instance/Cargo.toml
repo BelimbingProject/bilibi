@@ -1,5 +1,6 @@
 # Instance identity (role, address and server name) without the System pages,
-# so agent_api, software and core/agent do not pull in mail, perf or residents.
+# so agent_api, software and core/agent do not pull in perf or residents, and
+# agent_api and software not mail (core/agent reaches it through core/user).
 [package]
 name = "bilibi-system-instance"
 version.workspace = true

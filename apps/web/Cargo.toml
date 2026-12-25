@@ -20,6 +20,7 @@ bilibi-geonames.workspace = true
 bilibi-portal.workspace = true
 # The operator's Tenants page, where every tenant starts.
 bilibi-tenant.workspace = true
+bilibi-system-instance.workspace = true
 bilibi-user.workspace = true
 axum.workspace = true
 tower-http.workspace = true

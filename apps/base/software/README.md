@@ -35,7 +35,7 @@ The catalogue recommends the newest compatible release tested with this exact Pl
 
 | Fact | Source |
 | --- | --- |
-| Instance role | `bilibi_system::Instance::resolve` |
+| Instance role | `bilibi_system_instance::Instance::resolve` |
 | Installed Platform, Domains and Extensions | Host-supplied `bilibi_module_registry::Composition`, compiled into the program |
 | Available software and CI evidence | Published `catalogue.json` ([versions contract](../../../docs/versions.md)) |
 | Jobs, steps and enabled add-ons | `base_software_jobs`, `base_software_steps`, `base_software_plugins` |

@@ -220,7 +220,7 @@ async fn context<'a>(
     topbar_actions: Html,
 ) -> Result<ShellContext<'a>> {
     let client = db.get().await?;
-    let instance = bilibi_base::system::Instance::resolve(&app.settings, &**client).await?;
+    let instance = bilibi_system_instance::Instance::resolve(&app.settings, &**client).await?;
     let effective = authz::effective_grants(&**client, scope).await?;
     let mut capabilities = effective.allowed;
     if scope.current_company().is_none() {
@@ -465,15 +465,15 @@ async fn context<'a>(
             &display,
         ),
         role_badge: match instance.role {
-            bilibi_base::system::Role::Dev => Some(bilibi_ui::status_badge(
+            bilibi_system_instance::Role::Dev => Some(bilibi_ui::status_badge(
                 bilibi_ui::BadgeKind::Warning,
                 "Dev",
             )),
-            bilibi_base::system::Role::Staging => Some(bilibi_ui::status_badge(
+            bilibi_system_instance::Role::Staging => Some(bilibi_ui::status_badge(
                 bilibi_ui::BadgeKind::Warning,
                 "Staging",
             )),
-            bilibi_base::system::Role::Production => None,
+            bilibi_system_instance::Role::Production => None,
         },
         can_view_software: platform_operator && capabilities.contains(bilibi_base::software::VIEW),
         topbar_actions,

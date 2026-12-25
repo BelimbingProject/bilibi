@@ -22,17 +22,13 @@ use bilibi_module_registry::{
     Catalog, Contribution, Module, Provenance, Service,
 };
 use bilibi_perf::Recorder;
+use bilibi_system_instance::INSTANCE_MANAGE;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     Html,
 };
 use std::{future::Future, pin::Pin, sync::Arc};
-
-pub use bilibi_system_instance::{
-    valid_instance_name, InstallationMode, Instance, Role, INSTALLATION_MODE_KEY, INSTANCE_MANAGE,
-    INSTANCE_ROLE_KEY,
-};
 
 pub const INFO_VIEW: &str = "admin.system.info.view";
 pub const MENU_VIEW: &str = "admin.system.menu-inspector.view";

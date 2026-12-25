@@ -1,3 +1,4 @@
+use bilibi_system_instance::Role;
 use std::{
     path::Path,
     process::Command,
@@ -5,10 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bilibi_base::{
-    datetime::{DisplayContext, Format, Precision},
-    system::Role,
-};
+use bilibi_base::datetime::{DisplayContext, Format, Precision};
 use bilibi_module_registry::Composition;
 use bilibi_ui::{BuildTime, VersionBadge, VersionComponent};
 
