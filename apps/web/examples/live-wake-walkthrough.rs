@@ -342,13 +342,19 @@ async fn ping_within(socket: &mut Socket, seconds: u64) -> Option<Duration> {
         }
     }
 }
-/// Waits until no page has been refreshed for half a second.
-async fn settle() {
+/// Waits until every page in `due` has been refreshed since the last check and
+/// no page has been refreshed for half a second, or eight seconds have passed.
+/// A busy machine can leave more than half a second between two pages' wakes.
+async fn settle(due: &[&Tab]) {
     let total = || wakes().refreshes.lock().unwrap().values().sum::<u64>();
     let mut last = total();
     let mut quiet = Instant::now();
     let started = Instant::now();
-    while quiet.elapsed() < Duration::from_millis(500) && started.elapsed() < Duration::from_secs(8)
+    while (quiet.elapsed() < Duration::from_millis(500)
+        || due
+            .iter()
+            .any(|tab| wakes().refreshes(tab.tenant, tab.user) == tab.seen))
+        && started.elapsed() < Duration::from_secs(8)
     {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let now = total();
@@ -406,7 +412,7 @@ async fn main() -> Result<()> {
 
     println!("== who a change wakes");
     channel.announce(1, Some(1));
-    settle().await;
+    settle(&[&ada]).await;
     let saw = (ada.fresh(), lee.fresh(), other.fresh());
     run.expect(
         "a change for Ada refreshes Ada's page only",
@@ -414,7 +420,7 @@ async fn main() -> Result<()> {
         format!("refreshes Ada {}, Lee {}, Other {}", saw.0, saw.1, saw.2),
     );
     channel.announce(1, None);
-    settle().await;
+    settle(&[&ada, &lee]).await;
     let saw = (ada.fresh(), lee.fresh(), other.fresh());
     run.expect(
         "a tenant-wide change refreshes tenant 1's pages, not tenant 2's",
@@ -422,7 +428,7 @@ async fn main() -> Result<()> {
         format!("refreshes Ada {}, Lee {}, Other {}", saw.0, saw.1, saw.2),
     );
     channel.announce(2, Some(1));
-    settle().await;
+    settle(&[]).await;
     let saw = (ada.fresh(), lee.fresh(), other.fresh());
     run.expect(
         "another tenant's change for the same account number refreshes nobody",
@@ -434,7 +440,7 @@ async fn main() -> Result<()> {
     for _ in 0..VOLLEY {
         channel.announce(1, Some(1));
     }
-    settle().await;
+    settle(&[&ada]).await;
     let saw = (ada.fresh(), lee.fresh(), other.fresh());
     run.expect(
         "waiting wakes are merged: Ada's page refreshed a few times, not once per change",
@@ -469,7 +475,7 @@ async fn main() -> Result<()> {
         }
     }
     let sending = burst.elapsed();
-    settle().await;
+    settle(&[&ada]).await;
     // Back-pressure keeps a drop-only subscriber from being evicted, so its
     // refresh count stays zero even if every message still builds a wake and
     // checks the session. That check is a scan of `sessions`. Measured on this
@@ -539,7 +545,7 @@ async fn main() -> Result<()> {
         ),
     );
     channel.announce(1, None);
-    settle().await;
+    settle(&[&lee]).await;
     let saw = (lee.fresh(), other.fresh());
     run.expect(
         "Lee's page, in the same tenant, still hears a tenant-wide change",

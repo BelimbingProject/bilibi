@@ -156,18 +156,27 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Watch only what moves this checkout's own commit: `HEAD` and the file of its
+/// branch. Never watch the `refs/heads` folder when there is a choice: every
+/// worktree of a clone shares it, so a commit in any of them rebuilds the app
+/// here. A packed branch has no file until its next commit; this worktree's
+/// `logs/HEAD` records that commit.
 fn watch_head(dir: &Path) {
-    let branch = git(dir, &["symbolic-ref", "-q", "HEAD"])
-        .and_then(|name| git(dir, &["rev-parse", "--git-path", &name]))
-        .map(|path| dir.join(path));
-    let packed = branch.as_ref().is_some_and(|path| !path.is_file());
-    for path in ["HEAD", "refs/heads"]
-        .into_iter()
-        .chain(packed.then_some("packed-refs"))
-        .filter_map(|name| git(dir, &["rev-parse", "--git-path", name]))
-        .map(|path| dir.join(path))
-        .filter(|path| path.exists())
-    {
+    let git_path = |name: &str| {
+        git(dir, &["rev-parse", "--git-path", name])
+            .map(|path| dir.join(path))
+            .filter(|path| path.exists())
+    };
+    let mut watched = vec![git_path("HEAD")];
+    if let Some(branch) = git(dir, &["symbolic-ref", "-q", "HEAD"]) {
+        let own = git_path(&branch);
+        if own.is_none() {
+            watched.push(git_path("logs/HEAD").or_else(|| git_path("refs/heads")));
+            watched.push(git_path("packed-refs"));
+        }
+        watched.push(own);
+    }
+    for path in watched.into_iter().flatten() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 }
