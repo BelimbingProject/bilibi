@@ -1081,6 +1081,14 @@ impl UserService {
             )
             .await?;
         self.lock_tenant_owner_in(&tx, tenant, user).await?;
+        if crate::sign_in_identity::in_tenant(tx.sql(), tenant, &email).await? {
+            tx.rollback().await?;
+            return Err(if owner {
+                InvitationError::DedicatedSignIn
+            } else {
+                InvitationError::Link
+            });
+        }
         let invitation = match match existing {
             Some(identity) => {
                 finish_orphan_acceptance(&mut tx, raw_token, tenant, user, identity, hash).await
@@ -1118,7 +1126,7 @@ impl UserService {
     ) -> std::result::Result<i64, InvitationError> {
         let row = client
             .query_opt(
-                "SELECT v.tenant_id,v.user_id FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at>clock_timestamp() AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL",
+                "SELECT v.tenant_id,v.user_id,v.email FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at>clock_timestamp() AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL",
                 &[&digest(raw_token)],
             )
             .await?
@@ -1153,6 +1161,10 @@ impl UserService {
         {
             tx.rollback().await?;
             return Err(InvitationError::DedicatedSignIn);
+        }
+        if crate::sign_in_identity::in_tenant(tx.sql(), tenant, row.get(2)).await? {
+            tx.rollback().await?;
+            return Err(InvitationError::Link);
         }
         if let Err(error) = finish_acceptance(&mut tx, raw_token, tenant, user, identity).await {
             let refusal = match error {

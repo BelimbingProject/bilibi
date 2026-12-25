@@ -107,7 +107,7 @@ impl Handler for Accounts {
             let client = client.client();
             let row = client
                 .query_one(
-                    "SELECT count(*) FILTER (WHERE u.person_id=$2), count(*) FILTER (WHERE u.person_id IS DISTINCT FROM $2 AND lower(i.email)=ANY($3)), \
+                    "SELECT count(*) FILTER (WHERE u.person_id=$2), count(*) FILTER (WHERE u.person_id IS DISTINCT FROM $2 AND lower(COALESCE(u.work_email,i.email))=ANY($3)), \
                      (SELECT count(*) FROM notifications n JOIN users u ON u.tenant_id=n.tenant_id AND u.id=n.user_id WHERE n.tenant_id=$1 AND u.person_id=$2), \
                      (SELECT count(*) FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id WHERE r.tenant_id=$1 AND u.person_id=$2) \
                      FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1",
@@ -803,7 +803,7 @@ Provenance { module: "core/user", source: file!(), line: line!() },
 &PersonalData { label: "User accounts, notifications and recently opened records (history erased, not exported)", kinds: &[USER_KIND, IDENTITY_KIND, NOTIFICATION_KIND, INVITATION_KIND, SCIM_KIND, EXTERNAL_IDENTITY_KIND, BOOTSTRAP_KIND, TWO_FACTOR_RESET_KIND, TWO_FACTOR_RESET_REQUEST_KIND, OWNERSHIP_TRANSFER_KIND], person_subjects: &[], handler: &ACCOUNTS }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/user.user",
 Provenance { module: "core/user", source: file!(), line: line!() },
-&RecordKind { kind: USER_KIND, fields: &["name", "email"], subject_identifier: false, person: false }) }
+&RecordKind { kind: USER_KIND, fields: &["name", "email", "work_email"], subject_identifier: false, person: false }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/user.notification",
 Provenance { module: "core/user", source: file!(), line: line!() },
 &RecordKind { kind: NOTIFICATION_KIND, fields: &["title", "body"], subject_identifier: false, person: false }) }

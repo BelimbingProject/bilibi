@@ -677,11 +677,11 @@ impl UserService {
         let old_doc = old.clone();
         let saved = doc.clone();
         tx.mutate(move|sql|Box::pin(async move{
-            let previous=sql.query_one("SELECT u.name FROM users u WHERE u.tenant_id=$1 AND u.id=$2 FOR UPDATE OF u",&[&tenant,&user]).await?;
+            let previous=sql.query_one("SELECT u.name,u.work_email FROM users u WHERE u.tenant_id=$1 AND u.id=$2 FOR UPDATE OF u",&[&tenant,&user]).await?;
             sql.execute("UPDATE users SET name=$3,work_email=$4,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2",&[&tenant,&user,&name,&email]).await?;
             sql.execute("UPDATE user_scim_users SET document=$3,active=$4 WHERE tenant_id=$1 AND id=$2",&[&tenant,&record,&saved,&active]).await?;
             Ok(((),vec![
-                change("user",user,json!({"name":previous.get::<_,String>(0)}),json!({"name":name})),
+                change("user",user,json!({"name":previous.get::<_,String>(0),"work_email":previous.get::<_,Option<String>>(1)}),json!({"name":name,"work_email":email})),
                 change("user.scim_user",record,old_doc,saved),
             ]))
         })).await?;

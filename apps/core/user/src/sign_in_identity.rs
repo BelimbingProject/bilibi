@@ -32,11 +32,17 @@ pub(crate) async fn provision(
 }
 
 /// Whether a live staff account of this tenant already answers to `email`.
+/// Holds the address until the caller's transaction ends.
 pub(crate) async fn in_tenant(
     sql: &(impl GenericClient + Sync),
     tenant: i64,
     email: &str,
 ) -> Result<bool> {
+    sql.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(lower($2),$1))",
+        &[&tenant, &email],
+    )
+    .await?;
     Ok(sql
         .query_opt(
             "SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.kind='staff' AND i.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.deleted_at IS NULL AND (lower(i.email)=lower($2) OR lower(u.work_email)=lower($2) OR EXISTS(SELECT 1 FROM person_affiliations a WHERE a.tenant_id=u.tenant_id AND a.person_id=u.person_id AND a.unlinked_at IS NULL AND lower(a.work_email)=lower($2)))",

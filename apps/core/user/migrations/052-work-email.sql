@@ -6,3 +6,5 @@ FROM user_scim_users s, user_identities i
 WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
   AND i.id = u.identity_id AND i.email LIKE '%.invalid'
   AND u.anonymised_at IS NULL;
+
+UPDATE base_personal_data_kinds SET fields = array_append(fields, 'work_email') WHERE kind = 'user';
