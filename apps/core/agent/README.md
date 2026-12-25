@@ -118,6 +118,10 @@ The `shell.ai` embed (`src/ai_status.rs`, `templates/ai_status.html`, operation 
 - The panel follows the person's own changes live through `AgentAccess::subscribe_connections` (approve, switch or revoke) and `Integration::subscribe_agent_activity` (a recorded request). `AgentAccess::subscribe_liveness` also wakes the open panel once a minute.
 - An impersonating or agent session sees neither prompt nor connections, only that AI bots are connected from the person's own account.
 
+## Ready-made jobs
+
+In My settings → AI Connect, copy a job into an AI app that supports scheduled tasks. Check that the app can reach this installation when you are away. The job asks for a draft or summary. A person sends it.
+
 ## Connect a local agent
 
 Give your app this instance's MCP address and sign in through your browser.

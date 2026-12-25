@@ -92,6 +92,29 @@ impl crate::plans::Plans {
             return Ok(None);
         };
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        let company = work_company_id.and_then(|id| OrganisationId::new(id).ok());
+        let today = bilibi_datetime::company_today(&**client, scope, company).await?;
+        body["today"] = json!(today.to_string());
+        body["weekday"] = json!(today.strftime("%A").to_string());
+        body["user_name"] = json!(scope.user_name);
+        body["modules"] = json!(self.registry.modules);
+        if let Some(id) = company {
+            if let Some(named) = self.parties.organisation_name(&**client, scope, id).await? {
+                body["work_company_name"] = json!(named.name);
+            }
+            if self.registry.modules.contains(&"core/currency") {
+                body["currency"] = self
+                    .settings
+                    .get(
+                        &**client,
+                        scope,
+                        bilibi_settings::Target::Company(id),
+                        "currency.base",
+                    )
+                    .await?
+                    .value;
+            }
+        }
         body["plan_max_operations"] =
             json!(crate::plans::max_operations(&self.settings, &**client).await?);
         Ok(Some(body))
