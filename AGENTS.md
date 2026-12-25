@@ -79,7 +79,7 @@ Bilibi has **no unit tests**. Do not add `#[test]`, `#[cfg(test)]` or a test cra
 ./bilibi check
 ```
 
-It checks what is mounted, or the Platform when nothing is, and fails on what your change adds, not on old problems. `./bilibi check rules` is the quick part.
+It checks what is mounted, and the Platform when nothing is or the Platform has its own changes, and fails on what your change adds, not on old problems. `./bilibi check rules` is the quick part.
 
 - Then run the app (`./bilibi start`) and use the change. Capture page evidence with `node scripts/browser-proof.mjs` as described in `docs/runtime-parity.md`.
 - Stop only a server you started, by its process ID; never by name (`pkill`, `killall`, `pgrep -x`), which also kills the developer's running app.

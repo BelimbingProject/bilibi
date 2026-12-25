@@ -173,7 +173,7 @@ Stay up to date
 
 Before you open a pull request
   check         Check your change the way CI does: the Domains and Extensions
-                you added, or Bilibi itself when you added none.
+                you added, and Bilibi itself if you added none or changed it.
                 "check rules" runs the quick part, without compiling.
 
 Less often

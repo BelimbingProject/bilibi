@@ -10,7 +10,7 @@ AI agents must include an `Agents:` line in the description of every pull reques
 
 Guard rails turn repeated review corrections into deterministic checks; each error names the alternative and its reason.
 
-**Run `./bilibi check` before you open a pull request.** It runs what CI runs over the Domains and Extensions you mounted, or over the Platform when nothing is mounted. `./bilibi check rules` is the quick part, without compiling.
+**Run `./bilibi check` before you open a pull request.** It runs what CI runs over the Domains and Extensions you mounted, and over the Platform when nothing is mounted or you changed the Platform too. `./bilibi check rules` is the quick part, without compiling.
 
 - **Only new problems fail.** `scripts/check.py` counts each source rule before and after your change, and fails on what the change adds. The base is where your branch left its main branch (in CI, for a push to it, the commit before the push), so there is no list of old problems to keep. `./bilibi check rules --all` lists the old ones.
 - **A new source rule goes in `RULES` in `scripts/check.py`.** It then covers the Platform and every Domain and Extension at once, and breaks none of them.

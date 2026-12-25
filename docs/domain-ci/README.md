@@ -23,7 +23,7 @@ Every Domain or Extension repository runs the Platform's gates with itself mount
 
 ## What the check refuses
 
-**`./bilibi check` in the Platform clone where your Domain or Extension is mounted runs the same checks as CI, except the build and boot.** `./bilibi check rules` is the quick part.
+**`./bilibi check` in the Platform clone where your Domain or Extension is mounted runs the same checks as CI, except the build and boot.** `./bilibi check rules` is the quick part. If you also changed the Platform in that clone, its own source rules run too.
 
 A source rule fails only on a problem your change adds. Old problems are counted in the output and the job summary, and `./bilibi check rules --all` lists them.
 
@@ -39,7 +39,7 @@ A source rule fails only on a problem your change adds. Old problems are counted
 | `Html::raw(` or `\|safe` | A shared component, `Html::text`, or an `Html` value |
 | `Pending::Temporary` | A write declared in `PageWrites` |
 
-The check compares your change with the commit it starts from; for a push to `main`, the commit before the push. A Platform run that mounts your repository only reports these problems. Keep `fetch-depth: 2` on the checkout step in `ci.yml`: without that commit, the check fails in CI.
+The check compares your change with the commit it starts from; for a push to `main`, the commit before the push. A Platform run that mounts your repository only reports these problems. Keep `fetch-depth: 0` on the checkout step in `ci.yml`: without that commit, the check fails in CI.
 
 ## Finance compatibility
 

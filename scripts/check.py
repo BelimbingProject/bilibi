@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check a change as CI does: `./bilibi check`.
 
-It checks every Domain and Extension mounted here, or the Platform itself when
-nothing is mounted. `scripts/domain-ci.sh` calls the same steps, so a pass here
+It checks every Domain and Extension mounted here, and the Platform itself when
+nothing is mounted or the Platform has changes of its own (what mounting
+rewrites is not one). `scripts/domain-ci.sh` calls the same steps, so a pass here
 is a pass there:
 
     prepare   discovery, the stylesheet and Cargo.lock
     rules     the source rules below and scripts/db-hosts.py (seconds, no compile);
-              for the Platform also its own maps and catalogue
+              when the Platform is checked, also its own maps and catalogue
     lint      rustfmt, and Clippy with warnings as errors
 
 A source rule never fails on a problem that was already there. It reads the
@@ -216,7 +217,9 @@ def base_commit(repository):
     if IN_CI or len(parents) == 2:
         earlier = parents[:1]
         if IN_CI and os.environ.get("GITHUB_EVENT_NAME") == "push":
-            earlier.insert(0, json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["before"])
+            before = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["before"]
+            if before.strip("0"):  # All zeros: a new branch or tag, so there is no earlier push.
+                earlier = [before]
         for commit in earlier:
             if not git(repository, "cat-file", "-t", commit, check=False):
                 git(repository, "fetch", "--quiet", "--depth=1", "origin", commit, check=False)
@@ -247,6 +250,17 @@ def containers():
             for marker in sorted((ROOT / "apps" / layer).glob(f"*/{CONTAINER_FILE}"))]
 
 
+def platform_changed():
+    """Whether the Platform checkout has changes of its own, beyond what mounting rewrites."""
+    base = base_commit(ROOT)
+    if not base:
+        return True
+    rewritten = {"Cargo.lock", *(f"apps/{layer}/{file}" for layer in ("base", "core", "domains", "extensions")
+                                 for file in ("Cargo.toml", "src/lib.rs"))}
+    changed = git(ROOT, "diff", "--name-only", "--no-renames", "-z", base) + git(ROOT, "ls-files", "-z", "--others", "--exclude-standard")
+    return any(path and path not in rewritten for path in changed.split("\0"))
+
+
 def show(level, repository, problem):
     if IN_CI:
         print(f"::{level} file={problem.path},line={problem.line}::{problem.message}")
@@ -255,17 +269,18 @@ def show(level, repository, problem):
         print(f"  {where}:{problem.line}: {problem.message}")
 
 
-def check_rules(list_all):
+def check_rules(repositories, list_all):
     """Print each repository's counts and what its change adds; return how many problems are new."""
     total = 0
-    for repository in containers() or [ROOT]:
+    for repository in repositories:
         name = "Bilibi" if repository == ROOT else str(repository.relative_to(ROOT))
         if repository != ROOT and Path(git(repository, "rev-parse", "--show-toplevel").strip()) != repository.resolve():
             raise SystemExit(f"check: {name} is not its own Git checkout. Mount it with git clone.")
         now, base = files_now(repository), base_commit(repository)
         if IN_CI and not base:
             raise SystemExit(f"check: {name}: this checkout does not have the commit your change starts from, so new "
-                             "problems cannot be told apart. Set `fetch-depth: 2` on the checkout step.")
+                             "problems cannot be told apart. Set `fetch-depth: 0` on the checkout step. After a force "
+                             "push the replaced commit may be gone; the next push is checked normally.")
         then = files_at(repository, base) if base else now
         summary = [f"### {name}: source rules", "| Problem | Before | Now |", "| --- | --- | --- |"]
         print(f"{name}, " + (f"compared with {base[:12]}:" if base else "old and new problems together:"))
@@ -321,9 +336,12 @@ def prepare():
 
 def rules(list_all):
     print("\n== Source rules: a change adds no new problem", flush=True)
-    new = check_rules(list_all)
+    repositories = containers()
+    if not repositories or platform_changed():
+        repositories.append(ROOT)
+    new = check_rules(repositories, list_all)
     python("Only hosts reach the process pool (ADR 38)", "db-hosts")
-    if not containers():
+    if ROOT in repositories:
         python("Text and focus contrast", "contrast", quiet=True)
         python("The shared helper catalogue is current", "shared-helpers", "--check")
         python("The Base capability map is current", "base-capabilities", "--check")

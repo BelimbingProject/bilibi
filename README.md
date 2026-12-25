@@ -109,7 +109,7 @@ Run commands from the clone's root. `./bilibi help` shows the same list. Your br
 | `./bilibi update` | Gets the latest Bilibi changes, and moves the Domains and Extensions you added to their newest recommended versions, plus those from repositories you trust | Any time, including while `./bilibi start` runs in another terminal; it rebuilds and restarts by itself |
 | `./bilibi status` | Lists Bilibi and what you added, with each one's branch and uncommitted changes | When you want to see what you have changed |
 | `./bilibi setup` | Installs the tools only, without starting Bilibi | When you want the tools ready in advance |
-| `./bilibi check` | Checks your change the way CI does: the Domains and Extensions you added, or the Platform when you added none. Only problems your change adds fail. | Before you open a pull request. `./bilibi check rules` is the quick part, without compiling. |
+| `./bilibi check` | Checks your change the way CI does: the Domains and Extensions you added, and the Platform when you added none or changed it too. Only problems your change adds fail. | Before you open a pull request. `./bilibi check rules` is the quick part, without compiling. |
 | `./bilibi cargo <args>` | Runs a Cargo command in the Platform | To build or check Rust code without starting Bilibi |
 | `./bilibi new <name>` | Turns what you have here into your own application, in a new folder next to this one | When you want to keep what you built as your own product |
 | `./bilibi help` | Shows the command list | Any time |

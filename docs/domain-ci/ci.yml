@@ -69,13 +69,13 @@ jobs:
         working-directory: bilibi
 
     steps:
-      # Tags are fetched so the pin names the release this repository is at. Two
-      # commits, so the source rules can tell a new problem from an old one.
+      # Tags are fetched so the pin names the release this repository is at. Full
+      # history, so the source rules can tell a new problem from an old one.
       - name: Check out this repository
         uses: actions/checkout@v7
         with:
           path: container
-          fetch-depth: 2
+          fetch-depth: 0
           fetch-tags: true
 
       - name: Read the pinned Platform revision
