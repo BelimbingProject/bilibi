@@ -355,15 +355,10 @@ impl DisplayPolicy {
         } = self
             .snapshot(client, actor, company, &[bilibi_locale::LOCALE_KEY])
             .await?;
-        let locale = match found
+        let row = found
             .get(bilibi_locale::LOCALE_KEY)
-            .filter(|r| r.source.is_some())
-            .and_then(|r| r.value.as_str())
-            .and_then(bilibi_locale::normalize)
-        {
-            Some(locale) => locale,
-            None => locales.resolve_global(client, actor, None).await?.locale,
-        };
+            .ok_or(Error::Internal)?;
+        let locale = locales.resolve_row(client, actor, row).await?;
         Ok(DisplayContext {
             mode,
             timezone,

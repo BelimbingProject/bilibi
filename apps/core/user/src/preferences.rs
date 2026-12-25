@@ -122,33 +122,17 @@ pub async fn presentation(
     let stored_locale = found
         .get(bilibi_locale::LOCALE_KEY)
         .ok_or(Error::Internal)?;
-    let own_locale = if stored_locale.overridden {
-        stored_locale
-            .value
-            .as_str()
-            .and_then(bilibi_locale::normalize)
-            .ok_or(Error::Invalid)?
-    } else {
-        ""
-    };
-    let (locale, language) = if !own_locale.is_empty() {
-        (own_locale, bilibi_locale::entry_language(own_locale))
-    } else if let Some(global) = stored_locale
-        .source
-        .and(stored_locale.value.as_str())
-        .and_then(bilibi_locale::normalize)
-    {
-        (global, bilibi_locale::entry_language(global))
-    } else {
-        let resolved = service.locales.resolve_global(client, scope, None).await?;
-        (resolved.locale, resolved.language)
-    };
+    let locale = service
+        .locales
+        .resolve_row(client, scope, stored_locale)
+        .await?;
+    let own_locale = if stored_locale.overridden { locale } else { "" };
     Ok(Presentation {
         theme,
         mode,
         timezone,
         locale,
-        language,
+        language: bilibi_locale::entry_language(locale),
         own_locale,
         capture_timezone: !mode_chosen && scope.impersonator().is_none(),
     })

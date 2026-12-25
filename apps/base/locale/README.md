@@ -15,6 +15,7 @@ those rows directly, and do not keep a second locale list in a template or host.
   (`en-MY`). It returns `Resolved { locale, language, source, inferred_country,
   persisted }`. Resolve once per request and pass the value along; nothing is
   process-global.
+- `Locales::resolve_row(client, actor, row)` returns the locale for a `ui.locale` row already read at the actor's user target, for a caller that reads it with other settings. It reads again only when no row is stored.
 - A read never writes. Inference from `Bootstrap` is reported with
   `persisted: false` until an operator-proven transaction calls
   `adopt_inferred`, which stores it once (`source=platform_operator_address`)

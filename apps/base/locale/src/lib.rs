@@ -266,6 +266,20 @@ impl Locales {
         self.finish_global(client, found, locale, bootstrap).await
     }
 
+    /// The locale of a `ui.locale` row the caller already read at the actor's
+    /// user target, reading again only when no row is stored.
+    pub async fn resolve_row(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        row: &bilibi_settings::Resolved,
+    ) -> Result<&'static str> {
+        match row.source.and(row.value.as_str()).and_then(normalize) {
+            Some(locale) => Ok(locale),
+            None => Ok(self.resolve_global(client, actor, None).await?.locale),
+        }
+    }
+
     /// Installation-wide resolution, ignoring any user override.
     pub async fn resolve_global(
         &self,
