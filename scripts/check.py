@@ -362,6 +362,7 @@ def lint():
     run("Format", "cargo", "fmt", "--all", "--", "--check")
     run("Clippy", ROOT / "bilibi", "cargo", *clippy, "--locked", "--", "-D", "warnings")
     members = {Path(package["manifest_path"]).resolve() for package in script("db-hosts").metadata()["packages"]}
+    os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "target"))
     for container in containers():
         manifest = container / "fixtures/walkthrough/Cargo.toml"
         # A member of the root workspace is already checked above.
