@@ -1849,28 +1849,35 @@ async fn plan(State(app): State<App>, request: Request) -> Response {
             claims: &agent.claims,
             trace: &agent.trace,
         };
-        let planned = match tenant {
-            None if fields.contains_key("request_key") => {
-                let key = fields["request_key"].as_str().ok_or_else(invalid_request)?;
-                app.api
-                    .plans
-                    .recheck(db, &agent.scope, &authority, &operations, key)
-                    .await
-            }
-            Some(tenant) => {
-                app.api
-                    .plans
-                    .preview_for_door(
-                        db,
-                        &app.api.plans.tenant_setup(&authority, tenant),
-                        &operations,
-                    )
-                    .await
+        let tenant_setup = tenant.map(|tenant| app.api.plans.tenant_setup(&authority, tenant));
+        let authority: &dyn PlanAuthority = match &tenant_setup {
+            Some(tenant_setup) => tenant_setup,
+            None => &authority,
+        };
+        let planned = match fields.get("request_key") {
+            Some(key) => {
+                let key = key.as_str().ok_or_else(invalid_request)?;
+                async {
+                    let scope = match tenant {
+                        Some(tenant) => {
+                            app.api
+                                .plans
+                                .seal_tenant_setup(db, &agent.scope, tenant)
+                                .await?
+                        }
+                        None => agent.scope.clone(),
+                    };
+                    app.api
+                        .plans
+                        .recheck(db, &scope, authority, &operations, key)
+                        .await
+                }
+                .await
             }
             None => {
                 app.api
                     .plans
-                    .preview_for_door(db, &authority, &operations)
+                    .preview_for_door(db, authority, &operations)
                     .await
             }
         };
