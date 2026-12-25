@@ -1208,6 +1208,7 @@ async function check() {
     status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. '+(state.rows.some(row=>row.error&&Object.keys(row.fields||{}).length)?'Fix the marked fields':'Correct the values')+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+'Bilibi'+(importing()?'. Review, edit, and import.':'. Review every change below, then approve.'),refused?'warning':importing()&&!needsReason?'ready':'info');
   }catch(error){
     if(revision!==state.revision){stale=true;return;}
+    if(!await stillCurrent())return;
     discardPlans();state.checkFailed=error.message;status('The check could not finish: '+error.message+' Your edits are kept. Press Check again.','danger');
   }
   finally{
@@ -1258,7 +1259,7 @@ async function stillCurrent() {
     const current=answer.body?.status;
     if(answer.failed||!current)return true;
     if(current==='replaced'){markReplaced(answer.body.outcome);return false;}
-    if(!['open','refused'].includes(current)){state.finished=true;status('This review already ended ('+current.replace(/_/g,' ')+'). Nothing more will be saved here.','warning');renderEditor();return false;}
+    if(!['open','refused'].includes(current)){state.finished=true;const outcome=answer.body.outcome;status(outcome?.cancelled_by==='upgrade'?outcome.reason:'This review already ended ('+current.replace(/_/g,' ')+'). Nothing more will be saved here.','warning');renderEditor();return false;}
   }catch(_){}
   return true;
 }

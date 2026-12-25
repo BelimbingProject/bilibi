@@ -181,7 +181,7 @@ impl Plans {
         };
         if let Some(review) = review {
             let agent = scope.agent().ok_or(Error::Forbidden)?;
-            if tx.query_opt("SELECT 1 FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND status NOT IN ('cancelled','replaced')",
+            if tx.query_opt("SELECT 1 FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND id=$4 AND browser_session_hash=$5 AND erased_at IS NULL AND (status NOT IN ('cancelled','replaced') OR outcome->>'cancelled_by'='upgrade')",
                 &[&tenant,&scope.user(),&agent.connection(),&review.id,&agent.browser_session_fingerprint()])
                 .await.map_err(Database::from)?.is_none() {
                 return Err(Error::Forbidden);
