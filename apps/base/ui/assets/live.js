@@ -111,6 +111,7 @@
   // it raises is sent: the server would hand it to the page that takes its place.
   let turning = null;
   let leaving = false; // its content is being taken out, its answer in hand
+  let stepped = 0;
   const superseded = new Set(); // page changes sent, overtaken and not yet replaced by a drawn page
   const LEFT_PAGE = 'Not sent while another page was opening. Try again.';
   const unsentKey = 'bilibi:unsent';
@@ -443,7 +444,7 @@
   window.addEventListener('bilibi:tenant-switched', reconnectTenant);
 
   function enqueue(intent, meta = {}) {
-    if ((turning || leaving) && !meta.turn && ['event', 'params', 'upload', 'upload_cancel', 'step_up_setup'].includes(intent.type)) {
+    if ((turning || leaving || stepped) && !meta.turn && ['event', 'params', 'upload', 'upload_cancel', 'step_up_setup'].includes(intent.type)) {
       if (meta.source) settle({source: meta.source});
       if (meta.pressed && !leaving) {
         unsent = true;
@@ -673,8 +674,9 @@
     // Back moved the address before its page arrived. Until then nothing about
     // the page being left is drawn, nor may it take the address back. Nor is
     // what the server says unasked about a page that was overtaken.
+    const arrives = !!(stepped && entry?.id > stepped && (entry.turn || entry.intent.type === 'mount'));
     const late = !message.redirect && (
-      (!!turning?.back && ['page', 'fragment'].includes(message.type))
+      (!!stepped && !arrives && ['page', 'fragment'].includes(message.type))
       || (message.request_id == null && superseded.size > 0 && ['page', 'fragment', 'error'].includes(message.type)));
     if (ownAssets && message.assets && message.assets !== ownAssets) outdated = true;
     // Acknowledge before patching: the busy mirror lifts and the control shows
@@ -758,8 +760,8 @@
     }
     // A page opened in place replaces the page it leaves; any other reply is
     // reconciled into the page it belongs to.
-    const fresh = !!(message.type === 'page' && message.mounted && !message.body_only && entry
-      && (entry.turn || entry.intent.type === 'params'));
+    const fresh = !!(message.type === 'page' && !message.body_only && !message.unchanged && entry
+      && (arrives || (message.mounted && (entry.turn || entry.intent.type === 'params'))));
     if (message.type === 'page') {
       if (message.redirect) {
         // The server cannot show this page in place: it loads in full, and so
@@ -783,6 +785,7 @@
       if (fresh) {
         if (entry.turn) superseded.clear();
         followAddress(message, entry);
+        stepped = 0;
         leavePage(entry.turn?.href || location.href);
       }
       if (entry?.intent.type === 'mount') holdDialogs();
@@ -1694,18 +1697,16 @@
     if (address() === shown) return;
     noteScroll(shown);
     shown = address();
-    if (!turning && !document.querySelector(gateSelector) && (panelPath === location.pathname || document.querySelector('#app [data-history="params"]'))) {
+    if (!turning && !stepped && !document.querySelector(gateSelector) && (panelPath === location.pathname || document.querySelector('#app [data-history="params"]'))) {
       enqueue({type: 'params', path: location.pathname, params: params()}, {loading: true});
-      return;
-    }
-    if (opensInPlace()) {
-      turn(new URL(location.href), true);
       return;
     }
     // A workspace page that cannot ask now (no connection, newer scripts
     // waiting, a 2FA cover up) loads the address it stands on.
     if (workspace()) {
-      location.reload();
+      stepped = ++sequence;
+      if (opensInPlace()) turn(new URL(location.href), true);
+      else location.reload();
       return;
     }
     enqueue(addressIntent(), {loading: true, navigation: true});
@@ -1722,7 +1723,7 @@
   function noteScroll(left) {
     const main = document.getElementById('app-content');
     // A page change under way already noted the page it leaves.
-    if (!main || turning) return;
+    if (!main || turning || stepped) return;
     scrolls.delete(left);
     scrolls.set(left, main.scrollTop);
     if (scrolls.size > 50) scrolls.delete(scrolls.keys().next().value);
@@ -1739,7 +1740,7 @@
     if (!back) noteScroll(shown);
     settling = null;
     if (turning) overtake();
-    else unsent = false;
+    else if (!stepped || back) unsent = false;
     const asked = {id: 0, href: url.href, pathname: url.pathname, hash: url.hash, back};
     enqueue({type: 'navigate', path: url.pathname, params: Object.fromEntries(url.searchParams), in_place: true}, {
       loading: true, navigation: true, history: back ? 'replace' : null, turn: asked,
