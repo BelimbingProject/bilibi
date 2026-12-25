@@ -32,7 +32,7 @@ use bilibi_settings::{
 use bilibi_tenancy::Scope;
 use jiff::{civil, tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio_postgres::GenericClient;
 
 pub const MODE_KEY: &str = "ui.timezone.mode";
@@ -295,6 +295,17 @@ pub struct Rendered {
     pub mode: Mode,
 }
 
+/// One [`DisplayPolicy::snapshot`] read.
+pub struct Snapshot {
+    /// Every resolved key, by name.
+    pub found: BTreeMap<String, bilibi_settings::Resolved>,
+    pub mode: Mode,
+    pub timezone: String,
+    /// Whether the person has a stored time-display mode. An unreadable stored
+    /// value counts as chosen, so nothing writes over it.
+    pub mode_chosen: bool,
+}
+
 /// Resolves and stores the policy settings. Every call takes the sealed actor;
 /// a request can never name another user.
 pub struct DisplayPolicy {
@@ -318,15 +329,17 @@ impl DisplayPolicy {
         company: Option<OrganisationId>,
         locale: &'static str,
     ) -> Result<DisplayContext> {
-        Ok(self
-            .display_and_choice(client, actor, company, locale)
-            .await?
-            .0)
+        let Snapshot { mode, timezone, .. } = self.snapshot(client, actor, company, &[]).await?;
+        Ok(DisplayContext {
+            mode,
+            timezone,
+            locale,
+        })
     }
 
     /// Resolves `locales` and [`DisplayPolicy::display`] from one settings
-    /// snapshot, falling back to `locales` only when no locale row is stored
-    /// or a stored value fails validation.
+    /// snapshot, asking `locales` for the installation locale only when no
+    /// locale row is stored.
     pub async fn for_actor(
         &self,
         client: &(impl GenericClient + Sync),
@@ -334,85 +347,52 @@ impl DisplayPolicy {
         locales: &bilibi_locale::Locales,
         company: Option<OrganisationId>,
     ) -> Result<DisplayContext> {
-        let keys = [bilibi_locale::LOCALE_KEY, MODE_KEY, TIMEZONE_KEY];
-        let from_session = company.is_none();
-        let resolved_company = company.or_else(|| actor.current_company());
-        let mut read = self
-            .settings
-            .resolve_many(
-                client,
-                actor,
-                Target::User {
-                    company: resolved_company,
-                },
-                &keys,
-            )
-            .await;
-        if from_session
-            && resolved_company.is_some()
-            && matches!(read, Err(Error::Forbidden | Error::NotFound))
+        let Snapshot {
+            found,
+            mode,
+            timezone,
+            ..
+        } = self
+            .snapshot(client, actor, company, &[bilibi_locale::LOCALE_KEY])
+            .await?;
+        let locale = match found
+            .get(bilibi_locale::LOCALE_KEY)
+            .filter(|r| r.source.is_some())
+            .and_then(|r| r.value.as_str())
+            .and_then(bilibi_locale::normalize)
         {
-            read = self
-                .settings
-                .resolve_many(client, actor, Target::User { company: None }, &keys)
-                .await;
-        }
-        match read {
-            Ok(found) => {
-                let locale = match found
-                    .get(bilibi_locale::LOCALE_KEY)
-                    .filter(|r| r.source.is_some())
-                    .and_then(|r| r.value.as_str())
-                    .and_then(bilibi_locale::normalize)
-                {
-                    Some(locale) => locale,
-                    None => locales.resolve_global(client, actor, None).await?.locale,
-                };
-                let mode = found
-                    .get(MODE_KEY)
-                    .and_then(|r| r.value.as_str())
-                    .and_then(Mode::parse)
-                    .unwrap_or(Mode::DEFAULT);
-                let timezone = found
-                    .get(TIMEZONE_KEY)
-                    .and_then(|r| r.value.as_str())
-                    .filter(|zone| valid_timezone(zone))
-                    .map_or_else(|| DEFAULT_TIMEZONE.to_owned(), str::to_owned);
-                Ok(DisplayContext {
-                    mode,
-                    timezone,
-                    locale,
-                })
-            }
-            Err(Error::Invalid) => {
-                let locale = locales.resolve(client, actor, None).await?.locale;
-                self.display(client, actor, company, locale).await
-            }
-            Err(error) => Err(error),
-        }
+            Some(locale) => locale,
+            None => locales.resolve_global(client, actor, None).await?.locale,
+        };
+        Ok(DisplayContext {
+            mode,
+            timezone,
+            locale,
+        })
     }
 
-    /// `display`, and whether the person has a stored time-display mode, from
-    /// the same read. An unreadable stored value counts as chosen, so nothing
-    /// writes over it.
-    pub async fn display_and_choice(
+    /// The display policy and the caller's own `keys`, from one settings read.
+    /// `company` is as in [`DisplayPolicy::display`]. When a stored value fails
+    /// validation, the display policy takes its defaults and `keys` are read
+    /// without it.
+    pub async fn snapshot(
         &self,
         client: &(impl GenericClient + Sync),
         actor: &Scope,
         company: Option<OrganisationId>,
-        locale: &'static str,
-    ) -> Result<(DisplayContext, bool)> {
+        keys: &[&str],
+    ) -> Result<Snapshot> {
         // No named company means the session's own: a company's zone must
         // reach every page the signed-in person reads, not only those whose
         // owner remembered to pass it. A session company that can no longer be
         // proven reads as no company instead of breaking the page; a company
         // the caller named still refuses.
-        let keys = [MODE_KEY, TIMEZONE_KEY];
+        let all = [&[MODE_KEY, TIMEZONE_KEY], keys].concat();
         let from_session = company.is_none();
         let company = company.or_else(|| actor.current_company());
         let mut read = self
             .settings
-            .resolve_many(client, actor, Target::User { company }, &keys)
+            .resolve_many(client, actor, Target::User { company }, &all)
             .await;
         if from_session
             && company.is_some()
@@ -420,34 +400,39 @@ impl DisplayPolicy {
         {
             read = self
                 .settings
-                .resolve_many(client, actor, Target::User { company: None }, &keys)
+                .resolve_many(client, actor, Target::User { company: None }, &all)
                 .await;
         }
-        let (mode, timezone, chosen) = match read {
-            Ok(found) => (
-                found
-                    .get(MODE_KEY)
-                    .and_then(|r| r.value.as_str())
-                    .and_then(Mode::parse),
-                found
-                    .get(TIMEZONE_KEY)
-                    .and_then(|r| r.value.as_str())
-                    .filter(|zone| valid_timezone(zone))
-                    .map(str::to_owned),
-                found.get(MODE_KEY).is_some_and(|r| r.overridden),
-            ),
+        let (found, unreadable) = match read {
+            Ok(found) => (found, false),
             // A stored zone that no longer converts must not break every page:
             // present the declared default and leave the bad value visible on
             // the editor that can fix it.
-            Err(Error::Invalid) => (None, None, true),
+            Err(Error::Invalid) => (
+                self.settings
+                    .resolve_many(client, actor, Target::User { company: None }, keys)
+                    .await?,
+                true,
+            ),
             Err(error) => return Err(error),
         };
-        let context = DisplayContext {
-            mode: mode.unwrap_or(Mode::DEFAULT),
-            timezone: timezone.unwrap_or_else(|| DEFAULT_TIMEZONE.to_owned()),
-            locale,
-        };
-        Ok((context, chosen))
+        let mode = found
+            .get(MODE_KEY)
+            .and_then(|r| r.value.as_str())
+            .and_then(Mode::parse)
+            .unwrap_or(Mode::DEFAULT);
+        let timezone = found
+            .get(TIMEZONE_KEY)
+            .and_then(|r| r.value.as_str())
+            .filter(|zone| valid_timezone(zone))
+            .map_or_else(|| DEFAULT_TIMEZONE.to_owned(), str::to_owned);
+        let mode_chosen = unreadable || found.get(MODE_KEY).is_some_and(|r| r.overridden);
+        Ok(Snapshot {
+            found,
+            mode,
+            timezone,
+            mode_chosen,
+        })
     }
 
     pub async fn put_mode(

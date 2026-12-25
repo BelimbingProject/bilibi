@@ -1184,7 +1184,7 @@ pub async fn toggle_pin(
         )
         .await
     {
-        Ok((pinned, _)) => {
+        Ok(pinned) => {
             let pins = visible_api_pins(db, &app, &scope).await?;
             Ok(json_response(
                 StatusCode::OK,
@@ -1239,7 +1239,7 @@ pub async fn reorder_pins(
         .reorder_pins(db, &credential, &scope.csrf, &ids)
         .await
     {
-        Ok(_) => {
+        Ok(()) => {
             let pins = visible_api_pins(db, &app, &scope).await?;
             Ok(json_response(StatusCode::OK, json!({"pins": pins})))
         }

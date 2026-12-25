@@ -111,10 +111,10 @@ pub use memberships::{
 pub use notifications::{unread, Notifications};
 pub use ownership::{OwnershipError, OwnershipOffer, OwnershipState, OFFER_MINUTES};
 pub use password::PolicyViolation;
-pub use preferences::{
-    list_pins, normalize_label, normalize_url, pin_route_is_portable, pin_route_is_served,
-    presentation, Pin, PreferenceError, Presentation, MAX_PINS, THEMES, THEME_KEY,
+pub use pin_reads::{
+    list_pins, normalize_label, normalize_url, pin_route_is_portable, pin_route_is_served, Pin,
 };
+pub use preferences::{presentation, PreferenceError, Presentation, MAX_PINS, THEMES, THEME_KEY};
 pub use tenant_owner::{FirstTenantOwnerError, TenantOwnerTarget};
 pub use two_factor::{
     customer_reset_requests, portal_return_path, recovery_customer_account, safe_return,

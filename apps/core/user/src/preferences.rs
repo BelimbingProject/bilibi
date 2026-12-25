@@ -6,10 +6,13 @@
 //! values at the account's own scope (`ui.theme`, `ui.timezone.mode`,
 //! `ui.locale`); pins are rows of `user_pins` keyed by the current tenant and
 //! account IDs. Neither touches account membership.
+use crate::pin_reads::{
+    list_pins, normalize_label, normalize_url, pin_route_is_portable, pin_route_is_served, Pin,
+};
 use crate::UserService;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
-use bilibi_datetime::Mode;
+use bilibi_datetime::{Mode, Snapshot};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_security::Scope;
 use bilibi_settings::{Definition, ScopeKind, Setting, Target, Validator, ValueType, DEFINITIONS};
@@ -95,46 +98,21 @@ pub(crate) fn appearance_supported(draft: &AppearanceDraft<'_>) -> bool {
 }
 
 /// The account's resolved theme, time display and locale from one settings
-/// snapshot. Falls back to separate reads only when a stored zone fails
-/// validation, so a bad zone never breaks pages or hides saved preferences.
+/// snapshot.
 pub async fn presentation(
     service: &UserService,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
 ) -> Result<Presentation> {
-    let keys = [
-        THEME_KEY,
-        bilibi_locale::LOCALE_KEY,
-        bilibi_datetime::MODE_KEY,
-        bilibi_datetime::TIMEZONE_KEY,
-    ];
-    let company = scope.current_company();
-    let mut read = service
-        .settings
-        .resolve_many(client, scope, Target::User { company }, &keys)
-        .await;
-    if company.is_some() && matches!(read, Err(Error::Forbidden | Error::NotFound)) {
-        read = service
-            .settings
-            .resolve_many(client, scope, Target::User { company: None }, &keys)
-            .await;
-    }
-    let (found, invalid_display) = match read {
-        Ok(found) => (found, false),
-        Err(Error::Invalid) => (
-            service
-                .settings
-                .resolve_many(
-                    client,
-                    scope,
-                    Target::User { company: None },
-                    &[THEME_KEY, bilibi_locale::LOCALE_KEY],
-                )
-                .await?,
-            true,
-        ),
-        Err(error) => return Err(error),
-    };
+    let Snapshot {
+        found,
+        mode,
+        timezone,
+        mode_chosen,
+    } = service
+        .display
+        .snapshot(client, scope, None, &[THEME_KEY, bilibi_locale::LOCALE_KEY])
+        .await?;
     let theme = found.get(THEME_KEY).ok_or(Error::Internal)?;
     let theme = match theme.value.as_str() {
         Some("light") if theme.overridden => "light",
@@ -164,32 +142,6 @@ pub async fn presentation(
     } else {
         let resolved = service.locales.resolve_global(client, scope, None).await?;
         (resolved.locale, resolved.language)
-    };
-    let (mode, timezone, mode_chosen) = if invalid_display {
-        (
-            Mode::DEFAULT,
-            bilibi_datetime::DEFAULT_TIMEZONE.to_owned(),
-            true,
-        )
-    } else {
-        (
-            found
-                .get(bilibi_datetime::MODE_KEY)
-                .and_then(|r| r.value.as_str())
-                .and_then(Mode::parse)
-                .unwrap_or(Mode::DEFAULT),
-            found
-                .get(bilibi_datetime::TIMEZONE_KEY)
-                .and_then(|r| r.value.as_str())
-                .filter(|zone| bilibi_datetime::valid_timezone(zone))
-                .map_or_else(
-                    || bilibi_datetime::DEFAULT_TIMEZONE.to_owned(),
-                    str::to_owned,
-                ),
-            found
-                .get(bilibi_datetime::MODE_KEY)
-                .is_some_and(|r| r.overridden),
-        )
     };
     Ok(Presentation {
         theme,
@@ -376,10 +328,6 @@ impl UserService {
 
 // ---- Pins -----------------------------------------------------------------
 
-pub use crate::pin_reads::{
-    list_pins, normalize_label, normalize_url, pin_route_is_portable, pin_route_is_served, Pin,
-};
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PinDraft {
@@ -440,7 +388,7 @@ pub(crate) async fn apply_pins(
     scope: &Scope,
     before: Vec<Pin>,
     after: Vec<PinDraft>,
-) -> Result<Vec<Pin>> {
+) -> Result<()> {
     if after.len() > usize::try_from(MAX_PINS).map_err(|_| Error::Internal)? {
         return Err(Error::Invalid);
     }
@@ -478,8 +426,7 @@ pub(crate) async fn apply_pins(
             changes.push(Change {kind:"user_pin".into(),id,old:json!(old),new:json!(new)});
         }
         Ok(((), changes))
-    })).await?;
-    list_pins(tx.sql(), scope).await
+    })).await
 }
 
 fn check_pin_session(scope: &Scope, csrf: &str) -> std::result::Result<(), PreferenceError> {
@@ -493,7 +440,7 @@ fn check_pin_session(scope: &Scope, csrf: &str) -> std::result::Result<(), Prefe
 }
 
 impl UserService {
-    /// Toggle the signed-in account's pin and return the resulting list.
+    /// Toggle the signed-in account's pin and return whether it is now pinned.
     pub async fn toggle_pin(
         &self,
         db: &mut Db,
@@ -502,7 +449,7 @@ impl UserService {
         label: &str,
         url: &str,
         icon: Option<&str>,
-    ) -> std::result::Result<(bool, Vec<Pin>), PreferenceError> {
+    ) -> std::result::Result<bool, PreferenceError> {
         let draft = PinDraft::clean(label, url, icon).map_err(|_| PreferenceError::Invalid)?;
         let portable_url = pin_route_is_portable(self.pin_routes(), &draft.url);
         let client = db.get_mut().await.map_err(Error::from)?;
@@ -540,7 +487,7 @@ impl UserService {
             after.push(draft.clone());
             true
         };
-        let _ = apply_pins(&mut tx, &scope, before, after).await?;
+        apply_pins(&mut tx, &scope, before, after).await?;
         tx.commit().await?;
         if !pinned {
             if let Some(identity) = identity {
@@ -596,8 +543,7 @@ impl UserService {
                 }
             }
         }
-        let pins = self.list_portable_pins(&**client, &scope).await?;
-        Ok((pinned, pins))
+        Ok(pinned)
     }
 
     /// Apply the account's requested order. Unlisted pins keep their relative order.
@@ -607,7 +553,7 @@ impl UserService {
         token: &str,
         csrf: &str,
         ordered: &[i64],
-    ) -> std::result::Result<Vec<Pin>, PreferenceError> {
+    ) -> std::result::Result<(), PreferenceError> {
         if ordered.len() as i64 > MAX_PINS {
             return Err(PreferenceError::Invalid);
         }
@@ -629,8 +575,8 @@ impl UserService {
             .filter(|pin| seen.insert(pin.url.clone()))
             .map(PinDraft::from)
             .collect();
-        let _ = apply_pins(&mut tx, &scope, before, after).await?;
+        apply_pins(&mut tx, &scope, before, after).await?;
         tx.commit().await?;
-        Ok(self.list_portable_pins(&**client, &scope).await?)
+        Ok(())
     }
 }
