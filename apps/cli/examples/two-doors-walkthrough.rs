@@ -420,6 +420,61 @@ async fn main() -> Outcome {
     let (mcp_read, _) = mcp(&addr, &token, "read", json!({"key": read_key, "input": {}})).await?;
     checks.same("read", &cli_read, &mcp_read);
 
+    println!("== several in one call, each with its own answer");
+    let unknown_key = "core.company.nothing_here";
+    let (cli_many, exit) = cli.json(&["describe", read_key, unknown_key]).await?;
+    let (mcp_many, failed) = mcp(
+        &addr,
+        &token,
+        "describe",
+        json!({"keys": [read_key, unknown_key]}),
+    )
+    .await?;
+    checks.same("describe two", &cli_many["results"], &mcp_many["results"]);
+    checks.expect(
+        "describe two: the unknown key is refused alone",
+        exit == 0
+            && !failed
+            && cli_many["results"][0]["input"] == cli_described["input"]
+            && cli_many["results"][1]["error"] == "unknown_operation",
+        &cli_many["results"][1],
+    );
+    let guide_key = mcp_found["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|hit| hit["type"] == "guide")
+        .and_then(|hit| hit["key"].as_str())
+        .ok_or("the search found no guide")?;
+    let (cli_guides, _) = cli.json(&["guide", guide_key, unknown_key]).await?;
+    let (mcp_guides, _) = mcp(
+        &addr,
+        &token,
+        "guide",
+        json!({"keys": [guide_key, unknown_key]}),
+    )
+    .await?;
+    checks.same("guide two", &cli_guides["results"], &mcp_guides["results"]);
+    let reads = json!([
+        {"key": read_key, "input": {}},
+        {"key": read_key, "input": {"nope": 1}},
+        {"key": "core.user.todo.list", "input": {}},
+    ]);
+    let (cli_reads, exit) = cli
+        .json_with(&["read", "--file", "-"], Some(&reads.to_string()))
+        .await?;
+    let (mcp_reads, failed) = mcp(&addr, &token, "read", json!({"reads": reads})).await?;
+    checks.same("read three", &cli_reads["results"], &mcp_reads["results"]);
+    checks.expect(
+        "read three: the wrong input is refused alone",
+        exit == 0
+            && !failed
+            && cli_reads["results"][0]["result"] == cli_read["result"]
+            && cli_reads["results"][1]["error"] == "invalid_input"
+            && cli_reads["results"][2]["result"]["lists"].is_array(),
+        &cli_reads["results"][1],
+    );
+
     println!("== the same refusal through both doors");
     let (cli_bad, exit) = cli.json(&["read", read_key, "nope=1"]).await?;
     let (mcp_bad, failed) = mcp(

@@ -319,6 +319,21 @@ Use `title` for the field label and `description` for a short hint. Static choic
 
 `App.operation: "module.read"` is now `App.source: AppSource::Operation("module.read")`. Update every contribution in the same change. The bundled Software card already uses this shape. Transport adapters constructing `mcp::Session` also supply their existing `StepUp` facade in `step_up`, for read-only enrolled-method labels. No operation inputs, plan semantics, capabilities or database rows change.
 
+## Several in one call
+
+**`describe`, `guide` and `read` each take a list of up to 20,** so an AI asks once for everything it needs. [src/batch.rs](src/batch.rs) answers it for both doors.
+
+| Ask for | `/mcp` | `/api/v1` | `bilibi-axi` |
+|---|---|---|---|
+| Operations | `describe` with `keys` | `GET operations?keys=a,b` | `describe <key> <key>` |
+| Guides | `guide` with `keys` | `GET guides?keys=a,b` | `guide <key> <key>` |
+| Reads | `read` with `reads` (`key` and `input` each) | `POST reads` | `read --file <path\|->` |
+
+- `results` holds one entry per question, in order: what asking alone would answer, plus its `index` and `key`.
+- A refused entry carries its own `error` and `next`, and the others still answer. The call itself succeeds, so check each entry for `error`. Each refusal is recorded in Base Audit as usual.
+- Reads run one after another. Once a call has run for 15 seconds, the reads left answer `not_run`.
+- `tenant_id` applies to every read of the call.
+
 ## Refused calls
 
 **Every refusal says why, which field, and what to call next.** [src/guidance.rs](src/guidance.rs) writes them all, so `/mcp`, `/api/v1` and each refused plan step answer the same way. A page words its own refusals, so `next`, `next_operation`, `check_fields` and a `fields` entry the owner did not name are added for agent channels only. A refused `tenant_id` gets none of them, since the operation's input is not at fault.

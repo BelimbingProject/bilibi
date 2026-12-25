@@ -678,6 +678,11 @@ fn targets(app: &App, message: &Value, outcome: &Outcome) -> Vec<Target> {
             .unwrap_or_default()
     };
     match name {
+        "read" if !failed && arguments.get("reads").is_some() => {
+            let reads: Vec<PlannedOperation> =
+                serde_json::from_value(arguments["reads"].clone()).unwrap_or_default();
+            api::read_targets(app, &reads, answer)
+        }
         "read" if !failed => {
             let (Some(key), Some(input)) = (
                 arguments.get("key").and_then(Value::as_str),

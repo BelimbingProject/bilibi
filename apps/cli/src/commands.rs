@@ -227,7 +227,7 @@ impl Cli {
     pub(crate) async fn describe(&self, mut args: Vec<String>) -> Done {
         let full = flag(&mut args, "--full");
         let [key] = args.as_slice() else {
-            return Err(Problem::usage("give one operation key"));
+            return self.describe_each(&args, full).await;
         };
         let described = self
             .api(&format!("/operations/{}", wire::query(key)), None)
@@ -296,9 +296,62 @@ impl Cli {
         })
     }
 
+    /// Several operations in one request: the fields of each, or its refusal.
+    async fn describe_each(&self, keys: &[String], full: bool) -> Done {
+        if keys.is_empty() {
+            return Err(Problem::usage("give one or more operation keys"));
+        }
+        let raw = self
+            .api(
+                &format!("/operations?keys={}", wire::query(&keys.join(","))),
+                None,
+            )
+            .await?;
+        let mut answer = raw.clone();
+        if !full {
+            for entry in answer["results"].as_array_mut().into_iter().flatten() {
+                if entry.get("error").is_some() {
+                    continue;
+                }
+                let rows: Vec<Value> = inputs(entry)
+                    .into_iter()
+                    .map(|row| {
+                        json!({"field": row[0], "type": row[1], "required": row[2], "about": row[3]})
+                    })
+                    .collect();
+                *entry = json!({
+                    "key": entry["key"], "title": entry["title"], "kind": entry["kind"],
+                    "summary": entry["summary"], "input": rows,
+                });
+            }
+        }
+        let mut help = vec![
+            "Run `bilibi-axi read <key> [field=value ...]` for a read, or `bilibi-axi plan <key> [field=value ...]` for a write".to_owned(),
+        ];
+        if !full {
+            help.push("Add `--full` for the whole schemas".to_owned());
+        }
+        Ok(Reply {
+            doc: fields(Doc::default(), &answer, &["results"]).help(&help),
+            raw,
+        })
+    }
+
     pub(crate) async fn guide(&self, args: &[String]) -> Done {
         let [key] = args else {
-            return Err(Problem::usage("give one guide key"));
+            if args.is_empty() {
+                return Err(Problem::usage("give one or more guide keys"));
+            }
+            let guides = self
+                .api(
+                    &format!("/guides?keys={}", wire::query(&args.join(","))),
+                    None,
+                )
+                .await?;
+            return Ok(Reply {
+                doc: fields(Doc::default(), &guides, &["results"]),
+                raw: guides,
+            });
         };
         let guide = self
             .api(&format!("/guides/{}", wire::query(key)), None)
@@ -335,6 +388,14 @@ impl Cli {
             return Err(Problem::usage(
                 "name the operation: read <key> [field=value ...]",
             ));
+        }
+        if args.iter().any(|arg| arg == "--file") {
+            let reads = self.operations(args)?;
+            let answer = self.api("/reads", Some(&json!({"reads": reads}))).await?;
+            return Ok(Reply {
+                doc: fields(Doc::default(), &answer, &["results"]),
+                raw: answer,
+            });
         }
         let key = args.remove(0);
         let input = self.input(&mut args)?;

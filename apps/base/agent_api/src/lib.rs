@@ -5,6 +5,8 @@
 //! (ADR 10).
 mod audience_preview;
 pub use audience_preview::AudiencePreview;
+mod batch;
+pub use batch::{batch_size_message, BATCH_LIMIT};
 mod chat;
 pub use chat::{
     valid_chat_id, ChatError, ChatFuture, ChatNextInput, ChatRefusal, ChatReplyInput,
@@ -44,7 +46,7 @@ mod plan_submit;
 mod plan_work_company;
 pub mod plans;
 /// The door argument (MCP `read`, `plan`, `commit`; the HTTP body of
-/// `/operations/{key}/call`, `/plans` and `/plans/commit`) that runs the call
+/// `/operations/{key}/call`, `/reads`, `/plans` and `/plans/commit`) that runs the call
 /// on another tenant's setup for the platform operator (ADR 36).
 pub const TENANT_ARGUMENT: &str = "tenant_id";
 /// What the tenant argument does, as every door describes it.
