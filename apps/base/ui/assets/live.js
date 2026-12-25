@@ -112,7 +112,6 @@
   let turning = null;
   let leaving = false; // its content is being taken out, its answer in hand
   let stepped = 0; // the request number of a Back or Forward step, until a page is drawn for its address
-  let tried = 0; // the step a full load was last tried for
   const superseded = new Set(); // page changes sent, overtaken and not yet replaced by a drawn page
   const LEFT_PAGE = 'Not sent while another page was opening. Try again.';
   const unsentKey = 'bilibi:unsent';
@@ -128,6 +127,7 @@
   // Where each page was scrolled to when it was left, for Back and Forward.
   const scrolls = new Map();
   let loadingUntil = 0; // when a full load the browser is making would long be done
+  let ownUnload = false; // the next `beforeunload` is raised by a load started here
   let settling = null; // {top, until}: a Back still waiting for panels to restore its scroll
   // Says the new page's name to a screen reader, as a loaded document would.
   const announcer = document.createElement('div');
@@ -157,7 +157,7 @@
   });
   const mountIntent = (initial = false, full = false) => {
     const gate = document.querySelector(gateSelector);
-    if (!gate?.dataset.stepUpPrompt || shown !== address()) {
+    if (!gate?.dataset.stepUpPrompt || shown !== address() || stepped) {
       const intent = addressIntent();
       if (initial) {
         resumeSeq = 1;
@@ -374,9 +374,13 @@
   // Leaves for `href` by an ordinary load. A download leaves the page where
   // it is, so nothing is torn down here.
   function depart(href) {
-    loadingUntil = performance.now() + 10000;
-    keepPage();
+    startLoad();
     location.assign(href);
+  }
+  function startLoad() {
+    loadingUntil = performance.now() + 10000;
+    ownUnload = true;
+    keepPage();
   }
 
   // Ends the wait for the page change in hand: what still answers it is not drawn.
@@ -393,10 +397,19 @@
   // which mounts this one before anything more is sent from here.
   function keepPage() {
     overtake();
-    if (superseded.size || (stepped && socket)) startOver();
+    if (superseded.size) startOver();
   }
-  // Any other navigation the browser starts takes over from a pending one.
-  window.addEventListener('beforeunload', keepPage);
+  // Any other navigation the browser starts takes over from a pending one,
+  // and from a load started here.
+  window.addEventListener('beforeunload', () => {
+    if (ownUnload) {
+      ownUnload = false;
+      return;
+    }
+    loadingUntil = 0;
+    keepPage();
+    if (stepped && socket) startOver();
+  });
   // A full load would take the note about an unsent press with it.
   window.addEventListener('pagehide', () => {
     if (!unsent || performance.now() >= loadingUntil) return;
@@ -724,6 +737,12 @@
       loading();
       return;
     }
+    if (message.redirect && performance.now() < loadingUntil
+      && (entry ? ['mount', 'visibility'].includes(entry.intent.type)
+        : message.type === 'fragment' || new URL(message.redirect, location.href).pathname === location.pathname)) {
+      loading();
+      return;
+    }
     const gate = document.querySelector(gateSelector);
     if (message.type === 'page' && message.redirect && gate && entry) {
       const destination = new URL(message.redirect, location.href);
@@ -740,7 +759,7 @@
         return;
       }
     }
-    if (message.type === 'error' && (entry?.turn || (arrives && tried !== stepped))) {
+    if (message.type === 'error' && (entry?.turn || (arrives && performance.now() >= loadingUntil))) {
       loadInFull(entry.turn || {back: true});
       return;
     }
@@ -773,10 +792,6 @@
           loadInFull(entry.turn);
           return;
         }
-        // The browser is loading another document, and a reconnect for the
-        // page it leaves was told to reload that page: let the load finish.
-        if (!entry && performance.now() < loadingUntil
-          && new URL(message.redirect, location.href).pathname === location.pathname) return;
         // Consent replies can hand the browser back to an OAuth client.
         depart(message.redirect);
         return;
@@ -1741,7 +1756,7 @@
     if (!back) noteScroll(shown);
     settling = null;
     if (turning) overtake();
-    else if (!stepped || back) unsent = false;
+    else unsent = false;
     const asked = {id: 0, href: url.href, pathname: url.pathname, hash: url.hash, back};
     enqueue({type: 'navigate', path: url.pathname, params: Object.fromEntries(url.searchParams), in_place: true}, {
       loading: true, navigation: true, history: back ? 'replace' : null, turn: asked,
@@ -1767,8 +1782,7 @@
   // to its fragment.
   function loadInFull(turned) {
     if (turned.back) {
-      tried = stepped;
-      loadingUntil = performance.now() + 10000;
+      startLoad();
       location.reload();
     } else depart(turned.href);
   }
@@ -1831,13 +1845,17 @@
     window.addEventListener(name, () => { settling = null; }, {passive: true, capture: true});
   }
 
+  // Once a Back or Forward step's answer is in but no page is drawn for it,
+  // only the browser's own navigation replaces what is under way.
+  const undrawn = () => !!stepped && !turning;
+
   // A plain click on a link to another page of this site opens it in place.
   // Listening on `window` lets every other click handler speak first: one
   // that takes the click (a tab's patch, a post, a tile) leaves nothing here.
   window.addEventListener('click', (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target instanceof Element && event.target.closest('a[href]');
-    if (!(link instanceof HTMLAnchorElement) || !opensInPlace()) return;
+    if (!(link instanceof HTMLAnchorElement) || !opensInPlace() || undrawn()) return;
     if (link.hasAttribute('download') || link.dataset.method || (link.target && link.target !== '_self')) return;
     const url = new URL(link.href, location.href);
     if (url.origin !== location.origin || inFull.has(url.pathname)) return;
@@ -1870,7 +1888,7 @@
   document.addEventListener('bilibi:navigate', ({detail}) => {
     const url = new URL(detail.path, location.origin);
     for (const [name, value] of Object.entries(detail.params || {})) url.searchParams.set(name, value);
-    if (opensInPlace()) turn(url);
+    if (opensInPlace() && !undrawn()) turn(url);
     else location.assign(url.href);
   });
 
