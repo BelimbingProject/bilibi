@@ -31,7 +31,7 @@ Each module rounded money in its own way: some half to even, some half away from
 
 **Where it lives.** `bilibi_locale::round_money` is the only rounding call, and `money`, `unit_price` and `money_in_full` show the result. `bilibi_currency::Places` holds the arithmetic: `line`, `tax`, `tax_inclusive`, `split`, `rest`, `check` and `convert`. Rounding sits in Base because Base prints documents and reports; the arithmetic sits in Core because the units come from the currency.
 
-**What stops another way.** `scripts/money-rounding.py` refuses other rounding calls (`round()` and `trunc()` included), format precisions such as `{:.2}` and typed decimals in CI; it does not read SQL. A rate, a quantity or a score that rounds for its own reason says so in a comment. A mounted Domain or Extension only gets warnings until the change that fixes it adds it to `ENFORCED`.
+**What stops another way.** `scripts/money-rounding.py` refuses other rounding calls (`round()` and `trunc()` included), format precisions such as `{:.2}` and typed decimals in CI; it does not read SQL. A rate, a quantity or a score that rounds for its own reason says so in a comment. In a mounted Domain or Extension only the calls a change adds are refused; the old ones are counted until they are fixed.
 
 **Figures already posted or issued stay.** The rule applies to new work. No migration works an old amount out again, and a reprint shows the stored figure.
 

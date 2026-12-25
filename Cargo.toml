@@ -10,7 +10,8 @@ license = "MIT"
 
 # `deny`, not `forbid`: the few audited system calls opt out with
 # `#[expect(unsafe_code, reason = "…")]`, which `forbid` would refuse.
-# Every Platform crate inherits this with `[lints] workspace = true`.
+# Every crate inherits this with `[lints] workspace = true`; `./bilibi check` holds
+# a mounted one to it.
 [workspace.lints.rust]
 unsafe_code = "deny"
 

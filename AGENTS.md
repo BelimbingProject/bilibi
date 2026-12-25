@@ -76,15 +76,15 @@ A friction defect is a defect of the same class as a security defect.
 Bilibi has **no unit tests**. Do not add `#[test]`, `#[cfg(test)]` or a test crate.
 
 ```sh
-python3 scripts/discover-modules.py --check
-cargo fmt --all -- --check
-./bilibi cargo clippy --workspace --all-targets --locked -- -D warnings
+./bilibi check
 ```
+
+It checks what is mounted, and the Platform when nothing is or the Platform has its own changes, and fails on what your change adds, not on old problems. `./bilibi check rules` is the quick part.
 
 - Then run the app (`./bilibi start`) and use the change. Capture page evidence with `node scripts/browser-proof.mjs` as described in `docs/runtime-parity.md`.
 - Stop only a server you started, by its process ID; never by name (`pkill`, `killall`, `pgrep -x`), which also kills the developer's running app.
 - `APP_ORIGIN` must equal the exact address you browse, or sign-in loops.
-- A change to a page, template or live behaviour is done only after you have used it in the browser at the exact `APP_ORIGIN`. Proof from rendered HTML alone is not done; if the browser cannot be used, report that you are blocked. A docs-only or non-UI change needs only the three checks above, with no app run.
+- A change to a page, template or live behaviour is done only after you have used it in the browser at the exact `APP_ORIGIN`. Proof from rendered HTML alone is not done; if the browser cannot be used, report that you are blocked. A docs-only or non-UI change needs only the check above, with no app run.
 - CI also runs `./scripts/build-assets.sh --check`; a push to `main` and a tag add `cargo build --workspace --release --locked --exclude bilibi-walkthrough-fixture`, which a pull request skips because clippy already compiles every target. A pull request that cannot affect the build still runs the CSS check and passes the rest without compiling; see `docs/domain-ci/README.md`.
 
 ## Docs

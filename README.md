@@ -109,13 +109,14 @@ Run commands from the clone's root. `./bilibi help` shows the same list. Your br
 | `./bilibi update` | Gets the latest Bilibi changes, and moves the Domains and Extensions you added to their newest recommended versions, plus those from repositories you trust | Any time, including while `./bilibi start` runs in another terminal; it rebuilds and restarts by itself |
 | `./bilibi status` | Lists Bilibi and what you added, with each one's branch and uncommitted changes | When you want to see what you have changed |
 | `./bilibi setup` | Installs the tools only, without starting Bilibi | When you want the tools ready in advance |
+| `./bilibi check` | Checks your change the way CI does: the Domains and Extensions you added, and the Platform when you added none or changed it too. Only problems your change adds fail. | Before you open a pull request. `./bilibi check rules` is the quick part, without compiling. |
 | `./bilibi cargo <args>` | Runs a Cargo command in the Platform | To build or check Rust code without starting Bilibi |
 | `./bilibi new <name>` | Turns what you have here into your own application, in a new folder next to this one | When you want to keep what you built as your own product |
 | `./bilibi help` | Shows the command list | Any time |
 
-`check`, `build` and `release` work only in an application; here they say how to make one.
+`build` and `release` work only in an application; here they say how to make one.
 
-`start` prints `Started in N s` above the listening address, or `Start failed after N s` if the app never listened. `setup`, `add`, `update` and `new` end with how long they took, whether they passed or failed.
+`start` prints `Started in N s` above the listening address, or `Start failed after N s` if the app never listened. `setup`, `add`, `update`, `check` and `new` end with how long they took, whether they passed or failed.
 
 `new` copies the [app maker](https://github.com/BelimbingProject/bilibi-app-maker). The [application workspace guide](docs/application-workspaces.md) covers the next step, Git ownership and migration; [ADR 03](docs/architecture/decisions/03-application-workspaces-one-front-door.md) records the decision. `./bilibi start` installs the tools and safeguards the app needs.
 
@@ -220,9 +221,7 @@ The Platform's default Cargo development profile keeps file and line numbers in 
 Bilibi has no unit tests. Run the Platform checks from the clone's root.
 
 ```sh
-python3 scripts/discover-modules.py --check
-cargo fmt --all -- --check
-./bilibi cargo clippy --workspace --all-targets --locked -- -D warnings
+./bilibi check
 ```
 
 Use the running app to check changes to pages, templates, and live behavior. Follow the [runtime evidence checklist](docs/runtime-parity.md) and see [when CI runs the locked release build](docs/versions.md#tested-sets).
@@ -239,7 +238,7 @@ CI warns about a Rust file over 800 lines that is new or got longer in your pull
 
 ### Guard rails
 
-The [contribution guard rails](CONTRIBUTING.md#guard-rails) describe the Clippy policy, escape-hatch ratchets and required PR explanations.
+The [contribution guard rails](CONTRIBUTING.md#guard-rails) describe the Clippy policy, the source rules and required PR explanations.
 
 ### Shared helpers
 

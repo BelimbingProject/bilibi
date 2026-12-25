@@ -88,7 +88,7 @@ Every table leaves these out, with no line in a declaration:
 
 ## Checks
 
-- `python3 scripts/list-columns.py --check` fails when a list mounts columns and neither names its table (`// columns: NAME`) nor says why it has none (`// no table: <reason>`). A Domain or Extension runs it on its own folder: `python3 scripts/list-columns.py --check apps/domains/<name>`. It also fails when a page reads `flex_columns()` before the same list's `load`.
+- `python3 scripts/list-columns.py --check` fails when a list mounts columns and neither names its table (`// columns: NAME`) nor says why it has none (`// no table: <reason>`). `./bilibi check` runs it on a mounted Domain or Extension, where only a list your change adds fails. It also fails when a page reads `flex_columns()` before the same list's `load`.
 - `list-columns-access-walkthrough` (`apps/web/examples`) mounts pages as readers with and without access and reads what each table offers.
 - `cargo run -p bilibi-web --example list-columns`, with `DATABASE_URL` naming a migrated database, prints what every list shows, offers and leaves out, and fails when a declaration names a column the table does not have.
 
